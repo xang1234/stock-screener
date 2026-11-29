@@ -79,7 +79,7 @@ def _provider_payload(candidate):
     }
 
 
-def _extraction(db_session, provider):
+def _extraction(db_session, provider, grounding=None):
     db_session.add(
         TaxonomyAuthority(
             id=1,
@@ -98,9 +98,8 @@ def _extraction(db_session, provider):
             capture_route="legacy",
             original_text="Memory pricing rose.",
             preparation_version="prep-v1",
-            grounding_snapshot={
-                "companies": [{"security_id": 42, "symbol": "MU"}]
-            },
+            grounding_snapshot=grounding
+            or {"companies": [{"security_id": 42, "symbol": "MU"}]},
             captured_at=NOW,
             available_at=NOW,
         )
@@ -269,6 +268,25 @@ def test_ungrounded_security_is_held(db_session):
 
     assert result.result_status == "review_required"
     assert result.result_payload["held"][0]["reason"] == "security_grounding_required"
+
+
+def test_security_grounded_by_social_ticker_resolution_is_accepted(db_session):
+    # Social grounding stores resolved security ids as strings.
+    provider = Provider(_provider_payload(_candidate()))
+    _request, extraction = _extraction(
+        db_session,
+        provider,
+        grounding={
+            "company_resolutions": [
+                {"raw_token": "MU", "security_id": "42", "status": "resolved"},
+                {"raw_token": "TSMC", "security_id": None, "status": "unresolved"},
+            ]
+        },
+    )
+
+    result = _reviewer(provider).review(extraction, facet_hash="catalog-v1")
+
+    assert result.result_status == "accepted_candidates"
 
 
 def test_security_id_outside_frozen_grounding_is_held(db_session):
