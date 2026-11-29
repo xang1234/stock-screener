@@ -56,7 +56,8 @@ Use status successful_empty with candidates [] when no economic exposure is supp
 such as a bare chart or ticker mention. Otherwise use status accepted_candidates.
 For each candidate:
 - raw_facets gives the theme's value in each dimension, or null when the evidence names
-  none. Write each value as a short term copied from the evidence.
+  none. Write each value as a short English term, copied from the evidence when the
+  evidence is in English. Set at least one facet.
 - evidence_spans are verbatim substrings of original_text or translated_text.
 - When two or more facets are set, relationship_evidence holds a verbatim substring
   that contains every set facet value.

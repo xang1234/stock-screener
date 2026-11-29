@@ -202,7 +202,8 @@ def _answer_schema(dimensions: Iterable[str]) -> dict[str, Any]:
     )
     return closed(
         {
-            "status": choice(("successful_empty", *_CANDIDATE_STATUSES)),
+            # review_required is the extractor's own verdict, never the model's.
+            "status": choice(("successful_empty", "accepted_candidates")),
             "candidates": {"type": "array", "items": candidate},
         }
     )

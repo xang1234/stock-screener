@@ -242,11 +242,17 @@ class EconomicExposureClaimReviewer:
         ):
             return "technical_setup_not_theme"
         facets = candidate.get("raw_facets") or {}
-        normalized_facets = {
-            str(key): normalize_facet(str(key), str(value))
-            for key, value in facets.items()
-            if key in self.approved_dimensions and value is not None
-        }
+        try:
+            normalized_facets = {
+                str(key): normalize_facet(str(key), str(value))
+                for key, value in facets.items()
+                if key in self.approved_dimensions and value is not None
+            }
+        except ValueError:
+            # A value with no ASCII slug, such as a term copied from a Chinese post.
+            return "facet_value_not_normalizable"
+        if not normalized_facets:
+            return "facet_required"
         if ("hbm" in display_name or "high bandwidth memory" in display_name) and (
             normalized_facets.get("product") != "hbm"
         ):
