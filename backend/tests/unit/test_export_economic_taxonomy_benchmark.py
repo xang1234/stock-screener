@@ -1,8 +1,12 @@
 import json
+import stat
 from pathlib import Path
+
+import pytest
 
 from app.services.economic_taxonomy_benchmark import evaluate_benchmark
 from app.services.economic_taxonomy_benchmark_export import CaseOutcome, CaseRun
+from scripts import export_economic_taxonomy_benchmark as exporter
 from scripts.export_economic_taxonomy_benchmark import export_payloads
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "economic_taxonomy"
@@ -47,9 +51,7 @@ def test_cases_with_no_scenario_or_a_failed_run_are_missing_and_fail_the_benchma
     assert [row["name"] for row in report["cases"] if row["passed"]] == [COPPER]
     assert list(actual["cases"]) == [COPPER]
     assert {
-        row["name"]
-        for row in report["cases"]
-        if "actual_case_missing" in row["errors"]
+        row["name"] for row in report["cases"] if "actual_case_missing" in row["errors"]
     } == set(names) - {COPPER}
     assert actual["cassette_sha256"] == "c"
     assert evidence["cases"][PSEUDO] == {
@@ -67,3 +69,28 @@ def test_a_case_that_ran_on_another_anchor_is_a_failure():
     assert actual["cases"] == {}
     assert evidence["failed"] == [COPPER]
     assert "other-anchor" in evidence["cases"][COPPER]["error"]
+
+
+def test_a_dump_is_owner_only_and_a_failed_one_leaves_no_file(tmp_path, monkeypatch):
+    dump = tmp_path / "live.dump"
+    monkeypatch.setattr(
+        exporter, "dump_command", lambda _project: ["sh", "-c", "echo rows"]
+    )
+    exporter.dump_live(dump)
+    assert dump.read_text() == "rows\n"
+    assert stat.S_IMODE(dump.stat().st_mode) == 0o600
+
+    failed = tmp_path / "failed.dump"
+    monkeypatch.setattr(
+        exporter, "dump_command", lambda _project: ["sh", "-c", "echo x; exit 3"]
+    )
+    with pytest.raises(exporter.subprocess.CalledProcessError):
+        exporter.dump_live(failed)
+    assert list(tmp_path.iterdir()) == [dump]
+
+
+def test_waiting_for_the_clone_stops_when_its_container_is_gone():
+    with pytest.raises(RuntimeError, match="exited before PostgreSQL was ready"):
+        exporter.wait_until_ready(
+            "economic-benchmark-clone-no-such-container", timeout=60
+        )

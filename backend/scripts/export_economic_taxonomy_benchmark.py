@@ -56,6 +56,7 @@ EXCLUDED_TABLE_DATA = (
 )
 # A killed client leaves pg_dump running inside the live container; this bounds it.
 DUMP_TIMEOUT_SECONDS = 3 * 60 * 60
+READY_TIMEOUT_SECONDS = 120
 
 
 def dump_command(project: str = LIVE_PROJECT) -> list[str]:
@@ -84,13 +85,54 @@ def dump_command(project: str = LIVE_PROJECT) -> list[str]:
 
 def dump_live(path: Path, project: str = LIVE_PROJECT) -> None:
     partial = path.with_suffix(path.suffix + ".partial")
-    with partial.open("wb") as out:
-        subprocess.run(dump_command(project), stdout=out, check=True)
-    partial.replace(path)
+    partial.unlink(missing_ok=True)
+    # Owner-only: the dump holds app_settings, chat messages and watchlists.
+    fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            subprocess.run(dump_command(project), stdout=out, check=True)
+        partial.replace(path)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
 
 
 def _docker(*args: str, **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run(["docker", *args], check=True, **kwargs)
+
+
+def wait_until_ready(name: str, timeout: float = READY_TIMEOUT_SECONDS) -> None:
+    """Wait for the clone container's PostgreSQL to accept TCP connections."""
+
+    deadline = time.monotonic() + timeout
+    # initdb's temporary server listens on the socket only; TCP means the real one.
+    while subprocess.run(
+        [
+            "docker",
+            "exec",
+            name,
+            "pg_isready",
+            "-q",
+            "-h",
+            "127.0.0.1",
+            "-U",
+            "postgres",
+        ],
+        check=False,
+    ).returncode:
+        running = subprocess.run(
+            ["docker", "inspect", "-f", "{{.State.Running}}", name],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+        if running != "true":
+            raise RuntimeError(
+                f"clone container {name} exited before PostgreSQL was ready"
+            )
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"clone PostgreSQL not ready after {timeout:.0f}s")
+        time.sleep(1)
 
 
 @contextmanager
@@ -116,40 +158,30 @@ def clone_server(dump: Path, *, port: int, keep: bool = False):
         stdout=subprocess.DEVNULL,
     )
     try:
-        # initdb's temporary server listens on the socket only; TCP means the real one.
-        while subprocess.run(
-            [
-                "docker",
+        wait_until_ready(name)
+        try:
+            _docker("cp", str(dump), f"{name}:/tmp/live.dump")
+            _docker("exec", name, "createdb", "-U", "postgres", CLONE_DATABASE)
+            _docker(
                 "exec",
                 name,
-                "pg_isready",
-                "-q",
-                "-h",
-                "127.0.0.1",
+                "pg_restore",
                 "-U",
                 "postgres",
-            ],
-            check=False,
-        ).returncode:
-            time.sleep(1)
-        _docker("cp", str(dump), f"{name}:/tmp/live.dump")
-        _docker("exec", name, "createdb", "-U", "postgres", CLONE_DATABASE)
-        _docker(
-            "exec",
-            name,
-            "pg_restore",
-            "-U",
-            "postgres",
-            "-d",
-            CLONE_DATABASE,
-            "--no-owner",
-            "--no-acl",
-            "--exit-on-error",
-            "-j",
-            "4",
-            "/tmp/live.dump",
-        )
-        _docker("exec", name, "rm", "/tmp/live.dump")
+                "-d",
+                CLONE_DATABASE,
+                "--no-owner",
+                "--no-acl",
+                "--exit-on-error",
+                "-j",
+                "4",
+                "/tmp/live.dump",
+            )
+        finally:
+            # A kept or failed clone must not hold a copy of the live dump.
+            subprocess.run(
+                ["docker", "exec", name, "rm", "-f", "/tmp/live.dump"], check=False
+            )
         yield f"postgresql://postgres@127.0.0.1:{port}"
     finally:
         if not keep:
