@@ -12,6 +12,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -34,6 +35,8 @@ from app.models.economic_taxonomy_runtime import (
     SourceLineage,
     TaxonomyAuthority,
 )
+from app.services import economic_taxonomy_llm_provider as llm_provider
+from app.services import social_anthropic_llm
 from app.services.economic_exposure_extraction import canonical_response_hash, jsonable
 from app.services.economic_source_admission import (
     EconomicSourceAdmissionService,
@@ -272,10 +275,30 @@ def _cassette_key(operation: str, request: Mapping[str, Any]) -> str:
     return canonical_response_hash({"operation": operation, "request": request})
 
 
-def _keyed_request(request: Mapping[str, Any]) -> dict[str, Any]:
+def recording_provider(operation: str) -> dict[str, Any]:
+    """What a recorded answer depends on beyond its request.
+
+    Each cassette entry stores it, so a prompt or model change misses instead
+    of replaying an answer to a different prompt.
+    """
+
+    system = {
+        "extract": llm_provider._EXTRACTION_SYSTEM,
+        "review": llm_provider._REVIEW_SYSTEM,
+    }[operation]
+    return {
+        "model": llm_provider.CLAUDE_HAIKU_55.model_id,
+        "effort": social_anthropic_llm.EFFORT,
+        "max_output_tokens": llm_provider.MAX_OUTPUT_TOKENS,
+        "system_sha256": sha256(system.encode()).hexdigest(),
+    }
+
+
+def _keyed_request(operation: str, request: Mapping[str, Any]) -> dict[str, Any]:
     keyed = jsonable(request)
     # A fresh database mints a new packet id for the same evidence.
     keyed.get("evidence", {}).pop("evidence_packet_id", None)
+    keyed["provider"] = recording_provider(operation)
     return keyed
 
 
@@ -301,7 +324,7 @@ class CassetteProvider:
         return self._respond("review", request)
 
     def _respond(self, operation: str, request: Mapping[str, Any]):
-        keyed = _keyed_request(request)
+        keyed = _keyed_request(operation, request)
         key = _cassette_key(operation, keyed)
         if key not in self._responses:
             if self._recorder is None:

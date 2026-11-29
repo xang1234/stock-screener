@@ -214,7 +214,13 @@
           "translated_text": null,
           "translation_version": null
         },
-        "policy_version": "economic-extraction-v2"
+        "policy_version": "economic-extraction-v2",
+        "provider": {
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "model": "anthropic/claude-haiku-5-5",
+          "system_sha256": "0355c4f60eb3e4c91e380cdb80bfab14968f035cd9dc2b9f8e844b71fa514b35"
+        }
       },
       "response": {
         "actual_cost": "0",
@@ -294,7 +300,13 @@
           "status": "accepted_candidates"
         },
         "facet_catalog_semantic_hash": "729a33646448f4522ed0a35a8c66934b3bbe3d29e45b5f4b615d87b76c8b5440",
-        "policy_version": "economic-claim-review-v1"
+        "policy_version": "economic-claim-review-v1",
+        "provider": {
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "model": "anthropic/claude-haiku-5-5",
+          "system_sha256": "53f43d79a2b96551099b15b6a45ec14f4797e89ae7abdf749babc17c5c4fad12"
+        }
       },
       "response": {
         "actual_cost": "0",
@@ -521,7 +533,13 @@
           "translated_text": null,
           "translation_version": null
         },
-        "policy_version": "economic-extraction-v2"
+        "policy_version": "economic-extraction-v2",
+        "provider": {
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "model": "anthropic/claude-haiku-5-5",
+          "system_sha256": "0355c4f60eb3e4c91e380cdb80bfab14968f035cd9dc2b9f8e844b71fa514b35"
+        }
       },
       "response": {
         "actual_cost": "0",
@@ -601,7 +619,13 @@
           "status": "accepted_candidates"
         },
         "facet_catalog_semantic_hash": "729a33646448f4522ed0a35a8c66934b3bbe3d29e45b5f4b615d87b76c8b5440",
-        "policy_version": "economic-claim-review-v1"
+        "policy_version": "economic-claim-review-v1",
+        "provider": {
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "model": "anthropic/claude-haiku-5-5",
+          "system_sha256": "53f43d79a2b96551099b15b6a45ec14f4797e89ae7abdf749babc17c5c4fad12"
+        }
       },
       "response": {
         "actual_cost": "0",

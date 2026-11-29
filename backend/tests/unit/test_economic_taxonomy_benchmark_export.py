@@ -35,6 +35,7 @@ from app.services.economic_taxonomy_benchmark_export import (
     label_evidence,
     load_scenarios,
 )
+from app.services.llm.config import ModelConfig
 from app.tasks.economic_taxonomy_tasks import build_default_economic_taxonomy_pipeline
 
 NOW = datetime(2026, 9, 21, 8, 0, tzinfo=timezone.utc)
@@ -254,6 +255,46 @@ def test_replay_miss_raises_for_an_unrecorded_request():
         CassetteProvider(recorder.entries).extract(
             **_extract_request("packet-a", text="Copper miners are expanding.")
         )
+
+
+@pytest.mark.parametrize(
+    ("module", "name", "value"),
+    [
+        ("app.services.economic_taxonomy_llm_provider", "_EXTRACTION_SYSTEM", "new prompt"),
+        ("app.services.economic_taxonomy_llm_provider", "MAX_OUTPUT_TOKENS", 16_000),
+        (
+            "app.services.economic_taxonomy_llm_provider",
+            "CLAUDE_HAIKU_55",
+            ModelConfig(model_id="anthropic/claude-sonnet-5-5"),
+        ),
+        ("app.services.social_anthropic_llm", "EFFORT", "high"),
+    ],
+)
+def test_replay_misses_after_the_prompt_or_model_settings_change(
+    monkeypatch, module, name, value
+):
+    recorder = CassetteProvider(record_with=LiveProvider())
+    recorder.extract(**_extract_request("packet-a"))
+    monkeypatch.setattr(f"{module}.{name}", value)
+
+    with pytest.raises(CassetteMiss):
+        CassetteProvider(recorder.entries).extract(**_extract_request("packet-a"))
+
+
+def test_replay_misses_after_the_review_prompt_changes(monkeypatch):
+    request = {
+        "extraction": {"candidates": []},
+        "policy_version": "claim-review-v1",
+        "facet_catalog_semantic_hash": "facets",
+    }
+    recorder = CassetteProvider(record_with=Mock(review=Mock(return_value={})))
+    recorder.review(**request)
+    monkeypatch.setattr(
+        "app.services.economic_taxonomy_llm_provider._REVIEW_SYSTEM", "new prompt"
+    )
+
+    with pytest.raises(CassetteMiss):
+        CassetteProvider(recorder.entries).review(**request)
 
 
 def test_replay_miss_escapes_the_extractor_instead_of_becoming_a_provider_failure(

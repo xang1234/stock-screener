@@ -234,17 +234,16 @@ def case_database(server: str, name: str):
         admin.dispose()
 
 
-RECORDING_MODEL = "anthropic/claude-haiku-5-5"
-
-
 def _recorder(session_factory):
+    from app.services.economic_taxonomy_benchmark_export import recording_provider
     from app.services.economic_taxonomy_llm_provider import (
         build_economic_taxonomy_provider,
     )
 
+    model = recording_provider("extract")["model"]
     provider, reservations = build_economic_taxonomy_provider(session_factory)
-    if provider is None or provider.model != RECORDING_MODEL:
-        raise SystemExit(f"--record needs {RECORDING_MODEL}, the configured provider")
+    if provider is None or provider.model != model:
+        raise SystemExit(f"--record needs {model}, the configured provider")
     return provider, reservations
 
 
@@ -298,7 +297,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--record",
         action="store_true",
-        help=f"Call {RECORDING_MODEL} for every request (paid) and write --cassette.",
+        help="Call the configured provider for every request (paid) and write --cassette.",
     )
     parser.add_argument(
         "--dump",
