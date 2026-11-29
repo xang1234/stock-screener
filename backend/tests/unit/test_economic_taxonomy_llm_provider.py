@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import anthropic
 import httpx2
 import pytest
+from jsonschema import Draft202012Validator, validate
 from sqlalchemy import select
 
 from app.database import SessionLocal
@@ -21,6 +22,7 @@ from app.infra.db.repositories.economic_taxonomy_work_repo import (
 )
 from app.models.app_settings import AppSetting
 from app.models.economic_taxonomy_runtime import (
+    ExtractionArtifact,
     ProcessingRequest,
     ProviderAttempt,
     TaxonomyAuthority,
@@ -314,10 +316,11 @@ def status_error(status, message="refused"):
     )
 
 
-def social_request(monkeypatch, *effects, posts=1):
+def social_request(monkeypatch, *effects, posts=1, sent=None):
     """Social-backed processing requests served by a scripted Haiku client; returns the first.
 
     Each effect is an exception to raise, a JSON answer, or text cut off at max_tokens.
+    Each request Haiku receives is appended to ``sent`` when given.
     """
     _credentials(monkeypatch, anthropic="test-key")
     with SessionLocal.begin() as db:
@@ -367,7 +370,9 @@ def social_request(monkeypatch, *effects, posts=1):
 
     effects = list(effects)
 
-    async def create(**_kwargs):
+    async def create(**kwargs):
+        if sent is not None:
+            sent.append(kwargs)
         effect = effects.pop(0)
         if isinstance(effect, Exception):
             raise effect
@@ -467,3 +472,119 @@ def test_truncated_haiku_answer_ends_as_truncated_at_its_reported_cost(monkeypat
         ["terminal_failure"],
         [("reconciled", Decimal("0.0002"))],
     )
+
+
+# Claude Haiku 5.5's answer to a TSMC fab post under the extraction prompt that listed
+# field names only, replayed 2026-11-29. The extractor failed it with
+# candidate_facets_required, like 1,539 live Social packets.
+HAIKU_ANSWER_TO_FIELD_NAMES = {
+    "status": "accepted_candidates",
+    "candidates": [
+        {
+            "candidate_key": "tsmc-1nm-taiwan-fab-buildout",
+            "display_name": "TSMC 1nm fab buildout in Shalun, Tainan",
+            "raw_facets": [
+                "semiconductors",
+                "advanced node fabs",
+                "Taiwan manufacturing capacity",
+                "TSMC",
+            ],
+            "mechanism": "TSMC plans to site 1nm fabs at the Shalun science park in Tainan, "
+            "Taiwan. A major new advanced-node fab buildout would drive TSMC's capital "
+            "spending and future advanced-chip capacity.",
+            "evidence_spans": [
+                "TSMC 1nm fabs are expected to land in the Shalun science park in Tainan, "
+                "south Taiwan",
+                "development work is expected to begin next year",
+            ],
+            "relationship_evidence": [
+                "The post names TSMC as the company building the 1nm fabs.",
+            ],
+            "exposure_support": "Direct: the named company, TSMC, is the party building "
+            "the fabs, and the security is explicitly resolved to TSM.",
+            "development_support": "Feasibility study and utility resource planning are "
+            "complete, a second environmental impact study is underway, and development "
+            "work is expected to begin next year.",
+            "candidate_kind": "company_theme",
+            "securities": [
+                {"symbol": "TSM", "security_id": "5021", "market": "US", "security_kind": "stock"}
+            ],
+            "source_membership_keys": ["semiconductors:5021"],
+        }
+    ],
+}
+EMPTY_ANSWER = {"status": "successful_empty", "candidates": []}
+
+
+def _haiku_answer_schema(monkeypatch):
+    sent = []
+    _request_id, service = social_request(monkeypatch, EMPTY_ANSWER, sent=sent)
+    service.process(limit=1, worker_id="worker:test")
+    return sent[0]["output_config"]["format"]["schema"]
+
+
+def test_haiku_answer_schema_rejects_what_field_names_alone_produced(monkeypatch):
+    schema = _haiku_answer_schema(monkeypatch)
+    rejected = {
+        error.absolute_path[2]
+        for error in Draft202012Validator(schema).iter_errors(HAIKU_ANSWER_TO_FIELD_NAMES)
+    }
+    one_string = {
+        **HAIKU_ANSWER_TO_FIELD_NAMES["candidates"][0],
+        "relationship_evidence": "The post names TSMC as the company building the 1nm fabs.",
+    }
+
+    assert {"raw_facets", "exposure_support", "development_support"} <= rejected
+    assert "relationship_evidence" in {
+        error.absolute_path[2]
+        for error in Draft202012Validator(schema).iter_errors(
+            {"status": "accepted_candidates", "candidates": [one_string]}
+        )
+    }
+
+
+def test_a_haiku_answer_that_fits_the_sent_schema_becomes_a_candidate(monkeypatch):
+    answer = {
+        "status": "accepted_candidates",
+        "candidates": [
+            {
+                "candidate_key": "memory-pricing",
+                "display_name": "Memory pricing",
+                "raw_facets": {"industry": "Memory"},
+                "mechanism": "Higher memory prices lift producer margins.",
+                "evidence_spans": ["Memory pricing rose 0."],
+                "relationship_evidence": [],
+                "exposure_support": "direct",
+                "development_support": "present",
+                "candidate_kind": "economic_exposure",
+                "securities": [],
+                "source_membership_keys": [],
+            }
+        ],
+    }
+    sent = []
+    request_id, service = social_request(monkeypatch, answer, sent=sent)
+
+    service.process(limit=1, worker_id="worker:test")
+
+    validate(answer, sent[0]["output_config"]["format"]["schema"])
+    with SessionLocal() as db:
+        packet_id = db.get(ProcessingRequest, request_id).evidence_packet_id
+        artifact = db.scalars(
+            select(ExtractionArtifact).where(ExtractionArtifact.evidence_packet_id == packet_id)
+        ).one()
+    assert artifact.result_status == "accepted_candidates"
+    assert artifact.result_payload["candidates"][0]["review_reasons"] == []
+
+
+def test_litellm_providers_read_the_answer_schema_from_the_prompt():
+    llm = _LLM(_response('{"status":"successful_empty","candidates":[]}'))
+    schema = {"type": "object", "properties": {"status": {"enum": ["successful_empty"]}}}
+
+    EconomicTaxonomyLLMProvider(lambda **_: llm, model="minimax/MiniMax-M2.7").extract(
+        evidence={"original_text": "No economic theme."},
+        policy_version="economic-extraction-v2",
+        answer_schema=schema,
+    )
+
+    assert json.dumps(schema, sort_keys=True) in llm.calls[0]["messages"][0]["content"]

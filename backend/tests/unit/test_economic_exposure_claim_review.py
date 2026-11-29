@@ -26,7 +26,7 @@ class Provider:
         self.extract_count = 0
         self.review_count = 0
 
-    def extract(self, *, evidence, policy_version):
+    def extract(self, *, evidence, policy_version, answer_schema=None):
         self.extract_count += 1
         return self.extraction
 
