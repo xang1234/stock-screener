@@ -159,6 +159,73 @@ def test_a_result_is_reused_until_the_factors_reach_a_later_day(db):
     assert later.days_after_factors < first.days_after_factors
 
 
+def _counting_cache(reads):
+    def counted_read(symbols, **kwargs):
+        reads.append(symbols)
+        return PRICE_CACHE.get_many_cached_only(symbols, **kwargs)
+
+    return SimpleNamespace(get_many_cached_only=counted_read)
+
+
+def test_a_factor_revision_on_the_same_last_day_refits(db):
+    reads = []
+    cache = _counting_cache(reads)
+    _store_factors(db, DAYS[:-10])
+    first = factor_attribution(
+        db, CALENDAR, cache, source_kind=ValidationSourceKind.REPLAY_PICK, market="US", horizon=5
+    )
+
+    db.query(FactorReturn).update({FactorReturn.mkt_rf: FactorReturn.mkt_rf * 2})
+    db.commit()
+    revised = factor_attribution(
+        db, CALENDAR, cache, source_kind=ValidationSourceKind.REPLAY_PICK, market="US", horizon=5
+    )
+
+    assert len(reads) == 2
+    assert revised.factors_through == first.factors_through
+    assert revised.fits[0].loadings["mkt_rf"] == pytest.approx(first.fits[0].loadings["mkt_rf"] / 2, rel=0.05)
+
+
+def test_an_expired_result_rereads_prices(db, monkeypatch):
+    reads = []
+    cache = _counting_cache(reads)
+    _store_factors(db, DAYS[:-10])
+    monkeypatch.setattr(factor_attribution_service, "RESULT_TTL_SECONDS", 0)
+
+    for _ in range(2):
+        factor_attribution(
+            db, CALENDAR, cache, source_kind=ValidationSourceKind.REPLAY_PICK, market="US", horizon=5
+        )
+
+    assert len(reads) == 2
+
+
+def test_a_source_with_no_held_pick_says_so(db):
+    _store_factors(db, DAYS)
+
+    result = _attribution(db, ValidationSourceKind.SCAN_PICK)
+
+    assert result.status == FactorAttributionStatus.NO_PICKS
+    assert result.fits == []
+
+
+def test_days_missing_a_factor_do_not_count_toward_the_fit(db):
+    _store_factors(db, DAYS[:-10])
+    covered = _attribution(db).fit_days
+    factor_attribution_service._RESULTS.clear()
+    missing = [day for day in DAYS[:-10]][: covered - 20]
+    db.query(FactorReturn).filter(FactorReturn.date.in_(missing)).update(
+        {FactorReturn.mom: None}, synchronize_session=False
+    )
+    db.commit()
+
+    result = _attribution(db)
+
+    assert result.status == FactorAttributionStatus.INSUFFICIENT_OVERLAP
+    assert result.fit_days < 30
+    assert result.n_days - result.days_after_factors >= 30
+
+
 def test_picks_that_start_after_the_factor_data_wait_for_it(db):
     _store_factors(db, [START - timedelta(days=offset) for offset in range(1, 60)])
 
@@ -223,11 +290,11 @@ async def test_the_endpoint_returns_a_status_and_one_fit_per_model(client, db):
     assert body["status"] == "ok"
     assert set(body) == {
         "status", "factors_through", "start", "end", "n_days", "avg_holdings",
-        "days_after_factors", "fits",
+        "days_after_factors", "fit_days", "fits",
     }
     assert [fit["model"] for fit in body["fits"]] == list(FACTOR_MODELS)
     assert set(body["fits"][-1]) == {
-        "model", "alpha_annualized_pct", "alpha_t", "loadings", "t_stats", "r_squared",
+        "model", "alpha_daily", "alpha_annualized_pct", "alpha_t", "loadings", "t_stats", "r_squared",
         "n_days", "hac_lags",
     }
     assert set(body["fits"][-1]["loadings"]) == set(FACTOR_MODELS["ff5_mom"])

@@ -13,6 +13,7 @@ weekly Celery task downloads them.
 
 from __future__ import annotations
 
+import time
 from dataclasses import asdict
 from datetime import date
 from types import SimpleNamespace
@@ -50,9 +51,12 @@ FACTOR_SOURCES = {
 }
 # Above every model's regressor count plus MIN_SPARE_OBSERVATIONS, so no fit can raise.
 MIN_FIT_DAYS = 30
-# Keyed by source, market, horizon, last completed session and factors_through. A fresh
-# read takes 3-7 s. ponytail: per process, cleared at 64 entries; Redis if workers multiply.
-_RESULTS: dict[tuple, FactorAttributionResponse] = {}
+# Keyed by source, market, horizon, last completed session and a hash of the factor values,
+# so a revision invalidates it. A fresh read takes 3-7 s. Entries expire after RESULT_TTL_SECONDS,
+# which bounds how long a failed price read or a bar the close refresh replaces can stick.
+# ponytail: per process, cleared at 64 entries; Redis if workers multiply.
+RESULT_TTL_SECONDS = 30 * 60
+_RESULTS: dict[tuple, tuple[float, FactorAttributionResponse]] = {}
 
 
 def factor_attribution(
@@ -68,9 +72,8 @@ def factor_attribution(
     """Fit every factor model over all of the source's stored picks; ``factors`` defaults to
     the stored ones.
 
-    A result is reused until the market completes another session or the factors reach a
-    later day. Replay picks backfilled meanwhile, or prices the after-close refresh lands
-    after the first call of a session, show from the next session on.
+    A result is reused for up to RESULT_TTL_SECONDS while the completed session and the
+    factor values stay the same, so picks or prices stored meanwhile show within that time.
     """
     if market not in factor_returns_service.FACTOR_FILES:
         return FactorAttributionResponse(status=FactorAttributionStatus.UNSUPPORTED_MARKET)
@@ -85,20 +88,24 @@ def factor_attribution(
         through = calendar.last_completed_trading_day(market)
     except CalendarCoverageExpired as exc:
         through = exc.verified_through
-    factors_through = factors.index[-1]
-    key = (source_kind, market, horizon, through, factors_through)
-    result = _RESULTS.get(key)
-    if result is None:
-        portfolio = collect_portfolio(db, calendar, price_cache, source_kind, market, horizon, through)
-        result = _fit(portfolio, factors)
-        if len(_RESULTS) >= 64:
-            _RESULTS.clear()
-        _RESULTS[key] = result
+    key = (source_kind, market, horizon, through, int(pd.util.hash_pandas_object(factors).sum()))
+    cached = _RESULTS.get(key)
+    if cached is not None and time.monotonic() - cached[0] < RESULT_TTL_SECONDS:
+        return cached[1]
+    portfolio = collect_portfolio(db, calendar, price_cache, source_kind, market, horizon, through)
+    result = _fit(portfolio, factors)
+    if len(_RESULTS) >= 64:
+        _RESULTS.clear()
+    _RESULTS[key] = (time.monotonic(), result)
     return result
 
 
 def _fit(portfolio: pd.DataFrame, factors: pd.DataFrame) -> FactorAttributionResponse:
     factors_through = factors.index[-1]
+    if portfolio.empty:
+        return FactorAttributionResponse(
+            status=FactorAttributionStatus.NO_PICKS, factors_through=factors_through.date().isoformat()
+        )
     fully_covered_days = len(portfolio[["ret"]].join(factors, how="inner").dropna())
     fits = (
         [FactorFitSummary(**asdict(fit_factor_model(portfolio, factors, model))) for model in FACTOR_MODELS]
@@ -113,6 +120,7 @@ def _fit(portfolio: pd.DataFrame, factors: pd.DataFrame) -> FactorAttributionRes
         n_days=len(portfolio),
         avg_holdings=round(float(portfolio["n_holdings"].mean()), 1) if len(portfolio) else None,
         days_after_factors=int((portfolio.index > factors_through).sum()),
+        fit_days=fully_covered_days,
         fits=fits,
     )
 

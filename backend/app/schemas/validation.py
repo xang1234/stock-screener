@@ -133,6 +133,7 @@ class FactorAttributionStatus(str, Enum):
     UNSUPPORTED_MARKET = "unsupported_market"
     UNSUPPORTED_SOURCE = "unsupported_source"
     NO_FACTOR_DATA = "no_factor_data"
+    NO_PICKS = "no_picks"
     INSUFFICIENT_OVERLAP = "insufficient_overlap"
 
 
@@ -140,6 +141,7 @@ class FactorFitSummary(BaseModel):
     """One factor model's OLS fit, with Newey-West t-stats and alpha compounded to a year."""
 
     model: str
+    alpha_daily: float
     alpha_annualized_pct: float
     alpha_t: float
     loadings: dict[str, float]
@@ -160,6 +162,8 @@ class FactorAttributionResponse(BaseModel):
     n_days: int = 0
     avg_holdings: float | None = None
     days_after_factors: int = 0
+    # Portfolio days with every factor present; a fit needs MIN_FIT_DAYS of them.
+    fit_days: int = 0
     # One per factor model when status is ok, else empty.
     fits: list[FactorFitSummary] = []
 

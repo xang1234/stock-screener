@@ -33,19 +33,23 @@ const FACTOR_LABELS = {
 const EMPTY_STATES = {
   unsupported_market: () => ['US only', 'Factor attribution uses Ken French US factors, so it covers US picks only.'],
   unsupported_source: () => ['Not available for this source', 'Factor attribution covers scan picks and replay picks.'],
+  no_picks: () => ['No picks yet', 'No stored pick of this source has been held at this horizon.'],
   no_factor_data: () => ['No factor data yet', 'Ken French factors have not been downloaded yet. They refresh weekly.'],
   insufficient_overlap: (data) => [
     'Waiting for factor data',
-    `${data.n_days - data.days_after_factors} of ${data.n_days} portfolio days fall within Ken French data`
+    `${data.fit_days} of ${data.n_days} portfolio days have Ken French data`
       + `${data.factors_through ? ` through ${data.factors_through}` : ''}; the fit needs 30.`
       + ' Ken French posts new data about once a month.',
   ],
 };
 
+const TRADING_DAYS_PER_YEAR = 252;
 const formatPct = (value) => `${value > 0 ? '+' : ''}${value.toFixed(1)}%`;
+const annualizedPct = (daily) => ((1 + daily) ** TRADING_DAYS_PER_YEAR - 1) * 100;
 
 function AlphaHeadline({ fit }) {
-  const halfWidth = Math.abs((1.96 * fit.alpha_annualized_pct) / fit.alpha_t);
+  // The t-stat is on the daily intercept, so compound the daily interval's ends.
+  const halfWidth = Math.abs((1.96 * fit.alpha_daily) / fit.alpha_t);
   const significant = Math.abs(fit.alpha_t) >= 2;
   const verdict = !significant
     ? 'not distinguishable from 0'
@@ -61,7 +65,7 @@ function AlphaHeadline({ fit }) {
         </Typography>
         <Typography variant="body2" color={significant ? 'text.primary' : 'text.secondary'}>
           {Number.isFinite(halfWidth)
-            ? `95% range ${formatPct(fit.alpha_annualized_pct - halfWidth)} to ${formatPct(fit.alpha_annualized_pct + halfWidth)}, ${verdict} (t ${fit.alpha_t.toFixed(2)})`
+            ? `95% range ${formatPct(annualizedPct(fit.alpha_daily - halfWidth))} to ${formatPct(annualizedPct(fit.alpha_daily + halfWidth))}, ${verdict} (t ${fit.alpha_t.toFixed(2)})`
             : `${verdict} (t ${fit.alpha_t.toFixed(2)})`}
         </Typography>
       </Stack>

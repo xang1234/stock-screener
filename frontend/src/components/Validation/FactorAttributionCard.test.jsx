@@ -21,11 +21,12 @@ const REPLAY_20 = {
   avg_holdings: 35.8,
   days_after_factors: 41,
   fits: [
-    { model: 'capm', alpha_annualized_pct: -4.73, alpha_t: -0.333, loadings: { mkt_rf: 0.945 }, t_stats: { mkt_rf: 9.71 }, r_squared: 0.397, n_days: 242, hac_lags: 4 },
-    { model: 'ff3', alpha_annualized_pct: -8.39, alpha_t: -0.73, loadings: { mkt_rf: 0.93, smb: 0.882, hml: 0.2 }, t_stats: { mkt_rf: 9.92, smb: 8.1, hml: 2.31 }, r_squared: 0.588, n_days: 242, hac_lags: 4 },
-    { model: 'carhart4', alpha_annualized_pct: -10.9, alpha_t: -0.976, loadings: { mkt_rf: 0.782, smb: 1.01, hml: 0.183, mom: 0.245 }, t_stats: { mkt_rf: 8.87, smb: 8.99, hml: 2.43, mom: 6.1 }, r_squared: 0.641, n_days: 242, hac_lags: 4 },
+    { model: 'capm', alpha_daily: -0.00019228, alpha_annualized_pct: -4.73, alpha_t: -0.333, loadings: { mkt_rf: 0.945 }, t_stats: { mkt_rf: 9.71 }, r_squared: 0.397, n_days: 242, hac_lags: 4 },
+    { model: 'ff3', alpha_daily: -0.00034774, alpha_annualized_pct: -8.39, alpha_t: -0.73, loadings: { mkt_rf: 0.93, smb: 0.882, hml: 0.2 }, t_stats: { mkt_rf: 9.92, smb: 8.1, hml: 2.31 }, r_squared: 0.588, n_days: 242, hac_lags: 4 },
+    { model: 'carhart4', alpha_daily: -0.00045798, alpha_annualized_pct: -10.9, alpha_t: -0.976, loadings: { mkt_rf: 0.782, smb: 1.01, hml: 0.183, mom: 0.245 }, t_stats: { mkt_rf: 8.87, smb: 8.99, hml: 2.43, mom: 6.1 }, r_squared: 0.641, n_days: 242, hac_lags: 4 },
     {
       model: 'ff5_mom',
+      alpha_daily: -0.0004896,
       alpha_annualized_pct: -11.61,
       alpha_t: -1.033,
       loadings: { mkt_rf: 0.719, smb: 0.975, hml: 0.253, rmw: -0.174, cma: -0.065, mom: 0.19 },
@@ -48,8 +49,8 @@ describe('FactorAttributionCard', () => {
     renderWithProviders(<FactorAttributionCard sourceKind="replay_pick" market="US" />);
 
     expect(await screen.findByText('-11.6%/yr')).toBeInTheDocument();
-    // 1.96 x 11.61 / 1.033 = 22.0 points each side.
-    expect(screen.getByText(/95% range -33\.6% to \+10\.4%, not distinguishable from 0 \(t -1\.03\)/)).toBeInTheDocument();
+    // Daily alpha -0.04896% +/- 1.96 x 0.0474%, each end compounded over 252 days.
+    expect(screen.getByText(/95% range -30\.1% to \+11\.7%, not distinguishable from 0 \(t -1\.03\)/)).toBeInTheDocument();
     for (const label of ['Market', 'Size (small caps)', 'Value', 'Profitability', 'Investment', 'Momentum']) {
       expect(screen.getByText(label)).toBeInTheDocument();
     }
@@ -78,10 +79,16 @@ describe('FactorAttributionCard', () => {
 
   it.each([
     [
-      { status: 'insufficient_overlap', factors_through: '2026-09-30', start: '2026-10-14', end: '2026-11-27', n_days: 32, avg_holdings: 32.1, days_after_factors: 32, fits: [] },
+      { status: 'insufficient_overlap', factors_through: '2026-09-30', start: '2026-10-14', end: '2026-11-27', n_days: 32, avg_holdings: 32.1, days_after_factors: 32, fit_days: 0, fits: [] },
       'Waiting for factor data',
-      /0 of 32 portfolio days fall within Ken French data through 2026-09-30; the fit needs 30\./,
+      /0 of 32 portfolio days have Ken French data through 2026-09-30; the fit needs 30\./,
     ],
+    [
+      { status: 'insufficient_overlap', factors_through: '2026-09-30', n_days: 40, avg_holdings: 12, days_after_factors: 0, fit_days: 29, fits: [] },
+      'Waiting for factor data',
+      /29 of 40 portfolio days have Ken French data/,
+    ],
+    [{ status: 'no_picks', factors_through: '2026-09-30', n_days: 0, days_after_factors: 0, fits: [] }, 'No picks yet', /No stored pick/],
     [{ status: 'no_factor_data', n_days: 0, days_after_factors: 0, fits: [] }, 'No factor data yet', /refresh weekly/],
     [{ status: 'unsupported_source', n_days: 0, days_after_factors: 0, fits: [] }, 'Not available for this source', /scan picks and replay picks/],
   ])('shows an empty state for %o', async (data, title, detail) => {
