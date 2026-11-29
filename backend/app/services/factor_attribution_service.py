@@ -168,9 +168,10 @@ def collect_portfolio(
 
 
 def held_picks(events, horizon: int, last_session: date) -> list[Holding]:
-    """Picks counted at ``horizon``; an open window is held through ``last_session``."""
+    """Picks the validation page entered and counts at ``horizon``; an open window is held
+    through ``last_session``."""
     return [
         Holding(event.raw.symbol, event.entry_at, event.exits.get(horizon, last_session))
         for event in events
-        if event.entry_at is not None and horizon not in event.suppressed
+        if event.entry_price is not None and horizon not in event.suppressed
     ]
