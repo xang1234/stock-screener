@@ -14,6 +14,7 @@ from app.services.economic_source_admission import (
     EvidenceAdmission,
 )
 from app.services.economic_taxonomy_seed import INITIAL_DIMENSIONS
+import pytest
 from sqlalchemy import select
 
 NOW = datetime(2026, 9, 21, 8, 0, tzinfo=timezone.utc)
@@ -26,7 +27,7 @@ class Provider:
         self.extract_count = 0
         self.review_count = 0
 
-    def extract(self, *, evidence, policy_version):
+    def extract(self, *, evidence, policy_version, answer_schema=None):
         self.extract_count += 1
         return self.extraction
 
@@ -79,7 +80,7 @@ def _provider_payload(candidate):
     }
 
 
-def _extraction(db_session, provider):
+def _extraction(db_session, provider, grounding=None):
     db_session.add(
         TaxonomyAuthority(
             id=1,
@@ -98,9 +99,8 @@ def _extraction(db_session, provider):
             capture_route="legacy",
             original_text="Memory pricing rose.",
             preparation_version="prep-v1",
-            grounding_snapshot={
-                "companies": [{"security_id": 42, "symbol": "MU"}]
-            },
+            grounding_snapshot=grounding
+            or {"companies": [{"security_id": 42, "symbol": "MU"}]},
             captured_at=NOW,
             available_at=NOW,
         )
@@ -269,6 +269,47 @@ def test_ungrounded_security_is_held(db_session):
 
     assert result.result_status == "review_required"
     assert result.result_payload["held"][0]["reason"] == "security_grounding_required"
+
+
+@pytest.mark.parametrize(
+    ("facets", "reason"),
+    [
+        # Chinese and Korean posts carry no translation, so a copied term has no ASCII slug.
+        ({"industry": "半导体"}, "facet_value_not_normalizable"),
+        ({"industry": "   "}, "facet_value_not_normalizable"),
+        # Naming needs at least one facet.
+        ({"industry": None}, "facet_required"),
+    ],
+)
+def test_candidate_whose_facets_cannot_name_a_theme_is_held(db_session, facets, reason):
+    provider = Provider(
+        _provider_payload(_candidate(key="chips", name="Chips", facets=facets))
+    )
+    _request, extraction = _extraction(db_session, provider)
+
+    result = _reviewer(provider).review(extraction, facet_hash="catalog-v1")
+
+    assert result.result_status == "review_required"
+    assert result.result_payload["held"][0]["reason"] == reason
+
+
+def test_security_grounded_by_social_ticker_resolution_is_accepted(db_session):
+    # Social grounding stores resolved security ids as strings.
+    provider = Provider(_provider_payload(_candidate()))
+    _request, extraction = _extraction(
+        db_session,
+        provider,
+        grounding={
+            "company_resolutions": [
+                {"raw_token": "MU", "security_id": "42", "status": "resolved"},
+                {"raw_token": "TSMC", "security_id": None, "status": "unresolved"},
+            ]
+        },
+    )
+
+    result = _reviewer(provider).review(extraction, facet_hash="catalog-v1")
+
+    assert result.result_status == "accepted_candidates"
 
 
 def test_security_id_outside_frozen_grounding_is_held(db_session):

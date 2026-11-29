@@ -5,6 +5,7 @@ from decimal import Decimal
 
 import pytest
 from app.database import SessionLocal
+from app.domain.economic_taxonomy.contracts import DevelopmentSupport, ExposureSupport
 from app.infra.db.repositories.economic_taxonomy_work_repo import (
     EconomicTaxonomyWorkRepository,
 )
@@ -24,6 +25,7 @@ from app.services.economic_source_admission import (
     EvidenceAdmission,
 )
 from app.services.economic_taxonomy_seed import INITIAL_DIMENSIONS
+from jsonschema import Draft202012Validator
 from sqlalchemy import select
 
 NOW = datetime(2026, 9, 21, 8, 0, tzinfo=timezone.utc)
@@ -34,8 +36,9 @@ class FakeProvider:
         self.effects = list(effects)
         self.call_count = 0
 
-    def extract(self, *, evidence, policy_version):
+    def extract(self, *, evidence, policy_version, answer_schema=None):
         self.call_count += 1
+        self.answer_schema = answer_schema
         effect = self.effects.pop(0)
         if isinstance(effect, Exception):
             raise effect
@@ -346,3 +349,68 @@ def test_absent_is_not_an_exposure_support_state(db_session):
 
     with pytest.raises(EvidenceSchemaError, match="invalid_exposure_support"):
         _extractor(provider).extract(request)
+
+
+def _schema_shaped(candidate, dimensions=INITIAL_DIMENSIONS):
+    """The candidate with every field the answer schema asks for."""
+    return {
+        **candidate,
+        "raw_facets": {key: candidate["raw_facets"].get(key) for key in dimensions},
+        "candidate_kind": "economic_exposure",
+        "securities": [{"security_id": 42}],
+        "source_membership_keys": [],
+    }
+
+
+def _schema_errors(schema, candidate):
+    answer = {"status": "accepted_candidates", "candidates": [candidate]}
+    return sorted(
+        "/".join(map(str, error.absolute_path))
+        for error in Draft202012Validator(schema).iter_errors(answer)
+    )
+
+
+def test_answer_schema_names_exactly_the_approved_dimensions(db_session):
+    provider = FakeProvider(_payload(_candidate()))
+    EconomicExposureExtractor(
+        SessionLocal,
+        provider=provider,
+        extraction_policy_version="extract-v1",
+        approved_dimensions={"industry", "geography"},
+    ).extract(_request(db_session))
+    candidate = _schema_shaped(
+        _candidate(facets={"industry": "Memory"}), dimensions=("industry", "geography")
+    )
+
+    assert _schema_errors(provider.answer_schema, candidate) == []
+    candidate["raw_facets"]["technology"] = "DRAM"
+    assert _schema_errors(provider.answer_schema, candidate) == ["candidates/0/raw_facets"]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        *(("exposure_support", support.value) for support in ExposureSupport),
+        *(("development_support", support.value) for support in DevelopmentSupport),
+    ],
+)
+def test_every_support_value_the_schema_allows_is_accepted(db_session, field, value):
+    candidate = _schema_shaped(_candidate(**{field: value}))
+    provider = FakeProvider(_payload(candidate))
+
+    result = _extractor(provider).extract(_request(db_session))
+
+    assert _schema_errors(provider.answer_schema, candidate) == []
+    assert result.result_payload["candidates"][0][field] == value
+
+
+def test_answer_schema_rejects_support_written_as_prose(db_session):
+    provider = FakeProvider(_payload(_candidate()))
+    _extractor(provider).extract(_request(db_session))
+    candidate = _schema_shaped(
+        _candidate(exposure_support="Direct: the company builds the fabs.")
+    )
+
+    assert _schema_errors(provider.answer_schema, candidate) == [
+        "candidates/0/exposure_support"
+    ]

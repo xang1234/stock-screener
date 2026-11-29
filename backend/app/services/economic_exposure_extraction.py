@@ -102,7 +102,13 @@ class ReservationManager(Protocol):
 
 
 class ExtractionProvider(Protocol):
-    def extract(self, *, evidence: Mapping[str, Any], policy_version: str): ...
+    def extract(
+        self,
+        *,
+        evidence: Mapping[str, Any],
+        policy_version: str,
+        answer_schema: Mapping[str, Any],
+    ): ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +158,57 @@ def provider_metadata(payload: Mapping[str, Any]) -> tuple[str | None, Decimal |
     )
 
 
+_CANDIDATE_STATUSES = ("accepted_candidates", "review_required")
+# Claim review holds technical setups; every other candidate is an economic exposure.
+_CANDIDATE_KINDS = ("economic_exposure", "technical_setup")
+
+
+def _answer_schema(dimensions: Iterable[str]) -> dict[str, Any]:
+    """JSON schema of the provider answer the extractor accepts."""
+
+    def closed(properties: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "additionalProperties": False,
+            "required": list(properties),
+            "properties": properties,
+        }
+
+    def choice(values: Iterable[str]) -> dict[str, Any]:
+        return {"type": "string", "enum": list(values)}
+
+    text = {"type": "string"}
+    texts = {"type": "array", "items": text}
+    # ponytail: Claude allows 16 union-typed parameters per request, so at most 16
+    # dimensions; past that, send raw_facets as a list of dimension/value pairs.
+    facets = closed({key: {"type": ["string", "null"]} for key in sorted(dimensions)})
+    candidate = closed(
+        {
+            "candidate_key": text,
+            "display_name": text,
+            "raw_facets": facets,
+            "mechanism": text,
+            "evidence_spans": texts,
+            "relationship_evidence": texts,
+            "exposure_support": choice(value.value for value in ExposureSupport),
+            "development_support": choice(value.value for value in DevelopmentSupport),
+            "candidate_kind": choice(_CANDIDATE_KINDS),
+            "securities": {
+                "type": "array",
+                "items": closed({"security_id": {"type": "integer"}}),
+            },
+            "source_membership_keys": texts,
+        }
+    )
+    return closed(
+        {
+            # review_required is the extractor's own verdict, never the model's.
+            "status": choice(("successful_empty", "accepted_candidates")),
+            "candidates": {"type": "array", "items": candidate},
+        }
+    )
+
+
 class EconomicExposureExtractor:
     """Own short DB transactions and run provider I/O between them."""
 
@@ -172,6 +229,7 @@ class EconomicExposureExtractor:
         self.approved_dimensions = frozenset(
             str(value) for value in approved_dimensions
         )
+        self.answer_schema = _answer_schema(self.approved_dimensions)
         self.reservations = reservations
 
     def extract(self, request: ProcessingRequest | UUID) -> ExtractionArtifact:
@@ -214,6 +272,7 @@ class EconomicExposureExtractor:
             raw_response = self.provider.extract(
                 evidence=evidence,
                 policy_version=self.extraction_policy_version,
+                answer_schema=self.answer_schema,
             )
         except ProviderCallError as exc:
             self._handle_provider_failure(attempt_id, reservation, exc)
@@ -377,7 +436,7 @@ class EconomicExposureExtractor:
                 "candidates": [],
                 "accepted_names": [],
             }
-        if status not in {"accepted_candidates", "review_required"}:
+        if status not in _CANDIDATE_STATUSES:
             raise EvidenceSchemaError("invalid_result_status")
         if not isinstance(candidates, list) or not candidates:
             raise EvidenceSchemaError("candidate_list_required")

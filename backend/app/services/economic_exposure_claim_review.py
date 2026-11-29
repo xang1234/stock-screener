@@ -242,11 +242,17 @@ class EconomicExposureClaimReviewer:
         ):
             return "technical_setup_not_theme"
         facets = candidate.get("raw_facets") or {}
-        normalized_facets = {
-            str(key): normalize_facet(str(key), str(value))
-            for key, value in facets.items()
-            if key in self.approved_dimensions and value is not None
-        }
+        try:
+            normalized_facets = {
+                str(key): normalize_facet(str(key), str(value))
+                for key, value in facets.items()
+                if key in self.approved_dimensions and value is not None
+            }
+        except ValueError:
+            # A value with no ASCII slug, such as a term copied from a Chinese post.
+            return "facet_value_not_normalizable"
+        if not normalized_facets:
+            return "facet_required"
         if ("hbm" in display_name or "high bandwidth memory" in display_name) and (
             normalized_facets.get("product") != "hbm"
         ):
@@ -286,6 +292,9 @@ class EconomicExposureClaimReviewer:
         def visit(value: Any) -> None:
             if isinstance(value, Mapping):
                 security_id = value.get("security_id")
+                # Social ticker resolution stores the id as a string.
+                if isinstance(security_id, str) and security_id.isascii() and security_id.isdigit():
+                    security_id = int(security_id)
                 if (
                     isinstance(security_id, int)
                     and not isinstance(security_id, bool)

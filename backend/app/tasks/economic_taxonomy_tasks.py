@@ -871,7 +871,7 @@ def build_default_economic_taxonomy_pipeline(session_factory):
     extractor = EconomicExposureExtractor(
         session_factory,
         provider=provider,
-        extraction_policy_version="economic-extraction-v1",
+        extraction_policy_version="economic-extraction-v2",
         approved_dimensions=approved_dimensions,
         reservations=reservations,
     )
