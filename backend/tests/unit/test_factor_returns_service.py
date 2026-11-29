@@ -1,7 +1,10 @@
+import math
+import zipfile
 from datetime import date
 
 import numpy as np
 import pytest
+from sqlalchemy import event, text
 
 from app.database import SessionLocal
 from app.models.factor_return import FactorReturn
@@ -79,3 +82,63 @@ def test_a_failed_refresh_task_keeps_the_stored_rows(db, tmp_path, monkeypatch):
 
     stored = factor_returns_service.load(db, "US")
     assert list(stored.index.date) == [date(2026, 9, 29), date(2026, 9, 30)]
+
+
+def test_a_missing_factor_is_sent_and_stored_as_null(db, tmp_path):
+    _write_factor_files(tmp_path)
+    sent = []
+
+    def record(_conn, _cursor, _statement, parameters, _context, _executemany):
+        sent.extend(parameters)
+
+    # SQLite stores a bound NaN as NULL by itself, so check what reaches the driver too:
+    # Postgres keeps a bound NaN as NaN.
+    event.listen(db.get_bind(), "before_cursor_execute", record)
+    try:
+        factor_returns_service.refresh(db, "US", factors_dir=tmp_path)
+    finally:
+        event.remove(db.get_bind(), "before_cursor_execute", record)
+
+    assert None in sent
+    assert not any(isinstance(value, float) and math.isnan(value) for value in sent)
+    nulls = db.execute(text("SELECT COUNT(*) FROM factor_returns WHERE hml IS NULL")).scalar()
+    assert nulls == 1
+
+
+def test_a_failed_second_batch_leaves_every_stored_row_as_it_was(db, tmp_path, monkeypatch):
+    _write_factor_files(tmp_path)
+    factor_returns_service.refresh(db, "US", factors_dir=tmp_path)
+    stored = factor_returns_service.load(db, "US")
+    # A revision to both days, written one day per batch; the second batch fails.
+    _write_factor_files(tmp_path, FIVE_FACTOR_CSV.replace("-0.21", "-0.50").replace("-0.26,    0.10", "-0.30,    0.10"))
+    monkeypatch.setattr(factor_returns_service, "_UPSERT_BATCH_ROWS", 1)
+    execute, calls = db.execute, []
+
+    def failing_second(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 2:
+            raise ConnectionError("connection lost mid-refresh")
+        return execute(*args, **kwargs)
+
+    monkeypatch.setattr(db, "execute", failing_second)
+    with pytest.raises(ConnectionError):
+        factor_returns_service.refresh(db, "US", factors_dir=tmp_path)
+    monkeypatch.undo()
+    db.rollback()
+
+    assert factor_returns_service.load(db, "US").equals(stored)
+
+
+def test_factors_read_from_zip_archives_match_the_csvs(tmp_path):
+    csv_dir, zip_dir = tmp_path / "csv", tmp_path / "zip"
+    csv_dir.mkdir()
+    zip_dir.mkdir()
+    _write_factor_files(csv_dir)
+    for csv in csv_dir.iterdir():
+        with zipfile.ZipFile(zip_dir / f"{csv.stem}_CSV.zip", "w") as archive:
+            archive.write(csv, csv.name)
+
+    from_zips = factor_returns_service.read_ken_french("US", zip_dir)
+
+    assert from_zips.equals(factor_returns_service.read_ken_french("US", csv_dir))
+    assert len(from_zips) == 2

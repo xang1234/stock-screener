@@ -26,3 +26,6 @@ def test_factor_returns_refresh_runs_sundays_on_the_shared_data_fetch_queue():
     assert entry["schedule"]._orig_day_of_week == 0
     assert celery_app.conf.task_routes[entry["task"]] == {"queue": SHARED_DATA_FETCH_QUEUE}
     assert "app.tasks.factor_returns_tasks" in celery_app.conf.include
+    # A worker imports the included modules; the beat entry's name must be a task they register.
+    celery_app.loader.import_default_modules()
+    assert entry["task"] in celery_app.tasks

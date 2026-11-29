@@ -274,6 +274,26 @@ describe('ValidationPage', () => {
     expect(await screen.findByText('Factor attribution for replay_pick')).toBeInTheDocument();
   });
 
+  it('hides factor attribution outside the US', async () => {
+    getValidationOverview.mockImplementation((sourceKind, lookbackDays, market) => Promise.resolve(emptyOverview(market)));
+    const user = userEvent.setup();
+    renderWithProviders(
+      <MemoryRouter>
+        <MarketProvider>
+          <MarketSelector />
+          <ValidationPage />
+        </MarketProvider>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('Factor attribution for scan_pick')).toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: /market/i }));
+    await user.click(await screen.findByRole('option', { name: /Hong Kong/i }));
+
+    await waitFor(() => expect(getValidationOverview).toHaveBeenLastCalledWith('scan_pick', 90, 'HK'));
+    expect(screen.queryByText(/^Factor attribution for/)).not.toBeInTheDocument();
+  });
+
   it('says in one line when the calendar is too short for a recent window', async () => {
     getValidationOverview.mockResolvedValue({ ...emptyOverview('US'), recent: null });
 
