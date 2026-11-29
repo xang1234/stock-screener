@@ -65,6 +65,23 @@ def test_later_effective_provider_revision_wins_when_older_attempt_finishes_late
     ) == correction
 
 
+def test_newer_attempt_of_the_same_packet_wins_a_reclassification():
+    from dataclasses import replace
+    from datetime import datetime, timezone
+
+    v1 = replace(
+        _candidate("zzz-v1", assignments=()),
+        attempt_created_at=datetime(2026, 11, 28, tzinfo=timezone.utc),
+    )
+    v2 = replace(
+        _candidate("aaa-v2", assignments=("copper",)),
+        attempt_created_at=datetime(2026, 11, 29, tzinfo=timezone.utc),
+    )
+
+    assert choose_interpretation(previous=None, candidates=(v1, v2)) == v2
+    assert choose_interpretation(previous=None, candidates=(v2, v1)) == v2
+
+
 def test_successful_empty_supersedes_old_interpretation():
     old = _candidate("old", ordinal=1, assignments=("ai-memory",))
     empty = _candidate("empty", ordinal=2, assignments=())

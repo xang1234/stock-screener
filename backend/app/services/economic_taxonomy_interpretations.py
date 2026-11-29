@@ -423,6 +423,7 @@ class EconomicTaxonomyInterpretationService:
                 status=status,
                 evidence_revision_ordinal=packet.evidence_revision_ordinal,
                 provider_revision_order=provider_order,
+                attempt_created_at=attempt.created_at,
                 assignments=tuple(
                     str(value)
                     for value in session.scalars(
