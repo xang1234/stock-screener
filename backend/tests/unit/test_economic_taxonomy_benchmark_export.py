@@ -27,10 +27,12 @@ from app.services.economic_taxonomy_benchmark_export import (
     CaseRows,
     CassetteMiss,
     CassetteProvider,
+    HeldClaim,
     RelationshipRow,
     SelectionRow,
     ThemeRow,
     label_case,
+    label_evidence,
     load_scenarios,
 )
 from app.tasks.economic_taxonomy_tasks import build_default_economic_taxonomy_pipeline
@@ -45,7 +47,7 @@ EMPTY = CaseRows(
     assignments=(),
     selections=(),
     served=(),
-    held_claim_spans=(),
+    held_claims=(),
 )
 
 
@@ -126,7 +128,7 @@ def test_retractions_cover_held_claims_and_attempts_no_longer_served():
             (AttemptRef("43", old, "old"),),
             (AttemptRef("43", empty, "empty"),),
         ),
-        held_claim_spans=(("Adding to my watchlist today.",),),
+        held_claims=(HeldClaim(uuid4(), ("Adding to my watchlist today.",)),),
     )
 
     assert label_case(rows).retractions == [
@@ -134,6 +136,68 @@ def test_retractions_cover_held_claims_and_attempts_no_longer_served():
         "claim:pseudo-theme",
         "source:43->attempt:old",
     ]
+
+
+def test_anchor_themes_and_relationships_count_only_when_the_case_reaches_them():
+    copper = replace(COPPER, in_anchor=True)
+    gold = ThemeRow(uuid4(), "Gold", in_anchor=True)
+    attempt = uuid4()
+    rows = replace(
+        EMPTY,
+        claim_anchors={"miners": "Copper miners"},
+        themes=(copper, gold, MINERS),
+        relationships=(
+            RelationshipRow(gold.theme_id, copper.theme_id, "distinct", in_anchor=True),
+            RelationshipRow(MINERS.theme_id, copper.theme_id, "specialization"),
+        ),
+        assignments=(AssignmentRow(attempt, copper.theme_id, ("Copper miners expand.",)),),
+        selections=(SelectionRow("s", "f", attempt, "a", "a"),),
+    )
+
+    outcome = label_case(rows)
+
+    assert outcome.identities == ["theme:copper", "theme:copper-miners"]
+    assert outcome.relationships == [
+        "theme:copper-miners|theme:copper|narrower",
+        "theme:copper-miners|theme:copper|specialization",
+        "theme:copper|theme:copper-miners|broader",
+    ]
+
+
+def test_a_case_theme_named_like_an_anchor_theme_is_its_duplicate():
+    anchor = ThemeRow(uuid4(), "AI Memory", in_anchor=True)
+    created = ThemeRow(uuid4(), "AI memory")
+
+    assert label_case(replace(EMPTY, themes=(anchor, created))).identities == [
+        "theme:ai-memory-duplicate"
+    ]
+
+
+def test_label_evidence_maps_labels_to_rows_and_lists_claims_no_anchor_quotes():
+    attempt, quoted, unquoted, review = uuid4(), uuid4(), uuid4(), uuid4()
+    rows = replace(
+        EMPTY,
+        claim_anchors={"miners": "Copper miners"},
+        assignments=(
+            AssignmentRow(attempt, MINERS.theme_id, ("Copper miners expand.",), quoted),
+            AssignmentRow(attempt, COPPER.theme_id, ("Prices rose.",), unquoted),
+        ),
+        selections=(SelectionRow("s", "f", attempt, "a", "a"),),
+        held_claims=(HeldClaim(review, ("Not an exposure.",)),),
+    )
+
+    evidence = label_evidence(rows)
+
+    assert evidence["labels"]["assignments"] == {
+        "claim:miners->theme:copper-miners": [str(quoted)]
+    }
+    assert evidence["labels"]["identities"]["theme:copper-miners"] == [
+        str(MINERS.theme_id)
+    ]
+    assert evidence["labels"]["interpretation_selections"]["source:s->attempt:a"] == [
+        str(attempt)
+    ]
+    assert evidence["unlabeled"] == sorted([str(unquoted), str(review)])
 
 
 class LiveProvider:

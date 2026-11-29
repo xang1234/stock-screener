@@ -9,7 +9,7 @@ from __future__ import annotations
 import copy
 import json
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -61,6 +61,7 @@ from app.tasks.economic_taxonomy_tasks import (
 class ThemeRow:
     theme_id: UUID
     display_name: str
+    in_anchor: bool = False  # the anchor the case started from already held it
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,12 +69,21 @@ class RelationshipRow:
     source_theme_id: UUID
     target_theme_id: UUID
     kind: str
+    in_anchor: bool = False
+    row_id: UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class AssignmentRow:
     attempt_id: UUID
     theme_id: UUID
+    evidence_spans: tuple[str, ...]
+    row_id: UUID | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class HeldClaim:
+    review_id: UUID  # the claim review artifact that held it
     evidence_spans: tuple[str, ...]
 
 
@@ -100,12 +110,12 @@ class CaseRows:
     """What one case's run left behind, with ids mapped to scenario aliases."""
 
     claim_anchors: Mapping[str, str]  # claim alias -> phrase in the post text
-    themes: tuple[ThemeRow, ...]  # the generation's taxonomy, in creation order
+    themes: tuple[ThemeRow, ...]  # the processing head's taxonomy, in creation order
     relationships: tuple[RelationshipRow, ...]
-    assignments: tuple[AssignmentRow, ...]  # every attempt's, selected or not
-    selections: tuple[SelectionRow, ...]  # the generation's interpretation set
+    assignments: tuple[AssignmentRow, ...]  # every case attempt's, selected or not
+    selections: tuple[SelectionRow, ...]  # the default attempt of each case lineage
     served: tuple[tuple[AttemptRef, ...], ...]  # after each step, in step order
-    held_claim_spans: tuple[tuple[str, ...], ...]
+    held_claims: tuple[HeldClaim, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,8 +150,26 @@ def _claim_aliases(anchors: Mapping[str, str], spans: Iterable[str]) -> list[str
     ]
 
 
-def _identities(_rows: CaseRows, themes: Mapping[UUID, str]) -> Iterable[str]:
-    return themes.values()
+_Label = tuple[str, UUID | None]  # a label and the id of the row it came from
+
+
+def _selected_assignments(rows: CaseRows) -> list[AssignmentRow]:
+    selected = {row.attempt_id for row in rows.selections}
+    return [row for row in rows.assignments if row.attempt_id in selected]
+
+
+def _identities(rows: CaseRows, themes: Mapping[UUID, str]) -> Iterator[_Label]:
+    # On a clone the anchor holds the live themes. A case observes the themes
+    # it created plus the anchor themes its claims or relationships reached.
+    reached = [theme.theme_id for theme in rows.themes if not theme.in_anchor]
+    reached += [row.theme_id for row in _selected_assignments(rows)]
+    reached += [
+        end
+        for row in rows.relationships
+        if not row.in_anchor
+        for end in (row.source_theme_id, row.target_theme_id)
+    ]
+    return ((themes[theme_id], theme_id) for theme_id in reached)
 
 
 # ponytail: specialization rows run narrower -> broader because
@@ -157,47 +185,51 @@ _RELATIONSHIP_LABELS: dict[str, Callable[[str, str], tuple[str, ...]]] = {
 }
 
 
-def _relationships(rows: CaseRows, themes: Mapping[UUID, str]) -> Iterator[str]:
+def _relationships(rows: CaseRows, themes: Mapping[UUID, str]) -> Iterator[_Label]:
     for row in rows.relationships:
-        yield from _RELATIONSHIP_LABELS[row.kind](
-            themes[row.source_theme_id], themes[row.target_theme_id]
-        )
+        if not row.in_anchor:
+            for label in _RELATIONSHIP_LABELS[row.kind](
+                themes[row.source_theme_id], themes[row.target_theme_id]
+            ):
+                yield label, row.row_id
 
 
-def _assignments(rows: CaseRows, themes: Mapping[UUID, str]) -> Iterator[str]:
-    selected = {row.attempt_id for row in rows.selections}
-    for row in rows.assignments:
-        if row.attempt_id in selected:
-            for alias in _claim_aliases(rows.claim_anchors, row.evidence_spans):
-                yield f"claim:{alias}->{themes[row.theme_id]}"
+def _assignments(rows: CaseRows, themes: Mapping[UUID, str]) -> Iterator[_Label]:
+    for row in _selected_assignments(rows):
+        for alias in _claim_aliases(rows.claim_anchors, row.evidence_spans):
+            yield f"claim:{alias}->{themes[row.theme_id]}", row.row_id
 
 
-def _interpretation_selections(rows: CaseRows, _themes) -> Iterator[str]:
+def _interpretation_selections(rows: CaseRows, _themes) -> Iterator[_Label]:
     families = Counter(row.family for row in rows.selections)
     for row in rows.selections:
-        yield f"source:{row.source}->attempt:{row.attempt_step}"
-        yield f"source:{row.source}->packet:{row.packet_step}"
+        yield f"source:{row.source}->attempt:{row.attempt_step}", row.attempt_id
+        yield f"source:{row.source}->packet:{row.packet_step}", row.attempt_id
         if families[row.family] == 1:
-            yield f"source-family:{row.family}->one-current-interpretation"
+            yield (
+                f"source-family:{row.family}->one-current-interpretation",
+                row.attempt_id,
+            )
 
 
-def _retractions(rows: CaseRows, _themes) -> Iterator[str]:
-    retracted = [*rows.held_claim_spans]
+def _retractions(rows: CaseRows, _themes) -> Iterator[_Label]:
+    retracted = [(claim.evidence_spans, claim.review_id) for claim in rows.held_claims]
     final = {ref.attempt_id for ref in rows.served[-1]} if rows.served else set()
     for ref in {ref for step in rows.served[:-1] for ref in step}:
         if ref.attempt_id not in final:
-            yield f"source:{ref.source}->attempt:{ref.attempt_step}"
+            yield f"source:{ref.source}->attempt:{ref.attempt_step}", ref.attempt_id
             retracted += [
-                row.evidence_spans
+                (row.evidence_spans, row.row_id)
                 for row in rows.assignments
                 if row.attempt_id == ref.attempt_id
             ]
-    for spans in retracted:
-        yield from (f"claim:{alias}" for alias in _claim_aliases(rows.claim_anchors, spans))
+    for spans, row_id in retracted:
+        for alias in _claim_aliases(rows.claim_anchors, spans):
+            yield f"claim:{alias}", row_id
 
 
 # One rule per CaseOutcome field; CaseOutcome(**...) rejects a missing or extra one.
-_RULES: dict[str, Callable[[CaseRows, Mapping[UUID, str]], Iterable[str]]] = {
+_RULES: dict[str, Callable[[CaseRows, Mapping[UUID, str]], Iterable[_Label]]] = {
     "identities": _identities,
     "relationships": _relationships,
     "assignments": _assignments,
@@ -206,11 +238,29 @@ _RULES: dict[str, Callable[[CaseRows, Mapping[UUID, str]], Iterable[str]]] = {
 }
 
 
-def label_case(rows: CaseRows) -> CaseOutcome:
+def label_evidence(rows: CaseRows) -> dict[str, Any]:
+    """Each label with the ids of the rows behind it, and the claims no anchor quotes."""
+
     themes = _theme_labels(rows.themes)
-    return CaseOutcome(
-        **{category: sorted(set(rule(rows, themes))) for category, rule in _RULES.items()}
+    labels = {}
+    for category, rule in _RULES.items():
+        found: defaultdict[str, set[str]] = defaultdict(set)
+        for label, row_id in rule(rows, themes):
+            found[label].add(str(row_id))
+        labels[category] = {label: sorted(found[label]) for label in sorted(found)}
+    claims = [(row.evidence_spans, row.row_id) for row in rows.assignments]
+    claims += [(claim.evidence_spans, claim.review_id) for claim in rows.held_claims]
+    unlabeled = sorted(
+        str(row_id)
+        for spans, row_id in claims
+        if not _claim_aliases(rows.claim_anchors, spans)
     )
+    return {"labels": labels, "unlabeled": unlabeled}
+
+
+def label_case(rows: CaseRows) -> CaseOutcome:
+    labels = label_evidence(rows)["labels"]
+    return CaseOutcome(**{category: list(found) for category, found in labels.items()})
 
 
 class CassetteMiss(BaseException):
@@ -454,7 +504,7 @@ def _read_rows(session, scenario: Scenario, trail: _Trail) -> tuple[CaseRows, st
             == generation.interpretation_set_id
         )
     )
-    held_spans = []
+    held_claims = []
     for review, extraction in session.execute(
         select(ClaimReviewArtifact, ExtractionArtifact).join(
             ExtractionArtifact,
@@ -462,8 +512,8 @@ def _read_rows(session, scenario: Scenario, trail: _Trail) -> tuple[CaseRows, st
         )
     ):
         held = {row["candidate_key"] for row in review.result_payload.get("held") or []}
-        held_spans += [
-            tuple(candidate.get("evidence_spans") or ())
+        held_claims += [
+            HeldClaim(review.id, tuple(candidate.get("evidence_spans") or ()))
             for candidate in extraction.result_payload.get("candidates") or []
             if candidate["candidate_key"] in held
         ]
@@ -471,7 +521,9 @@ def _read_rows(session, scenario: Scenario, trail: _Trail) -> tuple[CaseRows, st
         claim_anchors=scenario.claim_anchors,
         themes=tuple(ThemeRow(theme_id, name) for theme_id, name in themes),
         relationships=tuple(
-            RelationshipRow(row.source_theme_id, row.target_theme_id, row.kind)
+            RelationshipRow(
+                row.source_theme_id, row.target_theme_id, row.kind, row_id=row.id
+            )
             for row in relationships
         ),
         assignments=tuple(
@@ -479,6 +531,7 @@ def _read_rows(session, scenario: Scenario, trail: _Trail) -> tuple[CaseRows, st
                 row.classification_attempt_id,
                 row.economic_theme_id,
                 tuple(row.claim_payload.get("evidence_spans") or ()),
+                row.id,
             )
             for row in session.scalars(select(ClaimAssignment))
         ),
@@ -493,7 +546,7 @@ def _read_rows(session, scenario: Scenario, trail: _Trail) -> tuple[CaseRows, st
             for row, family_id in selections
         ),
         served=tuple(trail.served),
-        held_claim_spans=tuple(held_spans),
+        held_claims=tuple(held_claims),
     )
     return rows, benchmark_anchor_version(session, version_id).semantic_hash
 
