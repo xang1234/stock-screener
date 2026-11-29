@@ -30,13 +30,13 @@ sys.path.insert(0, str(backend_dir))
 from app.analysis.factor_attribution import FACTOR_MODELS  # noqa: E402
 from app.database import SessionLocal  # noqa: E402
 from app.schemas.validation import FactorAttributionStatus, ValidationSourceKind  # noqa: E402
-from app.services.factor_attribution_service import factor_attribution  # noqa: E402
+from app.services.factor_attribution_service import (  # noqa: E402
+    ATTRIBUTION_HORIZONS,
+    factor_attribution,
+)
 from app.services.factor_returns_service import read_ken_french  # noqa: E402
-from app.services.validation_service import HORIZONS  # noqa: E402
 
 FACTOR_NAMES = tuple(dict.fromkeys(name for names in FACTOR_MODELS.values() for name in names))
-# A one-session hold enters and exits on one close, so it earns no close-to-close return.
-ATTRIBUTION_HORIZONS = tuple(horizon for horizon in HORIZONS if horizon > 1)
 
 
 def print_report(report: dict) -> None:

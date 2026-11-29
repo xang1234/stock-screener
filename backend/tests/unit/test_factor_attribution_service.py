@@ -301,8 +301,10 @@ async def test_the_endpoint_returns_a_status_and_one_fit_per_model(client, db):
     assert set(body["fits"][-1]["loadings"]) == set(FACTOR_MODELS["ff5_mom"])
 
 
+# A one-session hold has no close-to-close day to attribute.
 @pytest.mark.asyncio
-async def test_the_endpoint_rejects_a_horizon_the_page_does_not_count(client):
-    response = await client.get("/api/v1/validation/factor-attribution", params={"horizon": 3})
+@pytest.mark.parametrize("horizon", [3, 1])
+async def test_the_endpoint_rejects_a_horizon_it_cannot_attribute(client, horizon):
+    response = await client.get("/api/v1/validation/factor-attribution", params={"horizon": horizon})
 
     assert response.status_code == 422

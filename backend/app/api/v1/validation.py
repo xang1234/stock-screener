@@ -12,8 +12,11 @@ from ...schemas.validation import (
     ValidationSourceKind,
 )
 from ...services.benchmark_registry_service import benchmark_registry
-from ...services.factor_attribution_service import factor_attribution
-from ...services.validation_service import HORIZONS, ValidationService
+from ...services.factor_attribution_service import (
+    ATTRIBUTION_HORIZONS,
+    factor_attribution,
+)
+from ...services.validation_service import ValidationService
 from ...wiring.bootstrap import get_market_calendar_service, get_price_cache
 
 router = APIRouter()
@@ -62,10 +65,10 @@ def get_factor_attribution(
     Mid-session it reads cached prices through the last completed session only, so it never
     sees a partial bar or triggers a price fetch; factors come from the database.
     """
-    if horizon not in HORIZONS:
+    if horizon not in ATTRIBUTION_HORIZONS:
+        expected = ", ".join(map(str, ATTRIBUTION_HORIZONS))
         raise HTTPException(
-            status_code=422,
-            detail=f"Unsupported horizon {horizon}. Expected one of: {', '.join(map(str, HORIZONS))}.",
+            status_code=422, detail=f"Unsupported horizon {horizon}. Expected one of: {expected}."
         )
     return factor_attribution(
         db,

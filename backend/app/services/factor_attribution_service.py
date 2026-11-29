@@ -39,6 +39,7 @@ from app.services.market_calendar_service import CalendarCoverageExpired
 from app.services.price_cache_service import PERIOD_DAYS
 from app.services.validation_service import (
     EXTENSION_LOOKBEHIND,
+    HORIZONS,
     PriceOutcomeCalculator,
     ReplayPickValidationSource,
     ScanPickValidationSource,
@@ -50,6 +51,8 @@ FACTOR_SOURCES = {
     ValidationSourceKind.SCAN_PICK: ScanPickValidationSource,
     ValidationSourceKind.REPLAY_PICK: ReplayPickValidationSource,
 }
+# A one-session hold enters and exits on one close, so it earns no close-to-close return.
+ATTRIBUTION_HORIZONS = tuple(horizon for horizon in HORIZONS if horizon > 1)
 # The price cache keeps five years of bars. Picks start late enough that the 50 sessions
 # before each one fall inside that read too, so no pick drops out for lack of bars.
 PRICE_PERIOD = "5y"
