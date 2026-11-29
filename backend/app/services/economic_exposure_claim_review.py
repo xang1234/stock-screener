@@ -286,6 +286,9 @@ class EconomicExposureClaimReviewer:
         def visit(value: Any) -> None:
             if isinstance(value, Mapping):
                 security_id = value.get("security_id")
+                # Social ticker resolution stores the id as a string.
+                if isinstance(security_id, str) and security_id.isascii() and security_id.isdigit():
+                    security_id = int(security_id)
                 if (
                     isinstance(security_id, int)
                     and not isinstance(security_id, bool)
