@@ -12,6 +12,7 @@ from app.infra.db.models.social_analysis import (
 )
 from app.infra.db.repositories.economic_taxonomy_repo import EconomicTaxonomyRepository
 from app.infra.db.repositories.economic_taxonomy_work_repo import (
+    OPERATOR_REQUEUE_REASON,
     EconomicTaxonomyWorkRepository,
 )
 from app.models.economic_taxonomy import (
@@ -26,6 +27,7 @@ from app.models.economic_taxonomy_runtime import (
     ClassificationAttempt,
     ClassificationAttemptEvent,
     ExtractionArtifact,
+    ProcessingRequest,
     ProviderAttempt,
     ProviderAttemptEvent,
     TaxonomyAuthority,
@@ -158,6 +160,8 @@ def _reviewed(
     *,
     candidates=None,
     status="accepted_candidates",
+    extraction_policy_version="extract-v1",
+    reviewed_at=None,
 ):
     accepted = (
         list(candidates)
@@ -170,7 +174,7 @@ def _reviewed(
     )
     extraction = ExtractionArtifact(
         evidence_packet_id=request.evidence_packet_id,
-        extraction_policy_version="extract-v1",
+        extraction_policy_version=extraction_policy_version,
         result_status=status,
         result_payload={"status": status, "candidates": accepted},
         provider_response_hash="extract-hash",
@@ -184,6 +188,7 @@ def _reviewed(
         result_status=status,
         result_payload={"status": status, "accepted": accepted, "held": []},
         provider_response_hash="review-hash",
+        **({"created_at": reviewed_at} if reviewed_at is not None else {}),
     )
     db_session.add(review)
     db_session.commit()
@@ -242,6 +247,85 @@ def test_retry_after_processing_head_commit_reuses_identity(db_session):
     assert retried.created_identity_count == 0
     assert retried.classification_attempt_count == 1
     assert retried.reused is True
+
+
+def _requeue_and_claim(db_session, request):
+    work = EconomicTaxonomyWorkRepository(db_session)
+    work.retry(request.id, available_at=NOW, reason=OPERATOR_REQUEUE_REASON)
+    db_session.commit()
+    leased = work.claim_next(worker_id="worker:requeue", now=NOW)
+    db_session.commit()
+    assert leased.id == request.id
+    return leased
+
+
+def _classification_revisions(session, request_id):
+    return session.scalars(
+        select(TaxonomySourceRevisionLog.revision_number)
+        .where(
+            TaxonomySourceRevisionLog.logical_source_key
+            == f"processing_request:{request_id}",
+            TaxonomySourceRevisionLog.revision_kind == "classification_attempt",
+        )
+        .order_by(TaxonomySourceRevisionLog.revision_number)
+    ).all()
+
+
+def test_requeued_request_is_classified_from_its_new_review(db_session):
+    _seed_head(db_session, with_memory=False)
+    request = _leased_request(db_session, item="requeued-v2-post")
+    _reviewed(db_session, request, status="successful_empty", reviewed_at=NOW)
+    processor = _processor()
+    first = processor.process(request.id, request.lease_token)
+
+    leased = _requeue_and_claim(db_session, request)
+    v2_review = _reviewed(
+        db_session,
+        leased,
+        _candidate(),
+        extraction_policy_version="extract-v2",
+        reviewed_at=NOW + timedelta(hours=1),
+    )
+    result = processor.process(leased.id, leased.lease_token)
+
+    with SessionLocal() as session:
+        stored = session.get(ProcessingRequest, request.id)
+        attempt = session.get(ClassificationAttempt, result.classification_attempt_id)
+        assert (stored.status, stored.lease_token) == ("completed", None)
+        assert stored.result_payload["classification_attempt_id"] == str(attempt.id)
+        assert attempt.claim_review_artifact_id == v2_review.id
+        assert attempt.id != first.classification_attempt_id
+        assert session.scalar(select(func.count()).select_from(ClaimAssignment)) == 1
+        assert _classification_revisions(session, request.id) == [1, 2]
+    assert result.reused is False
+    assert result.created_identity_count == 1
+
+
+def test_requeued_request_with_unchanged_review_completes_from_its_attempt(
+    db_session,
+):
+    _seed_head(db_session, with_memory=True)
+    request = _leased_request(db_session, item="requeued-unchanged-post")
+    _reviewed(db_session, request, _candidate("Memory", {"industry": "Memory"}))
+    processor = _processor()
+    first = processor.process(request.id, request.lease_token)
+
+    leased = _requeue_and_claim(db_session, request)
+    result = processor.process(leased.id, leased.lease_token)
+
+    with SessionLocal() as session:
+        stored = session.get(ProcessingRequest, request.id)
+        assert (stored.status, stored.lease_token) == ("completed", None)
+        assert stored.result_payload["classification_attempt_id"] == str(
+            first.classification_attempt_id
+        )
+        assert (
+            session.scalar(select(func.count()).select_from(ClassificationAttempt)) == 1
+        )
+        assert session.scalar(select(func.count()).select_from(ClaimAssignment)) == 1
+        assert _classification_revisions(session, request.id) == [1]
+    assert result.classification_attempt_id == first.classification_attempt_id
+    assert result.reused is True
 
 
 def test_existing_identity_observation_does_not_advance_head(db_session):
