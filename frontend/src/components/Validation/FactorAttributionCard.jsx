@@ -43,6 +43,11 @@ const EMPTY_STATES = {
       + `${data.factors_through ? ` through ${data.factors_through}` : ''}; the fit needs 30.`
       + ' Ken French posts new data about once a month.',
   ],
+  degenerate_fit: (data) => [
+    'No stable fit',
+    `${data.fit_days} days have every factor, but the regression has no finite answer,`
+      + ' as when the portfolio barely moves.',
+  ],
 };
 
 const TRADING_DAYS_PER_YEAR = 252;

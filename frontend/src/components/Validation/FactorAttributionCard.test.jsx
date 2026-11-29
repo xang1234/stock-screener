@@ -104,6 +104,11 @@ describe('FactorAttributionCard', () => {
       'Waiting for factor data',
       /29 of 40 portfolio days have Ken French data/,
     ],
+    [
+      { status: 'degenerate_fit', factors_through: '2026-09-30', n_days: 60, avg_holdings: 3, days_after_factors: 0, fit_days: 60, fits: [] },
+      'No stable fit',
+      /60 days have every factor, but the regression has no finite answer/,
+    ],
     [{ status: 'no_picks', factors_through: '2026-09-30', n_days: 0, days_after_factors: 0, fits: [] }, 'No picks yet', /No stored pick/],
     [{ status: 'no_factor_data', n_days: 0, days_after_factors: 0, fits: [] }, 'No factor data yet', /refresh weekly/],
     [{ status: 'unsupported_source', n_days: 0, days_after_factors: 0, fits: [] }, 'Not available for this source', /scan picks and replay picks/],

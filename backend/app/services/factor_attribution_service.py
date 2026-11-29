@@ -19,6 +19,7 @@ from dataclasses import asdict
 from datetime import date, timedelta
 from types import SimpleNamespace
 
+import numpy as np
 import pandas as pd
 from sqlalchemy.orm import Session
 
@@ -102,9 +103,11 @@ def factor_attribution(
         return cached[1]
     portfolio = collect_portfolio(db, calendar, price_cache, source_kind, market, horizon, through)
     result = _fit(portfolio, factors)
-    if len(_RESULTS) >= 64:
-        _RESULTS.clear()
-    _RESULTS[key] = (time.monotonic(), result)
+    # A degenerate fit can come from a price read the next call no longer sees, so it is not kept.
+    if result.status != FactorAttributionStatus.DEGENERATE_FIT:
+        if len(_RESULTS) >= 64:
+            _RESULTS.clear()
+        _RESULTS[key] = (time.monotonic(), result)
     return result
 
 
@@ -115,13 +118,14 @@ def _fit(portfolio: pd.DataFrame, factors: pd.DataFrame) -> FactorAttributionRes
             status=FactorAttributionStatus.NO_PICKS, factors_through=factors_through.date().isoformat()
         )
     fully_covered_days = len(portfolio[["ret"]].join(factors, how="inner").dropna())
-    fits = (
-        [FactorFitSummary(**asdict(fit_factor_model(portfolio, factors, model))) for model in FACTOR_MODELS]
-        if fully_covered_days >= MIN_FIT_DAYS
-        else []
-    )
+    if fully_covered_days < MIN_FIT_DAYS:
+        status, fits = FactorAttributionStatus.INSUFFICIENT_OVERLAP, []
+    elif (fits := _fit_models(portfolio, factors)) is None:
+        status, fits = FactorAttributionStatus.DEGENERATE_FIT, []
+    else:
+        status = FactorAttributionStatus.OK
     return FactorAttributionResponse(
-        status=FactorAttributionStatus.OK if fits else FactorAttributionStatus.INSUFFICIENT_OVERLAP,
+        status=status,
         factors_through=factors_through.date().isoformat(),
         start=portfolio.index[0].date().isoformat() if len(portfolio) else None,
         end=portfolio.index[-1].date().isoformat() if len(portfolio) else None,
@@ -131,6 +135,23 @@ def _fit(portfolio: pd.DataFrame, factors: pd.DataFrame) -> FactorAttributionRes
         fit_days=fully_covered_days,
         fits=fits,
     )
+
+
+def _fit_models(portfolio: pd.DataFrame, factors: pd.DataFrame) -> list[FactorFitSummary] | None:
+    """Every model's fit, or None when one is singular or not finite, as a flat portfolio's is."""
+    try:
+        fits = [fit_factor_model(portfolio, factors, model) for model in FACTOR_MODELS]
+    except np.linalg.LinAlgError:
+        return None
+    numbers = [
+        value
+        for fit in fits
+        for value in (fit.alpha_daily, fit.alpha_annualized_pct, fit.alpha_t, fit.r_squared,
+                      *fit.loadings.values(), *fit.t_stats.values())
+    ]
+    if not np.isfinite(numbers).all():
+        return None
+    return [FactorFitSummary(**asdict(fit)) for fit in fits]
 
 
 def collect_portfolio(

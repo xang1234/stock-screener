@@ -308,3 +308,46 @@ async def test_the_endpoint_rejects_a_horizon_it_cannot_attribute(client, horizo
     response = await client.get("/api/v1/validation/factor-attribution", params={"horizon": horizon})
 
     assert response.status_code == 422
+
+
+FLAT = pd.DataFrame({column: 100.0 for column in ("Open", "High", "Low", "Close")}, index=pd.DatetimeIndex(DAYS))
+FLAT_CACHE = SimpleNamespace(
+    get_many_cached_only=lambda symbols, period="2y", *, minimum_rows=50: {symbol: FLAT for symbol in symbols}
+)
+
+
+@pytest.mark.asyncio
+async def test_a_flat_portfolio_with_no_risk_free_rate_names_a_degenerate_fit(client, db, monkeypatch):
+    # Every excess return is 0, so R-squared and every t-stat divide 0 by 0.
+    _store_factors(db, DAYS)
+    db.query(FactorReturn).update({FactorReturn.rf: 0.0})
+    db.commit()
+    reads = []
+    monkeypatch.setitem(
+        client._transport.app.dependency_overrides,
+        get_price_cache,
+        lambda: SimpleNamespace(
+            get_many_cached_only=lambda symbols, **kwargs: reads.append(symbols)
+            or FLAT_CACHE.get_many_cached_only(symbols, **kwargs)
+        ),
+    )
+    params = {"source_kind": "replay_pick", "market": "US", "horizon": 5}
+
+    for _ in range(2):
+        response = await client.get("/api/v1/validation/factor-attribution", params=params)
+        assert response.status_code == 200
+        assert response.json()["status"] == "degenerate_fit"
+        assert response.json()["fits"] == []
+    # Not cached, so a price read that later yields a real fit is not hidden for 30 minutes.
+    assert len(reads) == 2
+
+
+def test_a_singular_fit_names_a_degenerate_fit(db, monkeypatch):
+    _store_factors(db, DAYS)
+
+    def singular(*_args, **_kwargs):
+        raise np.linalg.LinAlgError("Singular matrix")
+
+    monkeypatch.setattr(factor_attribution_service, "fit_factor_model", singular)
+
+    assert _attribution(db).status == FactorAttributionStatus.DEGENERATE_FIT
