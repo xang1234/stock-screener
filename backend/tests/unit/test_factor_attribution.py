@@ -371,10 +371,11 @@ def test_a_pick_whose_window_is_still_open_is_held_through_the_last_session():
 
     from scripts.factor_attribution_report import held_picks
 
-    def pick(symbol, exits, suppressed=frozenset(), entry_at=date(2026, 3, 2)):
+    def pick(symbol, exits, suppressed=frozenset(), entry_at=date(2026, 3, 2), entry_price=10.0):
         return SimpleNamespace(
             raw=SimpleNamespace(symbol=symbol),
             entry_at=entry_at,
+            entry_price=entry_price,
             exits=exits,
             suppressed=suppressed,
         )
@@ -383,7 +384,9 @@ def test_a_pick_whose_window_is_still_open_is_held_through_the_last_session():
         pick("CLOSED", {5: date(2026, 3, 6)}),
         pick("OPEN", {}),
         pick("REPEAT", {}, suppressed=frozenset({5})),
-        pick("UNPRICED", {5: date(2026, 3, 6)}, entry_at=None),
+        pick("UNPRICED", {5: date(2026, 3, 6)}, entry_at=None, entry_price=None),
+        # The evaluator keeps entry_at but no entry_price when the entry Open is not positive.
+        pick("ZERO_OPEN", {}, entry_price=None),
     ]
 
     holdings = held_picks(events, horizon=5, last_session=date(2026, 3, 4))
