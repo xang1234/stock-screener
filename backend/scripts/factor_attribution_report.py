@@ -3,8 +3,9 @@
 Holds every replay pick counted at one validation horizon from its entry session's close to
 its exit session's close (the last completed session while its window is open), averages
 the held picks' daily returns into a calendar-time portfolio, and regresses its excess
-return on each model in FACTOR_MODELS. A significant
-alpha that survives momentum and size is skill; one that vanishes was factor exposure.
+return on each model in FACTOR_MODELS. Picks come from the five years the price cache
+keeps. A significant alpha that survives momentum and size is skill; one that vanishes was
+factor exposure.
 
 Mid-session: it reads cached prices through the market's last completed session only, so
 today's partial bar is never used, and it triggers no price fetch (cache-only reads). The
@@ -24,7 +25,7 @@ import logging
 import sys
 import zipfile
 from dataclasses import asdict
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -42,10 +43,10 @@ from app.analysis.factor_attribution import (  # noqa: E402
     parse_ken_french_daily,
 )
 from app.database import SessionLocal  # noqa: E402
+from app.services.price_cache_service import PERIOD_DAYS  # noqa: E402
 from app.services.validation_service import (  # noqa: E402
     EXTENSION_LOOKBEHIND,
     HORIZONS,
-    PRICE_CACHE_PERIOD,
     PriceOutcomeCalculator,
     ReplayPickValidationSource,
     _normalize_price_history,
@@ -61,6 +62,10 @@ FACTOR_FILES = (
 FACTOR_NAMES = tuple(dict.fromkeys(name for names in FACTOR_MODELS.values() for name in names))
 # A one-session hold enters and exits on one close, so it earns no close-to-close return.
 ATTRIBUTION_HORIZONS = tuple(horizon for horizon in HORIZONS if horizon > 1)
+# The price cache keeps five years of bars. Picks start late enough that the 50 sessions
+# before each one fall inside that read too, so no pick drops out for lack of bars.
+PRICE_PERIOD = "5y"
+PICK_WINDOW = timedelta(days=PERIOD_DAYS[PRICE_PERIOD]) - EXTENSION_LOOKBEHIND
 
 
 def load_factors(factors_dir: Path | None) -> pd.DataFrame:
@@ -89,7 +94,7 @@ def collect_portfolio(db, calendar, price_cache, market: str, horizon: int) -> p
     """Calendar-time returns of the picks counted at ``horizon``, as the validation page counts them."""
     through = calendar.last_completed_trading_day(market)
     events, _ = ReplayPickValidationSource().collect(
-        db, cutoff_date=date.min, market=market, until_date=through
+        db, cutoff_date=through - PICK_WINDOW, market=market, until_date=through
     )
     if not events:
         return calendar_time_returns([], {}, sessions=[])
@@ -97,7 +102,7 @@ def collect_portfolio(db, calendar, price_cache, market: str, horizon: int) -> p
         market, min(event.event_at for event in events) - EXTENSION_LOOKBEHIND, through
     )
     frames = price_cache.get_many_cached_only(
-        sorted({event.symbol for event in events}), period=PRICE_CACHE_PERIOD, minimum_rows=1
+        sorted({event.symbol for event in events}), period=PRICE_PERIOD, minimum_rows=1
     )
     # One read serves the evaluation and the returns, so both see the same bars.
     cached = SimpleNamespace(get_many_cached_only=lambda *_args, **_kwargs: frames)

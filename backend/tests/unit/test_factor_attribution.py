@@ -392,3 +392,39 @@ def test_a_pick_whose_window_is_still_open_is_held_through_the_last_session():
         Holding("CLOSED", date(2026, 3, 2), date(2026, 3, 6)),
         Holding("OPEN", date(2026, 3, 2), date(2026, 3, 4)),
     ]
+
+
+def test_picks_start_where_the_price_read_still_covers_them(monkeypatch):
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    import scripts.factor_attribution_report as report
+    from app.schemas.validation import ValidationSourceKind
+    from app.services.price_cache_service import PERIOD_DAYS
+    from app.services.validation_service import EXTENSION_LOOKBEHIND, RawValidationEvent
+
+    through = date(2026, 11, 27)
+    seen = {}
+
+    class Source:
+        def collect(self, db, *, cutoff_date, market, until_date):
+            seen["cutoff"] = cutoff_date
+            event = RawValidationEvent("AAA", ValidationSourceKind.REPLAY_PICK, "1", through, {})
+            return [event], []
+
+    def read(symbols, *, period, minimum_rows):
+        seen["period"] = period
+        return {}
+
+    calendar = SimpleNamespace(
+        last_completed_trading_day=lambda market: through,
+        trading_days=lambda market, start, end: list(pd.bdate_range(start, end).date),
+    )
+    monkeypatch.setattr(report, "ReplayPickValidationSource", Source)
+
+    report.collect_portfolio(None, calendar, SimpleNamespace(get_many_cached_only=read), "US", 20)
+
+    # The earliest pick and the 50 sessions before it sit inside the 5y read, not past 2y.
+    read_days = timedelta(days=PERIOD_DAYS[seen["period"]])
+    assert seen["cutoff"] - EXTENSION_LOOKBEHIND >= through - read_days
+    assert seen["cutoff"] < through - timedelta(days=PERIOD_DAYS["2y"])
