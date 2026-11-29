@@ -44,6 +44,7 @@ from app.services.validation_service import (
     HORIZONS,
     PRICE_CACHE_PERIOD,
     PriceOutcomeCalculator,
+    RawValidationEvent,
     ReplayPickValidationSource,
     ScanPickValidationSource,
     _normalize_price_history,
@@ -113,7 +114,7 @@ def factor_attribution(
         if (cached := _cached(key)) is not None:
             return cached
         portfolio = collect_portfolio(db, calendar, price_cache, source_kind, market, horizon, through)
-        result = _fit(portfolio, factors)
+        result = fit_portfolio(portfolio, factors)
         # Only results a failed or partial price read cannot produce are kept: a read that
         # times out returns no frames, which looks like no_picks or a degenerate fit.
         if result.status in CACHED_STATUSES:
@@ -130,7 +131,7 @@ def _cached(key: tuple) -> FactorAttributionResponse | None:
     return None
 
 
-def _fit(portfolio: pd.DataFrame, factors: pd.DataFrame) -> FactorAttributionResponse:
+def fit_portfolio(portfolio: pd.DataFrame, factors: pd.DataFrame) -> FactorAttributionResponse:
     factors_through = factors.index[-1]
     if portfolio.empty:
         return FactorAttributionResponse(
@@ -198,6 +199,20 @@ def collect_portfolio(
     frames = price_cache.get_many_cached_only(
         sorted({event.symbol for event in events}), period=PRICE_CACHE_PERIOD, minimum_rows=1
     )
+    return portfolio_returns(events, sessions, frames, horizon=horizon, cutoff=cutoff, through=through)
+
+
+def portfolio_returns(
+    events: list[RawValidationEvent],
+    sessions: list[date],
+    frames: dict[str, pd.DataFrame | None],
+    *,
+    horizon: int,
+    cutoff: date,
+    through: date,
+) -> pd.DataFrame:
+    """Calendar-time returns of the ``events`` entered from ``cutoff`` on and counted at
+    ``horizon``; earlier events only suppress overlapping later ones."""
     # One read serves the evaluation and the returns, so both see the same bars.
     cached = SimpleNamespace(get_many_cached_only=lambda *_args, **_kwargs: frames)
     evaluated, _ = PriceOutcomeCalculator(cached).evaluate_many(events, sessions=sessions)

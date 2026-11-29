@@ -7,7 +7,11 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
+from app.analysis.factor_attribution import FACTOR_MODELS
+from app.schemas.validation import FactorAttributionResponse, FactorAttributionStatus
 from app.services.static_market_artifact_contract import (
+    STATIC_FACTOR_ATTRIBUTION_HORIZONS,
+    STATIC_FACTOR_ATTRIBUTION_SCHEMA_VERSION,
     STATIC_SCOREBOARD_HORIZONS,
     STATIC_SCOREBOARD_SCHEMA_VERSION,
 )
@@ -75,12 +79,10 @@ def validate_advertised_paths(*, market: str, entry: dict, market_dir: Path) -> 
         if section in entry and not isinstance(entry[section], dict):
             raise StaticAdvertisedPathError(f"{section} must be an object")
     pages = entry.get("pages") or {}
-    # A broken scoreboard must not cost the market, so it has its own validator
-    # and the combiner drops the entry rather than rejecting the artifact.
     assets = {
         name: descriptor
         for name, descriptor in (entry.get("assets") or {}).items()
-        if name != "scoreboard"
+        if name not in OPTIONAL_ASSET_VALIDATORS
     }
     listed_files = {
         id(pages.get("scan")): ("scan manifest", "chunks"),
@@ -207,13 +209,64 @@ _is_scoreboard = _record(
 )
 
 
-def validate_scoreboard_asset(*, market: str, market_dir: Path, descriptor: object) -> None:
-    """Raise unless ``descriptor`` names a scoreboard file for ``market`` its readers can use."""
+def _load_descriptor(*, market: str, market_dir: Path, descriptor: object) -> object:
     if not isinstance(descriptor, dict) or "path" not in descriptor:
         raise StaticAdvertisedPathError("descriptor must be an object with a path")
-    payload = _load_json(market=market, market_dir=market_dir, advertised=descriptor["path"])
+    return _load_json(market=market, market_dir=market_dir, advertised=descriptor["path"])
+
+
+def validate_scoreboard_asset(*, market: str, market_dir: Path, descriptor: object) -> None:
+    """Raise unless ``descriptor`` names a scoreboard file for ``market`` its readers can use."""
+    payload = _load_descriptor(market=market, market_dir=market_dir, descriptor=descriptor)
     if not _is_scoreboard(payload) or payload["market"] != market:
         raise StaticAdvertisedPathError(
             f"advertised file {descriptor['path']!r} is not a "
             f"{STATIC_SCOREBOARD_SCHEMA_VERSION} file for {market}"
         )
+
+
+def _is_factor_attribution(payload: object, market: str) -> bool:
+    if not (
+        isinstance(payload, dict)
+        and payload.get("schema_version") == STATIC_FACTOR_ATTRIBUTION_SCHEMA_VERSION
+        and payload.get("market") == market
+        and _record({"picks_since": _or_null(_is_text), "picks_through": _or_null(_is_text)})(payload)
+        and isinstance(payload.get("horizons"), dict)
+        and sorted(payload["horizons"]) == sorted(map(str, STATIC_FACTOR_ATTRIBUTION_HORIZONS))
+    ):
+        return False
+    try:
+        # The browser's JSON.parse refuses NaN and Infinity, which Python's parser reads.
+        json.dumps(payload, allow_nan=False)
+        results = [FactorAttributionResponse.model_validate(value) for value in payload["horizons"].values()]
+    # ValidationError is a ValueError. Anything else escaping would cost the market.
+    except (ValueError, RecursionError):
+        return False
+    # The page reads one fit per model once the status is ok, and a loading and a t-stat for
+    # each of the model's factors.
+    return all(
+        result.status is not FactorAttributionStatus.OK
+        or (
+            [fit.model for fit in result.fits] == list(FACTOR_MODELS)
+            and all(set(fit.loadings) == set(fit.t_stats) == set(FACTOR_MODELS[fit.model]) for fit in result.fits)
+        )
+        for result in results
+    )
+
+
+def validate_factor_attribution_asset(*, market: str, market_dir: Path, descriptor: object) -> None:
+    """Raise unless ``descriptor`` names a factor attribution file for ``market`` the page can use."""
+    payload = _load_descriptor(market=market, market_dir=market_dir, descriptor=descriptor)
+    if not _is_factor_attribution(payload, market):
+        raise StaticAdvertisedPathError(
+            f"advertised file {descriptor['path']!r} is not a "
+            f"{STATIC_FACTOR_ATTRIBUTION_SCHEMA_VERSION} file for {market}"
+        )
+
+
+# Assets a market can lose without losing the market: each has its own validator, and the
+# combiner drops a broken one with its <name>.json file instead of rejecting the artifact.
+OPTIONAL_ASSET_VALIDATORS = {
+    "scoreboard": validate_scoreboard_asset,
+    "factor_attribution": validate_factor_attribution_asset,
+}

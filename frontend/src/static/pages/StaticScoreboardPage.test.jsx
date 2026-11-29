@@ -605,3 +605,130 @@ describe('StaticScoreboardPage', () => {
     expect(await screen.findByText('The scoreboard is not available for US in this snapshot.')).toBeInTheDocument();
   });
 });
+
+const FACTOR_URL = '/static-data/g/g1/markets/us/factor_attribution.json';
+const factorManifest = {
+  ...manifest,
+  markets: {
+    ...manifest.markets,
+    US: { ...manifest.markets.US, assets: { ...manifest.markets.US.assets, factor_attribution: { path: 'markets/us/factor_attribution.json' } } },
+  },
+};
+const loadingsFit = (model, loadings, alpha) => ({
+  model,
+  alpha_daily: alpha / 25000,
+  alpha_annualized_pct: alpha,
+  alpha_t: -1.03,
+  loadings,
+  t_stats: Object.fromEntries(Object.keys(loadings).map((name) => [name, 5])),
+  r_squared: 0.649,
+  n_days: 242,
+  hac_lags: 4,
+});
+const FACTOR_OK = {
+  status: 'ok',
+  factors_through: '2026-09-30',
+  start: '2025-10-14',
+  end: '2026-11-27',
+  n_days: 283,
+  avg_holdings: 35.8,
+  days_after_factors: 41,
+  fit_days: 242,
+  fits: [
+    loadingsFit('capm', { mkt_rf: 0.9 }, -4.7),
+    loadingsFit('ff3', { mkt_rf: 0.9, smb3: 0.9, hml: 0.4 }, -7.9),
+    loadingsFit('carhart4', { mkt_rf: 0.8, smb3: 1.0, hml: 0.4, mom: 0.2 }, -10.3),
+    loadingsFit('ff5_mom', { mkt_rf: 0.7, smb: 1.0, hml: 0.3, rmw: -0.2, cma: -0.1, mom: 0.2 }, -11.6),
+  ],
+};
+const EMPTY_FACTOR = { factors_through: '2026-09-30', n_days: 40, avg_holdings: 12, days_after_factors: 0, fit_days: 29, fits: [] };
+const factorFile = (horizons) => ({
+  schema_version: 'static-factor-attribution-v1',
+  market: 'US',
+  as_of_date: '2026-11-27',
+  generated_at: '2026-11-28T02:00:00Z',
+  picks_since: '2025-10-13',
+  picks_through: '2026-11-20',
+  horizons: {
+    5: { ...EMPTY_FACTOR, status: 'degenerate_fit', fit_days: 60, n_days: 60 },
+    20: FACTOR_OK,
+    60: { ...EMPTY_FACTOR, status: 'no_picks' },
+    ...horizons,
+  },
+});
+const serveFactor = (body, { scoreboard = scoreboardFixture } = {}) => fetch.mockImplementation(async (url) => respondWith({
+  ...STATIC_FILES,
+  '/static-data/manifest.json': factorManifest,
+  '/static-data/g/g1/markets/us/scoreboard.json': scoreboard,
+  [FACTOR_URL]: body,
+}[url]));
+const factorHorizon = (name) => within(screen.getByRole('group', { name: 'Factor horizon' })).getByRole('button', { name });
+
+describe('StaticScoreboardPage factor attribution', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn(async (url) => respondWith(STATIC_FILES[url])));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    window.localStorage.clear();
+  });
+
+  it('opens at 20 sessions with the FF5+Mom alpha, names its picks, and switches horizon', async () => {
+    serveFactor(factorFile());
+    renderRoute('/scoreboard');
+
+    expect(await screen.findByText('-11.6%/yr')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Factor attribution' })).toBeInTheDocument();
+    expect(screen.getByText(/^Picks are the Minervini top 10 each session, replayed before 2026-10-30 and recorded by the site after, counted from 2025-10-13 through 2026-11-20\./))
+      .toBeInTheDocument();
+    expect(factorHorizon('20 sessions')).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(factorHorizon('5 sessions'));
+    expect(screen.getByText('No stable fit')).toBeInTheDocument();
+    expect(screen.queryByText('-11.6%/yr')).not.toBeInTheDocument();
+
+    fireEvent.click(factorHorizon('60 sessions'));
+    expect(screen.getByText('No picks yet')).toBeInTheDocument();
+    // The scoreboard's own horizon is untouched.
+    expect(pressedHorizon()).toBe('5 sessions');
+  });
+
+  it.each([
+    ['insufficient_overlap', 'Sample too short'],
+    ['degenerate_fit', 'No stable fit'],
+    ['no_picks', 'No picks yet'],
+    ['no_factor_data', 'No factor data yet'],
+  ])('shows the %s state', async (status, title) => {
+    serveFactor(factorFile({ 20: { ...EMPTY_FACTOR, status } }));
+    renderRoute('/scoreboard');
+
+    expect(await screen.findByText(title)).toBeInTheDocument();
+    expect(screen.queryByText(/\/yr/)).not.toBeInTheDocument();
+  });
+
+  it('is left out and never fetched when the market does not advertise it', async () => {
+    renderRoute('/scoreboard');
+    await screen.findByText('Recorded live');
+
+    expect(screen.queryByRole('heading', { name: 'Factor attribution' })).not.toBeInTheDocument();
+    expect(fetch.mock.calls.map(([url]) => url)).not.toContain(FACTOR_URL);
+  });
+
+  it('is left out when the advertised file cannot be read, and the scoreboard still shows', async () => {
+    serveFactor(null);
+    renderRoute('/scoreboard');
+    await screen.findByText('Recorded live');
+
+    await waitFor(() => expect(fetch.mock.calls.map(([url]) => url)).toContain(FACTOR_URL));
+    expect(screen.queryByRole('heading', { name: 'Factor attribution' })).not.toBeInTheDocument();
+  });
+
+  it('still shows when the scoreboard cannot be read', async () => {
+    serveFactor(factorFile(), { scoreboard: null });
+    renderRoute('/scoreboard');
+
+    expect(await screen.findByText('The scoreboard is not available for US in this snapshot.')).toBeInTheDocument();
+    expect(await screen.findByText('-11.6%/yr')).toBeInTheDocument();
+  });
+});

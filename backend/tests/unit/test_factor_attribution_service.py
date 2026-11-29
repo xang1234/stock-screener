@@ -437,3 +437,32 @@ def test_a_singular_fit_names_a_degenerate_fit(db, monkeypatch):
     monkeypatch.setattr(factor_attribution_service, "fit_factor_model", singular)
 
     assert _attribution(db).status == FactorAttributionStatus.DEGENERATE_FIT
+
+
+@pytest.mark.parametrize("pick_window", [None, timedelta(days=60)], ids=["every-pick", "cutoff-mid-sample"])
+def test_the_static_build_fits_what_the_backtest_page_fits(db, monkeypatch, pick_window):
+    from app.scripts import build_static_factor_attribution as static
+
+    if pick_window is not None:
+        monkeypatch.setattr(static, "PICK_WINDOW", pick_window)
+        monkeypatch.setattr(factor_attribution_service, "PICK_WINDOW", pick_window)
+    _store_factors(db, DAYS[:-10])
+    factors = factor_returns_service.load(db, "US")
+    picks = {
+        day.isoformat(): {"as_of_date": day.isoformat(), "symbols": list(SYMBOLS)} for day in DAYS[:-5]
+    }
+
+    payload = static.build_factor_attribution(
+        picks, as_of_date=DAYS[-1], prices=PRICE_CACHE, calendar=CALENDAR, factors=factors,
+        generated_at=datetime(2026, 4, 1, tzinfo=UTC),
+    )
+
+    assert list(payload["horizons"]) == ["5", "20", "60"]
+    for horizon in factor_attribution_service.ATTRIBUTION_HORIZONS:
+        portfolio = factor_attribution_service.collect_portfolio(
+            db, CALENDAR, PRICE_CACHE, ValidationSourceKind.REPLAY_PICK, "US", horizon, DAYS[-1]
+        )
+        live = factor_attribution_service.fit_portfolio(portfolio, factors).model_dump(mode="json")
+        assert payload["horizons"][str(horizon)] == live
+    assert payload["horizons"]["20"]["status"] == "ok"
+    assert payload["picks_since"] == (DAYS[0] if pick_window is None else DAYS[-1] - pick_window).isoformat()

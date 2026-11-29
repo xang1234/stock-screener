@@ -161,6 +161,18 @@ export const useStaticScoreboard = (marketEntry) => {
   }));
 };
 
+export const useStaticFactorAttribution = (marketEntry) => {
+  const path = marketEntry?.assets?.factor_attribution?.path;
+  const { generation, dataRoot } = useStaticGeneration();
+  return useQuery(staticQueryOptions({
+    key: ['staticFactorAttribution', path],
+    generation,
+    queryFn: () => fetchStaticJson(path, dataRoot),
+    enabled: Boolean(path),
+    gcTime: Infinity,
+  }));
+};
+
 export const getStaticSupportedMarkets = (manifest) => {
   if (Array.isArray(manifest?.supported_markets) && manifest.supported_markets.length > 0) {
     return manifest.supported_markets;

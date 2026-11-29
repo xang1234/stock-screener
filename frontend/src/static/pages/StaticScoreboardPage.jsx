@@ -23,9 +23,15 @@ import {
 } from '@mui/material';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 
+import { FactorAttributionBody } from '../../components/Validation/FactorAttributionCard';
 import { formatPercent } from '../../utils/formatUtils';
 import { useStaticMarket } from '../StaticMarketContext';
-import { resolveStaticMarketEntry, useStaticManifest, useStaticScoreboard } from '../dataClient';
+import {
+  resolveStaticMarketEntry,
+  useStaticFactorAttribution,
+  useStaticManifest,
+  useStaticScoreboard,
+} from '../dataClient';
 
 const HORIZONS = [5, 20, 60];
 const ORIGIN_SECTIONS = [
@@ -351,6 +357,41 @@ function OriginSection({ market, section, cohorts, sessions, sort, onSort, defau
   );
 }
 
+// Absent, failed or still loading, the card is left out: the scoreboard stands without it.
+function FactorAttributionSection({ marketEntry }) {
+  const { data } = useStaticFactorAttribution(marketEntry);
+  const [sessions, setSessions] = useState(20);
+  const [model, setModel] = useState('ff5_mom');
+  const result = data?.horizons?.[String(sessions)];
+  if (!result) return null;
+  return (
+    <Paper component="section" elevation={0} sx={{ p: 1.5, border: '1px solid', borderColor: 'divider' }}>
+      <Stack spacing={1.5}>
+        <Box>
+          <Typography component="h2" variant="subtitle1" sx={{ fontWeight: 600 }}>Factor attribution</Typography>
+          <Typography variant="caption" sx={CAPTION_SX}>
+            {`Every pick held ${sessions} sessions as one daily portfolio, regressed on Fama-French factors.`}
+          </Typography>
+        </Box>
+        <ToggleButtonGroup
+          exclusive
+          size="small"
+          value={sessions}
+          onChange={(_, next) => next && setSessions(next)}
+          aria-label="Factor horizon"
+        >
+          {HORIZONS.map((horizon) => <ToggleButton key={horizon} value={horizon}>{horizon} sessions</ToggleButton>)}
+        </ToggleButtonGroup>
+        <FactorAttributionBody data={result} model={model} onModelChange={setModel} />
+        <Typography variant="caption" color="text.secondary">
+          {`Picks are the Minervini top 10 each session, replayed before 2026-10-30 and recorded by the site after${data.picks_since ? `, counted from ${data.picks_since} through ${data.picks_through}` : ''}.`
+            + ' Daily returns with no stop-loss. Replayed picks come from a later universe (survivor bias), and a stock that delists can drop out for lack of prices.'}
+        </Typography>
+      </Stack>
+    </Paper>
+  );
+}
+
 export default function StaticScoreboardPage() {
   const manifestQuery = useStaticManifest();
   const { selectedMarket } = useStaticMarket();
@@ -364,7 +405,12 @@ export default function StaticScoreboardPage() {
     return <Box sx={{ display: 'flex', justifyContent: 'center', p: 6 }}><CircularProgress /></Box>;
   }
   if (scoreboardQuery.isError || !scoreboard) {
-    return <Alert severity="info">The scoreboard is not available for {marketEntry.market} in this snapshot.</Alert>;
+    return (
+      <Stack spacing={1.5}>
+        <Alert severity="info">The scoreboard is not available for {marketEntry.market} in this snapshot.</Alert>
+        <FactorAttributionSection marketEntry={marketEntry} />
+      </Stack>
+    );
   }
 
   const { openOrigin, sessions: defaultSessions } = defaultView(scoreboard.cohorts);
@@ -425,6 +471,7 @@ export default function StaticScoreboardPage() {
           defaultExpanded={section.origin === openOrigin}
         />
       ))}
+      <FactorAttributionSection marketEntry={marketEntry} />
     </Stack>
   );
 }

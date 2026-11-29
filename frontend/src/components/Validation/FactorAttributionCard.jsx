@@ -149,7 +149,7 @@ function LoadingBars({ fit }) {
   );
 }
 
-function FactorAttributionBody({ data, model, onModelChange }) {
+export function FactorAttributionBody({ data, model, onModelChange }) {
   if (data.status !== 'ok') {
     const [title, detail] = EMPTY_STATES[data.status]?.(data) ?? [data.status, ''];
     return (

@@ -14,9 +14,9 @@ from app.services.static_group_matrix import validate_group_matrix_asset
 from app.services.breadth.types import CURRENT_BREADTH_CALCULATION_REVISION
 from app.services.market_session_lag import market_session_lag, publication_late_after
 from app.services.static_advertised_paths import (
+    OPTIONAL_ASSET_VALIDATORS,
     StaticAdvertisedPathError,
     validate_advertised_paths,
-    validate_scoreboard_asset,
 )
 from app.services.static_breadth_contributor_asset_validator import (
     StaticBreadthContributorAssetError,
@@ -278,7 +278,7 @@ class StaticArtifactCombiner:
             entry, asset_warnings = self._without_broken_breadth_contributors(
                 market=market, entry=metadata["entry"], market_dir=market_dir
             )
-            entry, scoreboard_warnings = self._without_broken_scoreboard(
+            entry, optional_warnings = self._without_broken_optional_assets(
                 market=market, entry=entry, market_dir=market_dir
             )
             discovered[market] = {
@@ -286,7 +286,7 @@ class StaticArtifactCombiner:
                 "warnings": [
                     *metadata.get("warnings", []),
                     *asset_warnings,
-                    *scoreboard_warnings,
+                    *optional_warnings,
                 ],
                 "market_dir": market_dir,
                 "source_label": source_label,
@@ -408,25 +408,22 @@ class StaticArtifactCombiner:
         return entry, []
 
     @staticmethod
-    def _without_broken_scoreboard(
+    def _without_broken_optional_assets(
         *, market: str, entry: dict, market_dir: Path
     ) -> tuple[dict, list[str]]:
         assets = entry.get("assets")
-        if not isinstance(assets, dict) or "scoreboard" not in assets:
+        if not isinstance(assets, dict):
             return entry, []
-        try:
-            validate_scoreboard_asset(
-                market=market, market_dir=market_dir, descriptor=assets["scoreboard"]
-            )
-        except StaticAdvertisedPathError as exc:
-            kept_assets = {
-                name: asset for name, asset in assets.items() if name != "scoreboard"
-            }
-            return (
-                {**entry, "assets": kept_assets},
-                [f"{market} scoreboard asset ignored: {exc}"],
-            )
-        return entry, []
+        kept_assets, warnings = dict(assets), []
+        for name, validate in OPTIONAL_ASSET_VALIDATORS.items():
+            if name not in assets:
+                continue
+            try:
+                validate(market=market, market_dir=market_dir, descriptor=assets[name])
+            except StaticAdvertisedPathError as exc:
+                del kept_assets[name]
+                warnings.append(f"{market} {name} asset ignored: {exc}")
+        return ({**entry, "assets": kept_assets} if warnings else entry), warnings
 
     @staticmethod
     def _validate_breadth_contributor_asset(
@@ -643,14 +640,14 @@ class StaticArtifactCombiner:
             for market, artifact in selected.items():
                 market_stage = stage / "markets" / market.lower()
                 shutil.copytree(artifact["market_dir"], market_stage, dirs_exist_ok=True)
-                # The publisher parses every JSON file it ships, so a scoreboard
+                # The publisher parses every JSON file it ships, so an optional asset
                 # dropped for damage would fail the whole site if it stayed.
-                if "scoreboard" not in artifact["entry"].get("assets", {}):
-                    scoreboard = market_stage / "scoreboard.json"
-                    if scoreboard.is_dir() and not scoreboard.is_symlink():
-                        shutil.rmtree(scoreboard)
+                for name in OPTIONAL_ASSET_VALIDATORS.keys() - artifact["entry"].get("assets", {}).keys():
+                    dropped = market_stage / f"{name}.json"
+                    if dropped.is_dir() and not dropped.is_symlink():
+                        shutil.rmtree(dropped)
                     else:
-                        scoreboard.unlink(missing_ok=True)
+                        dropped.unlink(missing_ok=True)
             (stage / "manifest.json").write_text(
                 json.dumps(manifest, indent=2, sort_keys=True) + "\n",
                 encoding="utf-8",

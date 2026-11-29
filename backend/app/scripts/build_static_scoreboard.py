@@ -67,10 +67,11 @@ class StockPriceTable:
     No provider, and the date bounds replace ``period``.
     """
 
-    def __init__(self, db: Session, *, start: date, through: date) -> None:
+    def __init__(self, db: Session, *, start: date, through: date, include_adj_close: bool = False) -> None:
         self._db = db
         self._start = start
         self._through = through
+        self._include_adj_close = include_adj_close
 
     def get_many_cached_only(
         self, symbols: list[str], period: str = "", *, minimum_rows: int = 1
@@ -88,7 +89,7 @@ class StockPriceTable:
                 .order_by(StockPrice.symbol, StockPrice.date)
                 .all()
             )
-            by_symbol = stock_price_frames_by_symbol(rows, include_adj_close=False)
+            by_symbol = stock_price_frames_by_symbol(rows, include_adj_close=self._include_adj_close)
             frames.update((symbol, normalize_price_frame(by_symbol.get(symbol))) for symbol in chunk)
         return frames
 
@@ -267,7 +268,7 @@ def build_scoreboard(
     }
 
 
-def _write_atomic(path: Path, text: str) -> None:
+def write_atomic(path: Path, text: str) -> None:
     temporary = path.with_name(f".{path.name}.tmp")
     temporary.write_text(text, encoding="utf-8")
     os.replace(temporary, path)
@@ -303,9 +304,9 @@ def write_scoreboard(
         generated_at=now,
     )
     target = market_dir / "scoreboard.json"
-    _write_atomic(target, json.dumps(payload, allow_nan=False, separators=(",", ":")) + "\n")
+    write_atomic(target, json.dumps(payload, allow_nan=False, separators=(",", ":")) + "\n")
     entry["assets"]["scoreboard"] = {"path": f"markets/{market.lower()}/scoreboard.json"}
-    _write_atomic(manifest_path, json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    write_atomic(manifest_path, json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     scored_days = sum(_is_scored(day, as_of_date) for day in ledger)
     print(f"{market}: scored {scored_days} of {len(ledger)} ledger days into {len(payload['cohorts'])} cohorts", flush=True)
     return True
