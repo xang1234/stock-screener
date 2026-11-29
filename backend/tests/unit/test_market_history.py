@@ -323,6 +323,16 @@ class FakeRelease:
         (self.state / "artifacts.json").write_text(json.dumps([{"artifacts": listing}]))
 
 
+@pytest.fixture(autouse=True)
+def seed_through_2099(tmp_path, monkeypatch) -> None:
+    """A seed past every session here, so only the factor picks tests rank one."""
+    seed = tmp_path / "seed.jsonl"
+    seed.write_text(
+        '{"as_of_date":"2099-12-31","definition":"minervini-top10-v1","origin":"replay","symbols":["AAA"]}\n'
+    )
+    monkeypatch.setattr(history, "PICKS_SEED", seed)
+
+
 @pytest.fixture
 def release(tmp_path, monkeypatch) -> FakeRelease:
     state = tmp_path / "gh-state"
@@ -1067,3 +1077,186 @@ def test_every_subcommand_runs_without_site_packages_as_the_workflows_do(tmp_pat
         assert result.returncode == 0, result.stdout + result.stderr
 
     assert release.index()["sessions"] == ["2026-10-23", "2026-11-06"]
+
+
+PICK_COLUMNS = ["gics_industry", "minervini_score", "passes_template", "symbol"]
+NO_MATCHES = {"nothing_matches": EXTRACTED_US["presets"]["nothing_matches"]}
+SEED_PICKS = [
+    {"as_of_date": "2026-10-28", "definition": "minervini-top10-v1", "origin": "replay", "symbols": ["OLD1", "OLD2"]},
+    {"as_of_date": "2026-10-29", "definition": "minervini-top10-v1", "origin": "replay", "symbols": ["OLD3"]},
+]
+
+
+@pytest.fixture
+def seed(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "picks-seed.jsonl"
+    path.write_text("".join(f"{history.picks_line(record)}\n" for record in SEED_PICKS))
+    monkeypatch.setattr(history, "PICKS_SEED", path)
+
+
+def ranked_document(as_of: str, *leaders: str) -> dict:
+    """A session whose template passers rank ``leaders`` first, behind a fund that scores higher."""
+    rows = [["Exchange Traded Fund", 99.0, True, "FUND"]]
+    rows += [["Software", 90.0 - offset, True, symbol] for offset, symbol in enumerate(leaders)]
+    return {
+        **document_for(as_of=as_of, presets=NO_MATCHES),
+        "columns": PICK_COLUMNS,
+        "rows": sorted(rows, key=lambda row: row[3]),
+    }
+
+
+def archive_session(release: FakeRelease, document: dict, origin: str = "live") -> None:
+    stamped = history.stamped(document, ledger.parse_timestamp(PUBLISHED_AT), ledger.Origin(origin))
+    release.put(history.session_asset("US", document["as_of_date"]), history.session_bytes(stamped))
+
+
+def put_picks(release: FakeRelease, *records: dict) -> None:
+    release.put(history.PICKS_ASSET, history.picks_bytes({record["as_of_date"]: record for record in records}))
+
+
+def archived(as_of: str, *symbols: str) -> dict:
+    return {"as_of_date": as_of, "definition": "minervini-top10-v1", "origin": "archive", "symbols": list(symbols)}
+
+
+def published_picks(release: FakeRelease) -> list[dict]:
+    return list(history.parse_picks(gzip.decompress(release.read(history.PICKS_ASSET)).decode()).values())
+
+
+def factor_picks(*flags: str) -> int:
+    return history.main(["factor-picks", *flags])
+
+
+def test_the_fund_prefixes_match_the_universe_ingestion() -> None:
+    from app.domain.universe.ingestion import FUND_INDUSTRY_PREFIXES
+
+    assert history.FUND_INDUSTRY_PREFIXES == FUND_INDUSTRY_PREFIXES
+
+
+def test_a_session_ranks_its_template_passers_that_are_not_funds_by_score_then_symbol() -> None:
+    rows = [
+        ["Exchange Traded Fund", 99.0, True, "ETF"],
+        ["Closed-End Fund - Debt", 98.0, True, "CEF"],
+        ["Software", 97.0, False, "FAILS"],
+        ["Software", None, True, "UNSCORED"],
+        [None, 95.0, True, "NOGICS"],
+        *(["Banks", 90.0 - offset, True, f"S{offset}"] for offset in range(8)),
+        ["Banks", 80.0, True, "TIEC"],
+        ["Banks", 80.0, True, "TIEA"],
+        ["Banks", 80.0, True, "TIEB"],
+    ]
+
+    picks = history.ranked_picks({"columns": PICK_COLUMNS, "rows": rows})
+
+    assert picks == ["NOGICS", *(f"S{offset}" for offset in range(8)), "TIEA"]
+
+
+def test_rebuild_splices_the_seed_and_the_archive_with_each_date_once(tmp_path, release, seed, capsys) -> None:
+    release.create()
+    archive_session(release, ranked_document("2026-10-27", "BEFORESEEDEND"))
+    archive_session(release, ranked_document("2026-10-29", "SEEDDAY"))
+    archive_session(release, ranked_document("2026-10-30", "A1", "A2"))
+    archive_session(release, ranked_document("2026-11-02", "PREFIX"), origin="artifact_pre_stage_fix")
+    archive_session(release, ranked_document("2026-11-03", "A3"))
+    put_picks(release, *SEED_PICKS, archived("2026-10-31", "GONE"))
+
+    assert factor_picks("--rebuild") == 0
+
+    assert published_picks(release) == [*SEED_PICKS, archived("2026-10-30", "A1", "A2"), archived("2026-11-03", "A3")]
+    assert "US: 2026-11-02 predates the Stage fix and has no factor picks" in capsys.readouterr().out
+    uploaded = release.read(history.PICKS_ASSET)
+    assert uploaded[4:8] == b"\x00\x00\x00\x00"
+
+    assert factor_picks("--rebuild") == 0
+    assert factor_picks("--rebuild", "--dry-run", str(tmp_path / "dry")) == 0
+
+    assert release.uploads() == [history.PICKS_ASSET]
+    assert "nothing to upload" in capsys.readouterr().out
+    put_picks(release, *SEED_PICKS)
+    assert factor_picks("--rebuild", "--dry-run", str(tmp_path / "dry")) == 0
+    assert (tmp_path / "dry" / "us" / history.PICKS_ASSET).read_bytes() == uploaded
+
+
+def test_record_adds_its_session_and_any_the_list_missed_and_a_rerun_changes_nothing(
+    tmp_path, release, seed, capsys
+) -> None:
+    release.create()
+    archive_session(release, ranked_document("2026-10-30", "A1"))
+    archive_session(release, ranked_document("2026-11-02", "MISSED"))
+    put_picks(release, *SEED_PICKS, archived("2026-10-30", "A1"))
+    days = write_days(tmp_path / "days", ranked_document("2026-11-06", "NEW1", "NEW2"))
+
+    assert record(days) == 0
+
+    assert published_picks(release) == [
+        *SEED_PICKS,
+        archived("2026-10-30", "A1"),
+        archived("2026-11-02", "MISSED"),
+        archived("2026-11-06", "NEW1", "NEW2"),
+    ]
+    downloads = [call[call.index("--pattern") + 1] for call in release.calls() if call[:2] == ["release", "download"]]
+    assert downloads == [history.PICKS_ASSET, "us-2026-11-02.json.gz"]
+    assert release.uploads() == ["us-2026-11-06.json.gz", "index.json", history.PICKS_ASSET]
+
+    assert record(days) == 0
+
+    assert release.uploads() == ["us-2026-11-06.json.gz", "index.json", history.PICKS_ASSET]
+    assert "US: factor picks hold every archived session, nothing to upload" in capsys.readouterr().out
+
+
+def test_record_starts_a_damaged_list_again_from_the_seed_and_the_archive(tmp_path, release, seed, capsys) -> None:
+    release.create()
+    archive_session(release, ranked_document("2026-10-30", "A1"))
+    release.put(history.PICKS_ASSET, b"not gzip")
+
+    assert record(write_days(tmp_path / "days", ranked_document("2026-11-06", "NEW"))) == 0
+
+    assert f"::warning::{history.PICKS_ASSET} is damaged and is rebuilt" in capsys.readouterr().out
+    assert published_picks(release) == [*SEED_PICKS, archived("2026-10-30", "A1"), archived("2026-11-06", "NEW")]
+
+
+def test_a_picks_upload_that_fails_is_reported_and_the_session_still_records(tmp_path, release, seed, capsys) -> None:
+    release.create()
+    release.set_faults(upload={history.PICKS_ASSET: ledger.UPLOAD_ATTEMPTS})
+
+    assert record(write_days(tmp_path / "days", ranked_document("2026-11-06", "NEW"))) == 0
+
+    output = capsys.readouterr().out
+    assert "::warning::US factor picks not updated: could not upload factor-picks-v1.jsonl.gz" in output
+    assert release.index()["sessions"] == ["2026-11-06"]
+    assert history.PICKS_ASSET not in release.assets()
+
+
+def test_a_session_that_cannot_be_ranked_is_left_for_the_next_write(tmp_path, release, seed, capsys) -> None:
+    release.create()
+    archive_session(release, document_for(as_of="2026-10-30"))
+    archive_session(release, ranked_document("2026-11-02", "A2"))
+
+    assert factor_picks() == 1
+
+    assert "::warning::US 2026-10-30 factor picks not ranked" in capsys.readouterr().out
+    assert published_picks(release) == [*SEED_PICKS, archived("2026-11-02", "A2")]
+
+    (release.directory() / "us-2026-10-30.json.gz").unlink()
+    archive_session(release, ranked_document("2026-10-30", "A1"))
+
+    assert factor_picks() == 0
+    assert published_picks(release) == [*SEED_PICKS, archived("2026-10-30", "A1"), archived("2026-11-02", "A2")]
+
+
+def test_the_committed_seed_is_canonical_and_ends_where_the_archive_takes_over(monkeypatch) -> None:
+    monkeypatch.undo()
+    seed = history.read_seed()
+
+    assert (min(seed), max(seed), len(seed)) == ("2025-10-13", "2026-10-29", 264)
+    assert {record["origin"] for record in seed.values()} == {"replay"}
+
+
+def test_factor_picks_runs_without_site_packages_against_the_committed_seed(tmp_path, release) -> None:
+    release.create()
+    archive_session(release, ranked_document("2026-11-06", "NEW"))
+
+    result = run_without_site_packages("factor-picks", "--dry-run", str(tmp_path / "dry"))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    written = history.parse_picks(gzip.decompress((tmp_path / "dry" / "us" / history.PICKS_ASSET).read_bytes()).decode())
+    assert (len(written), written["2026-11-06"]) == (265, archived("2026-11-06", "NEW"))

@@ -4,6 +4,10 @@ Past fundamentals, ratings and screen matches cannot be rebuilt later, and retai
 artifacts expire. Each session is one asset that is never rewritten, so a crash or a
 retry cannot damage history and the first publication of a session wins.
 
+The US Release also holds the factor attribution's picks list, which is derived: the
+committed seed of replayed picks, then each archived session's Minervini top 10. Every
+write fills each archived session the list lacks, so a failed write heals on the next.
+
 Stdlib only: the record-history job holds contents:write and installs nothing.
 """
 
@@ -58,6 +62,16 @@ UPLOADED = "uploaded"
 INDEX_GONE = ("no assets match the file pattern", "HTTP 404")
 # stockscreen_mcp.data imports the MCP SDK, which this job cannot install.
 HEAVY_FIELDS = frozenset({"price_sparkline_data", "rs_sparkline_data", "field_availability"})
+
+PICKS_MARKET = "US"
+PICKS_ASSET = "factor-picks-v1.jsonl.gz"
+PICKS_DEFINITION = "minervini-top10-v1"
+PICKS_PER_SESSION = 10
+PICK_ORIGINS = ("replay", "archive")
+# The live replay's picks (backtest_replay_picks), frozen; the archive ranks every session after its last.
+PICKS_SEED = Path(__file__).resolve().parents[3] / "data" / "factor_picks_seed_us.jsonl"
+# app.domain.universe.ingestion's, whose imports are not stdlib; a test keeps the two equal.
+FUND_INDUSTRY_PREFIXES = ("Exchange Traded Fund", "Closed-End Fund")
 
 
 def release_tag(market: str) -> str:
@@ -277,6 +291,139 @@ def archive(market: str, documents: Iterable[dict[str, Any]], dry_run: Path | No
     heal_index(market, fresh, dry_run)
 
 
+def ranked_picks(document: dict[str, Any]) -> list[str]:
+    """The session's Minervini top 10 as the replay ranks it: template passers that are not
+    funds, by score, ties by symbol."""
+    columns = document["columns"]
+    symbol, passes, score, industry = (
+        columns.index(name) for name in ("symbol", "passes_template", "minervini_score", "gics_industry")
+    )
+    eligible = [
+        row
+        for row in document["rows"]
+        if row[passes] is True
+        and row[score] is not None
+        and not (row[industry] or "").startswith(FUND_INDUSTRY_PREFIXES)
+    ]
+    eligible.sort(key=lambda row: (-row[score], row[symbol]))
+    return [row[symbol] for row in eligible[:PICKS_PER_SESSION]]
+
+
+def picks_line(record: dict[str, Any]) -> str:
+    return json.dumps(
+        {key: record[key] for key in ("as_of_date", "definition", "origin", "symbols")}, separators=(",", ":")
+    )
+
+
+def parse_picks(text: str) -> dict[str, dict[str, Any]]:
+    """Each session's picks by as_of_date; refuses any line picks_line would not have written."""
+    picks: dict[str, dict[str, Any]] = {}
+    for line in text.splitlines():
+        try:
+            record = json.loads(line)
+            valid = (
+                picks_line(record) == line
+                and date.fromisoformat(record["as_of_date"]).isoformat() == record["as_of_date"]
+                and record["definition"] == PICKS_DEFINITION
+                and record["origin"] in PICK_ORIGINS
+                and isinstance(record["symbols"], list)
+                and len(record["symbols"]) <= PICKS_PER_SESSION
+                and all(isinstance(symbol, str) for symbol in record["symbols"])
+            )
+        except (ValueError, KeyError, TypeError) as exc:
+            raise LedgerCorrupt(f"bad factor picks line: {exc!r}") from exc
+        if not valid or record["as_of_date"] in picks:
+            raise LedgerCorrupt(f"factor picks line is not canonical or repeats its date: {line[:120]}")
+        picks[record["as_of_date"]] = record
+    return picks
+
+
+def read_seed() -> dict[str, dict[str, Any]]:
+    return parse_picks(PICKS_SEED.read_text(encoding="utf-8"))
+
+
+def picks_bytes(picks: dict[str, dict[str, Any]]) -> bytes:
+    text = "".join(f"{picks_line(picks[as_of_date])}\n" for as_of_date in sorted(picks))
+    return gzip.compress(text.encode("utf-8"), mtime=0)
+
+
+def published_picks(tag: str, listing: dict[str, str], directory: Path) -> dict[str, dict[str, Any]] | None:
+    """The Release's picks list; None when it is absent or damaged, which the seed and the
+    archive replace."""
+    if listing.get(PICKS_ASSET) != UPLOADED:
+        return None
+    run_gh("release", "download", tag, "--pattern", PICKS_ASSET, "--dir", str(directory))
+    try:
+        return parse_picks(gzip.decompress((directory / PICKS_ASSET).read_bytes()).decode("utf-8"))
+    except (OSError, EOFError, zlib.error, UnicodeDecodeError, LedgerCorrupt) as exc:
+        print(f"::warning::{PICKS_ASSET} is damaged and is rebuilt: {exc!r}", flush=True)
+        return None
+
+
+def archived_document(tag: str, as_of_date: str, directory: Path) -> dict[str, Any]:
+    name = session_asset(PICKS_MARKET, as_of_date)
+    run_gh("release", "download", tag, "--pattern", name, "--dir", str(directory))
+    return json.loads(gzip.decompress((directory / name).read_bytes()))
+
+
+def sync_picks(dry_run: Path | None, *, rebuild: bool = False, recorded: dict[str, Any] | None = None) -> int:
+    """Give the picks list a line for each archived session after the seed that it lacks;
+    returns how many could not be ranked. ``rebuild`` starts from the seed alone, and
+    ``recorded`` is the session this run archived, which a dry run's listing lacks.
+
+    The same seed and archive always give the same bytes. A session that fails is left out,
+    so the next write tries it again.
+    """
+    tag = release_tag(PICKS_MARKET)
+    listing = release_asset_states(tag) or {}
+    seed = read_seed()
+    seed_through = max(seed)
+    on_hand = {recorded["as_of_date"]: recorded} if recorded else {}
+    failed = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        published = published_picks(tag, listing, work)
+        # The seed wins on its own dates, so a damaged list cannot change a replayed one.
+        picks = {**({} if rebuild else published or {}), **seed}
+        for as_of_date in sorted(set(session_dates(listing, PICKS_MARKET)) | set(on_hand)):
+            if as_of_date <= seed_through or as_of_date in picks:
+                continue
+            try:
+                document = on_hand.get(as_of_date) or archived_document(tag, as_of_date, work)
+                if document["origin"] == Origin.ARTIFACT_PRE_STAGE_FIX.value:
+                    print(f"{PICKS_MARKET}: {as_of_date} predates the Stage fix and has no factor picks", flush=True)
+                    continue
+                symbols = ranked_picks(document)
+            except (GhError, OSError, EOFError, zlib.error, KeyError, TypeError, ValueError) as exc:
+                print(f"::warning::{PICKS_MARKET} {as_of_date} factor picks not ranked: {exc!r}", flush=True)
+                failed += 1
+                continue
+            picks[as_of_date] = {
+                "as_of_date": as_of_date,
+                "definition": PICKS_DEFINITION,
+                "origin": "archive",
+                "symbols": symbols,
+            }
+        # Readers add the seed themselves, so a list that only repeats it is not written.
+        if picks == {**(published or {}), **seed}:
+            print(f"{PICKS_MARKET}: factor picks hold every archived session, nothing to upload", flush=True)
+            return failed
+        path = work / PICKS_ASSET
+        path.write_bytes(picks_bytes(picks))
+        outcome = publish(path, PICKS_MARKET, dry_run, upload_index)
+    print(f"{PICKS_MARKET}: factor picks of {len(picks)} sessions through {max(picks)} {outcome}", flush=True)
+    return failed
+
+
+def record_picks(document: dict[str, Any], dry_run: Path | None) -> None:
+    """Add the session just archived to the picks list. A failure is reported but never fails
+    the record, since the next write fills the gap."""
+    try:
+        sync_picks(dry_run, recorded=document)
+    except (LedgerError, OSError, KeyError, TypeError, ValueError) as exc:
+        print(f"::warning::{PICKS_MARKET} factor picks not updated: {exc}; the next record fills them", flush=True)
+
+
 def cmd_extract(args: argparse.Namespace) -> int:
     load_market, evaluate_expression = site_readers()
     data_root, markets = site_markets(args.site_dir)
@@ -308,11 +455,14 @@ def cmd_record(args: argparse.Namespace) -> int:
     failed = bool(markers)
     for path in paths:
         try:
-            document = read_document(path, args.published_at)
-            archive(path.stem, [stamped(document, args.published_at, Origin.LIVE)], args.dry_run)
+            document = stamped(read_document(path, args.published_at), args.published_at, Origin.LIVE)
+            archive(path.stem, [document], args.dry_run)
         except LedgerError as exc:
             print(f"::error::{path.stem}: {exc}", flush=True)
             failed = True
+            continue
+        if path.stem == PICKS_MARKET:
+            record_picks(document, args.dry_run)
     for marker in markers:
         print(f"::error::{marker.stem}: session was not extracted: {marker.read_text(encoding='utf-8')}", flush=True)
     return 1 if failed else 0
@@ -348,6 +498,10 @@ def cmd_backfill(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_factor_picks(args: argparse.Namespace) -> int:
+    return 1 if sync_picks(args.dry_run, rebuild=args.rebuild) else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -370,6 +524,13 @@ def build_parser() -> argparse.ArgumentParser:
     backfill.add_argument("--market", required=True, choices=MARKETS)
     backfill.add_argument("--dry-run", **dry_run)
     backfill.set_defaults(run=cmd_backfill)
+
+    picks = commands.add_parser(
+        "factor-picks", help=f"Add each archived US session after the seed that {PICKS_ASSET} lacks"
+    )
+    picks.add_argument("--rebuild", action="store_true", help="Start from the seed, not the published list")
+    picks.add_argument("--dry-run", **dry_run)
+    picks.set_defaults(run=cmd_factor_picks)
     return parser
 
 
