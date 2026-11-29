@@ -17,6 +17,7 @@ from app.models.stock_universe import StockUniverse
 from app.models.theme import ThemeAlert, ThemeCluster
 from app.schemas.validation import ValidationSourceKind
 from app.services.market_calendar_service import CalendarCoverageExpired
+from app.services.price_cache_service import PERIOD_DAYS
 from app.services.price_row_normalization import normalize_price_frame
 from app.services.validation_service import (
     EvaluatedValidationEvent,
@@ -2207,6 +2208,47 @@ def test_replay_overlap_counting_runs_over_every_stored_pick_before_the_lookback
         (h.horizon_sessions, h.sample_size, h.pending_windows, h.suppressed_overlapping)
         for h in payload.horizons
     ] == [(1, 22, 0, 0), (5, 3, 1, 18), (20, 0, 1, 21), (60, 0, 0, 22)]
+
+
+def test_replay_overlap_counting_reaches_picks_older_than_two_years(session):
+    """Factor attribution prices five years of picks; the page has to count from the same seed."""
+    through = date(2026, 10, 30)
+    sessions = pd.bdate_range(through - timedelta(days=760), through)
+    # Every third session, so each counted pick at 5 sessions suppresses the next one and
+    # dropping the oldest pick flips which recent picks count.
+    for as_of in sessions[:-1:3].date:
+        _add_replay_pick(session, as_of, 1, "NVDA", score=91.5, rs=95)
+    session.commit()
+    bars = pd.DataFrame(
+        [FLAT_ROW] * len(sessions), index=sessions, columns=["Open", "High", "Low", "Close"]
+    )
+
+    class PeriodBoundedCache(_FakePriceCache):
+        """Serves only the ``period`` before ``through``, as PriceCacheService serves before today."""
+
+        def get_many_cached_only(self, symbols, period="2y", *, minimum_rows=50):
+            start = pd.Timestamp(through - timedelta(days=PERIOD_DAYS[period]))
+            return {
+                symbol: None if frame is None else frame[frame.index >= start]
+                for symbol, frame in super().get_many_cached_only(
+                    symbols, period, minimum_rows=minimum_rows
+                ).items()
+            }
+
+    def counted(cache):
+        service = ValidationService(
+            outcome_calculator=PriceOutcomeCalculator(cache({"NVDA": bars, "SPY": bars})),
+            market_calendar=_FixedCalendar(through, list(sessions.date)),
+        )
+        payload = service.get_overview(
+            session,
+            source_kind=ValidationSourceKind.REPLAY_PICK,
+            lookback_days=30,
+            as_of_date=through,
+        )
+        return [event.event_at for event in payload.recent_events if event.counted]
+
+    assert counted(PeriodBoundedCache) == counted(_FakePriceCache) != []
 
 
 def test_freshness_reports_the_latest_replayed_session_of_the_market_and_definition(session):

@@ -42,6 +42,7 @@ from app.services.price_cache_service import PERIOD_DAYS
 from app.services.validation_service import (
     EXTENSION_LOOKBEHIND,
     HORIZONS,
+    PRICE_CACHE_PERIOD,
     PriceOutcomeCalculator,
     ReplayPickValidationSource,
     ScanPickValidationSource,
@@ -55,10 +56,9 @@ FACTOR_SOURCES = {
 }
 # A one-session hold enters and exits on one close, so it earns no close-to-close return.
 ATTRIBUTION_HORIZONS = tuple(horizon for horizon in HORIZONS if horizon > 1)
-# The price cache keeps five years of bars. Picks start late enough that the 50 sessions
-# before each one fall inside that read too, so no pick drops out for lack of bars.
-PRICE_PERIOD = "5y"
-PICK_WINDOW = timedelta(days=PERIOD_DAYS[PRICE_PERIOD]) - EXTENSION_LOOKBEHIND
+# Picks start late enough that the 50 sessions before each one fall inside the validation
+# page's price read too, so no pick drops out for lack of bars.
+PICK_WINDOW = timedelta(days=PERIOD_DAYS[PRICE_CACHE_PERIOD]) - EXTENSION_LOOKBEHIND
 # Above every model's regressor count plus MIN_SPARE_OBSERVATIONS, so no fit can raise.
 MIN_FIT_DAYS = 30
 # Keyed by source, market, horizon, last completed session and a hash of the factor values,
@@ -196,7 +196,7 @@ def collect_portfolio(
         market, min(event.event_at for event in events) - EXTENSION_LOOKBEHIND, through
     )
     frames = price_cache.get_many_cached_only(
-        sorted({event.symbol for event in events}), period=PRICE_PERIOD, minimum_rows=1
+        sorted({event.symbol for event in events}), period=PRICE_CACHE_PERIOD, minimum_rows=1
     )
     # One read serves the evaluation and the returns, so both see the same bars.
     cached = SimpleNamespace(get_many_cached_only=lambda *_args, **_kwargs: frames)

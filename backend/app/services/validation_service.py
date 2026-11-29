@@ -53,7 +53,9 @@ from app.utils.market_hours import (
 
 SCAN_PICK_TOP_N = 10
 RECENT_EVENTS_LIMIT = 25
-PRICE_CACHE_PERIOD = "2y"
+# The price cache keeps five years of bars. Reading all of them prices every stored replay
+# pick that young, so overlap counting seeds each chain where factor attribution does.
+PRICE_CACHE_PERIOD = "5y"
 THEME_ALERT_TYPES = ("breakout", "velocity_spike")
 DEFAULT_MARKET = "US"
 HORIZONS = (1, 5, 20, 60)
@@ -69,7 +71,7 @@ STOP_LOSS_PCT = 7.0
 # while no symbol's chain of overlapping picks reaches further back: an older pick decides
 # whether the next one counts, and so whether that one blocks a pick in the lookback. Upgrade
 # path: replay every earlier pick of the window's symbols, which means ranking every earlier run.
-# Replay picks are stored already, so they count over all of them instead.
+# Replay picks are stored already, so they count over every one PRICE_CACHE_PERIOD prices.
 OVERLAP_LOOKBEHIND = timedelta(days=math.ceil(max(HORIZONS) * 7 / 5) + 21)
 # Calendar days that hold the 50 sessions before an entry that extension reads, with the
 # same holiday margin.
