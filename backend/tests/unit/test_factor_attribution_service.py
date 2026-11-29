@@ -1,3 +1,4 @@
+import threading
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
@@ -12,7 +13,7 @@ from app.database import SessionLocal, get_db
 from app.infra.db.models.backtest_replay import DEFINITION_VERSION, BacktestReplayPick
 from app.models.factor_return import FactorReturn
 from app.schemas.validation import FactorAttributionStatus, ValidationSourceKind
-from app.services import factor_attribution_service
+from app.services import factor_attribution_service, factor_returns_service
 from app.services.factor_attribution_service import factor_attribution
 from app.wiring.bootstrap import get_market_calendar_service, get_price_cache
 
@@ -201,6 +202,44 @@ def test_an_expired_result_rereads_prices(db, monkeypatch):
         )
 
     assert len(reads) == 2
+
+
+def test_concurrent_misses_on_one_key_read_prices_once(db):
+    _store_factors(db, DAYS[:-10])
+    # Loaded here, so the threads share the session only inside the computation.
+    factors = factor_returns_service.load(db, "US")
+    entered, release, reads, results = threading.Event(), threading.Event(), [], []
+
+    def slow_read(symbols, **kwargs):
+        reads.append(symbols)
+        entered.set()
+        release.wait(5)
+        return PRICE_CACHE.get_many_cached_only(symbols, **kwargs)
+
+    def attribute():
+        results.append(
+            factor_attribution(
+                db,
+                CALENDAR,
+                SimpleNamespace(get_many_cached_only=slow_read),
+                source_kind=ValidationSourceKind.REPLAY_PICK,
+                market="US",
+                horizon=5,
+                factors=factors,
+            )
+        )
+
+    first, second = threading.Thread(target=attribute), threading.Thread(target=attribute)
+    first.start()
+    assert entered.wait(5)
+    second.start()
+    second.join(0.3)  # The second request misses while the first is still reading prices.
+    release.set()
+    first.join(5)
+    second.join(5)
+
+    assert len(reads) == 1
+    assert len(results) == 2 and results[0] == results[1]
 
 
 def test_a_source_with_no_held_pick_says_so(db):

@@ -14,6 +14,7 @@ weekly Celery task downloads them.
 
 from __future__ import annotations
 
+import threading
 import time
 from dataclasses import asdict
 from datetime import date, timedelta
@@ -66,6 +67,9 @@ MIN_FIT_DAYS = 30
 # ponytail: per process, cleared at 64 entries; Redis if workers multiply.
 RESULT_TTL_SECONDS = 30 * 60
 _RESULTS: dict[tuple, tuple[float, FactorAttributionResponse]] = {}
+# ponytail: one global lock, so misses on different keys wait for each other too; per-key locks
+# if that ever matters.
+_MISS_LOCK = threading.Lock()
 
 
 def factor_attribution(
@@ -98,17 +102,27 @@ def factor_attribution(
     except CalendarCoverageExpired as exc:
         through = exc.verified_through
     key = (source_kind, market, horizon, through, int(pd.util.hash_pandas_object(factors).sum()))
+    if (cached := _cached(key)) is not None:
+        return cached
+    # Checked again under the lock, so a request that waited reuses the first one's result.
+    with _MISS_LOCK:
+        if (cached := _cached(key)) is not None:
+            return cached
+        portfolio = collect_portfolio(db, calendar, price_cache, source_kind, market, horizon, through)
+        result = _fit(portfolio, factors)
+        # A degenerate fit can come from a price read the next call no longer sees, so it is not kept.
+        if result.status != FactorAttributionStatus.DEGENERATE_FIT:
+            if len(_RESULTS) >= 64:
+                _RESULTS.clear()
+            _RESULTS[key] = (time.monotonic(), result)
+    return result
+
+
+def _cached(key: tuple) -> FactorAttributionResponse | None:
     cached = _RESULTS.get(key)
     if cached is not None and time.monotonic() - cached[0] < RESULT_TTL_SECONDS:
         return cached[1]
-    portfolio = collect_portfolio(db, calendar, price_cache, source_kind, market, horizon, through)
-    result = _fit(portfolio, factors)
-    # A degenerate fit can come from a price read the next call no longer sees, so it is not kept.
-    if result.status != FactorAttributionStatus.DEGENERATE_FIT:
-        if len(_RESULTS) >= 64:
-            _RESULTS.clear()
-        _RESULTS[key] = (time.monotonic(), result)
-    return result
+    return None
 
 
 def _fit(portfolio: pd.DataFrame, factors: pd.DataFrame) -> FactorAttributionResponse:
