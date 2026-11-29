@@ -35,6 +35,7 @@ from app.models.economic_taxonomy_runtime import (
     SourceLineage,
 )
 from app.services.economic_theme_observation_service import materialize_assignment_facts
+from app.utils.datetime_utils import as_aware_utc
 from app.utils.file_hashing import canonical_json_sha256 as _hash
 
 logger = logging.getLogger(__name__)
@@ -423,7 +424,7 @@ class EconomicTaxonomyInterpretationService:
                 status=status,
                 evidence_revision_ordinal=packet.evidence_revision_ordinal,
                 provider_revision_order=provider_order,
-                attempt_created_at=attempt.created_at,
+                attempt_created_at=as_aware_utc(attempt.created_at),
                 assignments=tuple(
                     str(value)
                     for value in session.scalars(

@@ -308,11 +308,19 @@ class EconomicTaxonomyProcessor:
                 .with_for_update()
             ).scalar_one()
             if request.status == "completed":
+                # Read the pointer under the row lock: once it is released an
+                # operator requeue can clear the completed status.
+                attempt_id = (request.result_payload or {}).get(
+                    "classification_attempt_id"
+                )
                 session.rollback()
-                reused = self._completed_result(plan.request_id)
-                if reused is None:
+                if attempt_id is None:
                     raise RuntimeError("completed_request_missing_attempt")
-                return reused
+                return self._result_from_attempt(
+                    session_factory=self.session_factory,
+                    attempt_id=UUID(attempt_id),
+                    reused=True,
+                )
             if request.status != "leased" or request.lease_token != plan.lease_token:
                 raise WorkLeaseError("lease token does not own request")
             existing = self._find_attempt(

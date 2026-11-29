@@ -267,6 +267,11 @@ class InterpretationCandidate:
             )
         object.__setattr__(self, "assignments", tuple(self.assignments))
         _require_text(self.precedence_state, "precedence_state")
+        if (
+            self.attempt_created_at is not None
+            and self.attempt_created_at.tzinfo is None
+        ):
+            raise ValueError("attempt_created_at must be timezone-aware")
 
 
 @dataclass(frozen=True, slots=True)

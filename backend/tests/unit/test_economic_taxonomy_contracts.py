@@ -82,6 +82,18 @@ def test_newer_attempt_of_the_same_packet_wins_a_reclassification():
     assert choose_interpretation(previous=None, candidates=(v2, v1)) == v2
 
 
+def test_interpretation_candidate_rejects_a_naive_creation_time():
+    from datetime import datetime
+
+    with pytest.raises(ValueError, match="attempt_created_at"):
+        InterpretationCandidate(
+            attempt_id="a",
+            status="completed",
+            evidence_revision_ordinal=1,
+            attempt_created_at=datetime(2026, 11, 29, 10, 0),
+        )
+
+
 def test_successful_empty_supersedes_old_interpretation():
     old = _candidate("old", ordinal=1, assignments=("ai-memory",))
     empty = _candidate("empty", ordinal=2, assignments=())
