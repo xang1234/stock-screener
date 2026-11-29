@@ -105,6 +105,11 @@ describe('FactorAttributionCard', () => {
       /^29 of 40 portfolio days have every factor; the fit needs 30\.$/,
     ],
     [
+      { status: 'insufficient_overlap', factors_through: '2026-09-30', n_days: 10, avg_holdings: 5, days_after_factors: 10, fit_days: 0, fits: [] },
+      'Sample too short',
+      /^0 of 10 portfolio days have every factor; the fit needs 30\.$/,
+    ],
+    [
       { status: 'degenerate_fit', factors_through: '2026-09-30', n_days: 60, avg_holdings: 3, days_after_factors: 0, fit_days: 60, fits: [] },
       'No stable fit',
       /60 days have every factor, but the regression has no finite answer/,

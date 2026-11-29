@@ -230,16 +230,59 @@ def test_concurrent_misses_on_one_key_read_prices_once(db):
         )
 
     first, second = threading.Thread(target=attribute), threading.Thread(target=attribute)
-    first.start()
-    assert entered.wait(5)
-    second.start()
-    second.join(0.3)  # The second request misses while the first is still reading prices.
-    release.set()
-    first.join(5)
-    second.join(5)
+    try:
+        first.start()
+        assert entered.wait(5)
+        second.start()
+        second.join(0.3)  # The second request misses while the first is still reading prices.
+    finally:
+        release.set()
+    first.join(10)
+    second.join(10)
+    assert not first.is_alive() and not second.is_alive()
 
     assert len(reads) == 1
     assert len(results) == 2 and results[0] == results[1]
+
+
+def test_a_waiting_request_holds_no_connection(db, monkeypatch):
+    _store_factors(db, DAYS[:-10])
+    held = []
+
+    class Lock:
+        def __enter__(self):
+            held.append(db.in_transaction())
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(factor_attribution_service, "_MISS_LOCK", Lock())
+
+    _attribution(db)
+
+    assert held == [False]
+
+
+def test_a_failed_price_read_is_not_cached(db):
+    reads = []
+
+    def failed_read(symbols, **kwargs):
+        reads.append(symbols)
+        return {symbol: None for symbol in symbols}
+
+    _store_factors(db, DAYS[:-10])
+    for _ in range(2):
+        result = factor_attribution(
+            db,
+            CALENDAR,
+            SimpleNamespace(get_many_cached_only=failed_read),
+            source_kind=ValidationSourceKind.REPLAY_PICK,
+            market="US",
+            horizon=5,
+        )
+
+    assert result.status == FactorAttributionStatus.NO_PICKS
+    assert len(reads) == 2
 
 
 def test_a_source_with_no_held_pick_says_so(db):

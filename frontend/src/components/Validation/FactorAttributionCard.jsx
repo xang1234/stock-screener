@@ -37,8 +37,8 @@ const EMPTY_STATES = {
   unsupported_source: () => ['Not available for this source', 'Factor attribution covers scan picks and replay picks.'],
   no_picks: () => ['No picks yet', 'No stored pick of this source has been held at this horizon.'],
   no_factor_data: () => ['No factor data yet', 'Ken French factors have not been downloaded yet. They refresh weekly.'],
-  // Only days after the factor data can still gain coverage; otherwise more data won't help.
-  insufficient_overlap: (data) => (data.days_after_factors > 0 ? [
+  // Only days after the factor data can still gain coverage, so wait only if they can reach 30.
+  insufficient_overlap: (data) => (data.days_after_factors > 0 && data.fit_days + data.days_after_factors >= 30 ? [
     'Waiting for factor data',
     `${data.fit_days} of ${data.n_days} portfolio days have Ken French data`
       + `${data.factors_through ? ` through ${data.factors_through}` : ''}; the fit needs 30.`

@@ -89,7 +89,8 @@ def test_a_missing_factor_is_sent_and_stored_as_null(db, tmp_path):
     sent = []
 
     def record(_conn, _cursor, _statement, parameters, _context, _executemany):
-        sent.extend(parameters)
+        # SQLite binds a tuple, Postgres a dict of named values.
+        sent.extend(parameters.values() if isinstance(parameters, dict) else parameters)
 
     # SQLite stores a bound NaN as NULL by itself, so check what reaches the driver too:
     # Postgres keeps a bound NaN as NaN.

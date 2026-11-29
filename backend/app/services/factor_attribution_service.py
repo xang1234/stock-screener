@@ -70,6 +70,7 @@ _RESULTS: dict[tuple, tuple[float, FactorAttributionResponse]] = {}
 # ponytail: one global lock, so misses on different keys wait for each other too; per-key locks
 # if that ever matters.
 _MISS_LOCK = threading.Lock()
+CACHED_STATUSES = frozenset({FactorAttributionStatus.OK, FactorAttributionStatus.INSUFFICIENT_OVERLAP})
 
 
 def factor_attribution(
@@ -104,14 +105,18 @@ def factor_attribution(
     key = (source_kind, market, horizon, through, int(pd.util.hash_pandas_object(factors).sum()))
     if (cached := _cached(key)) is not None:
         return cached
+    # Hand the request's connection back before waiting, so waiters never hold pool slots the
+    # lock holder's price read needs.
+    db.rollback()
     # Checked again under the lock, so a request that waited reuses the first one's result.
     with _MISS_LOCK:
         if (cached := _cached(key)) is not None:
             return cached
         portfolio = collect_portfolio(db, calendar, price_cache, source_kind, market, horizon, through)
         result = _fit(portfolio, factors)
-        # A degenerate fit can come from a price read the next call no longer sees, so it is not kept.
-        if result.status != FactorAttributionStatus.DEGENERATE_FIT:
+        # Only results a failed or partial price read cannot produce are kept: a read that
+        # times out returns no frames, which looks like no_picks or a degenerate fit.
+        if result.status in CACHED_STATUSES:
             if len(_RESULTS) >= 64:
                 _RESULTS.clear()
             _RESULTS[key] = (time.monotonic(), result)
