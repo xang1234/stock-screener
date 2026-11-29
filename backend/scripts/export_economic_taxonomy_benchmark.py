@@ -166,17 +166,16 @@ def export_payloads(names, results, *, taxonomy_hash: str, inputs: dict):
     """Build benchmark-actual.json and benchmark-evidence-map.json.
 
     ``results`` maps a case name to its CaseRun, or to the error that stopped
-    it. A name with no result had no scenario. Every name is exported, and a
-    case that did not run exports empty categories, so the evaluator fails it.
+    it. A name with no result had no scenario. Only cases that ran are
+    exported, so the evaluator fails the rest as missing; the evidence map
+    records every name with its status.
     """
 
     from app.services.economic_taxonomy_benchmark_export import (
-        CaseOutcome,
         CaseRun,
         benchmark_actual,
     )
 
-    empty = CaseOutcome([], [], [], [], [])
     outcomes, cases = {}, {}
     for name in names:
         result = results.get(name)
@@ -188,9 +187,9 @@ def export_payloads(names, results, *, taxonomy_hash: str, inputs: dict):
                 {"status": "ran", **result.evidence},
             )
         elif result is None:
-            outcomes[name], cases[name] = empty, {"status": "no_scenario"}
+            cases[name] = {"status": "no_scenario"}
         else:
-            outcomes[name], cases[name] = empty, {"status": "failed", "error": result}
+            cases[name] = {"status": "failed", "error": result}
     actual = {**benchmark_actual(taxonomy_hash, outcomes), **inputs}
     evidence_map = {
         "taxonomy_hash": taxonomy_hash,

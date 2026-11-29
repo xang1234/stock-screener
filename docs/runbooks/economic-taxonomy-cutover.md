@@ -323,8 +323,9 @@ approval. Replay a new cassette twice and require byte-identical
 `benchmark-actual.json` files before you use it.
 
 The exporter writes `benchmark-actual.json` with the anchor's semantic hash,
-the `economic-taxonomy-v1` policy bundle and exactly one complete outcome for
-every fixture name. Beside it, `benchmark-evidence-map.json` records each
+the `economic-taxonomy-v1` policy bundle and one complete outcome for each
+case that ran. A case that failed or has no scenario is left out, so the
+benchmark reports it as `actual_case_missing`. Beside it, `benchmark-evidence-map.json` records each
 case's step, lineage, packet, request, attempt and review ids, the rows behind
 every label, and the claims no anchor quotes. Its `failed` list names cases
 that did not run, and the exporter then exits non-zero. Keep both files with
@@ -334,9 +335,9 @@ Seven cases have no scenario, because the current processor cannot produce
 them: `tanker_segmentation`, `ai_security_mechanism_contrast`,
 `ai_memory_hbm_specificity`, `refining_split`, `social_consolidation`,
 `social_decision_conflict` and `same_source_reclassification`.
-`.plans/economic-benchmark-exporter.md` records why. They export empty
-outcomes and appear under `no_scenario` in the evidence map, so the benchmark
-below fails them. Never fake them. Making them producible is an owner
+`.plans/economic-benchmark-exporter.md` records why. They are left out
+of the export and appear under `no_scenario` in the evidence map, so the
+benchmark below fails them. Never fake them. Making them producible is an owner
 decision, and until then the benchmark cannot pass.
 
 Validate that export with the fail-closed contrast benchmark:

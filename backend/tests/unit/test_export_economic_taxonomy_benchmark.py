@@ -8,13 +8,6 @@ from scripts.export_economic_taxonomy_benchmark import export_payloads
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "economic_taxonomy"
 COPPER = "copper_relationship_direction"
 PSEUDO = "pseudo_theme_rejection"
-CATEGORIES = (
-    "identities",
-    "relationships",
-    "assignments",
-    "interpretation_selections",
-    "retractions",
-)
 
 
 def _fixtures():
@@ -39,7 +32,7 @@ def _export(results):
     )
 
 
-def test_cases_with_no_scenario_or_a_failed_run_export_empty_and_fail_the_benchmark():
+def test_cases_with_no_scenario_or_a_failed_run_are_missing_and_fail_the_benchmark():
     names, (actual, evidence) = _export(
         {COPPER: _copper_run(), PSEUDO: "CassetteMiss: extract:abc"}
     )
@@ -52,7 +45,12 @@ def test_cases_with_no_scenario_or_a_failed_run_export_empty_and_fail_the_benchm
     )
     assert report["errors"] == []
     assert [row["name"] for row in report["cases"] if row["passed"]] == [COPPER]
-    assert actual["cases"]["tanker_segmentation"] == {key: [] for key in CATEGORIES}
+    assert list(actual["cases"]) == [COPPER]
+    assert {
+        row["name"]
+        for row in report["cases"]
+        if "actual_case_missing" in row["errors"]
+    } == set(names) - {COPPER}
     assert actual["cassette_sha256"] == "c"
     assert evidence["cases"][PSEUDO] == {
         "status": "failed",
@@ -66,6 +64,6 @@ def test_cases_with_no_scenario_or_a_failed_run_export_empty_and_fail_the_benchm
 def test_a_case_that_ran_on_another_anchor_is_a_failure():
     _names, (actual, evidence) = _export({COPPER: _copper_run("other-anchor")})
 
-    assert actual["cases"][COPPER] == {key: [] for key in CATEGORIES}
+    assert actual["cases"] == {}
     assert evidence["failed"] == [COPPER]
     assert "other-anchor" in evidence["cases"][COPPER]["error"]
