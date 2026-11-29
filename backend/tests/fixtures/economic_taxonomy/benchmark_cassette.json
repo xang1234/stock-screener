@@ -1664,6 +1664,234 @@
       "operation": "extract",
       "request": {
         "evidence": {
+          "original_text": "Correction: an earlier version of this post was published in error. The author has withdrawn it and it makes no market claim.",
+          "translated_text": null,
+          "translation_version": null,
+          "attachment_hashes": [],
+          "extracted_text_hashes": [],
+          "grounding_snapshot": {},
+          "preparation_version": "benchmark-v1",
+          "source_metadata": {
+            "capture_route": "benchmark",
+            "route_record_id": null
+          }
+        },
+        "policy_version": "economic-extraction-v2",
+        "answer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "candidates"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "successful_empty",
+                "accepted_candidates"
+              ]
+            },
+            "candidates": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "candidate_key",
+                  "display_name",
+                  "raw_facets",
+                  "mechanism",
+                  "evidence_spans",
+                  "relationship_evidence",
+                  "exposure_support",
+                  "development_support",
+                  "candidate_kind",
+                  "securities",
+                  "source_membership_keys"
+                ],
+                "properties": {
+                  "candidate_key": {
+                    "type": "string"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "raw_facets": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "commodity",
+                      "customer",
+                      "end_market",
+                      "geography",
+                      "industry",
+                      "infrastructure",
+                      "macro",
+                      "policy",
+                      "product",
+                      "regulation",
+                      "supply_chain",
+                      "technology"
+                    ],
+                    "properties": {
+                      "commodity": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "customer": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "end_market": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "geography": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "industry": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "infrastructure": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "macro": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "policy": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "product": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "regulation": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "supply_chain": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "technology": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  },
+                  "mechanism": {
+                    "type": "string"
+                  },
+                  "evidence_spans": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "relationship_evidence": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "exposure_support": {
+                    "type": "string",
+                    "enum": [
+                      "direct",
+                      "inferred",
+                      "unsupported",
+                      "unresolved"
+                    ]
+                  },
+                  "development_support": {
+                    "type": "string",
+                    "enum": [
+                      "present",
+                      "absent",
+                      "unresolved"
+                    ]
+                  },
+                  "candidate_kind": {
+                    "type": "string",
+                    "enum": [
+                      "economic_exposure",
+                      "technical_setup"
+                    ]
+                  },
+                  "securities": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "security_id"
+                      ],
+                      "properties": {
+                        "security_id": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  },
+                  "source_membership_keys": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "provider": {
+          "model": "anthropic/claude-haiku-5-5",
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "system_sha256": "0355c4f60eb3e4c91e380cdb80bfab14968f035cd9dc2b9f8e844b71fa514b35"
+        }
+      },
+      "response": {
+        "status": "successful_empty",
+        "candidates": [],
+        "provider_request_id": "msg_011ChXU6qy1nSdbPHxhkxZtS",
+        "actual_cost": "0.000287800000"
+      }
+    },
+    {
+      "operation": "extract",
+      "request": {
+        "evidence": {
           "original_text": "Copper smelter capacity in Chile is being cut as treatment charges collapse.",
           "translated_text": null,
           "translation_version": null,
@@ -1917,6 +2145,234 @@
         ],
         "provider_request_id": "msg_011ChXS9SSWM4SYhnhoD9xzT",
         "actual_cost": "0.000599600000"
+      }
+    },
+    {
+      "operation": "extract",
+      "request": {
+        "evidence": {
+          "original_text": "Correction: the author withdrew this post. It no longer makes any market claim.",
+          "translated_text": null,
+          "translation_version": null,
+          "attachment_hashes": [],
+          "extracted_text_hashes": [],
+          "grounding_snapshot": {},
+          "preparation_version": "benchmark-v1",
+          "source_metadata": {
+            "capture_route": "benchmark",
+            "route_record_id": null
+          }
+        },
+        "policy_version": "economic-extraction-v2",
+        "answer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "candidates"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "successful_empty",
+                "accepted_candidates"
+              ]
+            },
+            "candidates": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "candidate_key",
+                  "display_name",
+                  "raw_facets",
+                  "mechanism",
+                  "evidence_spans",
+                  "relationship_evidence",
+                  "exposure_support",
+                  "development_support",
+                  "candidate_kind",
+                  "securities",
+                  "source_membership_keys"
+                ],
+                "properties": {
+                  "candidate_key": {
+                    "type": "string"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "raw_facets": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "commodity",
+                      "customer",
+                      "end_market",
+                      "geography",
+                      "industry",
+                      "infrastructure",
+                      "macro",
+                      "policy",
+                      "product",
+                      "regulation",
+                      "supply_chain",
+                      "technology"
+                    ],
+                    "properties": {
+                      "commodity": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "customer": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "end_market": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "geography": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "industry": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "infrastructure": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "macro": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "policy": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "product": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "regulation": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "supply_chain": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "technology": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  },
+                  "mechanism": {
+                    "type": "string"
+                  },
+                  "evidence_spans": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "relationship_evidence": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "exposure_support": {
+                    "type": "string",
+                    "enum": [
+                      "direct",
+                      "inferred",
+                      "unsupported",
+                      "unresolved"
+                    ]
+                  },
+                  "development_support": {
+                    "type": "string",
+                    "enum": [
+                      "present",
+                      "absent",
+                      "unresolved"
+                    ]
+                  },
+                  "candidate_kind": {
+                    "type": "string",
+                    "enum": [
+                      "economic_exposure",
+                      "technical_setup"
+                    ]
+                  },
+                  "securities": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "security_id"
+                      ],
+                      "properties": {
+                        "security_id": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  },
+                  "source_membership_keys": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "provider": {
+          "model": "anthropic/claude-haiku-5-5",
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "system_sha256": "0355c4f60eb3e4c91e380cdb80bfab14968f035cd9dc2b9f8e844b71fa514b35"
+        }
+      },
+      "response": {
+        "status": "successful_empty",
+        "candidates": [],
+        "provider_request_id": "msg_011ChXU7Bdhjtn4EUTSdN6tq",
+        "actual_cost": "0.000287000000"
       }
     },
     {
