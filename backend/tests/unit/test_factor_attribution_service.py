@@ -120,7 +120,8 @@ def test_every_model_fits_over_the_days_the_factors_cover(db):
 
     assert result.status == FactorAttributionStatus.OK
     assert result.factors_through == DAYS[-11].isoformat()
-    assert result.start == DAYS[1].isoformat()  # a pick enters at the next session
+    # A pick enters at the next session and earns from the close after that one.
+    assert result.start == DAYS[2].isoformat()
     assert result.end > result.factors_through
     assert result.days_after_factors > 0
     assert [fit.model for fit in result.fits] == list(FACTOR_MODELS)
@@ -213,10 +214,8 @@ def test_a_source_with_no_held_pick_says_so(db):
 
 def test_days_missing_a_factor_do_not_count_toward_the_fit(db):
     _store_factors(db, DAYS[:-10])
-    covered = _attribution(db).fit_days
-    factor_attribution_service._RESULTS.clear()
-    missing = [day for day in DAYS[:-10]][: covered - 20]
-    db.query(FactorReturn).filter(FactorReturn.date.in_(missing)).update(
+    # Every factor day but the last 20 loses momentum, so at most 20 days stay covered.
+    db.query(FactorReturn).filter(FactorReturn.date.in_(DAYS[:-30])).update(
         {FactorReturn.mom: None}, synchronize_session=False
     )
     db.commit()

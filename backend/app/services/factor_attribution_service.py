@@ -1,6 +1,6 @@
 """Factor attribution of a source's stored picks against the market's daily factors.
 
-Every stored pick counted at one validation horizon is held from its entry session's open to
+Every stored pick counted at one validation horizon is held from its entry session's close to
 its exit session's close, or through the last completed session while its window is open.
 The held picks' daily returns average into a calendar-time portfolio, and its excess return
 is regressed on each model in FACTOR_MODELS. Returns are not stopped out.
