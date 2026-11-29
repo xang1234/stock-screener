@@ -1,0 +1,70 @@
+from datetime import date
+
+import numpy as np
+import pytest
+
+from app.database import SessionLocal
+from app.models.factor_return import FactorReturn
+from app.services import factor_returns_service
+from app.tasks.factor_returns_tasks import refresh_factor_returns
+
+FIVE_FACTOR_CSV = (
+    "This file was created by using the 202609 CRSP database.\r\n"
+    "\r\n"
+    ",Mkt-RF,SMB,HML,RMW,CMA,RF\r\n"
+    "20260929,   -0.21,   -0.03,  -99.99,   -0.26,   -0.43,    0.01\r\n"
+    "20260930,   -0.26,    0.10,   -0.88,   -0.35,    0.19,    0.01\r\n"
+    "\r\n"
+)
+MOMENTUM_CSV = ",Mom\r\n20260929,  -0.31\r\n20260930,   0.42\r\n\r\n"
+
+
+def _write_factor_files(folder, five=FIVE_FACTOR_CSV):
+    (folder / "F-F_Research_Data_5_Factors_2x3_daily.csv").write_text(five, encoding="latin-1")
+    (folder / "F-F_Momentum_Factor_daily.csv").write_text(MOMENTUM_CSV, encoding="latin-1")
+
+
+@pytest.fixture
+def db():
+    session = SessionLocal()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+def test_refreshing_twice_keeps_one_row_per_day_and_a_revision_overwrites(db, tmp_path):
+    _write_factor_files(tmp_path)
+
+    assert factor_returns_service.refresh(db, "US", factors_dir=tmp_path) == 2
+    first = factor_returns_service.load(db, "US")
+    factor_returns_service.refresh(db, "US", factors_dir=tmp_path)
+
+    assert db.query(FactorReturn).count() == 2
+    assert factor_returns_service.load(db, "US").equals(first)
+    assert list(first.columns) == ["mkt_rf", "smb", "hml", "rmw", "cma", "mom", "rf"]
+    assert first.loc["2026-09-30", "mom"] == pytest.approx(0.0042)
+    assert np.isnan(first.loc["2026-09-29", "hml"])
+
+    _write_factor_files(tmp_path, FIVE_FACTOR_CSV.replace("-0.26,    0.10", "-0.30,    0.10"))
+    factor_returns_service.refresh(db, "US", factors_dir=tmp_path)
+
+    revised = factor_returns_service.load(db, "US")
+    assert revised.loc["2026-09-30", "mkt_rf"] == pytest.approx(-0.0030)
+    assert revised.loc["2026-09-29", "mkt_rf"] == pytest.approx(-0.0021)
+    assert factor_returns_service.load(db, "HK").empty
+
+
+def test_a_failed_refresh_task_keeps_the_stored_rows(db, tmp_path, monkeypatch):
+    _write_factor_files(tmp_path)
+    factor_returns_service.refresh(db, "US", factors_dir=tmp_path)
+
+    def unreachable(*_args, **_kwargs):
+        raise ConnectionError("mba.tuck.dartmouth.edu unreachable")
+
+    monkeypatch.setattr(factor_returns_service.requests, "get", unreachable)
+    with pytest.raises(ConnectionError):
+        refresh_factor_returns.run()
+
+    stored = factor_returns_service.load(db, "US")
+    assert list(stored.index.date) == [date(2026, 9, 29), date(2026, 9, 30)]
