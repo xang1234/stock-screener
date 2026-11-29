@@ -19,6 +19,7 @@ import shlex
 import subprocess
 import sys
 import time
+import traceback
 from contextlib import ExitStack, contextmanager
 from hashlib import sha256
 from pathlib import Path
@@ -308,7 +309,10 @@ def _run_cases(server, names, scenarios, entries, *, record_to: Path | None):
                     reservations=reservations,
                 )
             # A replay miss or a step that does not settle fails this case only.
-            except (CassetteMiss, Exception) as exc:  # noqa: BLE001
+            except CassetteMiss as exc:
+                results[name] = f"{type(exc).__name__}: {exc}"
+            except Exception as exc:  # noqa: BLE001
+                traceback.print_exc()
                 results[name] = f"{type(exc).__name__}: {exc}"
             if record_to:
                 entries = provider.entries
