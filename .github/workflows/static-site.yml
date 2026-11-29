@@ -783,25 +783,46 @@ jobs:
             --ledger-dir /tmp/scoreboard-ledger
 
       # Ken French factors are US only. Download only, as for the ledger: record-history
-      # in static-site-publish.yml writes the picks list. Without it the fit uses the
-      # committed seed, and the script says so. Its own process and time cap, so neither
-      # a Ken French outage nor a slow fit can lose the market.
-      - name: Build US factor attribution
+      # in static-site-publish.yml writes the picks list. A Release without one fits the
+      # committed seed, with a warning. A failed listing or download, or a list that is
+      # not uploaded, fails this step, so the fit is skipped and nothing is advertised.
+      - name: Download US factor picks
+        id: download-factor-picks
         if: ${{ matrix.market == 'US' && steps.export-market.outputs.has_artifact == 'true' }}
         continue-on-error: true
-        timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          assets="$(gh release view market-history-us-v1 --repo "${{ github.repository }}" --json assets)"
+          state="$(jq -r '.assets[] | select(.name == "factor-picks-v1.jsonl.gz") | .state' <<<"$assets")"
+          if [ -z "$state" ]; then
+            echo "::warning::market-history-us-v1 has no factor-picks-v1.jsonl.gz; the fit uses the committed seed only."
+            exit 0
+          fi
+          if [ "$state" != uploaded ]; then
+            echo "::error::factor-picks-v1.jsonl.gz is ${state}; see docs/runbooks/market-history.md#factor-picks"
+            exit 1
+          fi
           mkdir -p /tmp/factor-picks
           gh release download market-history-us-v1 \
             --repo "${{ github.repository }}" \
             --pattern factor-picks-v1.jsonl.gz \
-            --dir /tmp/factor-picks || true
+            --dir /tmp/factor-picks
+          echo "picks=/tmp/factor-picks/factor-picks-v1.jsonl.gz" >> "$GITHUB_OUTPUT"
+
+      # Its own process and time cap, so neither a Ken French outage nor a slow fit can
+      # lose the market.
+      - name: Build US factor attribution
+        if: ${{ matrix.market == 'US' && steps.export-market.outputs.has_artifact == 'true' && steps.download-factor-picks.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          PICKS: ${{ steps.download-factor-picks.outputs.picks }}
+        run: |
           cd backend
           python -m app.scripts.build_static_factor_attribution \
             --market-dir /tmp/static-data/markets/us \
-            --picks /tmp/factor-picks/factor-picks-v1.jsonl.gz
+            ${PICKS:+--picks "$PICKS"}
 
       - name: Upload market artifact
         id: upload-market-artifact

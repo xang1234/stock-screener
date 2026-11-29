@@ -1296,19 +1296,93 @@ def test_market_scoreboard_arguments_name_the_uploaded_market_directory() -> Non
 
 def test_us_factor_attribution_runs_after_the_scoreboard_and_cannot_lose_the_market() -> None:
     names = _step_names(_site_workflow()["jobs"]["build-market"]["steps"])
-    position = names.index("Build US factor attribution")
-    assert names.index("Build market scoreboard") < position < names.index("Upload market artifact")
+    download = names.index("Download US factor picks")
+    build = names.index("Build US factor attribution")
+    assert names.index("Build market scoreboard") < download < build < names.index("Upload market artifact")
 
-    step = _market_step("Build US factor attribution")
-    assert step["if"] == "${{ matrix.market == 'US' && steps.export-market.outputs.has_artifact == 'true' }}"
-    assert step["continue-on-error"] is True
-    assert step["timeout-minutes"] == 15
-    assert _workflow_script_args(step["run"], "app.scripts.build_static_factor_attribution") == [
+    us_artifact = "matrix.market == 'US' && steps.export-market.outputs.has_artifact == 'true'"
+    for step in (_market_step("Download US factor picks"), _market_step("Build US factor attribution")):
+        assert us_artifact in step["if"]
+        assert step["continue-on-error"] is True
+    build_step = _market_step("Build US factor attribution")
+    assert "steps.download-factor-picks.outcome == 'success'" in build_step["if"]
+    assert build_step["timeout-minutes"] == 15
+    assert build_step["env"]["PICKS"] == "${{ steps.download-factor-picks.outputs.picks }}"
+
+
+FACTOR_PICKS_GH = """\
+import json, os, pathlib, sys
+
+args = sys.argv[1:]
+state, fail = os.environ["PICKS_STATE"], os.environ["PICKS_FAIL"]
+if args[:2] == ["release", "view"]:
+    if fail == "view":
+        sys.exit("HTTP 502")
+    assets = [{"name": "index.json", "state": "uploaded"}]
+    if state != "absent":
+        assets.append({"name": "factor-picks-v1.jsonl.gz", "state": state})
+    print(json.dumps({"assets": assets}))
+elif args[:2] == ["release", "download"]:
+    if fail == "download":
+        sys.exit("HTTP 502")
+    pathlib.Path(args[args.index("--dir") + 1], args[args.index("--pattern") + 1]).write_bytes(b"picks")
+else:
+    sys.exit(f"unexpected gh call: {args}")
+"""
+
+
+def _run_step_script(step: dict, tmp_path: Path, **env: str) -> subprocess.CompletedProcess:
+    run = step["run"].replace("${{ github.repository }}", "owner/repo").replace("/tmp/", f"{tmp_path}/")
+    full_env = {**os.environ, "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}", **env}
+    return subprocess.run(
+        ["bash", "-e", "-c", run], cwd=tmp_path, env=full_env, capture_output=True, text=True, check=False
+    )
+
+
+@pytest.mark.parametrize(
+    ("state", "fail", "picks_args"),
+    [
+        pytest.param("absent", "", [], id="absent-fits-the-seed"),
+        pytest.param("uploaded", "", ["--picks", "{tmp}/factor-picks/factor-picks-v1.jsonl.gz"], id="uploaded"),
+        pytest.param("starter", "", None, id="not-uploaded-skips-the-fit"),
+        pytest.param("uploaded", "download", None, id="failed-download-skips-the-fit"),
+        pytest.param("uploaded", "view", None, id="failed-listing-skips-the-fit"),
+    ],
+)
+def test_us_factor_picks_are_fitted_only_when_downloaded_or_absent_from_the_release(
+    tmp_path, state, fail, picks_args
+) -> None:
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "backend").mkdir()
+    _write_fake_gh(tmp_path / "bin" / "gh", FACTOR_PICKS_GH)
+    python = tmp_path / "bin" / "python"
+    python.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$ARGV_FILE"\n', encoding="utf-8")
+    python.chmod(0o755)
+    outputs = tmp_path / "github-output"
+    outputs.write_text("")
+
+    download = _run_step_script(
+        _market_step("Download US factor picks"), tmp_path, PICKS_STATE=state, PICKS_FAIL=fail, GITHUB_OUTPUT=str(outputs)
+    )
+
+    if picks_args is None:
+        assert download.returncode != 0
+        return
+    assert download.returncode == 0, download.stderr
+    assert ("::warning::" in download.stdout) is (state == "absent")
+    picks = dict(line.split("=", 1) for line in outputs.read_text().splitlines()).get("picks", "")
+    argv = tmp_path / "argv"
+    build = _run_step_script(_market_step("Build US factor attribution"), tmp_path, PICKS=picks, ARGV_FILE=str(argv))
+    assert build.returncode == 0, build.stderr
+    assert argv.read_text().splitlines() == [
+        "-m",
+        "app.scripts.build_static_factor_attribution",
         "--market-dir",
-        "/tmp/static-data/markets/us",
-        "--picks",
-        "/tmp/factor-picks/factor-picks-v1.jsonl.gz",
+        "/tmp/static-data/markets/us".replace("/tmp/", f"{tmp_path}/"),
+        *(arg.format(tmp=tmp_path) for arg in picks_args),
     ]
+    if picks_args:
+        assert Path(picks_args[1].format(tmp=tmp_path)).read_bytes() == b"picks"
 
 
 def test_static_site_workflow_only_reads_the_market_history_release() -> None:
@@ -1321,7 +1395,7 @@ def test_static_site_workflow_only_reads_the_market_history_release() -> None:
     ]
     assert len(history_runs) == 1
     assert "gh release download market-history-us-v1" in history_runs[0]
-    for write in ("upload", "create", "delete", "market_history"):
+    for write in ("release upload", "release create", "release delete", "delete-asset", "market_history"):
         assert write not in history_runs[0]
 
 
