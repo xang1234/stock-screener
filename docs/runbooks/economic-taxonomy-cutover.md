@@ -270,8 +270,7 @@ inside the Social projection transaction or the publication fence.
 
 Republish shadow after catch-up. Readers serve the published shadow
 generation, so they still show the state before catch-up. The `refresh` task
-skips every mode except `economic`, so it does not republish shadow. The
-benchmark export below must read current output:
+skips every mode except `economic`, so it does not republish shadow:
 
 ```bash
 ./venv/bin/python scripts/publish_economic_taxonomy.py \
@@ -287,21 +286,58 @@ the seed refuses such an `--actor` and settings reject such an
 target unless a reviewed operation ran since. Use the anchor's semantic hash as
 `RECORDED_SEMANTIC_HASH` below.
 
-The repository has no exporter for `benchmark-actual.json` yet. The
-`benchmark_cases` in `contract_cases.json` hold only `required` and `forbidden`
-outcome labels. They hold no inputs. An exporter needs an input scenario for
-each case before it can produce this file. Running the fixtures processes new
-requests, so republish shadow again after they finish and before you export.
+Create `$RELEASE_DIR/benchmark-actual.json` from a clone of the live database,
+on the host that runs the live stack. A fresh seed cannot stand in for the
+clone: the anchor's semantic hash covers its random `semantic_key`s and its
+legacy mapping rows. The exporter takes a read-only `pg_dump` inside the live
+postgres container and restores it into a throwaway `postgres:16-alpine`
+container on 127.0.0.1. Market data tables are restored empty, because the
+processor never reads them. The exporter then moves the clone's processing
+head back to the anchor, so fixture posts resolve against the anchor and not
+against the live themes. It stops if the anchor's rows no longer give its
+sealed semantic hash. Each case runs on its own `CREATE DATABASE ... TEMPLATE`
+copy of that clone, through the deployed pipeline. Discovery and processing
+see only the case's own sources, so the clone's live backlog is never claimed.
+The live database is only read.
 
-Create `$RELEASE_DIR/benchmark-actual.json` by running every named
-`benchmark_cases` fixture through the deployed shadow processor and exporting
-the shadow reader's observed identities, relationships, assignments,
-interpretation selections, and retractions. This is a reviewed release input,
-not a file that may be synthesized from each fixture's `required` section (that
-would make the benchmark tautological). The export must contain the anchor's
-semantic hash, `economic-taxonomy-v1` policy bundle, and exactly one
-complete outcome for every fixture name. Preserve the case-to-source evidence
-map alongside it.
+```bash
+./venv/bin/python scripts/export_economic_taxonomy_benchmark.py \
+  --out-dir "$RELEASE_DIR"
+```
+
+The `benchmark_cases` in `contract_cases.json` hold only `required` and
+`forbidden` outcome labels. The inputs are in
+`tests/fixtures/economic_taxonomy/benchmark_scenarios.json`: post text,
+metadata and claim anchors, never outcome labels. The loader refuses a
+scenario file that contains `theme:`. Every observed label is derived from the
+rows the case wrote. The export is a reviewed release input. Never synthesize
+it from a fixture's `required` section, which would make the benchmark
+tautological.
+
+Provider responses come from a cassette. By default the exporter replays
+`tests/fixtures/economic_taxonomy/benchmark_cassette.json` and makes no provider
+call. A request with no recorded response fails that case, not the run. With
+`--record`, the exporter calls Claude Haiku 5.5 for each extraction and claim
+review, then writes the cassette. That run is paid, so it needs owner
+approval. Replay a new cassette twice and require byte-identical
+`benchmark-actual.json` files before you use it.
+
+The exporter writes `benchmark-actual.json` with the anchor's semantic hash,
+the `economic-taxonomy-v1` policy bundle and exactly one complete outcome for
+every fixture name. Beside it, `benchmark-evidence-map.json` records each
+case's step, lineage, packet, request, attempt and review ids, the rows behind
+every label, and the claims no anchor quotes. Its `failed` list names cases
+that did not run, and the exporter then exits non-zero. Keep both files with
+the release evidence.
+
+Seven cases have no scenario, because the current processor cannot produce
+them: `tanker_segmentation`, `ai_security_mechanism_contrast`,
+`ai_memory_hbm_specificity`, `refining_split`, `social_consolidation`,
+`social_decision_conflict` and `same_source_reclassification`.
+`.plans/economic-benchmark-exporter.md` records why. They export empty
+outcomes and appear under `no_scenario` in the evidence map, so the benchmark
+below fails them. Never fake them. Making them producible is an owner
+decision, and until then the benchmark cannot pass.
 
 Validate that export with the fail-closed contrast benchmark:
 
