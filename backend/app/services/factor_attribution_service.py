@@ -87,12 +87,14 @@ def factor_attribution(
         through = exc.verified_through
     factors_through = factors.index[-1]
     key = (source_kind, market, horizon, through, factors_through)
-    if key not in _RESULTS:
+    result = _RESULTS.get(key)
+    if result is None:
+        portfolio = collect_portfolio(db, calendar, price_cache, source_kind, market, horizon, through)
+        result = _fit(portfolio, factors)
         if len(_RESULTS) >= 64:
             _RESULTS.clear()
-        portfolio = collect_portfolio(db, calendar, price_cache, source_kind, market, horizon, through)
-        _RESULTS[key] = _fit(portfolio, factors)
-    return _RESULTS[key]
+        _RESULTS[key] = result
+    return result
 
 
 def _fit(portfolio: pd.DataFrame, factors: pd.DataFrame) -> FactorAttributionResponse:
