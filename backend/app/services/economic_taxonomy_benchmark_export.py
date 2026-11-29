@@ -30,9 +30,7 @@ from app.models.economic_taxonomy_runtime import (
     ClaimReviewArtifact,
     ClassificationAttempt,
     ExtractionArtifact,
-    InterpretationSelection,
-    ReaderCapabilityManifest,
-    ServingGeneration,
+    ProcessingRequest,
     SourceLineage,
     TaxonomyAuthority,
 )
@@ -42,13 +40,10 @@ from app.services.economic_source_admission import (
     EvidenceAdmission,
 )
 from app.services.economic_taxonomy_benchmark_store import benchmark_anchor_version
+from app.services.economic_taxonomy_fence import producer_write
 from app.services.economic_taxonomy_interpretations import (
     EconomicTaxonomyInterpretationService,
 )
-from app.services.economic_taxonomy_publication import (
-    EconomicTaxonomyPublicationCoordinator,
-)
-from app.services.economic_taxonomy_seed import seed_governed_snapshot
 from app.tasks.economic_taxonomy_tasks import (
     MAX_BATCH_SIZE,
     POLICY_BUNDLE_VERSION,
@@ -376,58 +371,45 @@ PRINCIPAL = AdminPrincipal(
     auth_method="service_principal",
     roles=frozenset({"taxonomy:review"}),
 )
-_CAPABILITY_HASH = "economic-taxonomy-benchmark-export"
+_PROCESSING_MODES = {"shadow", "dual", "economic"}
 
 
-def _publish_shadow(session_factory) -> None:
-    with session_factory() as session:
-        capability_id = session.scalar(
-            select(ReaderCapabilityManifest.id).where(
-                ReaderCapabilityManifest.consumer_test_hash == _CAPABILITY_HASH
-            )
-        )
-    coordinator = EconomicTaxonomyPublicationCoordinator(session_factory)
-    prepared = coordinator.prepare_generation(
-        coordinator.capture_cutoff(principal=PRINCIPAL),
-        principal=PRINCIPAL,
-        reader_capability_manifest_id=capability_id,
-        target_mode="shadow",
-    )
-    coordinator.publish_generation(prepared.id, principal=PRINCIPAL)
+def point_head_at_anchor(session_factory) -> str:
+    """Move the processing head back to its benchmark anchor; return the anchor's hash.
 
-
-def prepare_case_database(session_factory) -> str:
-    """Seed, seal and shadow-publish the governed snapshot on an empty database.
-
-    Returns the anchor's semantic hash. Use a disposable database only: the
-    append-only processing head keeps every fixture theme a case creates.
+    Fixture posts then resolve against the anchor, not the live themes that
+    processor catch-up added since. Use a clone only: the append-only head keeps
+    every theme a case creates. It refuses an anchor whose rows no longer give
+    its sealed semantic hash, and changes nothing when the head is the anchor.
     """
 
-    coordinator = EconomicTaxonomyPublicationCoordinator
     with session_factory() as session:
-        draft_id = seed_governed_snapshot(session, actor=PRINCIPAL.subject)
-    with session_factory() as session:
-        anchor = EconomicTaxonomyRepository(session).seal_draft(draft_id)
-        # ponytail: a disposable database skips the release reader-capability gate.
-        session.add(
-            ReaderCapabilityManifest(
-                backend_contract=coordinator.REQUIRED_BACKEND_CONTRACT,
-                frontend_contract=coordinator.REQUIRED_FRONTEND_CONTRACT,
-                migration_version=coordinator.REQUIRED_MIGRATION_VERSION,
-                consumer_test_hash=_CAPABILITY_HASH,
-                verified_by=PRINCIPAL.subject,
+        epoch = session.get(TaxonomyAuthority, 1).authority_epoch
+        with producer_write(
+            session, expected_epoch=epoch, allowed_modes=_PROCESSING_MODES
+        ) as authority:
+            anchor = benchmark_anchor_version(
+                session, authority.processing_taxonomy_version_id
             )
-        )
-        session.commit()
-        anchor_hash = anchor.semantic_hash
-    _publish_shadow(session_factory)
+            anchor_id, anchor_hash = anchor.id, anchor.semantic_hash
+            recomputed = EconomicTaxonomyRepository(session).semantic_hash(anchor_id)
+            if recomputed != anchor_hash:
+                raise RuntimeError(
+                    f"anchor_hash_mismatch: sealed {anchor_hash}, rows give {recomputed}"
+                )
+            if authority.processing_taxonomy_version_id != anchor_id:
+                authority.processing_taxonomy_version_id = anchor_id
+                # Work observed against the old head goes stale, as after any head move.
+                authority.processing_head_revision += 1
+            session.commit()
     return anchor_hash
 
 
 @dataclass(frozen=True, slots=True)
 class CaseRun:
     outcome: CaseOutcome
-    taxonomy_hash: str  # semantic hash of the published generation's anchor
+    taxonomy_hash: str  # semantic hash of the processing head's anchor
+    evidence: dict[str, Any]  # per-step ids, label -> row ids, unlabeled rows
 
 
 @dataclass(slots=True)
@@ -439,14 +421,38 @@ class _Trail:
     sources: dict[UUID, str] = field(default_factory=dict)  # lineage -> alias
     families: dict[UUID, str] = field(default_factory=dict)  # family -> alias
     served: list[tuple[AttemptRef, ...]] = field(default_factory=list)
+    steps: list[dict[str, str]] = field(default_factory=list)
 
 
-def run_case(session_factory, scenario: Scenario, *, provider) -> CaseRun:
-    """Run each step through the deployed pipeline, republish shadow, label the rows."""
+def _case_attempts(lineage_ids: Iterable[UUID]):
+    return (
+        select(ClassificationAttempt)
+        .join(
+            ProcessingRequest,
+            ProcessingRequest.id == ClassificationAttempt.processing_request_id,
+        )
+        .where(ProcessingRequest.source_lineage_id.in_(tuple(lineage_ids)))
+    )
 
-    pipeline = build_default_economic_taxonomy_pipeline(session_factory, provider=provider)
+
+def run_case(
+    session_factory, scenario: Scenario, *, provider, reservations=None
+) -> CaseRun:
+    """Run each step through the deployed pipeline, then label the case's rows.
+
+    Discovery and processing see only the case's lineages, so other work in the
+    database, such as a clone's live backlog, is never claimed or sent to the
+    provider. A recording run passes the provider's budget ``reservations``.
+    """
+
+    pipeline = build_default_economic_taxonomy_pipeline(
+        session_factory, provider=provider, reservations=reservations
+    )
     service = EconomicTaxonomyTaskService(session_factory, pipeline=pipeline)
     interpretations = EconomicTaxonomyInterpretationService(session_factory)
+    with session_factory() as session:
+        head_id = session.get(TaxonomyAuthority, 1).processing_taxonomy_version_id
+        anchor_id = benchmark_anchor_version(session, head_id).id
     trail = _Trail()
     for step in scenario.steps:
         with session_factory() as session:
@@ -457,13 +463,25 @@ def run_case(session_factory, scenario: Scenario, *, provider) -> CaseRun:
         trail.packets.setdefault(admitted.packet_id, step.alias)
         trail.sources.setdefault(admitted.source_lineage_id, step.source)
         trail.families.setdefault(admitted.source_family_id, step.family)
-        service.discover(limit=MAX_BATCH_SIZE)
-        result = service.process(limit=MAX_BATCH_SIZE, worker_id=PRINCIPAL.subject)
+        trail.steps.append(
+            {
+                "alias": step.alias,
+                "source": step.source,
+                "lineage_id": str(admitted.source_lineage_id),
+                "packet_id": str(admitted.packet_id),
+                "precedence_state": admitted.precedence_state,
+            }
+        )
+        scope = tuple(trail.sources)
+        service.discover(limit=MAX_BATCH_SIZE, source_lineage_ids=scope)
+        result = service.process(
+            limit=MAX_BATCH_SIZE, worker_id=PRINCIPAL.subject, source_lineage_ids=scope
+        )
         if result["status"] != "ok" or result["retryable"]:
             raise RuntimeError(f"benchmark step {step.alias} did not settle: {result}")
         with session_factory() as session:
-            for attempt_id in session.scalars(select(ClassificationAttempt.id)):
-                trail.attempts.setdefault(attempt_id, step.alias)
+            for attempt in session.scalars(_case_attempts(scope)):
+                trail.attempts.setdefault(attempt.id, step.alias)
             served = (
                 (source, interpretations.default_attempt(session, lineage_id))
                 for lineage_id, source in trail.sources.items()
@@ -475,16 +493,75 @@ def run_case(session_factory, scenario: Scenario, *, provider) -> CaseRun:
                     if attempt is not None
                 )
             )
-    _publish_shadow(session_factory)
     with session_factory() as session:
-        rows, taxonomy_hash = _read_rows(session, scenario, trail)
-    return CaseRun(label_case(rows), taxonomy_hash)
+        rows, version_id = _read_rows(
+            session, scenario, trail, interpretations, anchor_id=anchor_id
+        )
+        evidence = {
+            "anchor_taxonomy_version_id": str(anchor_id),
+            "taxonomy_version_id": str(version_id),
+            "steps": [_step_evidence(session, step) for step in trail.steps],
+            **label_evidence(rows),
+        }
+        taxonomy_hash = benchmark_anchor_version(session, version_id).semantic_hash
+    return CaseRun(label_case(rows), taxonomy_hash, evidence)
 
 
-def _read_rows(session, scenario: Scenario, trail: _Trail) -> tuple[CaseRows, str]:
-    authority = session.get(TaxonomyAuthority, 1)
-    generation = session.get(ServingGeneration, authority.serving_generation_id)
-    version_id = generation.taxonomy_version_id
+def _step_evidence(session, step: Mapping[str, str]) -> dict[str, Any]:
+    request = session.scalar(
+        select(ProcessingRequest).where(
+            ProcessingRequest.evidence_packet_id == UUID(step["packet_id"])
+        )
+    )
+    attempts = (
+        session.scalars(
+            select(ClassificationAttempt.id)
+            .where(ClassificationAttempt.processing_request_id == request.id)
+            .order_by(ClassificationAttempt.created_at, ClassificationAttempt.id)
+        ).all()
+        if request is not None
+        else []
+    )
+    reviews = session.scalars(
+        select(ClaimReviewArtifact.id)
+        .join(
+            ExtractionArtifact,
+            ExtractionArtifact.id == ClaimReviewArtifact.extraction_artifact_id,
+        )
+        .where(ExtractionArtifact.evidence_packet_id == UUID(step["packet_id"]))
+        .order_by(ClaimReviewArtifact.created_at, ClaimReviewArtifact.id)
+    ).all()
+    return {
+        **step,
+        "request_id": str(request.id) if request is not None else None,
+        "request_status": request.status if request is not None else None,
+        "completion_code": request.completion_code if request is not None else None,
+        "attempt_ids": [str(attempt_id) for attempt_id in attempts],
+        "review_artifact_ids": [str(review_id) for review_id in reviews],
+    }
+
+
+def _read_rows(
+    session, scenario: Scenario, trail: _Trail, interpretations, *, anchor_id: UUID
+) -> tuple[CaseRows, UUID]:
+    version_id = session.get(TaxonomyAuthority, 1).processing_taxonomy_version_id
+    anchor_themes = set(
+        session.scalars(
+            select(EconomicThemeRevision.theme_id).where(
+                EconomicThemeRevision.taxonomy_version_id == anchor_id
+            )
+        )
+    )
+    anchor_relationships = {
+        tuple(row)
+        for row in session.execute(
+            select(
+                EconomicThemeRelationship.source_theme_id,
+                EconomicThemeRelationship.target_theme_id,
+                EconomicThemeRelationship.kind,
+            ).where(EconomicThemeRelationship.taxonomy_version_id == anchor_id)
+        )
+    }
     themes = session.execute(
         select(EconomicThemeRevision.theme_id, EconomicThemeRevision.display_name)
         .join(EconomicTheme, EconomicTheme.id == EconomicThemeRevision.theme_id)
@@ -496,20 +573,15 @@ def _read_rows(session, scenario: Scenario, trail: _Trail) -> tuple[CaseRows, st
             EconomicThemeRelationship.taxonomy_version_id == version_id
         )
     )
-    selections = session.execute(
-        select(InterpretationSelection, SourceLineage.source_family_id)
-        .join(SourceLineage, SourceLineage.id == InterpretationSelection.source_lineage_id)
-        .where(
-            InterpretationSelection.interpretation_set_id
-            == generation.interpretation_set_id
-        )
-    )
+    attempt_ids = [attempt.id for attempt in session.scalars(_case_attempts(trail.sources))]
     held_claims = []
     for review, extraction in session.execute(
-        select(ClaimReviewArtifact, ExtractionArtifact).join(
+        select(ClaimReviewArtifact, ExtractionArtifact)
+        .join(
             ExtractionArtifact,
             ExtractionArtifact.id == ClaimReviewArtifact.extraction_artifact_id,
         )
+        .where(ExtractionArtifact.evidence_packet_id.in_(tuple(trail.packets)))
     ):
         held = {row["candidate_key"] for row in review.result_payload.get("held") or []}
         held_claims += [
@@ -517,12 +589,36 @@ def _read_rows(session, scenario: Scenario, trail: _Trail) -> tuple[CaseRows, st
             for candidate in extraction.result_payload.get("candidates") or []
             if candidate["candidate_key"] in held
         ]
+    selections = []
+    for lineage_id, source in trail.sources.items():
+        attempt = interpretations.default_attempt(session, lineage_id)
+        if attempt is None:
+            continue
+        packet = interpretations.packet_for_attempt(session, attempt)
+        family_id = session.get(SourceLineage, lineage_id).source_family_id
+        selections.append(
+            SelectionRow(
+                source=source,
+                family=trail.families[family_id],
+                attempt_id=attempt.id,
+                attempt_step=trail.attempts[attempt.id],
+                packet_step=trail.packets[packet.id],
+            )
+        )
     rows = CaseRows(
         claim_anchors=scenario.claim_anchors,
-        themes=tuple(ThemeRow(theme_id, name) for theme_id, name in themes),
+        themes=tuple(
+            ThemeRow(theme_id, name, theme_id in anchor_themes)
+            for theme_id, name in themes
+        ),
         relationships=tuple(
             RelationshipRow(
-                row.source_theme_id, row.target_theme_id, row.kind, row_id=row.id
+                row.source_theme_id,
+                row.target_theme_id,
+                row.kind,
+                (row.source_theme_id, row.target_theme_id, row.kind)
+                in anchor_relationships,
+                row.id,
             )
             for row in relationships
         ),
@@ -533,32 +629,24 @@ def _read_rows(session, scenario: Scenario, trail: _Trail) -> tuple[CaseRows, st
                 tuple(row.claim_payload.get("evidence_spans") or ()),
                 row.id,
             )
-            for row in session.scalars(select(ClaimAssignment))
-        ),
-        selections=tuple(
-            SelectionRow(
-                source=trail.sources[row.source_lineage_id],
-                family=trail.families[family_id],
-                attempt_id=row.selected_classification_attempt_id,
-                attempt_step=trail.attempts[row.selected_classification_attempt_id],
-                packet_step=trail.packets[row.evidence_packet_id],
+            for row in session.scalars(
+                select(ClaimAssignment).where(
+                    ClaimAssignment.classification_attempt_id.in_(attempt_ids)
+                )
             )
-            for row, family_id in selections
         ),
+        selections=tuple(selections),
         served=tuple(trail.served),
         held_claims=tuple(held_claims),
     )
-    return rows, benchmark_anchor_version(session, version_id).semantic_hash
+    return rows, version_id
 
 
-def benchmark_actual(runs: Mapping[str, CaseRun]) -> dict[str, Any]:
+def benchmark_actual(taxonomy_hash: str, outcomes: Mapping[str, CaseOutcome]) -> dict[str, Any]:
     """The ``benchmark-actual.json`` payload the benchmark evaluator reads."""
 
-    hashes = {run.taxonomy_hash for run in runs.values()}
-    if len(hashes) != 1:
-        raise ValueError(f"benchmark cases ran on different anchors: {sorted(hashes)}")
     return {
-        "taxonomy_hash": hashes.pop(),
+        "taxonomy_hash": taxonomy_hash,
         "policy_bundle": POLICY_BUNDLE_VERSION,
-        "cases": {name: asdict(run.outcome) for name, run in runs.items()},
+        "cases": {name: asdict(outcome) for name, outcome in outcomes.items()},
     }
