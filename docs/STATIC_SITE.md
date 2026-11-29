@@ -92,6 +92,12 @@ Each horizon block has `sample_size`, `signal_dates`, `effective_dates`, `pendin
 
 `missing_sessions` counts completed sessions between `recording_since` and `ledger_through` with no ledger line. To seed the release, recover a lost day or repair a corrupt asset, see the [scoreboard ledger runbook](runbooks/scoreboard-ledger.md).
 
+## Factor Attribution
+
+The US entry can advertise `assets.factor_attribution = {"path": "markets/us/factor_attribution.json"}`, the Backtest page's Fama-French fit of the Minervini top 10 each session. The file holds `schema_version` (`static-factor-attribution-v1`), `market`, `as_of_date`, `generated_at`, `picks_since` and `horizons`, which maps `"5"`, `"20"` and `"60"` to the API's `FactorAttributionResponse`. Like the scoreboard, a market never depends on it: the combiner drops a broken file and its entry with a warning.
+
+The `Build US factor attribution` step in `static-site.yml` downloads `factor-picks-v1.jsonl.gz` from `market-history-us-v1` and runs `backend/app/scripts/build_static_factor_attribution.py` with `continue-on-error` and a 15 minute cap. The picks are `data/factor_picks_seed_us.jsonl`, the live replay's picks through 2026-10-29, then each archived session's top 10 (see [Factor picks](runbooks/market-history.md#factor-picks)). Prices come from the build's `stock_prices` with adjusted closes. Picks start late enough that their 50 sessions before entry fit in the 730-day price bundle, so older picks drop out. Factors are downloaded from Ken French on each run. A failed download fails the step, and the market publishes without the asset.
+
 ## Market History Archive
 
 The site publishes only the newest session, and past fundamentals, ratings and screen matches cannot be rebuilt later. So each market has a Release, `market-history-<m>-v1`, that holds one immutable file per published session. The Release is a prerelease created with `--latest=false`.
@@ -122,6 +128,8 @@ Each session file is `<m>-<YYYY-MM-DD>.json.gz`, gzip with `mtime=0`:
 - `rows` is sorted by symbol. Rows keep every published field except `price_sparkline_data`, `rs_sparkline_data` and `field_availability`.
 - `origin` takes the scoreboard ledger's values: `live`, `artifact` or `artifact_pre_stage_fix`.
 - `definition` is the ledger's hash of `filter_expression`, so a reader can see a rule change.
+
+`market-history-us-v1` also holds `factor-picks-v1.jsonl.gz`, the factor attribution's picks: one line per session, `{"as_of_date","definition","origin","symbols"}`, with `origin` `replay` for the committed seed and `archive` for a session ranked from this archive. It is derived and rewritten, unlike a session file. See [Factor picks](runbooks/market-history.md#factor-picks).
 
 `index.json` lists the sessions, for example `{"schema_version":"market-history-index-v1","market":"US","sessions":["2026-11-05","2026-11-06"]}`. It is derived from the Release listing and never authoritative. Every run compares it with the listing and rewrites it when they differ, so a crash between the two uploads heals on the next run. `gh release upload --clobber` deletes before it uploads, so a reader can briefly find no index.
 
