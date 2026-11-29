@@ -195,6 +195,9 @@ def stuck_asset(market: str, name: str, state: str) -> str:
     )
 
 
+KEPT = "kept, another run uploaded it first"
+
+
 def upload_session(path: Path, tag: str) -> str:
     try:
         upload_asset(path, tag, clobber=False)
@@ -202,7 +205,7 @@ def upload_session(path: Path, tag: str) -> str:
         # gh refuses a name that exists, which is how a concurrent backfill shows up here.
         if (release_asset_states(tag) or {}).get(path.name) != UPLOADED:
             raise
-        return "kept, another run uploaded it first"
+        return KEPT
     return "uploaded"
 
 
@@ -239,9 +242,9 @@ def published_index(market: str, directory: Path) -> bytes | None:
 
 
 def heal_index(market: str, listing: dict[str, str], dry_run: Path | None) -> None:
-    # The index is rewritten below whatever its state, so only other assets need a person.
+    # The index and the picks list are rewritten whatever their state, so only sessions need a person.
     for name, state in sorted(listing.items()):
-        if state != UPLOADED and name != INDEX_ASSET:
+        if state != UPLOADED and name not in (INDEX_ASSET, PICKS_ASSET):
             print(f"::warning::{stuck_asset(market, name, state)}", flush=True)
     sessions = session_dates(listing, market)
     wanted = index_bytes(market, sessions)
@@ -254,9 +257,11 @@ def heal_index(market: str, listing: dict[str, str], dry_run: Path | None) -> No
     print(f"{market}: index of {len(sessions)} sessions {outcome}", flush=True)
 
 
-def archive(market: str, documents: Iterable[dict[str, Any]], dry_run: Path | None) -> None:
-    """Add each session the Release lacks, then make the index match the listing."""
+def archive(market: str, documents: Iterable[dict[str, Any]], dry_run: Path | None) -> set[str]:
+    """Add each session the Release lacks, then make the index match the listing. Returns
+    the sessions this run wrote, which leaves out one another run uploaded first."""
     tag = release_tag(market)
+    written: set[str] = set()
     listing = release_asset_states(tag)
     if listing is None:
         listing = {}
@@ -277,11 +282,13 @@ def archive(market: str, documents: Iterable[dict[str, Any]], dry_run: Path | No
             path = Path(tmp) / name
             path.write_bytes(session_bytes(document))
             outcome = publish(path, market, dry_run, upload_session)
+        if outcome != KEPT:
+            written.add(as_of_date)
         listing[name] = UPLOADED
         print(f"{market}: {as_of_date} ({document['origin']}) {outcome}", flush=True)
     if dry_run is not None:
         heal_index(market, listing, dry_run)
-        return
+        return written
     # Listed again because a backfill runs for minutes and other runs or a person can
     # change the Release meanwhile. Only the fresh listing counts, so the index can miss
     # a session until the next run but never names one that is gone.
@@ -289,6 +296,7 @@ def archive(market: str, documents: Iterable[dict[str, Any]], dry_run: Path | No
     if fresh is None:
         raise LedgerError(f"Release {tag} disappeared during the run; see {RUNBOOK}")
     heal_index(market, fresh, dry_run)
+    return written
 
 
 def ranked_picks(document: dict[str, Any]) -> list[str]:
@@ -338,6 +346,18 @@ def parse_picks(text: str) -> dict[str, dict[str, Any]]:
     return picks
 
 
+def read_picks(data: bytes) -> dict[str, dict[str, Any]]:
+    """The picks a factor-picks-v1.jsonl.gz holds. gzip reads zero bytes as an empty list, so
+    a list that is empty or does not end in a newline is refused as cut short."""
+    try:
+        text = gzip.decompress(data).decode("utf-8")
+    except (OSError, EOFError, zlib.error, UnicodeDecodeError) as exc:
+        raise LedgerCorrupt(f"{PICKS_ASSET} does not decompress: {exc!r}") from exc
+    if not text.endswith("\n"):
+        raise LedgerCorrupt(f"{PICKS_ASSET} is empty or cut short")
+    return parse_picks(text)
+
+
 def read_seed() -> dict[str, dict[str, Any]]:
     return parse_picks(PICKS_SEED.read_text(encoding="utf-8"))
 
@@ -347,17 +367,21 @@ def picks_bytes(picks: dict[str, dict[str, Any]]) -> bytes:
     return gzip.compress(text.encode("utf-8"), mtime=0)
 
 
-def published_picks(tag: str, listing: dict[str, str], directory: Path) -> dict[str, dict[str, Any]] | None:
-    """The Release's picks list; None when it is absent or damaged, which the seed and the
-    archive replace."""
-    if listing.get(PICKS_ASSET) != UPLOADED:
+def published_picks(tag: str, listing: dict[str, str], directory: Path) -> bytes | None:
+    """The bytes of the Release's picks list. None when it has none, also when another run's
+    --clobber deleted it after the listing; b"" when it is not uploaded, since it may be empty."""
+    state = listing.get(PICKS_ASSET)
+    if state is None:
         return None
-    run_gh("release", "download", tag, "--pattern", PICKS_ASSET, "--dir", str(directory))
+    if state != UPLOADED:
+        return b""
     try:
-        return parse_picks(gzip.decompress((directory / PICKS_ASSET).read_bytes()).decode("utf-8"))
-    except (OSError, EOFError, zlib.error, UnicodeDecodeError, LedgerCorrupt) as exc:
-        print(f"::warning::{PICKS_ASSET} is damaged and is rebuilt: {exc!r}", flush=True)
+        run_gh("release", "download", tag, "--pattern", PICKS_ASSET, "--dir", str(directory))
+    except GhError as exc:
+        if not any(words in str(exc) for words in INDEX_GONE):
+            raise
         return None
+    return (directory / PICKS_ASSET).read_bytes()
 
 
 def archived_document(tag: str, as_of_date: str, directory: Path) -> dict[str, Any]:
@@ -371,8 +395,9 @@ def sync_picks(dry_run: Path | None, *, rebuild: bool = False, recorded: dict[st
     returns how many could not be ranked. ``rebuild`` starts from the seed alone, and
     ``recorded`` is the session this run archived, which a dry run's listing lacks.
 
-    The same seed and archive always give the same bytes. A session that fails is left out,
-    so the next write tries it again.
+    The same seed and archive always give the same bytes, and a list that already holds them
+    is not uploaded again. A session that fails keeps its published line, or is left out for
+    the next write to try again; ``rebuild`` uploads nothing rather than leave one out.
     """
     tag = release_tag(PICKS_MARKET)
     listing = release_asset_states(tag) or {}
@@ -380,9 +405,15 @@ def sync_picks(dry_run: Path | None, *, rebuild: bool = False, recorded: dict[st
     seed_through = max(seed)
     on_hand = {recorded["as_of_date"]: recorded} if recorded else {}
     failed = 0
+    unranked: list[str] = []
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
-        published = published_picks(tag, listing, work)
+        held = published_picks(tag, listing, work)
+        try:
+            published = None if held is None else read_picks(held)
+        except LedgerCorrupt as exc:
+            print(f"::warning::{PICKS_ASSET} is damaged and is rebuilt: {exc}", flush=True)
+            published = None
         # The seed wins on its own dates, so a damaged list cannot change a replayed one.
         picks = {**({} if rebuild else published or {}), **seed}
         for as_of_date in sorted(set(session_dates(listing, PICKS_MARKET)) | set(on_hand)):
@@ -397,6 +428,11 @@ def sync_picks(dry_run: Path | None, *, rebuild: bool = False, recorded: dict[st
             except (GhError, OSError, EOFError, zlib.error, KeyError, TypeError, ValueError) as exc:
                 print(f"::warning::{PICKS_MARKET} {as_of_date} factor picks not ranked: {exc!r}", flush=True)
                 failed += 1
+                # A rebuild keeps the published line, and uploads nothing if there is none.
+                if as_of_date in (published or {}):
+                    picks[as_of_date] = published[as_of_date]
+                elif rebuild:
+                    unranked.append(as_of_date)
                 continue
             picks[as_of_date] = {
                 "as_of_date": as_of_date,
@@ -404,20 +440,28 @@ def sync_picks(dry_run: Path | None, *, rebuild: bool = False, recorded: dict[st
                 "origin": "archive",
                 "symbols": symbols,
             }
-        # Readers add the seed themselves, so a list that only repeats it is not written.
-        if picks == {**(published or {}), **seed}:
+        if unranked:
+            print(
+                f"::error::{PICKS_MARKET} factor picks not uploaded: --rebuild could not rank {', '.join(unranked)}, "
+                "which the published list lacks",
+                flush=True,
+            )
+            return failed
+        wanted = picks_bytes(picks)
+        # Readers add the seed themselves, so a first list that only repeats it is not written.
+        if wanted == held or (held is None and picks == seed):
             print(f"{PICKS_MARKET}: factor picks hold every archived session, nothing to upload", flush=True)
             return failed
         path = work / PICKS_ASSET
-        path.write_bytes(picks_bytes(picks))
+        path.write_bytes(wanted)
         outcome = publish(path, PICKS_MARKET, dry_run, upload_index)
     print(f"{PICKS_MARKET}: factor picks of {len(picks)} sessions through {max(picks)} {outcome}", flush=True)
     return failed
 
 
-def record_picks(document: dict[str, Any], dry_run: Path | None) -> None:
-    """Add the session just archived to the picks list. A failure is reported but never fails
-    the record, since the next write fills the gap."""
+def record_picks(document: dict[str, Any] | None, dry_run: Path | None) -> None:
+    """Add the archive's sessions to the picks list, ranking ``document`` when this run archived
+    it. A failure is reported but never fails the record, since the next write fills the gap."""
     try:
         sync_picks(dry_run, recorded=document)
     except (LedgerError, OSError, KeyError, TypeError, ValueError) as exc:
@@ -456,13 +500,14 @@ def cmd_record(args: argparse.Namespace) -> int:
     for path in paths:
         try:
             document = stamped(read_document(path, args.published_at), args.published_at, Origin.LIVE)
-            archive(path.stem, [document], args.dry_run)
+            written = archive(path.stem, [document], args.dry_run)
         except LedgerError as exc:
             print(f"::error::{path.stem}: {exc}", flush=True)
             failed = True
             continue
         if path.stem == PICKS_MARKET:
-            record_picks(document, args.dry_run)
+            # The first publication wins, so a session archived before is ranked from the archive.
+            record_picks(document if written else None, args.dry_run)
     for marker in markers:
         print(f"::error::{marker.stem}: session was not extracted: {marker.read_text(encoding='utf-8')}", flush=True)
     return 1 if failed else 0

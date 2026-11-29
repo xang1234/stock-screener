@@ -1260,3 +1260,127 @@ def test_factor_picks_runs_without_site_packages_against_the_committed_seed(tmp_
     assert result.returncode == 0, result.stdout + result.stderr
     written = history.parse_picks(gzip.decompress((tmp_path / "dry" / "us" / history.PICKS_ASSET).read_bytes()).decode())
     assert (len(written), written["2026-11-06"]) == (265, archived("2026-11-06", "NEW"))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(b"", id="zero-bytes"),
+        pytest.param(gzip.compress(b"", mtime=0), id="empty-list"),
+        pytest.param(gzip.compress(history.picks_line(SEED_PICKS[0]).encode(), mtime=0), id="no-trailing-newline"),
+    ],
+)
+def test_a_picks_list_that_is_empty_or_cut_short_is_refused(body) -> None:
+    with pytest.raises(ledger.LedgerCorrupt):
+        history.read_picks(body)
+
+
+def test_a_second_publication_of_an_archived_session_ranks_the_archived_one(tmp_path, release, seed) -> None:
+    release.create()
+    archive_session(release, ranked_document("2026-11-06", "FIRST"))
+
+    assert record(write_days(tmp_path / "days", ranked_document("2026-11-06", "SECOND"))) == 0
+
+    assert history.ranked_picks(release.session()) == ["FIRST"]
+    assert published_picks(release) == [*SEED_PICKS, archived("2026-11-06", "FIRST")]
+
+
+def test_a_dry_run_ranks_the_archived_session_and_a_new_one_from_its_document(tmp_path, release, seed) -> None:
+    release.create()
+    archive_session(release, ranked_document("2026-11-05", "FIRST"))
+    days = write_days(tmp_path / "days", ranked_document("2026-11-05", "SECOND"))
+    dry = tmp_path / "dry"
+
+    assert record(days, "--dry-run", str(dry)) == 0
+    written = history.read_picks((dry / "us" / history.PICKS_ASSET).read_bytes())
+    assert written["2026-11-05"] == archived("2026-11-05", "FIRST")
+
+    write_days(days, ranked_document("2026-11-06", "NEW"))
+    assert record(days, "--dry-run", str(dry)) == 0
+    written = history.read_picks((dry / "us" / history.PICKS_ASSET).read_bytes())
+    assert written["2026-11-06"] == archived("2026-11-06", "NEW")
+    assert release.uploads() == []
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        pytest.param(lambda release: release.put(history.PICKS_ASSET, b""), id="zero-bytes"),
+        pytest.param(lambda release: release.put(history.PICKS_ASSET, b"not gzip"), id="not-gzip"),
+        pytest.param(lambda release: put_picks(release, {**SEED_PICKS[0], "symbols": ["STALE"]}, SEED_PICKS[1]), id="stale-seed-line"),
+        pytest.param(lambda release: release.put(history.PICKS_ASSET, b"", state="starter"), id="incomplete"),
+    ],
+)
+@pytest.mark.parametrize("flags", [(), ("--rebuild",)], ids=["update", "rebuild"])
+def test_a_damaged_or_stale_list_is_rewritten_even_with_nothing_past_the_seed(release, seed, damage, flags) -> None:
+    release.create()
+    damage(release)
+
+    assert factor_picks(*flags) == 0
+
+    assert release.uploads() == [history.PICKS_ASSET]
+    assert published_picks(release) == SEED_PICKS
+
+
+def test_a_list_equal_to_what_would_be_written_or_absent_with_only_the_seed_is_not_uploaded(release, seed, capsys) -> None:
+    release.create()
+    assert factor_picks() == 0
+    put_picks(release, *SEED_PICKS)
+    assert factor_picks("--rebuild") == 0
+
+    assert release.uploads() == []
+    assert capsys.readouterr().out.count("nothing to upload") == 2
+
+
+def test_rebuild_keeps_the_published_line_of_a_session_it_could_not_rank(release, seed, capsys) -> None:
+    release.create()
+    for as_of, symbol in (("2026-10-30", "A1"), ("2026-11-02", "A2"), ("2026-11-03", "A3")):
+        archive_session(release, ranked_document(as_of, symbol))
+    put_picks(release, *SEED_PICKS, archived("2026-10-30", "A1"), archived("2026-11-02", "A2"))
+    release.set_faults(download={"us-2026-11-02.json.gz": "HTTP 502"})
+
+    assert factor_picks("--rebuild") == 1
+
+    assert "::warning::US 2026-11-02 factor picks not ranked" in capsys.readouterr().out
+    assert published_picks(release) == [
+        *SEED_PICKS,
+        archived("2026-10-30", "A1"),
+        archived("2026-11-02", "A2"),
+        archived("2026-11-03", "A3"),
+    ]
+
+
+def test_rebuild_refuses_to_upload_without_a_session_it_could_not_rank(release, seed, capsys) -> None:
+    release.create()
+    archive_session(release, ranked_document("2026-10-30", "A1"))
+    archive_session(release, ranked_document("2026-11-02", "A2"))
+    put_picks(release, {**SEED_PICKS[0], "symbols": ["STALE"]}, SEED_PICKS[1])
+    before = release.read(history.PICKS_ASSET)
+    release.set_faults(download={"us-2026-11-02.json.gz": "HTTP 502"})
+
+    assert factor_picks("--rebuild") == 1
+
+    assert "::error::US factor picks not uploaded: --rebuild could not rank 2026-11-02" in capsys.readouterr().out
+    assert release.uploads() == []
+    assert release.read(history.PICKS_ASSET) == before
+
+
+def test_a_picks_list_another_writer_deleted_after_the_listing_counts_as_absent(release, seed) -> None:
+    release.create()
+    archive_session(release, ranked_document("2026-10-30", "A1"))
+    put_picks(release, *SEED_PICKS)
+    release.set_faults(download={history.PICKS_ASSET: "no assets match the file pattern"})
+
+    assert factor_picks() == 0
+
+    assert published_picks(release) == [*SEED_PICKS, archived("2026-10-30", "A1")]
+
+
+def test_a_picks_list_mid_upload_is_not_reported_as_stuck(tmp_path, release, seed, capsys) -> None:
+    release.create()
+    release.put(history.PICKS_ASSET, b"", state="starter")
+
+    assert record(write_days(tmp_path / "days", ranked_document("2026-11-06", "NEW"))) == 0
+
+    assert f"{history.PICKS_ASSET} is starter" not in capsys.readouterr().out
+    assert published_picks(release) == [*SEED_PICKS, archived("2026-11-06", "NEW")]
