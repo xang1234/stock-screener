@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
+from pathlib import Path
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -29,6 +31,7 @@ from app.services.economic_taxonomy_benchmark_export import (
     SelectionRow,
     ThemeRow,
     label_case,
+    load_scenarios,
 )
 from app.tasks.economic_taxonomy_tasks import build_default_economic_taxonomy_pipeline
 
@@ -268,3 +271,24 @@ def test_supplied_provider_keeps_the_deployed_pipeline_policies(db_session, monk
         )
 
     assert policies(supplied) == policies(deployed)
+
+
+FIXTURES = Path(__file__).parents[1] / "fixtures" / "economic_taxonomy"
+
+
+def test_scenario_loader_rejects_a_file_that_carries_a_theme_label(tmp_path):
+    path = tmp_path / "scenarios.json"
+    path.write_text(json.dumps({"scenario_version": 1, "cases": [{"name": "theme:copper"}]}))
+
+    with pytest.raises(ValueError, match="outcome"):
+        load_scenarios(path)
+
+
+def test_every_scenario_names_a_benchmark_case_and_admits_its_steps_in_order():
+    scenarios = load_scenarios(FIXTURES / "benchmark_scenarios.json")
+    fixtures = json.loads((FIXTURES / "contract_cases.json").read_text())
+
+    assert set(scenarios) <= {case["name"] for case in fixtures["benchmark_cases"]}
+    copper = scenarios["copper_relationship_direction"]
+    assert [step.alias for step in copper.steps] == ["copper-demand", "copper-miners"]
+    assert all(isinstance(step.admission, EvidenceAdmission) for step in copper.steps)

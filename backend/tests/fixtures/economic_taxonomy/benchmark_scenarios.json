@@ -1,0 +1,38 @@
+{
+  "scenario_version": 1,
+  "cases": [
+    {
+      "name": "copper_relationship_direction",
+      "claim_anchors": {
+        "copper-demand": "Copper demand is rising",
+        "copper-miners": "Copper miners are expanding"
+      },
+      "steps": [
+        {
+          "alias": "copper-demand",
+          "source": "copper-demand",
+          "admission": {
+            "provider": "news",
+            "canonical_item_id": "benchmark-copper-demand",
+            "capture_route": "benchmark",
+            "original_text": "Copper demand is rising as grid buildouts accelerate.",
+            "preparation_version": "benchmark-v1",
+            "evidence_channels": ["fundamental"]
+          }
+        },
+        {
+          "alias": "copper-miners",
+          "source": "copper-miners",
+          "admission": {
+            "provider": "news",
+            "canonical_item_id": "benchmark-copper-miners",
+            "capture_route": "benchmark",
+            "original_text": "Copper miners are expanding output as prices climb.",
+            "preparation_version": "benchmark-v1",
+            "evidence_channels": ["fundamental"]
+          }
+        }
+      ]
+    }
+  ]
+}

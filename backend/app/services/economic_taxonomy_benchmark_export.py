@@ -7,14 +7,54 @@ fixture's ``required`` or ``forbidden`` section.
 from __future__ import annotations
 
 import copy
+import json
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import select
+
+from app.domain.economic_taxonomy.contracts import AdminPrincipal
+from app.infra.db.repositories.economic_taxonomy_repo import EconomicTaxonomyRepository
+from app.models.economic_taxonomy import (
+    EconomicTheme,
+    EconomicThemeRelationship,
+    EconomicThemeRevision,
+)
+from app.models.economic_taxonomy_runtime import (
+    ClaimAssignment,
+    ClaimReviewArtifact,
+    ClassificationAttempt,
+    ExtractionArtifact,
+    InterpretationSelection,
+    ReaderCapabilityManifest,
+    ServingGeneration,
+    SourceLineage,
+    TaxonomyAuthority,
+)
 from app.services.economic_exposure_extraction import canonical_response_hash, jsonable
+from app.services.economic_source_admission import (
+    EconomicSourceAdmissionService,
+    EvidenceAdmission,
+)
+from app.services.economic_taxonomy_benchmark_store import benchmark_anchor_version
+from app.services.economic_taxonomy_interpretations import (
+    EconomicTaxonomyInterpretationService,
+)
+from app.services.economic_taxonomy_publication import (
+    EconomicTaxonomyPublicationCoordinator,
+)
+from app.services.economic_taxonomy_seed import seed_governed_snapshot
+from app.tasks.economic_taxonomy_tasks import (
+    MAX_BATCH_SIZE,
+    POLICY_BUNDLE_VERSION,
+    EconomicTaxonomyTaskService,
+    build_default_economic_taxonomy_pipeline,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,3 +268,244 @@ class CassetteProvider:
             raise CassetteMiss(f"{operation}:{key}")
         # Record and replay hand the pipeline the same JSON-shaped response.
         return copy.deepcopy(self._responses[key])
+
+
+@dataclass(frozen=True, slots=True)
+class ScenarioStep:
+    alias: str
+    source: str  # alias of the step's source lineage
+    family: str  # alias of the step's source family
+    admission: EvidenceAdmission
+
+
+@dataclass(frozen=True, slots=True)
+class Scenario:
+    name: str
+    claim_anchors: Mapping[str, str]
+    steps: tuple[ScenarioStep, ...]
+
+
+_TUPLE_ADMISSION_FIELDS = ("evidence_channels", "attachment_hashes", "extracted_text_hashes")
+
+
+def _scenario_step(raw: Mapping[str, Any]) -> ScenarioStep:
+    admission = {
+        key: tuple(value) if key in _TUPLE_ADMISSION_FIELDS else value
+        for key, value in raw["admission"].items()
+    }
+    return ScenarioStep(
+        alias=raw["alias"],
+        source=raw["source"],
+        family=raw.get("family", raw["source"]),
+        admission=EvidenceAdmission(**admission),
+    )
+
+
+def load_scenarios(path: Path) -> dict[str, Scenario]:
+    """Parse benchmark inputs, refusing a file that names any outcome label."""
+
+    text = Path(path).read_text(encoding="utf-8")
+    if "theme:" in text:
+        raise ValueError("benchmark scenarios must not carry outcome labels (theme:)")
+    raw = json.loads(text)
+    if raw.get("scenario_version") != 1:
+        raise ValueError("unsupported benchmark scenario_version")
+    scenarios: dict[str, Scenario] = {}
+    for case in raw["cases"]:
+        steps = tuple(_scenario_step(step) for step in case["steps"])
+        if case["name"] in scenarios or len({step.alias for step in steps}) < len(steps):
+            raise ValueError(f"duplicate benchmark case or step alias: {case['name']}")
+        scenarios[case["name"]] = Scenario(
+            case["name"], dict(case["claim_anchors"]), steps
+        )
+    return scenarios
+
+
+PRINCIPAL = AdminPrincipal(
+    subject="benchmark:economic-taxonomy-exporter",
+    auth_method="service_principal",
+    roles=frozenset({"taxonomy:review"}),
+)
+_CAPABILITY_HASH = "economic-taxonomy-benchmark-export"
+
+
+def _publish_shadow(session_factory) -> None:
+    with session_factory() as session:
+        capability_id = session.scalar(
+            select(ReaderCapabilityManifest.id).where(
+                ReaderCapabilityManifest.consumer_test_hash == _CAPABILITY_HASH
+            )
+        )
+    coordinator = EconomicTaxonomyPublicationCoordinator(session_factory)
+    prepared = coordinator.prepare_generation(
+        coordinator.capture_cutoff(principal=PRINCIPAL),
+        principal=PRINCIPAL,
+        reader_capability_manifest_id=capability_id,
+        target_mode="shadow",
+    )
+    coordinator.publish_generation(prepared.id, principal=PRINCIPAL)
+
+
+def prepare_case_database(session_factory) -> str:
+    """Seed, seal and shadow-publish the governed snapshot on an empty database.
+
+    Returns the anchor's semantic hash. Use a disposable database only: the
+    append-only processing head keeps every fixture theme a case creates.
+    """
+
+    coordinator = EconomicTaxonomyPublicationCoordinator
+    with session_factory() as session:
+        draft_id = seed_governed_snapshot(session, actor=PRINCIPAL.subject)
+    with session_factory() as session:
+        anchor = EconomicTaxonomyRepository(session).seal_draft(draft_id)
+        # ponytail: a disposable database skips the release reader-capability gate.
+        session.add(
+            ReaderCapabilityManifest(
+                backend_contract=coordinator.REQUIRED_BACKEND_CONTRACT,
+                frontend_contract=coordinator.REQUIRED_FRONTEND_CONTRACT,
+                migration_version=coordinator.REQUIRED_MIGRATION_VERSION,
+                consumer_test_hash=_CAPABILITY_HASH,
+                verified_by=PRINCIPAL.subject,
+            )
+        )
+        session.commit()
+        anchor_hash = anchor.semantic_hash
+    _publish_shadow(session_factory)
+    return anchor_hash
+
+
+@dataclass(frozen=True, slots=True)
+class CaseRun:
+    outcome: CaseOutcome
+    taxonomy_hash: str  # semantic hash of the published generation's anchor
+
+
+@dataclass(slots=True)
+class _Trail:
+    """Which scenario step first produced each row a case leaves behind."""
+
+    packets: dict[UUID, str] = field(default_factory=dict)
+    attempts: dict[UUID, str] = field(default_factory=dict)
+    sources: dict[UUID, str] = field(default_factory=dict)  # lineage -> alias
+    families: dict[UUID, str] = field(default_factory=dict)  # family -> alias
+    served: list[tuple[AttemptRef, ...]] = field(default_factory=list)
+
+
+def run_case(session_factory, scenario: Scenario, *, provider) -> CaseRun:
+    """Run each step through the deployed pipeline, republish shadow, label the rows."""
+
+    pipeline = build_default_economic_taxonomy_pipeline(session_factory, provider=provider)
+    service = EconomicTaxonomyTaskService(session_factory, pipeline=pipeline)
+    interpretations = EconomicTaxonomyInterpretationService(session_factory)
+    trail = _Trail()
+    for step in scenario.steps:
+        with session_factory() as session:
+            admitted = EconomicSourceAdmissionService(session).admit_content(
+                step.admission
+            )
+            session.commit()
+        trail.packets.setdefault(admitted.packet_id, step.alias)
+        trail.sources.setdefault(admitted.source_lineage_id, step.source)
+        trail.families.setdefault(admitted.source_family_id, step.family)
+        service.discover(limit=MAX_BATCH_SIZE)
+        result = service.process(limit=MAX_BATCH_SIZE, worker_id=PRINCIPAL.subject)
+        if result["status"] != "ok" or result["retryable"]:
+            raise RuntimeError(f"benchmark step {step.alias} did not settle: {result}")
+        with session_factory() as session:
+            for attempt_id in session.scalars(select(ClassificationAttempt.id)):
+                trail.attempts.setdefault(attempt_id, step.alias)
+            served = (
+                (source, interpretations.default_attempt(session, lineage_id))
+                for lineage_id, source in trail.sources.items()
+            )
+            trail.served.append(
+                tuple(
+                    AttemptRef(source, attempt.id, trail.attempts[attempt.id])
+                    for source, attempt in served
+                    if attempt is not None
+                )
+            )
+    _publish_shadow(session_factory)
+    with session_factory() as session:
+        rows, taxonomy_hash = _read_rows(session, scenario, trail)
+    return CaseRun(label_case(rows), taxonomy_hash)
+
+
+def _read_rows(session, scenario: Scenario, trail: _Trail) -> tuple[CaseRows, str]:
+    authority = session.get(TaxonomyAuthority, 1)
+    generation = session.get(ServingGeneration, authority.serving_generation_id)
+    version_id = generation.taxonomy_version_id
+    themes = session.execute(
+        select(EconomicThemeRevision.theme_id, EconomicThemeRevision.display_name)
+        .join(EconomicTheme, EconomicTheme.id == EconomicThemeRevision.theme_id)
+        .where(EconomicThemeRevision.taxonomy_version_id == version_id)
+        .order_by(EconomicTheme.created_at, EconomicTheme.id)
+    )
+    relationships = session.scalars(
+        select(EconomicThemeRelationship).where(
+            EconomicThemeRelationship.taxonomy_version_id == version_id
+        )
+    )
+    selections = session.execute(
+        select(InterpretationSelection, SourceLineage.source_family_id)
+        .join(SourceLineage, SourceLineage.id == InterpretationSelection.source_lineage_id)
+        .where(
+            InterpretationSelection.interpretation_set_id
+            == generation.interpretation_set_id
+        )
+    )
+    held_spans = []
+    for review, extraction in session.execute(
+        select(ClaimReviewArtifact, ExtractionArtifact).join(
+            ExtractionArtifact,
+            ExtractionArtifact.id == ClaimReviewArtifact.extraction_artifact_id,
+        )
+    ):
+        held = {row["candidate_key"] for row in review.result_payload.get("held") or []}
+        held_spans += [
+            tuple(candidate.get("evidence_spans") or ())
+            for candidate in extraction.result_payload.get("candidates") or []
+            if candidate["candidate_key"] in held
+        ]
+    rows = CaseRows(
+        claim_anchors=scenario.claim_anchors,
+        themes=tuple(ThemeRow(theme_id, name) for theme_id, name in themes),
+        relationships=tuple(
+            RelationshipRow(row.source_theme_id, row.target_theme_id, row.kind)
+            for row in relationships
+        ),
+        assignments=tuple(
+            AssignmentRow(
+                row.classification_attempt_id,
+                row.economic_theme_id,
+                tuple(row.claim_payload.get("evidence_spans") or ()),
+            )
+            for row in session.scalars(select(ClaimAssignment))
+        ),
+        selections=tuple(
+            SelectionRow(
+                source=trail.sources[row.source_lineage_id],
+                family=trail.families[family_id],
+                attempt_id=row.selected_classification_attempt_id,
+                attempt_step=trail.attempts[row.selected_classification_attempt_id],
+                packet_step=trail.packets[row.evidence_packet_id],
+            )
+            for row, family_id in selections
+        ),
+        served=tuple(trail.served),
+        held_claim_spans=tuple(held_spans),
+    )
+    return rows, benchmark_anchor_version(session, version_id).semantic_hash
+
+
+def benchmark_actual(runs: Mapping[str, CaseRun]) -> dict[str, Any]:
+    """The ``benchmark-actual.json`` payload the benchmark evaluator reads."""
+
+    hashes = {run.taxonomy_hash for run in runs.values()}
+    if len(hashes) != 1:
+        raise ValueError(f"benchmark cases ran on different anchors: {sorted(hashes)}")
+    return {
+        "taxonomy_hash": hashes.pop(),
+        "policy_bundle": POLICY_BUNDLE_VERSION,
+        "cases": {name: asdict(run.outcome) for name, run in runs.items()},
+    }

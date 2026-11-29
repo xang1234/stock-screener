@@ -1,0 +1,619 @@
+{
+  "cassette_version": 1,
+  "entries": [
+    {
+      "operation": "extract",
+      "request": {
+        "answer_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "candidates": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "candidate_key": {
+                    "type": "string"
+                  },
+                  "candidate_kind": {
+                    "enum": [
+                      "economic_exposure",
+                      "technical_setup"
+                    ],
+                    "type": "string"
+                  },
+                  "development_support": {
+                    "enum": [
+                      "present",
+                      "absent",
+                      "unresolved"
+                    ],
+                    "type": "string"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "evidence_spans": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "exposure_support": {
+                    "enum": [
+                      "direct",
+                      "inferred",
+                      "unsupported",
+                      "unresolved"
+                    ],
+                    "type": "string"
+                  },
+                  "mechanism": {
+                    "type": "string"
+                  },
+                  "raw_facets": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "commodity": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "customer": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "end_market": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "geography": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "industry": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "infrastructure": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "macro": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "policy": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "product": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "regulation": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "supply_chain": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "technology": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "commodity",
+                      "customer",
+                      "end_market",
+                      "geography",
+                      "industry",
+                      "infrastructure",
+                      "macro",
+                      "policy",
+                      "product",
+                      "regulation",
+                      "supply_chain",
+                      "technology"
+                    ],
+                    "type": "object"
+                  },
+                  "relationship_evidence": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "securities": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "security_id": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "security_id"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "source_membership_keys": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "candidate_key",
+                  "display_name",
+                  "raw_facets",
+                  "mechanism",
+                  "evidence_spans",
+                  "relationship_evidence",
+                  "exposure_support",
+                  "development_support",
+                  "candidate_kind",
+                  "securities",
+                  "source_membership_keys"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "status": {
+              "enum": [
+                "successful_empty",
+                "accepted_candidates"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "candidates"
+          ],
+          "type": "object"
+        },
+        "evidence": {
+          "attachment_hashes": [],
+          "extracted_text_hashes": [],
+          "grounding_snapshot": {},
+          "original_text": "Copper demand is rising as grid buildouts accelerate.",
+          "preparation_version": "benchmark-v1",
+          "source_metadata": {
+            "capture_route": "benchmark",
+            "route_record_id": null
+          },
+          "translated_text": null,
+          "translation_version": null
+        },
+        "policy_version": "economic-extraction-v2"
+      },
+      "response": {
+        "actual_cost": "0",
+        "candidates": [
+          {
+            "candidate_key": "copper",
+            "candidate_kind": "economic_exposure",
+            "development_support": "present",
+            "display_name": "Copper",
+            "evidence_spans": [
+              "Copper demand is rising as grid buildouts accelerate."
+            ],
+            "exposure_support": "direct",
+            "mechanism": "Grid buildouts raise copper demand.",
+            "raw_facets": {
+              "commodity": "copper",
+              "customer": null,
+              "end_market": null,
+              "geography": null,
+              "industry": null,
+              "infrastructure": null,
+              "macro": null,
+              "policy": null,
+              "product": null,
+              "regulation": null,
+              "supply_chain": null,
+              "technology": null
+            },
+            "relationship_evidence": [],
+            "securities": [],
+            "source_membership_keys": []
+          }
+        ],
+        "provider_request_id": "hand-built-extract-copper",
+        "status": "accepted_candidates"
+      }
+    },
+    {
+      "operation": "review",
+      "request": {
+        "extraction": {
+          "accepted_names": [
+            "Copper"
+          ],
+          "candidates": [
+            {
+              "candidate_key": "copper",
+              "candidate_kind": "economic_exposure",
+              "development_support": "present",
+              "display_name": "Copper",
+              "evidence_spans": [
+                "Copper demand is rising as grid buildouts accelerate."
+              ],
+              "exposure_support": "direct",
+              "mechanism": "Grid buildouts raise copper demand.",
+              "raw_facets": {
+                "commodity": "copper",
+                "customer": null,
+                "end_market": null,
+                "geography": null,
+                "industry": null,
+                "infrastructure": null,
+                "macro": null,
+                "policy": null,
+                "product": null,
+                "regulation": null,
+                "supply_chain": null,
+                "technology": null
+              },
+              "relationship_evidence": [],
+              "review_reasons": [],
+              "securities": [],
+              "source_membership_keys": [],
+              "unknown_dimensions": []
+            }
+          ],
+          "status": "accepted_candidates"
+        },
+        "facet_catalog_semantic_hash": "729a33646448f4522ed0a35a8c66934b3bbe3d29e45b5f4b615d87b76c8b5440",
+        "policy_version": "economic-claim-review-v1"
+      },
+      "response": {
+        "actual_cost": "0",
+        "decisions": [
+          {
+            "candidate_key": "copper",
+            "decision": "accepted",
+            "reason": "The quoted evidence supports this exposure."
+          }
+        ],
+        "provider_request_id": "hand-built-review-copper"
+      }
+    },
+    {
+      "operation": "extract",
+      "request": {
+        "answer_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "candidates": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "candidate_key": {
+                    "type": "string"
+                  },
+                  "candidate_kind": {
+                    "enum": [
+                      "economic_exposure",
+                      "technical_setup"
+                    ],
+                    "type": "string"
+                  },
+                  "development_support": {
+                    "enum": [
+                      "present",
+                      "absent",
+                      "unresolved"
+                    ],
+                    "type": "string"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "evidence_spans": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "exposure_support": {
+                    "enum": [
+                      "direct",
+                      "inferred",
+                      "unsupported",
+                      "unresolved"
+                    ],
+                    "type": "string"
+                  },
+                  "mechanism": {
+                    "type": "string"
+                  },
+                  "raw_facets": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "commodity": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "customer": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "end_market": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "geography": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "industry": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "infrastructure": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "macro": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "policy": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "product": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "regulation": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "supply_chain": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "technology": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "commodity",
+                      "customer",
+                      "end_market",
+                      "geography",
+                      "industry",
+                      "infrastructure",
+                      "macro",
+                      "policy",
+                      "product",
+                      "regulation",
+                      "supply_chain",
+                      "technology"
+                    ],
+                    "type": "object"
+                  },
+                  "relationship_evidence": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "securities": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "security_id": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "security_id"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "source_membership_keys": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "candidate_key",
+                  "display_name",
+                  "raw_facets",
+                  "mechanism",
+                  "evidence_spans",
+                  "relationship_evidence",
+                  "exposure_support",
+                  "development_support",
+                  "candidate_kind",
+                  "securities",
+                  "source_membership_keys"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "status": {
+              "enum": [
+                "successful_empty",
+                "accepted_candidates"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "candidates"
+          ],
+          "type": "object"
+        },
+        "evidence": {
+          "attachment_hashes": [],
+          "extracted_text_hashes": [],
+          "grounding_snapshot": {},
+          "original_text": "Copper miners are expanding output as prices climb.",
+          "preparation_version": "benchmark-v1",
+          "source_metadata": {
+            "capture_route": "benchmark",
+            "route_record_id": null
+          },
+          "translated_text": null,
+          "translation_version": null
+        },
+        "policy_version": "economic-extraction-v2"
+      },
+      "response": {
+        "actual_cost": "0",
+        "candidates": [
+          {
+            "candidate_key": "copper-miners",
+            "candidate_kind": "economic_exposure",
+            "development_support": "present",
+            "display_name": "Copper Miners",
+            "evidence_spans": [
+              "Copper miners are expanding output as prices climb."
+            ],
+            "exposure_support": "direct",
+            "mechanism": "Higher copper prices lift miner output and margins.",
+            "raw_facets": {
+              "commodity": null,
+              "customer": null,
+              "end_market": null,
+              "geography": null,
+              "industry": "copper miners",
+              "infrastructure": null,
+              "macro": null,
+              "policy": null,
+              "product": null,
+              "regulation": null,
+              "supply_chain": null,
+              "technology": null
+            },
+            "relationship_evidence": [],
+            "securities": [],
+            "source_membership_keys": []
+          }
+        ],
+        "provider_request_id": "hand-built-extract-copper-miners",
+        "status": "accepted_candidates"
+      }
+    },
+    {
+      "operation": "review",
+      "request": {
+        "extraction": {
+          "accepted_names": [
+            "Copper Miners"
+          ],
+          "candidates": [
+            {
+              "candidate_key": "copper-miners",
+              "candidate_kind": "economic_exposure",
+              "development_support": "present",
+              "display_name": "Copper Miners",
+              "evidence_spans": [
+                "Copper miners are expanding output as prices climb."
+              ],
+              "exposure_support": "direct",
+              "mechanism": "Higher copper prices lift miner output and margins.",
+              "raw_facets": {
+                "commodity": null,
+                "customer": null,
+                "end_market": null,
+                "geography": null,
+                "industry": "copper miners",
+                "infrastructure": null,
+                "macro": null,
+                "policy": null,
+                "product": null,
+                "regulation": null,
+                "supply_chain": null,
+                "technology": null
+              },
+              "relationship_evidence": [],
+              "review_reasons": [],
+              "securities": [],
+              "source_membership_keys": [],
+              "unknown_dimensions": []
+            }
+          ],
+          "status": "accepted_candidates"
+        },
+        "facet_catalog_semantic_hash": "729a33646448f4522ed0a35a8c66934b3bbe3d29e45b5f4b615d87b76c8b5440",
+        "policy_version": "economic-claim-review-v1"
+      },
+      "response": {
+        "actual_cost": "0",
+        "decisions": [
+          {
+            "candidate_key": "copper-miners",
+            "decision": "accepted",
+            "reason": "The quoted evidence supports this exposure."
+          }
+        ],
+        "provider_request_id": "hand-built-review-copper-miners"
+      }
+    }
+  ]
+}
