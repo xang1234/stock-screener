@@ -204,8 +204,27 @@
         "evidence": {
           "attachment_hashes": [],
           "extracted_text_hashes": [],
-          "grounding_snapshot": {},
-          "original_text": "Copper demand is rising as grid buildouts accelerate.",
+          "grounding_snapshot": {
+            "company_resolutions": [
+              {
+                "raw_token": "$FCX",
+                "symbol": "FCX",
+                "market": "US",
+                "security_id": "5904",
+                "status": "resolved",
+                "reason_codes": [
+                  "company_identity_single_listing"
+                ],
+                "company_id": "security:5904",
+                "related_symbols": [],
+                "security_kind": "stock",
+                "ranking_eligible": true,
+                "company_count_eligible": true,
+                "explicit_listing": true
+              }
+            ]
+          },
+          "original_text": "Copper demand is rising as grid buildouts accelerate, and Freeport-McMoRan ($FCX) is lifting copper output to meet it.",
           "preparation_version": "benchmark-v1",
           "source_metadata": {
             "capture_route": "benchmark",
@@ -231,7 +250,7 @@
             "development_support": "present",
             "display_name": "Copper",
             "evidence_spans": [
-              "Copper demand is rising as grid buildouts accelerate."
+              "Copper demand is rising as grid buildouts accelerate"
             ],
             "exposure_support": "direct",
             "mechanism": "Grid buildouts raise copper demand.",
@@ -272,7 +291,7 @@
               "development_support": "present",
               "display_name": "Copper",
               "evidence_spans": [
-                "Copper demand is rising as grid buildouts accelerate."
+                "Copper demand is rising as grid buildouts accelerate"
               ],
               "exposure_support": "direct",
               "mechanism": "Grid buildouts raise copper demand.",
@@ -523,8 +542,27 @@
         "evidence": {
           "attachment_hashes": [],
           "extracted_text_hashes": [],
-          "grounding_snapshot": {},
-          "original_text": "Copper miners are expanding output as prices climb.",
+          "grounding_snapshot": {
+            "company_resolutions": [
+              {
+                "raw_token": "$SCCO",
+                "symbol": "SCCO",
+                "market": "US",
+                "security_id": "10606",
+                "status": "resolved",
+                "reason_codes": [
+                  "company_identity_single_listing"
+                ],
+                "company_id": "security:10606",
+                "related_symbols": [],
+                "security_kind": "stock",
+                "ranking_eligible": true,
+                "company_count_eligible": true,
+                "explicit_listing": true
+              }
+            ]
+          },
+          "original_text": "Copper miners are expanding output as prices climb, led by Southern Copper ($SCCO) adding mine capacity.",
           "preparation_version": "benchmark-v1",
           "source_metadata": {
             "capture_route": "benchmark",
@@ -550,7 +588,7 @@
             "development_support": "present",
             "display_name": "Copper Miners",
             "evidence_spans": [
-              "Copper miners are expanding output as prices climb."
+              "Copper miners are expanding output as prices climb"
             ],
             "exposure_support": "direct",
             "mechanism": "Higher copper prices lift miner output and margins.",
@@ -591,7 +629,7 @@
               "development_support": "present",
               "display_name": "Copper Miners",
               "evidence_spans": [
-                "Copper miners are expanding output as prices climb."
+                "Copper miners are expanding output as prices climb"
               ],
               "exposure_support": "direct",
               "mechanism": "Higher copper prices lift miner output and margins.",
