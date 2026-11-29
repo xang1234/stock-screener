@@ -2,8 +2,9 @@
 
 Each day's portfolio return is the equal-weight mean of the daily returns of the picks
 held that day. Its excess over the risk-free rate is regressed on Ken French daily
-factors, with Newey-West standard errors since holdings overlap across days. A pick stays
-in the portfolio from entry until its exit or its first missing bar, whichever comes first.
+factors, with Newey-West standard errors since holdings overlap across days. Returns are
+close to close, like the factors': a pick earns from the session after its entry through its
+exit session, or until its first missing bar, whichever comes first.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ _MISSING_CODES = (-99.99, -999.0)
 
 @dataclass(frozen=True)
 class Holding:
-    """One counted pick held from the entry session's open to the exit session's close."""
+    """One counted pick held from the entry session's close to the exit session's close."""
 
     symbol: str
     entry_at: date
@@ -61,11 +62,13 @@ def calendar_time_returns(
 ) -> pd.DataFrame:
     """Daily equal-weight portfolio returns over the market's ``sessions``.
 
-    A holding earns Close/Open - 1 on its entry session and AdjClose_t / AdjClose_t-1 - 1
-    after, so dividends count; a history with no ``Adj Close`` value uses Close. It leaves the
-    portfolio from the first held session its history lacks or prices at or below zero, so
-    no return ever spans a gap. Days with no holding are absent. Returns
-    are not stopped out: a stop makes the payoff non-linear and biases the loadings.
+    A holding earns AdjClose_t / AdjClose_t-1 - 1 on each session after its entry through
+    its exit, so dividends count; a history with no ``Adj Close`` value uses Close. The entry
+    session earns nothing: its open-to-close move would not match the close-to-close factors.
+    A holding leaves the portfolio from the first held session its history lacks or prices at
+    a non-finite or non-positive value, so no return ever spans a gap. Days with no holding
+    are absent. Returns are not stopped out: a stop makes the payoff non-linear and biases
+    the loadings.
     """
     calendar = pd.DatetimeIndex(sessions)
     held_returns = []
@@ -74,16 +77,14 @@ def calendar_time_returns(
             (calendar >= pd.Timestamp(holding.entry_at))
             & (calendar <= pd.Timestamp(holding.exit_at))
         ]
-        history = histories.get(holding.symbol, pd.DataFrame(columns=["Open", "Close"]))
-        bars = history.reindex(held)
+        history = histories.get(holding.symbol, pd.DataFrame(columns=["Close"]))
         # Judged on the whole history, so a gap in a partly adjusted one stays a gap.
         has_adjusted = history.get("Adj Close", pd.Series(dtype=float)).notna().any()
-        adjusted = bars["Adj Close" if has_adjusted else "Close"].to_numpy(dtype=float)
-        ends = np.concatenate([bars["Close"].to_numpy(dtype=float)[:1], adjusted[1:]])
-        starts = np.concatenate([bars["Open"].to_numpy(dtype=float)[:1], adjusted[:-1]])
-        # NaN compares False, so a missing bar ends the holding like a bad price does.
-        valid = np.logical_and.accumulate((ends > 0) & (starts > 0))
-        held_returns.append(pd.Series(ends[valid] / starts[valid] - 1.0, index=held[valid]))
+        prices = history.reindex(held)["Adj Close" if has_adjusted else "Close"].to_numpy(dtype=float)
+        # A missing bar reads as NaN, so it ends the holding like a bad price does.
+        valid = np.logical_and.accumulate(np.isfinite(prices) & (prices > 0))
+        prices = prices[valid]
+        held_returns.append(pd.Series(prices[1:] / prices[:-1] - 1.0, index=held[valid][1:]))
 
     if not held_returns:
         return pd.DataFrame({"ret": [], "n_holdings": []}, index=pd.DatetimeIndex([]))
@@ -99,7 +100,8 @@ def fit_factor_model(
 ) -> FactorFit:
     """OLS of the portfolio's excess return on ``model``'s factors, with Newey-West t-stats."""
     names = FACTOR_MODELS[model]
-    data = portfolio[["ret"]].join(factors[[*names, "rf"]], how="inner").dropna()
+    # Sorted, since the Newey-West lags pair each day with the days before it.
+    data = portfolio[["ret"]].join(factors[[*names, "rf"]], how="inner").dropna().sort_index()
     n_days = len(data)
     n_regressors = len(names) + 1
     if n_days < n_regressors + MIN_SPARE_OBSERVATIONS:

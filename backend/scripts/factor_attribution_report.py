@@ -1,6 +1,6 @@
 """Factor attribution of the replay picks against Ken French US daily factors.
 
-Holds every replay pick counted at one validation horizon from its entry session's open to
+Holds every replay pick counted at one validation horizon from its entry session's close to
 its exit session's close (the last completed session while its window is open), averages
 the held picks' daily returns into a calendar-time portfolio, and regresses its excess
 return on each model in FACTOR_MODELS. A significant
@@ -59,6 +59,8 @@ FACTOR_FILES = (
     "F-F_Momentum_Factor_daily",
 )
 FACTOR_NAMES = tuple(dict.fromkeys(name for names in FACTOR_MODELS.values() for name in names))
+# A one-session hold enters and exits on one close, so it earns no close-to-close return.
+ATTRIBUTION_HORIZONS = tuple(horizon for horizon in HORIZONS if horizon > 1)
 
 
 def load_factors(factors_dir: Path | None) -> pd.DataFrame:
@@ -171,7 +173,7 @@ def print_report(report: dict) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--market", default="US")
-    parser.add_argument("--horizon", type=int, default=20, choices=HORIZONS)
+    parser.add_argument("--horizon", type=int, default=20, choices=ATTRIBUTION_HORIZONS)
     parser.add_argument("--factors-dir", type=Path, help="folder with the three Ken French CSVs or zips")
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args()

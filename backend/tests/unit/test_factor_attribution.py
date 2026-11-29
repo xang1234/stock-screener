@@ -76,9 +76,9 @@ def _history(bars: dict[int, tuple[float, float]]) -> pd.DataFrame:
     )
 
 
-def test_overlapping_holdings_are_equal_weighted_and_enter_at_the_open():
+def test_overlapping_holdings_are_equal_weighted_from_the_session_after_entry():
     histories = {
-        # The 3/2 close of 90 would give 110/90 - 1 if the entry day used the prior close.
+        # The entry day earns nothing: neither 110/100 - 1 nor 110/90 - 1 from the 3/2 close.
         "AAA": _history({2: (90, 90), 3: (100, 110), 4: (110, 99), 5: (99, 99), 6: (99, 120)}),
         "BBB": _history({3: (40, 45), 4: (50, 55), 5: (55, 66), 6: (66, 33)}),
     }
@@ -89,17 +89,15 @@ def test_overlapping_holdings_are_equal_weighted_and_enter_at_the_open():
 
     portfolio = calendar_time_returns(holdings, histories, sessions=SESSIONS)
 
-    assert list(portfolio.index) == list(
-        pd.to_datetime(["2026-03-03", "2026-03-04", "2026-03-05", "2026-03-06"])
-    )
-    assert portfolio["ret"].tolist() == pytest.approx([0.10, 0.0, 0.10, -0.50])
-    assert portfolio["n_holdings"].tolist() == [1, 2, 2, 1]
+    assert list(portfolio.index) == list(pd.to_datetime(["2026-03-04", "2026-03-05", "2026-03-06"]))
+    assert portfolio["ret"].tolist() == pytest.approx([-0.10, 0.10, -0.50])
+    assert portfolio["n_holdings"].tolist() == [1, 2, 1]
 
 
 @pytest.mark.parametrize(
     "broken_bar",
-    [None, (20.0, 0.0), (20.0, float("nan"))],
-    ids=["missing", "zero-close", "nan-close"],
+    [None, (20.0, 0.0), (20.0, float("nan")), (20.0, float("inf"))],
+    ids=["missing", "zero-close", "nan-close", "inf-close"],
 )
 def test_holding_leaves_the_portfolio_at_its_first_bad_bar(broken_bar):
     gappy = {3: (10.0, 11.0), 4: (11.0, 12.1), 6: (20.0, 40.0), 9: (40.0, 80.0)}
@@ -116,10 +114,19 @@ def test_holding_leaves_the_portfolio_at_its_first_bad_bar(broken_bar):
 
     portfolio = calendar_time_returns(holdings, histories, sessions=SESSIONS)
 
-    # GAP counts 3/3 (+10%) and 3/4 (+10%); from 3/5 on only FULL is held. GAP neither
-    # bridges the gap (40/12.1 - 1) nor comes back once bars resume (80/40 - 1).
-    assert portfolio["ret"].tolist() == pytest.approx([0.05, 0.05, 0.20, 0.0, 0.0])
-    assert portfolio["n_holdings"].tolist() == [2, 2, 1, 1, 1]
+    # GAP counts 3/4 (+10%); from 3/5 on only FULL is held. GAP neither bridges the gap
+    # (40/12.1 - 1) nor comes back once bars resume (80/40 - 1).
+    assert portfolio["ret"].tolist() == pytest.approx([0.05, 0.20, 0.0, 0.0])
+    assert portfolio["n_holdings"].tolist() == [2, 1, 1, 1]
+
+
+@pytest.mark.parametrize("entry_close", [0.0, float("nan"), float("inf")])
+def test_a_bad_entry_close_keeps_the_holding_out(entry_close):
+    # The entry close is the first day's base, so a bad one leaves nothing to measure from.
+    history = _history({3: (10.0, entry_close), 4: (10.0, 11.0), 5: (11.0, 12.1)})
+    holdings = [Holding("BAD", date(2026, 3, 3), date(2026, 3, 5))]
+
+    assert calendar_time_returns(holdings, {"BAD": history}, sessions=SESSIONS).empty
 
 
 def test_days_without_a_holding_are_absent():
@@ -131,9 +138,7 @@ def test_days_without_a_holding_are_absent():
 
     portfolio = calendar_time_returns(holdings, histories, sessions=SESSIONS)
 
-    assert list(portfolio.index) == list(
-        pd.to_datetime(["2026-03-02", "2026-03-03", "2026-03-06", "2026-03-09"])
-    )
+    assert list(portfolio.index) == list(pd.to_datetime(["2026-03-03", "2026-03-09"]))
 
 
 def _synthetic(n_days: int = 500) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -216,6 +221,45 @@ def test_fit_uses_only_days_with_factor_data():
     assert fit.hac_lags == 2
 
 
+def test_a_day_missing_one_factor_is_skipped():
+    portfolio, factors = _synthetic()
+    factors.iloc[10, factors.columns.get_loc("hml")] = np.nan
+
+    fit = fit_factor_model(portfolio, factors, "ff3")
+
+    assert fit.n_days == 499
+    assert np.isfinite(fit.alpha_t)
+
+
+def test_fit_orders_days_before_pairing_newey_west_lags():
+    portfolio, factors = _synthetic()
+
+    shuffled = fit_factor_model(portfolio.sample(frac=1, random_state=3), factors, "carhart4")
+
+    assert shuffled.t_stats == pytest.approx(fit_factor_model(portfolio, factors, "carhart4").t_stats)
+
+
+def test_a_zero_alpha_unit_beta_pick_stream_recovers_alpha_zero_and_beta_one():
+    rng = np.random.default_rng(5)
+    index = pd.bdate_range("2024-01-01", periods=500)
+    factors = pd.DataFrame(
+        {"mkt_rf": rng.normal(0.0004, 0.010, len(index)), "rf": 0.0001}, index=index
+    )
+    daily = factors["rf"] + factors["mkt_rf"] + rng.normal(0.0, 0.0005, len(index))
+    close = 100 * (1 + daily).cumprod()
+    # Half of each day's move happens overnight, as it does for the market: Close/Open - 1
+    # on the entry day would catch only half of that day's beta.
+    history = pd.DataFrame({"Open": close.shift(1) * (1 + daily / 2), "Close": close})
+    # A new 5-session pick every session, so a fifth of each day's holdings just entered.
+    holdings = [Holding("MKT", index[k].date(), index[k + 4].date()) for k in range(len(index) - 4)]
+
+    portfolio = calendar_time_returns(holdings, {"MKT": history}, sessions=list(index.date))
+    fit = fit_factor_model(portfolio, factors, "capm")
+
+    assert fit.loadings["mkt_rf"] == pytest.approx(1.0, abs=0.01)
+    assert fit.alpha_daily == pytest.approx(0.0, abs=0.0001)
+
+
 def test_fit_needs_ten_more_days_than_regressors():
     portfolio, factors = _synthetic(15)
 
@@ -235,12 +279,13 @@ def test_returns_after_entry_include_dividends_through_adj_close():
 
     portfolio = calendar_time_returns(holdings, {"DIV": history}, sessions=SESSIONS)
 
-    # The entry day stays Close/Open - 1, both unadjusted; Adj Close is on another scale.
-    assert portfolio["ret"].tolist() == pytest.approx([0.10, 0.0])
+    # Close alone would read the payout as a 1% loss.
+    assert portfolio["ret"].tolist() == pytest.approx([0.0])
 
 
 def test_a_history_without_adjusted_values_uses_close():
-    bars = _history({3: (10.0, 11.0), 4: (11.0, 12.1), 5: (12.1, 13.31)})
+    # Each open gaps up from the prior close, so Close/Open - 1 would not be +10%.
+    bars = _history({3: (10.0, 11.0), 4: (11.5, 12.1), 5: (12.5, 13.31)})
     histories = {
         # The price cache returns a symbol whose adj_close is all NULL as a column of None.
         "NONE": bars.assign(**{"Adj Close": None}),
@@ -250,9 +295,9 @@ def test_a_history_without_adjusted_values_uses_close():
 
     portfolio = calendar_time_returns(holdings, histories, sessions=SESSIONS)
 
-    # NONE earns +10% a day on Close. PART's 3/4 gap still ends it after the entry day.
-    assert portfolio["ret"].tolist() == pytest.approx([0.10, 0.10, 0.10])
-    assert portfolio["n_holdings"].tolist() == [2, 1, 1]
+    # NONE earns +10% a day close to close. PART's 3/4 gap still ends it at the entry day.
+    assert portfolio["ret"].tolist() == pytest.approx([0.10, 0.10])
+    assert portfolio["n_holdings"].tolist() == [1, 1]
 
 
 def test_ff3_and_carhart_use_the_three_factor_smb():
@@ -318,6 +363,7 @@ def test_newey_west_t_stats_match_an_independent_hac_computation(monkeypatch):
     assert fit.alpha_t == pytest.approx(2.198856099436389, rel=1e-9)
     assert fit.t_stats["mkt_rf"] == pytest.approx(23.17672266047837, rel=1e-9)
     assert fit.t_stats["mom"] == pytest.approx(3.6517310089543535, rel=1e-9)
+    assert fit.r_squared == pytest.approx(0.9393995215548193, rel=1e-9)
 
 
 def test_a_pick_whose_window_is_still_open_is_held_through_the_last_session():
@@ -325,10 +371,10 @@ def test_a_pick_whose_window_is_still_open_is_held_through_the_last_session():
 
     from scripts.factor_attribution_report import held_picks
 
-    def pick(symbol, exits, suppressed=frozenset()):
+    def pick(symbol, exits, suppressed=frozenset(), entry_at=date(2026, 3, 2)):
         return SimpleNamespace(
             raw=SimpleNamespace(symbol=symbol),
-            entry_at=date(2026, 3, 2),
+            entry_at=entry_at,
             exits=exits,
             suppressed=suppressed,
         )
@@ -337,6 +383,7 @@ def test_a_pick_whose_window_is_still_open_is_held_through_the_last_session():
         pick("CLOSED", {5: date(2026, 3, 6)}),
         pick("OPEN", {}),
         pick("REPEAT", {}, suppressed=frozenset({5})),
+        pick("UNPRICED", {5: date(2026, 3, 6)}, entry_at=None),
     ]
 
     holdings = held_picks(events, horizon=5, last_session=date(2026, 3, 4))
