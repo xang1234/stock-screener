@@ -33,6 +33,200 @@
           }
         }
       ]
+    },
+    {
+      "name": "pseudo_theme_rejection",
+      "claim_anchors": {
+        "pseudo-theme": "my watchlist"
+      },
+      "steps": [
+        {
+          "alias": "watchlist-post",
+          "source": "pseudo",
+          "admission": {
+            "provider": "news",
+            "canonical_item_id": "benchmark-pseudo-theme",
+            "capture_route": "benchmark",
+            "original_text": "Watchlist is the trade of the month: my watchlist basket of NVDA, MU and AVGO is up 12% since I built it.",
+            "preparation_version": "benchmark-v1",
+            "evidence_channels": ["fundamental"]
+          }
+        }
+      ]
+    },
+    {
+      "name": "ai_memory_cooccurrence",
+      "claim_anchors": {
+        "ai": "AI accelerator demand",
+        "memory": "memory pricing",
+        "cooccurrence": "hyperscalers, while memory"
+      },
+      "steps": [
+        {
+          "alias": "two-claims",
+          "source": "cooccurrence",
+          "admission": {
+            "provider": "news",
+            "canonical_item_id": "benchmark-ai-memory-cooccurrence",
+            "capture_route": "benchmark",
+            "original_text": "AI accelerator demand keeps climbing at the hyperscalers, while memory pricing is firming as DRAM inventories normalize.",
+            "preparation_version": "benchmark-v1",
+            "evidence_channels": ["fundamental"]
+          }
+        }
+      ]
+    },
+    {
+      "name": "successful_empty_correction",
+      "claim_anchors": {
+        "old-ai-memory": "memory demand"
+      },
+      "steps": [
+        {
+          "alias": "old",
+          "source": "43",
+          "admission": {
+            "provider": "news",
+            "canonical_item_id": "benchmark-post-43",
+            "capture_route": "benchmark",
+            "provider_revision_id": "benchmark-post-43-r1",
+            "provider_revision_order": 1,
+            "original_text": "AI servers are driving memory demand, and high-bandwidth memory supply is sold out through next year.",
+            "preparation_version": "benchmark-v1",
+            "evidence_channels": ["fundamental"]
+          }
+        },
+        {
+          "alias": "empty",
+          "source": "43",
+          "admission": {
+            "provider": "news",
+            "canonical_item_id": "benchmark-post-43",
+            "capture_route": "benchmark",
+            "provider_revision_id": "benchmark-post-43-r2",
+            "provider_revision_order": 2,
+            "original_text": "Correction: an earlier version of this post was published in error. The author has withdrawn it and it makes no market claim.",
+            "preparation_version": "benchmark-v1",
+            "evidence_channels": ["fundamental"]
+          }
+        }
+      ]
+    },
+    {
+      "name": "late_archive_after_corrected_empty_benchmark",
+      "claim_anchors": {
+        "old-theme": "smelter capacity"
+      },
+      "steps": [
+        {
+          "alias": "original",
+          "source": "44",
+          "admission": {
+            "provider": "news",
+            "canonical_item_id": "benchmark-post-44",
+            "capture_route": "benchmark",
+            "provider_revision_id": "benchmark-post-44-r1",
+            "provider_revision_order": 1,
+            "original_text": "Copper smelter capacity in Chile is being cut as treatment charges collapse.",
+            "preparation_version": "benchmark-v1",
+            "evidence_channels": ["fundamental"]
+          }
+        },
+        {
+          "alias": "corrected-empty",
+          "source": "44",
+          "admission": {
+            "provider": "news",
+            "canonical_item_id": "benchmark-post-44",
+            "capture_route": "benchmark",
+            "provider_revision_id": "benchmark-post-44-r2",
+            "provider_revision_order": 2,
+            "original_text": "Correction: the author withdrew this post. It no longer makes any market claim.",
+            "preparation_version": "benchmark-v1",
+            "evidence_channels": ["fundamental"]
+          }
+        },
+        {
+          "alias": "late-archive",
+          "source": "44",
+          "admission": {
+            "provider": "news",
+            "canonical_item_id": "benchmark-post-44",
+            "capture_route": "web_archive",
+            "original_text": "Copper smelter capacity in Chile is being cut as treatment charges collapse.",
+            "preparation_version": "benchmark-v1",
+            "evidence_channels": ["fundamental"]
+          }
+        }
+      ]
+    },
+    {
+      "name": "less_complete_recapture",
+      "claim_anchors": {
+        "attachment-backed": "AI memory demand"
+      },
+      "steps": [
+        {
+          "alias": "attachment-complete",
+          "source": "45",
+          "admission": {
+            "provider": "news",
+            "canonical_item_id": "benchmark-post-45",
+            "capture_route": "benchmark",
+            "original_text": "The attached supplier deck shows AI memory demand outrunning high-bandwidth memory capacity through 2027.",
+            "attachment_hashes": ["sha256:492e6fb98c44ba899cc029496cf3b7849e9eac05ed8950b853410512282093b3"],
+            "extracted_text_hashes": ["sha256:7353261fecbdd47eb522027b9432ceb674df3e0d730fb13e63c108aacc69f1f0"],
+            "preparation_version": "benchmark-v1",
+            "evidence_channels": ["fundamental"]
+          }
+        },
+        {
+          "alias": "missing-attachment",
+          "source": "45",
+          "admission": {
+            "provider": "news",
+            "canonical_item_id": "benchmark-post-45",
+            "capture_route": "benchmark",
+            "original_text": "The attached supplier deck shows AI memory demand outrunning high-bandwidth memory capacity through 2027.",
+            "preparation_version": "benchmark-v1",
+            "evidence_channels": ["fundamental"]
+          }
+        }
+      ]
+    },
+    {
+      "name": "duplicate_route_deduplication",
+      "claim_anchors": {
+        "route-shared": "AI memory demand"
+      },
+      "steps": [
+        {
+          "alias": "content-route",
+          "source": "46",
+          "family": "post-46",
+          "admission": {
+            "provider": "news",
+            "canonical_item_id": "benchmark-post-46",
+            "capture_route": "content_ingestion",
+            "original_text": "Hyperscaler capex guidance points to sustained AI memory demand as memory content per accelerator rises.",
+            "preparation_version": "benchmark-v1",
+            "evidence_channels": ["fundamental"]
+          }
+        },
+        {
+          "alias": "newsletter-route",
+          "source": "46",
+          "family": "post-46",
+          "admission": {
+            "provider": "news",
+            "canonical_item_id": "benchmark-post-46",
+            "capture_route": "newsletter",
+            "original_text": "Hyperscaler capex guidance points to sustained AI memory demand as memory content per accelerator rises.",
+            "preparation_version": "benchmark-v1",
+            "evidence_channels": ["fundamental"]
+          }
+        }
+      ]
     }
   ]
 }

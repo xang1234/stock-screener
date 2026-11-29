@@ -284,6 +284,27 @@ def test_scenario_loader_rejects_a_file_that_carries_a_theme_label(tmp_path):
         load_scenarios(path)
 
 
+PRODUCIBLE_CASES = {
+    "copper_relationship_direction",
+    "pseudo_theme_rejection",
+    "ai_memory_cooccurrence",
+    "successful_empty_correction",
+    "late_archive_after_corrected_empty_benchmark",
+    "less_complete_recapture",
+    "duplicate_route_deduplication",
+}
+
+
+def test_every_producible_case_has_a_scenario_whose_anchors_quote_its_posts():
+    scenarios = load_scenarios(FIXTURES / "benchmark_scenarios.json")
+
+    assert set(scenarios) == PRODUCIBLE_CASES
+    for scenario in scenarios.values():
+        texts = [step.admission.original_text.casefold() for step in scenario.steps]
+        for alias, phrase in scenario.claim_anchors.items():
+            assert any(phrase.casefold() in text for text in texts), (scenario.name, alias)
+
+
 def test_every_scenario_names_a_benchmark_case_and_admits_its_steps_in_order():
     scenarios = load_scenarios(FIXTURES / "benchmark_scenarios.json")
     fixtures = json.loads((FIXTURES / "contract_cases.json").read_text())
