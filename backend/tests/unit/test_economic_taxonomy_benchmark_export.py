@@ -234,6 +234,18 @@ def test_replay_serves_the_recorded_response_for_any_packet_id():
     assert live.calls == 1
 
 
+def test_recording_replays_a_request_it_already_holds():
+    live = LiveProvider()
+    recorder = CassetteProvider(record_with=live)
+    first = recorder.extract(**_extract_request("packet-a"))
+
+    again = recorder.extract(**_extract_request("packet-b"))
+
+    assert again == first
+    assert live.calls == 1
+    assert len(recorder.entries) == 1
+
+
 def test_replay_miss_raises_for_an_unrecorded_request():
     recorder = CassetteProvider(record_with=LiveProvider())
     recorder.extract(**_extract_request("packet-a"))

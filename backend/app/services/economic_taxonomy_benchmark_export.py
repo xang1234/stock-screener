@@ -303,14 +303,14 @@ class CassetteProvider:
     def _respond(self, operation: str, request: Mapping[str, Any]):
         keyed = _keyed_request(request)
         key = _cassette_key(operation, keyed)
-        if self._recorder is not None:
+        if key not in self._responses:
+            if self._recorder is None:
+                raise CassetteMiss(f"{operation}:{key}")
             response = jsonable(getattr(self._recorder, operation)(**request))
             self.entries.append(
                 {"operation": operation, "request": keyed, "response": response}
             )
-            self._responses.setdefault(key, response)
-        if key not in self._responses:
-            raise CassetteMiss(f"{operation}:{key}")
+            self._responses[key] = response
         # Record and replay hand the pipeline the same JSON-shaped response.
         return copy.deepcopy(self._responses[key])
 
