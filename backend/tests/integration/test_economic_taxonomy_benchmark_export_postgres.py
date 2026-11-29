@@ -225,9 +225,14 @@ def test_a_step_held_by_claim_review_settles_and_retracts_its_claim(live_stand_i
     assert run.evidence["steps"][0]["completion_code"] == "claim_review_not_accepted"
 
 
-def test_a_scenario_source_with_earlier_history_is_refused(live_stand_in):
+@pytest.mark.parametrize(
+    "earlier_text", ["An earlier capture.", None], ids=["other_packet", "same_packet"]
+)
+def test_a_scenario_source_with_earlier_history_is_refused(live_stand_in, earlier_text):
     scenario = _copper()
-    earlier = replace(scenario.steps[0].admission, original_text="An earlier capture.")
+    admission = scenario.steps[0].admission
+    # None admits the scenario's own post, so admission reuses that packet.
+    earlier = replace(admission, original_text=earlier_text or admission.original_text)
     with SessionLocal() as session:
         EconomicSourceAdmissionService(session).admit_content(earlier)
         session.commit()

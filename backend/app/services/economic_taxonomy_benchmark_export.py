@@ -490,6 +490,8 @@ def run_case(
     with session_factory() as session:
         head_id = session.get(TaxonomyAuthority, 1).processing_taxonomy_version_id
         anchor_id = benchmark_anchor_version(session, head_id).id
+    with session_factory() as session:
+        case_started = session.scalar(select(func.now()))
     trail = _Trail()
     for step in scenario.steps:
         with session_factory() as session:
@@ -497,14 +499,15 @@ def run_case(
                 step.admission
             )
             session.commit()
+            # Admission can reuse an identical packet, so age is the test.
             earlier = session.scalar(
                 select(EvidencePacket.id).where(
                     EvidencePacket.source_lineage_id == admitted.source_lineage_id,
-                    EvidencePacket.id.not_in((admitted.packet_id, *trail.packets)),
+                    EvidencePacket.created_at < case_started,
                 )
             )
         if earlier is not None:
-            # Its earlier packets would be processed and labeled as this case's.
+            # Its earlier packets and their artifacts would be labeled as this case's.
             raise RuntimeError(
                 f"benchmark step {step.alias} source already has history in the clone"
             )
