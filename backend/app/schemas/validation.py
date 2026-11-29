@@ -135,6 +135,8 @@ class FactorAttributionStatus(str, Enum):
     NO_FACTOR_DATA = "no_factor_data"
     NO_PICKS = "no_picks"
     INSUFFICIENT_OVERLAP = "insufficient_overlap"
+    # Enough days, but a fit came out singular or not finite, e.g. a portfolio that never moves.
+    DEGENERATE_FIT = "degenerate_fit"
 
 
 class FactorFitSummary(BaseModel):

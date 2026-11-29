@@ -101,8 +101,18 @@ describe('FactorAttributionCard', () => {
     ],
     [
       { status: 'insufficient_overlap', factors_through: '2026-09-30', n_days: 40, avg_holdings: 12, days_after_factors: 0, fit_days: 29, fits: [] },
-      'Waiting for factor data',
-      /29 of 40 portfolio days have Ken French data/,
+      'Sample too short',
+      /^29 of 40 portfolio days have every factor; the fit needs 30\.$/,
+    ],
+    [
+      { status: 'insufficient_overlap', factors_through: '2026-09-30', n_days: 10, avg_holdings: 5, days_after_factors: 10, fit_days: 0, fits: [] },
+      'Sample too short',
+      /^0 of 10 portfolio days have every factor; the fit needs 30\.$/,
+    ],
+    [
+      { status: 'degenerate_fit', factors_through: '2026-09-30', n_days: 60, avg_holdings: 3, days_after_factors: 0, fit_days: 60, fits: [] },
+      'No stable fit',
+      /60 days have every factor, but the regression has no finite answer/,
     ],
     [{ status: 'no_picks', factors_through: '2026-09-30', n_days: 0, days_after_factors: 0, fits: [] }, 'No picks yet', /No stored pick/],
     [{ status: 'no_factor_data', n_days: 0, days_after_factors: 0, fits: [] }, 'No factor data yet', /refresh weekly/],

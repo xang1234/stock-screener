@@ -67,18 +67,22 @@ def refresh(db: Session, market: str = "US", *, factors_dir: Path | None = None)
         for day, record in zip(values.index, values.to_dict("records"))
     ]
     insert = _INSERTS[db.get_bind().dialect.name]
-    for start in range(0, len(rows), _UPSERT_BATCH_ROWS):
-        statement = insert(FactorReturn).values(rows[start : start + _UPSERT_BATCH_ROWS])
-        db.execute(
-            statement.on_conflict_do_update(
-                index_elements=["market", "date"],
-                set_={
-                    column: statement.excluded[column]
-                    for column in (*FACTOR_COLUMNS, "source", "fetched_at")
-                },
+    try:
+        for start in range(0, len(rows), _UPSERT_BATCH_ROWS):
+            statement = insert(FactorReturn).values(rows[start : start + _UPSERT_BATCH_ROWS])
+            db.execute(
+                statement.on_conflict_do_update(
+                    index_elements=["market", "date"],
+                    set_={
+                        column: statement.excluded[column]
+                        for column in (*FACTOR_COLUMNS, "source", "fetched_at")
+                    },
+                )
             )
-        )
-    db.commit()
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     return len(rows)
 
 
