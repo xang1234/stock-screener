@@ -121,7 +121,7 @@ The `market-history-days` artifact lasts 7 days. After that the rerun fails at i
 
 `market-history-us-v1` also holds `factor-picks-v1.jsonl.gz`, the picks the US build fits on Fama-French factors. Its first lines come from `data/factor_picks_seed_us.jsonl`, the live replay's picks through 2026-10-29. After that, each archived session adds its Minervini top 10: template passers that are not funds, by `minervini_score`, ties by symbol. Sessions from before the Stage fix are skipped.
 
-Unlike a session, this file is derived and rewritten. Every write adds each archived session after the seed that the file lacks. A failed or interrupted write therefore heals on the next one, and no previous copy is kept. `record-history` adds the session it records. If that fails, it prints a `::warning::` and the history record still goes green. The market build reads the seed as well, so it can still fit while the file is missing.
+Unlike a session, this file is derived and rewritten. Every write adds each archived session after the seed that the file lacks, and rewrites a file that is damaged or whose seed lines differ from the seed. A failed or interrupted write therefore heals on the next one, and no previous copy is kept. `record-history` adds the session it records, ranked from the archived file when an earlier publication of that session was archived first. If that fails, it prints a `::warning::` and the history record still goes green. The market build reads the seed as well, so it still fits while the Release has no file. If the file is there but not `uploaded`, or its download fails, the build skips the fit and the static page shows no factor card.
 
 To fill gaps by hand, or to rebuild the file from the seed and the archive, run one of these. The same inputs always give the same bytes:
 
@@ -130,4 +130,4 @@ python3 -m app.scripts.market_history factor-picks
 python3 -m app.scripts.market_history factor-picks --rebuild --dry-run /tmp/history-check
 ```
 
-A session that cannot be ranked is left out with a warning, and the command exits 1. The next write tries that session again.
+A session that cannot be ranked keeps its published line, or is left out, with a warning, and the command exits 1. The next write tries that session again. `--rebuild` uploads nothing if such a session has no published line.
