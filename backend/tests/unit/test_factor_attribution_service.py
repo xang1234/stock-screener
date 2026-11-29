@@ -206,7 +206,6 @@ def test_an_expired_result_rereads_prices(db, monkeypatch):
 
 def test_concurrent_misses_on_one_key_read_prices_once(db):
     _store_factors(db, DAYS[:-10])
-    # Loaded here, so the threads share the session only inside the computation.
     factors = factor_returns_service.load(db, "US")
     entered, release, reads, results = threading.Event(), threading.Event(), [], []
 
@@ -217,17 +216,22 @@ def test_concurrent_misses_on_one_key_read_prices_once(db):
         return PRICE_CACHE.get_many_cached_only(symbols, **kwargs)
 
     def attribute():
-        results.append(
-            factor_attribution(
-                db,
-                CALENDAR,
-                SimpleNamespace(get_many_cached_only=slow_read),
-                source_kind=ValidationSourceKind.REPLAY_PICK,
-                market="US",
-                horizon=5,
-                factors=factors,
+        # One session per thread, as each request gets its own; sessions are not thread-safe.
+        session = SessionLocal()
+        try:
+            results.append(
+                factor_attribution(
+                    session,
+                    CALENDAR,
+                    SimpleNamespace(get_many_cached_only=slow_read),
+                    source_kind=ValidationSourceKind.REPLAY_PICK,
+                    market="US",
+                    horizon=5,
+                    factors=factors,
+                )
             )
-        )
+        finally:
+            session.close()
 
     first, second = threading.Thread(target=attribute), threading.Thread(target=attribute)
     try:

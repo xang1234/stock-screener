@@ -125,7 +125,6 @@ def test_a_failed_second_batch_leaves_every_stored_row_as_it_was(db, tmp_path, m
     with pytest.raises(ConnectionError):
         factor_returns_service.refresh(db, "US", factors_dir=tmp_path)
     monkeypatch.undo()
-    db.rollback()
 
     assert factor_returns_service.load(db, "US").equals(stored)
 
