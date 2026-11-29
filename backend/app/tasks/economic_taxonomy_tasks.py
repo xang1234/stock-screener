@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
@@ -232,7 +232,13 @@ class EconomicTaxonomyTaskService:
         )
         self.clock = clock
 
-    def discover(self, *, limit: int = 50) -> dict[str, Any]:
+    def discover(
+        self,
+        *,
+        limit: int = 50,
+        source_lineage_ids: Collection[UUID] | None = None,
+    ) -> dict[str, Any]:
+        """Enqueue eligible packets, only from the given lineages when named."""
         limit = _bounded_limit(limit)
         with self.session_factory() as session:
             authority = session.get(TaxonomyAuthority, 1)
@@ -298,6 +304,11 @@ class EconomicTaxonomyTaskService:
                         == latest_eligibility_revision,
                         func.json_array_length(eligibility.evidence_channels) > 0,
                         ~existing_request,
+                        *(
+                            ()
+                            if source_lineage_ids is None
+                            else (EvidencePacket.source_lineage_id.in_(source_lineage_ids),)
+                        ),
                     )
                     .order_by(EvidencePacket.source_lineage_id)
                     .limit(limit)
@@ -327,7 +338,11 @@ class EconomicTaxonomyTaskService:
             }
 
     def process(
-        self, *, limit: int = 50, worker_id: str = "economic-taxonomy-worker"
+        self,
+        *,
+        limit: int = 50,
+        worker_id: str = "economic-taxonomy-worker",
+        source_lineage_ids: Collection[UUID] | None = None,
     ) -> dict[str, Any]:
         limit = _bounded_limit(limit)
         if not worker_id.strip():
@@ -351,7 +366,9 @@ class EconomicTaxonomyTaskService:
         for _index in range(limit):
             with self.session_factory() as session:
                 request = EconomicTaxonomyWorkRepository(session).claim_next(
-                    worker_id=worker_id, now=self.clock()
+                    worker_id=worker_id,
+                    now=self.clock(),
+                    source_lineage_ids=source_lineage_ids,
                 )
                 if request is None:
                     session.rollback()
@@ -846,16 +863,23 @@ def configure_economic_taxonomy_pipeline(
     _PIPELINE_FACTORY = factory
 
 
-def build_default_economic_taxonomy_pipeline(session_factory):
-    """Construct the deployed pipeline when sanctioned provider credentials exist."""
+def build_default_economic_taxonomy_pipeline(
+    session_factory, *, provider=None, reservations=None
+):
+    """Construct the deployed pipeline when sanctioned provider credentials exist.
 
-    from app.services.economic_taxonomy_llm_provider import (
-        build_economic_taxonomy_provider,
-    )
+    A supplied ``provider`` and ``reservations`` replace the credentialed ones,
+    such as the benchmark's replayed responses, and keep every deployed policy.
+    """
 
-    provider, reservations = build_economic_taxonomy_provider(session_factory)
     if provider is None:
-        return None
+        from app.services.economic_taxonomy_llm_provider import (
+            build_economic_taxonomy_provider,
+        )
+
+        provider, reservations = build_economic_taxonomy_provider(session_factory)
+        if provider is None:
+            return None
     with session_factory() as session:
         authority = session.get(TaxonomyAuthority, 1)
         if authority is None or authority.processing_taxonomy_version_id is None:

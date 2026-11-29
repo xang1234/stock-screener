@@ -1,0 +1,3016 @@
+{
+  "entries": [
+    {
+      "operation": "extract",
+      "request": {
+        "evidence": {
+          "original_text": "Watchlist is the trade of the month: my watchlist basket of NVDA, MU and AVGO is up 12% since I built it.",
+          "translated_text": null,
+          "translation_version": null,
+          "attachment_hashes": [],
+          "extracted_text_hashes": [],
+          "grounding_snapshot": {},
+          "preparation_version": "benchmark-v1",
+          "source_metadata": {
+            "capture_route": "benchmark",
+            "route_record_id": null
+          }
+        },
+        "policy_version": "economic-extraction-v2",
+        "answer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "candidates"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "successful_empty",
+                "accepted_candidates"
+              ]
+            },
+            "candidates": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "candidate_key",
+                  "display_name",
+                  "raw_facets",
+                  "mechanism",
+                  "evidence_spans",
+                  "relationship_evidence",
+                  "exposure_support",
+                  "development_support",
+                  "candidate_kind",
+                  "securities",
+                  "source_membership_keys"
+                ],
+                "properties": {
+                  "candidate_key": {
+                    "type": "string"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "raw_facets": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "commodity",
+                      "customer",
+                      "end_market",
+                      "geography",
+                      "industry",
+                      "infrastructure",
+                      "macro",
+                      "policy",
+                      "product",
+                      "regulation",
+                      "supply_chain",
+                      "technology"
+                    ],
+                    "properties": {
+                      "commodity": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "customer": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "end_market": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "geography": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "industry": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "infrastructure": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "macro": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "policy": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "product": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "regulation": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "supply_chain": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "technology": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  },
+                  "mechanism": {
+                    "type": "string"
+                  },
+                  "evidence_spans": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "relationship_evidence": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "exposure_support": {
+                    "type": "string",
+                    "enum": [
+                      "direct",
+                      "inferred",
+                      "unsupported",
+                      "unresolved"
+                    ]
+                  },
+                  "development_support": {
+                    "type": "string",
+                    "enum": [
+                      "present",
+                      "absent",
+                      "unresolved"
+                    ]
+                  },
+                  "candidate_kind": {
+                    "type": "string",
+                    "enum": [
+                      "economic_exposure",
+                      "technical_setup"
+                    ]
+                  },
+                  "securities": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "security_id"
+                      ],
+                      "properties": {
+                        "security_id": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  },
+                  "source_membership_keys": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "provider": {
+          "model": "anthropic/claude-haiku-5-5",
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "system_sha256": "0355c4f60eb3e4c91e380cdb80bfab14968f035cd9dc2b9f8e844b71fa514b35"
+        }
+      },
+      "response": {
+        "status": "successful_empty",
+        "candidates": [],
+        "provider_request_id": "msg_011ChXS6JJnBku17BbKxh4ZU",
+        "actual_cost": "0.000326800000"
+      }
+    },
+    {
+      "operation": "extract",
+      "request": {
+        "evidence": {
+          "original_text": "AI accelerator demand keeps climbing at the hyperscalers, while memory pricing is firming as DRAM inventories normalize. Nvidia ($NVDA) sells the accelerators and Micron ($MU) sells the DRAM.",
+          "translated_text": null,
+          "translation_version": null,
+          "attachment_hashes": [],
+          "extracted_text_hashes": [],
+          "grounding_snapshot": {
+            "company_resolutions": [
+              {
+                "raw_token": "$NVDA",
+                "symbol": "NVDA",
+                "market": "US",
+                "security_id": "9162",
+                "status": "resolved",
+                "reason_codes": [
+                  "company_identity_single_listing"
+                ],
+                "company_id": "security:9162",
+                "related_symbols": [],
+                "security_kind": "stock",
+                "ranking_eligible": true,
+                "company_count_eligible": true,
+                "explicit_listing": true
+              },
+              {
+                "raw_token": "$MU",
+                "symbol": "MU",
+                "market": "US",
+                "security_id": "8743",
+                "status": "resolved",
+                "reason_codes": [
+                  "company_identity_single_listing"
+                ],
+                "company_id": "security:8743",
+                "related_symbols": [],
+                "security_kind": "stock",
+                "ranking_eligible": true,
+                "company_count_eligible": true,
+                "explicit_listing": true
+              }
+            ]
+          },
+          "preparation_version": "benchmark-v1",
+          "source_metadata": {
+            "capture_route": "benchmark",
+            "route_record_id": null
+          }
+        },
+        "policy_version": "economic-extraction-v2",
+        "answer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "candidates"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "successful_empty",
+                "accepted_candidates"
+              ]
+            },
+            "candidates": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "candidate_key",
+                  "display_name",
+                  "raw_facets",
+                  "mechanism",
+                  "evidence_spans",
+                  "relationship_evidence",
+                  "exposure_support",
+                  "development_support",
+                  "candidate_kind",
+                  "securities",
+                  "source_membership_keys"
+                ],
+                "properties": {
+                  "candidate_key": {
+                    "type": "string"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "raw_facets": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "commodity",
+                      "customer",
+                      "end_market",
+                      "geography",
+                      "industry",
+                      "infrastructure",
+                      "macro",
+                      "policy",
+                      "product",
+                      "regulation",
+                      "supply_chain",
+                      "technology"
+                    ],
+                    "properties": {
+                      "commodity": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "customer": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "end_market": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "geography": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "industry": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "infrastructure": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "macro": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "policy": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "product": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "regulation": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "supply_chain": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "technology": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  },
+                  "mechanism": {
+                    "type": "string"
+                  },
+                  "evidence_spans": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "relationship_evidence": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "exposure_support": {
+                    "type": "string",
+                    "enum": [
+                      "direct",
+                      "inferred",
+                      "unsupported",
+                      "unresolved"
+                    ]
+                  },
+                  "development_support": {
+                    "type": "string",
+                    "enum": [
+                      "present",
+                      "absent",
+                      "unresolved"
+                    ]
+                  },
+                  "candidate_kind": {
+                    "type": "string",
+                    "enum": [
+                      "economic_exposure",
+                      "technical_setup"
+                    ]
+                  },
+                  "securities": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "security_id"
+                      ],
+                      "properties": {
+                        "security_id": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  },
+                  "source_membership_keys": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "provider": {
+          "model": "anthropic/claude-haiku-5-5",
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "system_sha256": "0355c4f60eb3e4c91e380cdb80bfab14968f035cd9dc2b9f8e844b71fa514b35"
+        }
+      },
+      "response": {
+        "status": "accepted_candidates",
+        "candidates": [
+          {
+            "candidate_key": "ai_accelerator_demand",
+            "display_name": "AI accelerator demand",
+            "raw_facets": {
+              "commodity": null,
+              "customer": "hyperscalers",
+              "end_market": null,
+              "geography": null,
+              "industry": null,
+              "infrastructure": null,
+              "macro": null,
+              "policy": null,
+              "product": "accelerators",
+              "regulation": null,
+              "supply_chain": null,
+              "technology": "AI accelerator"
+            },
+            "mechanism": "Rising AI accelerator demand at hyperscalers benefits Nvidia, which sells the accelerators.",
+            "evidence_spans": [
+              "AI accelerator demand keeps climbing at the hyperscalers",
+              "Nvidia ($NVDA) sells the accelerators"
+            ],
+            "relationship_evidence": [
+              "AI accelerator demand keeps climbing at the hyperscalers"
+            ],
+            "exposure_support": "direct",
+            "development_support": "present",
+            "candidate_kind": "economic_exposure",
+            "securities": [
+              {
+                "security_id": 9162
+              }
+            ],
+            "source_membership_keys": []
+          },
+          {
+            "candidate_key": "dram_memory_pricing",
+            "display_name": "DRAM memory pricing",
+            "raw_facets": {
+              "commodity": null,
+              "customer": null,
+              "end_market": null,
+              "geography": null,
+              "industry": "memory",
+              "infrastructure": null,
+              "macro": null,
+              "policy": null,
+              "product": "DRAM",
+              "regulation": null,
+              "supply_chain": null,
+              "technology": null
+            },
+            "mechanism": "Firming memory pricing as DRAM inventories normalize benefits Micron, which sells the DRAM.",
+            "evidence_spans": [
+              "memory pricing is firming as DRAM inventories normalize",
+              "Micron ($MU) sells the DRAM"
+            ],
+            "relationship_evidence": [
+              "memory pricing is firming as DRAM inventories normalize"
+            ],
+            "exposure_support": "direct",
+            "development_support": "present",
+            "candidate_kind": "economic_exposure",
+            "securities": [
+              {
+                "security_id": 8743
+              }
+            ],
+            "source_membership_keys": []
+          }
+        ],
+        "provider_request_id": "msg_011ChXS6nm3oQsfswNFuZ1TP",
+        "actual_cost": "0.000911400000"
+      }
+    },
+    {
+      "operation": "review",
+      "request": {
+        "extraction": {
+          "status": "review_required",
+          "candidates": [
+            {
+              "candidate_key": "ai_accelerator_demand",
+              "display_name": "AI accelerator demand",
+              "raw_facets": {
+                "commodity": null,
+                "customer": "hyperscalers",
+                "end_market": null,
+                "geography": null,
+                "industry": null,
+                "infrastructure": null,
+                "macro": null,
+                "policy": null,
+                "product": "accelerators",
+                "regulation": null,
+                "supply_chain": null,
+                "technology": "AI accelerator"
+              },
+              "mechanism": "Rising AI accelerator demand at hyperscalers benefits Nvidia, which sells the accelerators.",
+              "evidence_spans": [
+                "AI accelerator demand keeps climbing at the hyperscalers",
+                "Nvidia ($NVDA) sells the accelerators"
+              ],
+              "relationship_evidence": [
+                "AI accelerator demand keeps climbing at the hyperscalers"
+              ],
+              "exposure_support": "direct",
+              "development_support": "present",
+              "candidate_kind": "economic_exposure",
+              "securities": [
+                {
+                  "security_id": 9162
+                }
+              ],
+              "source_membership_keys": [],
+              "unknown_dimensions": [],
+              "review_reasons": [
+                "relationship_evidence_not_in_packet"
+              ]
+            },
+            {
+              "candidate_key": "dram_memory_pricing",
+              "display_name": "DRAM memory pricing",
+              "raw_facets": {
+                "commodity": null,
+                "customer": null,
+                "end_market": null,
+                "geography": null,
+                "industry": "memory",
+                "infrastructure": null,
+                "macro": null,
+                "policy": null,
+                "product": "DRAM",
+                "regulation": null,
+                "supply_chain": null,
+                "technology": null
+              },
+              "mechanism": "Firming memory pricing as DRAM inventories normalize benefits Micron, which sells the DRAM.",
+              "evidence_spans": [
+                "memory pricing is firming as DRAM inventories normalize",
+                "Micron ($MU) sells the DRAM"
+              ],
+              "relationship_evidence": [
+                "memory pricing is firming as DRAM inventories normalize"
+              ],
+              "exposure_support": "direct",
+              "development_support": "present",
+              "candidate_kind": "economic_exposure",
+              "securities": [
+                {
+                  "security_id": 8743
+                }
+              ],
+              "source_membership_keys": [],
+              "unknown_dimensions": [],
+              "review_reasons": []
+            }
+          ],
+          "accepted_names": [
+            "DRAM memory pricing"
+          ]
+        },
+        "policy_version": "economic-claim-review-v1",
+        "facet_catalog_semantic_hash": "729a33646448f4522ed0a35a8c66934b3bbe3d29e45b5f4b615d87b76c8b5440",
+        "provider": {
+          "model": "anthropic/claude-haiku-5-5",
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "system_sha256": "53f43d79a2b96551099b15b6a45ec14f4797e89ae7abdf749babc17c5c4fad12"
+        }
+      },
+      "response": {
+        "decisions": [
+          {
+            "candidate_key": "ai_accelerator_demand",
+            "decision": "held",
+            "reason": "The mechanism is plausible and the spans mention hyperscaler accelerator demand and Nvidia selling accelerators, but the extraction itself flags the relationship evidence as not in the packet. The quoted evidence does not explicitly connect rising demand to Nvidia's revenue or benefit, so the claim is not yet verified as mutually supported."
+          },
+          {
+            "candidate_key": "dram_memory_pricing",
+            "decision": "accepted",
+            "reason": "The quoted evidence states that memory pricing is firming as DRAM inventories normalize and that Micron sells DRAM. The mechanism, DRAM product and memory industry facets, and Micron security are mutually consistent, and no review reasons are flagged."
+          }
+        ],
+        "provider_request_id": "msg_011ChXS7BcjW8aVQCwAQ5k6U",
+        "actual_cost": "0.000418400000"
+      }
+    },
+    {
+      "operation": "extract",
+      "request": {
+        "evidence": {
+          "original_text": "Copper demand is rising as grid buildouts accelerate, and Freeport-McMoRan ($FCX) is lifting copper output to meet it.",
+          "translated_text": null,
+          "translation_version": null,
+          "attachment_hashes": [],
+          "extracted_text_hashes": [],
+          "grounding_snapshot": {
+            "company_resolutions": [
+              {
+                "raw_token": "$FCX",
+                "symbol": "FCX",
+                "market": "US",
+                "security_id": "5904",
+                "status": "resolved",
+                "reason_codes": [
+                  "company_identity_single_listing"
+                ],
+                "company_id": "security:5904",
+                "related_symbols": [],
+                "security_kind": "stock",
+                "ranking_eligible": true,
+                "company_count_eligible": true,
+                "explicit_listing": true
+              }
+            ]
+          },
+          "preparation_version": "benchmark-v1",
+          "source_metadata": {
+            "capture_route": "benchmark",
+            "route_record_id": null
+          }
+        },
+        "policy_version": "economic-extraction-v2",
+        "answer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "candidates"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "successful_empty",
+                "accepted_candidates"
+              ]
+            },
+            "candidates": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "candidate_key",
+                  "display_name",
+                  "raw_facets",
+                  "mechanism",
+                  "evidence_spans",
+                  "relationship_evidence",
+                  "exposure_support",
+                  "development_support",
+                  "candidate_kind",
+                  "securities",
+                  "source_membership_keys"
+                ],
+                "properties": {
+                  "candidate_key": {
+                    "type": "string"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "raw_facets": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "commodity",
+                      "customer",
+                      "end_market",
+                      "geography",
+                      "industry",
+                      "infrastructure",
+                      "macro",
+                      "policy",
+                      "product",
+                      "regulation",
+                      "supply_chain",
+                      "technology"
+                    ],
+                    "properties": {
+                      "commodity": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "customer": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "end_market": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "geography": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "industry": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "infrastructure": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "macro": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "policy": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "product": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "regulation": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "supply_chain": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "technology": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  },
+                  "mechanism": {
+                    "type": "string"
+                  },
+                  "evidence_spans": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "relationship_evidence": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "exposure_support": {
+                    "type": "string",
+                    "enum": [
+                      "direct",
+                      "inferred",
+                      "unsupported",
+                      "unresolved"
+                    ]
+                  },
+                  "development_support": {
+                    "type": "string",
+                    "enum": [
+                      "present",
+                      "absent",
+                      "unresolved"
+                    ]
+                  },
+                  "candidate_kind": {
+                    "type": "string",
+                    "enum": [
+                      "economic_exposure",
+                      "technical_setup"
+                    ]
+                  },
+                  "securities": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "security_id"
+                      ],
+                      "properties": {
+                        "security_id": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  },
+                  "source_membership_keys": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "provider": {
+          "model": "anthropic/claude-haiku-5-5",
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "system_sha256": "0355c4f60eb3e4c91e380cdb80bfab14968f035cd9dc2b9f8e844b71fa514b35"
+        }
+      },
+      "response": {
+        "status": "accepted_candidates",
+        "candidates": [
+          {
+            "candidate_key": "copper-demand-grid-buildouts",
+            "display_name": "Copper demand from grid buildouts",
+            "raw_facets": {
+              "commodity": "copper",
+              "customer": null,
+              "end_market": null,
+              "geography": null,
+              "industry": null,
+              "infrastructure": "grid buildouts",
+              "macro": null,
+              "policy": null,
+              "product": null,
+              "regulation": null,
+              "supply_chain": null,
+              "technology": null
+            },
+            "mechanism": "Rising grid buildouts increase copper demand, and Freeport-McMoRan is lifting copper output to meet it.",
+            "evidence_spans": [
+              "Copper demand is rising as grid buildouts accelerate",
+              "Freeport-McMoRan ($FCX) is lifting copper output to meet it."
+            ],
+            "relationship_evidence": [
+              "Copper demand is rising as grid buildouts accelerate"
+            ],
+            "exposure_support": "direct",
+            "development_support": "present",
+            "candidate_kind": "economic_exposure",
+            "securities": [
+              {
+                "security_id": 5904
+              }
+            ],
+            "source_membership_keys": []
+          }
+        ],
+        "provider_request_id": "msg_011ChXS7e8An9RK65Vys6jBK",
+        "actual_cost": "0.000652100000"
+      }
+    },
+    {
+      "operation": "review",
+      "request": {
+        "extraction": {
+          "status": "accepted_candidates",
+          "candidates": [
+            {
+              "candidate_key": "copper-demand-grid-buildouts",
+              "display_name": "Copper demand from grid buildouts",
+              "raw_facets": {
+                "commodity": "copper",
+                "customer": null,
+                "end_market": null,
+                "geography": null,
+                "industry": null,
+                "infrastructure": "grid buildouts",
+                "macro": null,
+                "policy": null,
+                "product": null,
+                "regulation": null,
+                "supply_chain": null,
+                "technology": null
+              },
+              "mechanism": "Rising grid buildouts increase copper demand, and Freeport-McMoRan is lifting copper output to meet it.",
+              "evidence_spans": [
+                "Copper demand is rising as grid buildouts accelerate",
+                "Freeport-McMoRan ($FCX) is lifting copper output to meet it."
+              ],
+              "relationship_evidence": [
+                "Copper demand is rising as grid buildouts accelerate"
+              ],
+              "exposure_support": "direct",
+              "development_support": "present",
+              "candidate_kind": "economic_exposure",
+              "securities": [
+                {
+                  "security_id": 5904
+                }
+              ],
+              "source_membership_keys": [],
+              "unknown_dimensions": [],
+              "review_reasons": []
+            }
+          ],
+          "accepted_names": [
+            "Copper demand from grid buildouts"
+          ]
+        },
+        "policy_version": "economic-claim-review-v1",
+        "facet_catalog_semantic_hash": "729a33646448f4522ed0a35a8c66934b3bbe3d29e45b5f4b615d87b76c8b5440",
+        "provider": {
+          "model": "anthropic/claude-haiku-5-5",
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "system_sha256": "53f43d79a2b96551099b15b6a45ec14f4797e89ae7abdf749babc17c5c4fad12"
+        }
+      },
+      "response": {
+        "decisions": [
+          {
+            "candidate_key": "copper-demand-grid-buildouts",
+            "decision": "accepted",
+            "reason": "The theme, mechanism, and facets are mutually consistent: grid buildouts drive copper demand (commodity: copper, infrastructure: grid buildouts). The quoted evidence supports both the demand link and Freeport-McMoRan lifting output in response. The linked security ($FCX, security_id 5904) matches the company named in the evidence, and the exposure is direct with development support present."
+          }
+        ],
+        "provider_request_id": "msg_011ChXS7ubLcesJiQjDBXjBy",
+        "actual_cost": "0.000256600000"
+      }
+    },
+    {
+      "operation": "extract",
+      "request": {
+        "evidence": {
+          "original_text": "Copper miners are expanding output as prices climb, led by Southern Copper ($SCCO) adding mine capacity.",
+          "translated_text": null,
+          "translation_version": null,
+          "attachment_hashes": [],
+          "extracted_text_hashes": [],
+          "grounding_snapshot": {
+            "company_resolutions": [
+              {
+                "raw_token": "$SCCO",
+                "symbol": "SCCO",
+                "market": "US",
+                "security_id": "10606",
+                "status": "resolved",
+                "reason_codes": [
+                  "company_identity_single_listing"
+                ],
+                "company_id": "security:10606",
+                "related_symbols": [],
+                "security_kind": "stock",
+                "ranking_eligible": true,
+                "company_count_eligible": true,
+                "explicit_listing": true
+              }
+            ]
+          },
+          "preparation_version": "benchmark-v1",
+          "source_metadata": {
+            "capture_route": "benchmark",
+            "route_record_id": null
+          }
+        },
+        "policy_version": "economic-extraction-v2",
+        "answer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "candidates"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "successful_empty",
+                "accepted_candidates"
+              ]
+            },
+            "candidates": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "candidate_key",
+                  "display_name",
+                  "raw_facets",
+                  "mechanism",
+                  "evidence_spans",
+                  "relationship_evidence",
+                  "exposure_support",
+                  "development_support",
+                  "candidate_kind",
+                  "securities",
+                  "source_membership_keys"
+                ],
+                "properties": {
+                  "candidate_key": {
+                    "type": "string"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "raw_facets": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "commodity",
+                      "customer",
+                      "end_market",
+                      "geography",
+                      "industry",
+                      "infrastructure",
+                      "macro",
+                      "policy",
+                      "product",
+                      "regulation",
+                      "supply_chain",
+                      "technology"
+                    ],
+                    "properties": {
+                      "commodity": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "customer": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "end_market": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "geography": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "industry": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "infrastructure": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "macro": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "policy": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "product": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "regulation": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "supply_chain": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "technology": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  },
+                  "mechanism": {
+                    "type": "string"
+                  },
+                  "evidence_spans": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "relationship_evidence": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "exposure_support": {
+                    "type": "string",
+                    "enum": [
+                      "direct",
+                      "inferred",
+                      "unsupported",
+                      "unresolved"
+                    ]
+                  },
+                  "development_support": {
+                    "type": "string",
+                    "enum": [
+                      "present",
+                      "absent",
+                      "unresolved"
+                    ]
+                  },
+                  "candidate_kind": {
+                    "type": "string",
+                    "enum": [
+                      "economic_exposure",
+                      "technical_setup"
+                    ]
+                  },
+                  "securities": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "security_id"
+                      ],
+                      "properties": {
+                        "security_id": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  },
+                  "source_membership_keys": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "provider": {
+          "model": "anthropic/claude-haiku-5-5",
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "system_sha256": "0355c4f60eb3e4c91e380cdb80bfab14968f035cd9dc2b9f8e844b71fa514b35"
+        }
+      },
+      "response": {
+        "status": "accepted_candidates",
+        "candidates": [
+          {
+            "candidate_key": "copper-miners-output-expansion",
+            "display_name": "Copper miners output expansion",
+            "raw_facets": {
+              "commodity": "Copper",
+              "customer": null,
+              "end_market": null,
+              "geography": null,
+              "industry": "miners",
+              "infrastructure": null,
+              "macro": null,
+              "policy": null,
+              "product": null,
+              "regulation": null,
+              "supply_chain": null,
+              "technology": null
+            },
+            "mechanism": "Rising copper prices lead copper miners to expand output, with Southern Copper adding mine capacity.",
+            "evidence_spans": [
+              "Copper miners are expanding output as prices climb, led by Southern Copper ($SCCO) adding mine capacity."
+            ],
+            "relationship_evidence": [
+              "Copper miners are expanding output as prices climb"
+            ],
+            "exposure_support": "direct",
+            "development_support": "present",
+            "candidate_kind": "economic_exposure",
+            "securities": [
+              {
+                "security_id": 10606
+              }
+            ],
+            "source_membership_keys": []
+          }
+        ],
+        "provider_request_id": "msg_011ChXS8A3VzyELTqQCua9SH",
+        "actual_cost": "0.000767000000"
+      }
+    },
+    {
+      "operation": "review",
+      "request": {
+        "extraction": {
+          "status": "accepted_candidates",
+          "candidates": [
+            {
+              "candidate_key": "copper-miners-output-expansion",
+              "display_name": "Copper miners output expansion",
+              "raw_facets": {
+                "commodity": "Copper",
+                "customer": null,
+                "end_market": null,
+                "geography": null,
+                "industry": "miners",
+                "infrastructure": null,
+                "macro": null,
+                "policy": null,
+                "product": null,
+                "regulation": null,
+                "supply_chain": null,
+                "technology": null
+              },
+              "mechanism": "Rising copper prices lead copper miners to expand output, with Southern Copper adding mine capacity.",
+              "evidence_spans": [
+                "Copper miners are expanding output as prices climb, led by Southern Copper ($SCCO) adding mine capacity."
+              ],
+              "relationship_evidence": [
+                "Copper miners are expanding output as prices climb"
+              ],
+              "exposure_support": "direct",
+              "development_support": "present",
+              "candidate_kind": "economic_exposure",
+              "securities": [
+                {
+                  "security_id": 10606
+                }
+              ],
+              "source_membership_keys": [],
+              "unknown_dimensions": [],
+              "review_reasons": []
+            }
+          ],
+          "accepted_names": [
+            "Copper miners output expansion"
+          ]
+        },
+        "policy_version": "economic-claim-review-v1",
+        "facet_catalog_semantic_hash": "729a33646448f4522ed0a35a8c66934b3bbe3d29e45b5f4b615d87b76c8b5440",
+        "provider": {
+          "model": "anthropic/claude-haiku-5-5",
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "system_sha256": "53f43d79a2b96551099b15b6a45ec14f4797e89ae7abdf749babc17c5c4fad12"
+        }
+      },
+      "response": {
+        "decisions": [
+          {
+            "candidate_key": "copper-miners-output-expansion",
+            "decision": "accepted",
+            "reason": "The quoted evidence states that copper miners are expanding output as prices climb, with Southern Copper ($SCCO) adding mine capacity. The mechanism (higher copper prices leading miners to expand output) matches the span. The commodity (copper) and industry (miners) facets fit the claim, the exposure is direct, and the named security is the company the evidence describes."
+          }
+        ],
+        "provider_request_id": "msg_011ChXS8Vs788fUZUmYbP18Y",
+        "actual_cost": "0.000255000000"
+      }
+    },
+    {
+      "operation": "extract",
+      "request": {
+        "evidence": {
+          "original_text": "AI servers are driving memory demand, and Micron ($MU) says its high-bandwidth memory supply is sold out through next year.",
+          "translated_text": null,
+          "translation_version": null,
+          "attachment_hashes": [],
+          "extracted_text_hashes": [],
+          "grounding_snapshot": {
+            "company_resolutions": [
+              {
+                "raw_token": "$MU",
+                "symbol": "MU",
+                "market": "US",
+                "security_id": "8743",
+                "status": "resolved",
+                "reason_codes": [
+                  "company_identity_single_listing"
+                ],
+                "company_id": "security:8743",
+                "related_symbols": [],
+                "security_kind": "stock",
+                "ranking_eligible": true,
+                "company_count_eligible": true,
+                "explicit_listing": true
+              }
+            ]
+          },
+          "preparation_version": "benchmark-v1",
+          "source_metadata": {
+            "capture_route": "benchmark",
+            "route_record_id": null
+          }
+        },
+        "policy_version": "economic-extraction-v2",
+        "answer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "candidates"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "successful_empty",
+                "accepted_candidates"
+              ]
+            },
+            "candidates": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "candidate_key",
+                  "display_name",
+                  "raw_facets",
+                  "mechanism",
+                  "evidence_spans",
+                  "relationship_evidence",
+                  "exposure_support",
+                  "development_support",
+                  "candidate_kind",
+                  "securities",
+                  "source_membership_keys"
+                ],
+                "properties": {
+                  "candidate_key": {
+                    "type": "string"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "raw_facets": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "commodity",
+                      "customer",
+                      "end_market",
+                      "geography",
+                      "industry",
+                      "infrastructure",
+                      "macro",
+                      "policy",
+                      "product",
+                      "regulation",
+                      "supply_chain",
+                      "technology"
+                    ],
+                    "properties": {
+                      "commodity": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "customer": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "end_market": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "geography": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "industry": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "infrastructure": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "macro": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "policy": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "product": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "regulation": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "supply_chain": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "technology": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  },
+                  "mechanism": {
+                    "type": "string"
+                  },
+                  "evidence_spans": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "relationship_evidence": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "exposure_support": {
+                    "type": "string",
+                    "enum": [
+                      "direct",
+                      "inferred",
+                      "unsupported",
+                      "unresolved"
+                    ]
+                  },
+                  "development_support": {
+                    "type": "string",
+                    "enum": [
+                      "present",
+                      "absent",
+                      "unresolved"
+                    ]
+                  },
+                  "candidate_kind": {
+                    "type": "string",
+                    "enum": [
+                      "economic_exposure",
+                      "technical_setup"
+                    ]
+                  },
+                  "securities": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "security_id"
+                      ],
+                      "properties": {
+                        "security_id": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  },
+                  "source_membership_keys": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "provider": {
+          "model": "anthropic/claude-haiku-5-5",
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "system_sha256": "0355c4f60eb3e4c91e380cdb80bfab14968f035cd9dc2b9f8e844b71fa514b35"
+        }
+      },
+      "response": {
+        "status": "accepted_candidates",
+        "candidates": [
+          {
+            "candidate_key": "ai_server_memory_demand",
+            "display_name": "AI server memory demand",
+            "raw_facets": {
+              "commodity": null,
+              "customer": null,
+              "end_market": "AI servers",
+              "geography": null,
+              "industry": null,
+              "infrastructure": null,
+              "macro": null,
+              "policy": null,
+              "product": "memory",
+              "regulation": null,
+              "supply_chain": null,
+              "technology": "high-bandwidth memory"
+            },
+            "mechanism": "AI servers are driving demand for memory, and Micron reports its high-bandwidth memory supply is sold out through next year.",
+            "evidence_spans": [
+              "AI servers are driving memory demand",
+              "high-bandwidth memory supply is sold out through next year"
+            ],
+            "relationship_evidence": [
+              "AI servers are driving memory demand"
+            ],
+            "exposure_support": "direct",
+            "development_support": "present",
+            "candidate_kind": "economic_exposure",
+            "securities": [
+              {
+                "security_id": 8743
+              }
+            ],
+            "source_membership_keys": []
+          }
+        ],
+        "provider_request_id": "msg_011ChXS8xuJpoTQJmbFg6mzU",
+        "actual_cost": "0.000734700000"
+      }
+    },
+    {
+      "operation": "extract",
+      "request": {
+        "evidence": {
+          "original_text": "Correction: an earlier version of this post was published in error. The author has withdrawn it and it makes no market claim.",
+          "translated_text": null,
+          "translation_version": null,
+          "attachment_hashes": [],
+          "extracted_text_hashes": [],
+          "grounding_snapshot": {},
+          "preparation_version": "benchmark-v1",
+          "source_metadata": {
+            "capture_route": "benchmark",
+            "route_record_id": null
+          }
+        },
+        "policy_version": "economic-extraction-v2",
+        "answer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "candidates"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "successful_empty",
+                "accepted_candidates"
+              ]
+            },
+            "candidates": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "candidate_key",
+                  "display_name",
+                  "raw_facets",
+                  "mechanism",
+                  "evidence_spans",
+                  "relationship_evidence",
+                  "exposure_support",
+                  "development_support",
+                  "candidate_kind",
+                  "securities",
+                  "source_membership_keys"
+                ],
+                "properties": {
+                  "candidate_key": {
+                    "type": "string"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "raw_facets": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "commodity",
+                      "customer",
+                      "end_market",
+                      "geography",
+                      "industry",
+                      "infrastructure",
+                      "macro",
+                      "policy",
+                      "product",
+                      "regulation",
+                      "supply_chain",
+                      "technology"
+                    ],
+                    "properties": {
+                      "commodity": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "customer": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "end_market": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "geography": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "industry": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "infrastructure": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "macro": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "policy": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "product": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "regulation": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "supply_chain": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "technology": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  },
+                  "mechanism": {
+                    "type": "string"
+                  },
+                  "evidence_spans": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "relationship_evidence": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "exposure_support": {
+                    "type": "string",
+                    "enum": [
+                      "direct",
+                      "inferred",
+                      "unsupported",
+                      "unresolved"
+                    ]
+                  },
+                  "development_support": {
+                    "type": "string",
+                    "enum": [
+                      "present",
+                      "absent",
+                      "unresolved"
+                    ]
+                  },
+                  "candidate_kind": {
+                    "type": "string",
+                    "enum": [
+                      "economic_exposure",
+                      "technical_setup"
+                    ]
+                  },
+                  "securities": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "security_id"
+                      ],
+                      "properties": {
+                        "security_id": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  },
+                  "source_membership_keys": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "provider": {
+          "model": "anthropic/claude-haiku-5-5",
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "system_sha256": "0355c4f60eb3e4c91e380cdb80bfab14968f035cd9dc2b9f8e844b71fa514b35"
+        }
+      },
+      "response": {
+        "status": "successful_empty",
+        "candidates": [],
+        "provider_request_id": "msg_011ChXU6qy1nSdbPHxhkxZtS",
+        "actual_cost": "0.000287800000"
+      }
+    },
+    {
+      "operation": "extract",
+      "request": {
+        "evidence": {
+          "original_text": "Copper smelter capacity in Chile is being cut as treatment charges collapse.",
+          "translated_text": null,
+          "translation_version": null,
+          "attachment_hashes": [],
+          "extracted_text_hashes": [],
+          "grounding_snapshot": {},
+          "preparation_version": "benchmark-v1",
+          "source_metadata": {
+            "capture_route": "benchmark",
+            "route_record_id": null
+          }
+        },
+        "policy_version": "economic-extraction-v2",
+        "answer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "candidates"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "successful_empty",
+                "accepted_candidates"
+              ]
+            },
+            "candidates": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "candidate_key",
+                  "display_name",
+                  "raw_facets",
+                  "mechanism",
+                  "evidence_spans",
+                  "relationship_evidence",
+                  "exposure_support",
+                  "development_support",
+                  "candidate_kind",
+                  "securities",
+                  "source_membership_keys"
+                ],
+                "properties": {
+                  "candidate_key": {
+                    "type": "string"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "raw_facets": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "commodity",
+                      "customer",
+                      "end_market",
+                      "geography",
+                      "industry",
+                      "infrastructure",
+                      "macro",
+                      "policy",
+                      "product",
+                      "regulation",
+                      "supply_chain",
+                      "technology"
+                    ],
+                    "properties": {
+                      "commodity": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "customer": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "end_market": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "geography": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "industry": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "infrastructure": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "macro": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "policy": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "product": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "regulation": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "supply_chain": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "technology": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  },
+                  "mechanism": {
+                    "type": "string"
+                  },
+                  "evidence_spans": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "relationship_evidence": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "exposure_support": {
+                    "type": "string",
+                    "enum": [
+                      "direct",
+                      "inferred",
+                      "unsupported",
+                      "unresolved"
+                    ]
+                  },
+                  "development_support": {
+                    "type": "string",
+                    "enum": [
+                      "present",
+                      "absent",
+                      "unresolved"
+                    ]
+                  },
+                  "candidate_kind": {
+                    "type": "string",
+                    "enum": [
+                      "economic_exposure",
+                      "technical_setup"
+                    ]
+                  },
+                  "securities": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "security_id"
+                      ],
+                      "properties": {
+                        "security_id": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  },
+                  "source_membership_keys": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "provider": {
+          "model": "anthropic/claude-haiku-5-5",
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "system_sha256": "0355c4f60eb3e4c91e380cdb80bfab14968f035cd9dc2b9f8e844b71fa514b35"
+        }
+      },
+      "response": {
+        "status": "accepted_candidates",
+        "candidates": [
+          {
+            "candidate_key": "copper-smelter-capacity-cuts-chile",
+            "display_name": "Chile copper smelter capacity cuts",
+            "raw_facets": {
+              "commodity": "copper",
+              "customer": null,
+              "end_market": null,
+              "geography": "Chile",
+              "industry": "smelting",
+              "infrastructure": null,
+              "macro": null,
+              "policy": null,
+              "product": null,
+              "regulation": null,
+              "supply_chain": "smelter capacity",
+              "technology": null
+            },
+            "mechanism": "Copper smelter capacity in Chile is being cut as treatment charges collapse, reducing smelting supply in the copper supply chain.",
+            "evidence_spans": [
+              "Copper smelter capacity in Chile is being cut as treatment charges collapse."
+            ],
+            "relationship_evidence": [
+              "Copper smelter capacity in Chile"
+            ],
+            "exposure_support": "direct",
+            "development_support": "present",
+            "candidate_kind": "economic_exposure",
+            "securities": [],
+            "source_membership_keys": []
+          }
+        ],
+        "provider_request_id": "msg_011ChXS9SSWM4SYhnhoD9xzT",
+        "actual_cost": "0.000599600000"
+      }
+    },
+    {
+      "operation": "extract",
+      "request": {
+        "evidence": {
+          "original_text": "Correction: the author withdrew this post. It no longer makes any market claim.",
+          "translated_text": null,
+          "translation_version": null,
+          "attachment_hashes": [],
+          "extracted_text_hashes": [],
+          "grounding_snapshot": {},
+          "preparation_version": "benchmark-v1",
+          "source_metadata": {
+            "capture_route": "benchmark",
+            "route_record_id": null
+          }
+        },
+        "policy_version": "economic-extraction-v2",
+        "answer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "candidates"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "successful_empty",
+                "accepted_candidates"
+              ]
+            },
+            "candidates": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "candidate_key",
+                  "display_name",
+                  "raw_facets",
+                  "mechanism",
+                  "evidence_spans",
+                  "relationship_evidence",
+                  "exposure_support",
+                  "development_support",
+                  "candidate_kind",
+                  "securities",
+                  "source_membership_keys"
+                ],
+                "properties": {
+                  "candidate_key": {
+                    "type": "string"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "raw_facets": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "commodity",
+                      "customer",
+                      "end_market",
+                      "geography",
+                      "industry",
+                      "infrastructure",
+                      "macro",
+                      "policy",
+                      "product",
+                      "regulation",
+                      "supply_chain",
+                      "technology"
+                    ],
+                    "properties": {
+                      "commodity": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "customer": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "end_market": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "geography": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "industry": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "infrastructure": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "macro": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "policy": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "product": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "regulation": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "supply_chain": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "technology": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  },
+                  "mechanism": {
+                    "type": "string"
+                  },
+                  "evidence_spans": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "relationship_evidence": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "exposure_support": {
+                    "type": "string",
+                    "enum": [
+                      "direct",
+                      "inferred",
+                      "unsupported",
+                      "unresolved"
+                    ]
+                  },
+                  "development_support": {
+                    "type": "string",
+                    "enum": [
+                      "present",
+                      "absent",
+                      "unresolved"
+                    ]
+                  },
+                  "candidate_kind": {
+                    "type": "string",
+                    "enum": [
+                      "economic_exposure",
+                      "technical_setup"
+                    ]
+                  },
+                  "securities": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "security_id"
+                      ],
+                      "properties": {
+                        "security_id": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  },
+                  "source_membership_keys": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "provider": {
+          "model": "anthropic/claude-haiku-5-5",
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "system_sha256": "0355c4f60eb3e4c91e380cdb80bfab14968f035cd9dc2b9f8e844b71fa514b35"
+        }
+      },
+      "response": {
+        "status": "successful_empty",
+        "candidates": [],
+        "provider_request_id": "msg_011ChXU7Bdhjtn4EUTSdN6tq",
+        "actual_cost": "0.000287000000"
+      }
+    },
+    {
+      "operation": "extract",
+      "request": {
+        "evidence": {
+          "original_text": "The attached supplier deck shows AI memory demand outrunning Micron's ($MU) high-bandwidth memory capacity through 2027.",
+          "translated_text": null,
+          "translation_version": null,
+          "attachment_hashes": [
+            "sha256:492e6fb98c44ba899cc029496cf3b7849e9eac05ed8950b853410512282093b3"
+          ],
+          "extracted_text_hashes": [
+            "sha256:7353261fecbdd47eb522027b9432ceb674df3e0d730fb13e63c108aacc69f1f0"
+          ],
+          "grounding_snapshot": {
+            "company_resolutions": [
+              {
+                "raw_token": "$MU",
+                "symbol": "MU",
+                "market": "US",
+                "security_id": "8743",
+                "status": "resolved",
+                "reason_codes": [
+                  "company_identity_single_listing"
+                ],
+                "company_id": "security:8743",
+                "related_symbols": [],
+                "security_kind": "stock",
+                "ranking_eligible": true,
+                "company_count_eligible": true,
+                "explicit_listing": true
+              }
+            ]
+          },
+          "preparation_version": "benchmark-v1",
+          "source_metadata": {
+            "capture_route": "benchmark",
+            "route_record_id": null
+          }
+        },
+        "policy_version": "economic-extraction-v2",
+        "answer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "candidates"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "successful_empty",
+                "accepted_candidates"
+              ]
+            },
+            "candidates": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "candidate_key",
+                  "display_name",
+                  "raw_facets",
+                  "mechanism",
+                  "evidence_spans",
+                  "relationship_evidence",
+                  "exposure_support",
+                  "development_support",
+                  "candidate_kind",
+                  "securities",
+                  "source_membership_keys"
+                ],
+                "properties": {
+                  "candidate_key": {
+                    "type": "string"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "raw_facets": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "commodity",
+                      "customer",
+                      "end_market",
+                      "geography",
+                      "industry",
+                      "infrastructure",
+                      "macro",
+                      "policy",
+                      "product",
+                      "regulation",
+                      "supply_chain",
+                      "technology"
+                    ],
+                    "properties": {
+                      "commodity": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "customer": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "end_market": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "geography": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "industry": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "infrastructure": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "macro": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "policy": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "product": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "regulation": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "supply_chain": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "technology": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  },
+                  "mechanism": {
+                    "type": "string"
+                  },
+                  "evidence_spans": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "relationship_evidence": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "exposure_support": {
+                    "type": "string",
+                    "enum": [
+                      "direct",
+                      "inferred",
+                      "unsupported",
+                      "unresolved"
+                    ]
+                  },
+                  "development_support": {
+                    "type": "string",
+                    "enum": [
+                      "present",
+                      "absent",
+                      "unresolved"
+                    ]
+                  },
+                  "candidate_kind": {
+                    "type": "string",
+                    "enum": [
+                      "economic_exposure",
+                      "technical_setup"
+                    ]
+                  },
+                  "securities": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "security_id"
+                      ],
+                      "properties": {
+                        "security_id": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  },
+                  "source_membership_keys": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "provider": {
+          "model": "anthropic/claude-haiku-5-5",
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "system_sha256": "0355c4f60eb3e4c91e380cdb80bfab14968f035cd9dc2b9f8e844b71fa514b35"
+        }
+      },
+      "response": {
+        "status": "accepted_candidates",
+        "candidates": [
+          {
+            "candidate_key": "ai-memory-hbm-capacity-gap",
+            "display_name": "AI memory demand outrunning high-bandwidth memory capacity",
+            "raw_facets": {
+              "commodity": null,
+              "customer": null,
+              "end_market": "AI",
+              "geography": null,
+              "industry": null,
+              "infrastructure": null,
+              "macro": null,
+              "policy": null,
+              "product": "high-bandwidth memory",
+              "regulation": null,
+              "supply_chain": "capacity",
+              "technology": "AI memory"
+            },
+            "mechanism": "AI memory demand is outrunning Micron's high-bandwidth memory capacity through 2027, per the attached supplier deck.",
+            "evidence_spans": [
+              "AI memory demand outrunning Micron's ($MU) high-bandwidth memory capacity through 2027."
+            ],
+            "relationship_evidence": [
+              "AI memory demand outrunning Micron's ($MU) high-bandwidth memory capacity"
+            ],
+            "exposure_support": "direct",
+            "development_support": "present",
+            "candidate_kind": "economic_exposure",
+            "securities": [
+              {
+                "security_id": 8743
+              }
+            ],
+            "source_membership_keys": []
+          }
+        ],
+        "provider_request_id": "msg_011ChXS9s3MYZkQx2mCDZvFe",
+        "actual_cost": "0.000783000000"
+      }
+    },
+    {
+      "operation": "review",
+      "request": {
+        "extraction": {
+          "status": "accepted_candidates",
+          "candidates": [
+            {
+              "candidate_key": "ai-memory-hbm-capacity-gap",
+              "display_name": "AI memory demand outrunning high-bandwidth memory capacity",
+              "raw_facets": {
+                "commodity": null,
+                "customer": null,
+                "end_market": "AI",
+                "geography": null,
+                "industry": null,
+                "infrastructure": null,
+                "macro": null,
+                "policy": null,
+                "product": "high-bandwidth memory",
+                "regulation": null,
+                "supply_chain": "capacity",
+                "technology": "AI memory"
+              },
+              "mechanism": "AI memory demand is outrunning Micron's high-bandwidth memory capacity through 2027, per the attached supplier deck.",
+              "evidence_spans": [
+                "AI memory demand outrunning Micron's ($MU) high-bandwidth memory capacity through 2027."
+              ],
+              "relationship_evidence": [
+                "AI memory demand outrunning Micron's ($MU) high-bandwidth memory capacity"
+              ],
+              "exposure_support": "direct",
+              "development_support": "present",
+              "candidate_kind": "economic_exposure",
+              "securities": [
+                {
+                  "security_id": 8743
+                }
+              ],
+              "source_membership_keys": [],
+              "unknown_dimensions": [],
+              "review_reasons": []
+            }
+          ],
+          "accepted_names": [
+            "AI memory demand outrunning high-bandwidth memory capacity"
+          ]
+        },
+        "policy_version": "economic-claim-review-v1",
+        "facet_catalog_semantic_hash": "729a33646448f4522ed0a35a8c66934b3bbe3d29e45b5f4b615d87b76c8b5440",
+        "provider": {
+          "model": "anthropic/claude-haiku-5-5",
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "system_sha256": "53f43d79a2b96551099b15b6a45ec14f4797e89ae7abdf749babc17c5c4fad12"
+        }
+      },
+      "response": {
+        "decisions": [
+          {
+            "candidate_key": "ai-memory-hbm-capacity-gap",
+            "decision": "accepted",
+            "reason": "The quoted evidence directly states that AI memory demand is outrunning Micron's ($MU) high-bandwidth memory capacity through 2027. The mechanism (demand exceeding HBM capacity), the facets (AI end market, HBM product, capacity supply-chain constraint), and the linked security (Micron, $MU) are all consistent with that evidence. The mechanism's reference to an attached supplier deck is not in the evidence span, but it does not change the supported claim."
+          }
+        ],
+        "provider_request_id": "msg_011ChXSABUsS5qLh5LS7EMy1",
+        "actual_cost": "0.000315700000"
+      }
+    },
+    {
+      "operation": "extract",
+      "request": {
+        "evidence": {
+          "original_text": "Hyperscaler capex guidance points to sustained AI memory demand as memory content per accelerator rises, and Micron ($MU) supplies that memory.",
+          "translated_text": null,
+          "translation_version": null,
+          "attachment_hashes": [],
+          "extracted_text_hashes": [],
+          "grounding_snapshot": {
+            "company_resolutions": [
+              {
+                "raw_token": "$MU",
+                "symbol": "MU",
+                "market": "US",
+                "security_id": "8743",
+                "status": "resolved",
+                "reason_codes": [
+                  "company_identity_single_listing"
+                ],
+                "company_id": "security:8743",
+                "related_symbols": [],
+                "security_kind": "stock",
+                "ranking_eligible": true,
+                "company_count_eligible": true,
+                "explicit_listing": true
+              }
+            ]
+          },
+          "preparation_version": "benchmark-v1",
+          "source_metadata": {
+            "capture_route": "content_ingestion",
+            "route_record_id": null
+          }
+        },
+        "policy_version": "economic-extraction-v2",
+        "answer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "candidates"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "successful_empty",
+                "accepted_candidates"
+              ]
+            },
+            "candidates": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "candidate_key",
+                  "display_name",
+                  "raw_facets",
+                  "mechanism",
+                  "evidence_spans",
+                  "relationship_evidence",
+                  "exposure_support",
+                  "development_support",
+                  "candidate_kind",
+                  "securities",
+                  "source_membership_keys"
+                ],
+                "properties": {
+                  "candidate_key": {
+                    "type": "string"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "raw_facets": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "commodity",
+                      "customer",
+                      "end_market",
+                      "geography",
+                      "industry",
+                      "infrastructure",
+                      "macro",
+                      "policy",
+                      "product",
+                      "regulation",
+                      "supply_chain",
+                      "technology"
+                    ],
+                    "properties": {
+                      "commodity": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "customer": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "end_market": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "geography": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "industry": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "infrastructure": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "macro": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "policy": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "product": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "regulation": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "supply_chain": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "technology": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  },
+                  "mechanism": {
+                    "type": "string"
+                  },
+                  "evidence_spans": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "relationship_evidence": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "exposure_support": {
+                    "type": "string",
+                    "enum": [
+                      "direct",
+                      "inferred",
+                      "unsupported",
+                      "unresolved"
+                    ]
+                  },
+                  "development_support": {
+                    "type": "string",
+                    "enum": [
+                      "present",
+                      "absent",
+                      "unresolved"
+                    ]
+                  },
+                  "candidate_kind": {
+                    "type": "string",
+                    "enum": [
+                      "economic_exposure",
+                      "technical_setup"
+                    ]
+                  },
+                  "securities": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "security_id"
+                      ],
+                      "properties": {
+                        "security_id": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  },
+                  "source_membership_keys": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "provider": {
+          "model": "anthropic/claude-haiku-5-5",
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "system_sha256": "0355c4f60eb3e4c91e380cdb80bfab14968f035cd9dc2b9f8e844b71fa514b35"
+        }
+      },
+      "response": {
+        "status": "accepted_candidates",
+        "candidates": [
+          {
+            "candidate_key": "ai-memory-demand-mu",
+            "display_name": "AI memory demand",
+            "raw_facets": {
+              "commodity": null,
+              "customer": "Hyperscaler",
+              "end_market": "AI",
+              "geography": null,
+              "industry": null,
+              "infrastructure": null,
+              "macro": null,
+              "policy": null,
+              "product": "memory",
+              "regulation": null,
+              "supply_chain": null,
+              "technology": null
+            },
+            "mechanism": "Hyperscaler capex guidance points to sustained AI memory demand as memory content per accelerator rises, and Micron supplies that memory.",
+            "evidence_spans": [
+              "Hyperscaler capex guidance points to sustained AI memory demand as memory content per accelerator rises",
+              "Micron ($MU) supplies that memory."
+            ],
+            "relationship_evidence": [
+              "Hyperscaler capex guidance points to sustained AI memory demand as memory content per accelerator rises"
+            ],
+            "exposure_support": "direct",
+            "development_support": "present",
+            "candidate_kind": "economic_exposure",
+            "securities": [
+              {
+                "security_id": 8743
+              }
+            ],
+            "source_membership_keys": []
+          }
+        ],
+        "provider_request_id": "msg_011ChXSAginFuwe7tpzj9FpW",
+        "actual_cost": "0.000754000000"
+      }
+    }
+  ]
+}

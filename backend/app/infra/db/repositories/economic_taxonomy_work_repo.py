@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
@@ -79,7 +80,9 @@ class EconomicTaxonomyWorkRepository:
         *,
         worker_id: str,
         now: datetime | None = None,
+        source_lineage_ids: Collection[UUID] | None = None,
     ) -> ProcessingRequest | None:
+        """Lease the next claimable request, from the given lineages when named."""
         now = now or _utcnow()
         # Claiming is operational state. Read the epoch without locking the
         # singleton authority row so SKIP LOCKED can distribute independent
@@ -102,6 +105,11 @@ class EconomicTaxonomyWorkRepository:
                         ProcessingRequest.status == "leased",
                         ProcessingRequest.lease_expires_at <= now,
                     ),
+                ),
+                *(
+                    ()
+                    if source_lineage_ids is None
+                    else (ProcessingRequest.source_lineage_id.in_(source_lineage_ids),)
                 ),
             )
             .order_by(ProcessingRequest.available_at, ProcessingRequest.created_at)
