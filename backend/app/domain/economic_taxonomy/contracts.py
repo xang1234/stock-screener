@@ -36,6 +36,7 @@ later services cannot silently choose different thresholds or score meanings.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 
 
@@ -252,6 +253,7 @@ class InterpretationCandidate:
     provider_revision_order: int | None = None
     assignments: tuple[str, ...] = ()
     precedence_state: str = "effective"
+    attempt_created_at: datetime | None = None
 
     def __post_init__(self) -> None:
         _require_text(self.attempt_id, "attempt_id")
@@ -265,6 +267,11 @@ class InterpretationCandidate:
             )
         object.__setattr__(self, "assignments", tuple(self.assignments))
         _require_text(self.precedence_state, "precedence_state")
+        if (
+            self.attempt_created_at is not None
+            and self.attempt_created_at.tzinfo is None
+        ):
+            raise ValueError("attempt_created_at must be timezone-aware")
 
 
 @dataclass(frozen=True, slots=True)

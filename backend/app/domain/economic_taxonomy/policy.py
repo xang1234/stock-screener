@@ -88,6 +88,11 @@ def choose_interpretation(
         key=lambda candidate: (
             candidate.evidence_revision_ordinal,
             candidate.provider_revision_order or -1,
+            # A packet reclassified under a newer policy has several completed
+            # attempts with the same ordinals; the newest one is current.
+            candidate.attempt_created_at.timestamp()
+            if candidate.attempt_created_at is not None
+            else float("-inf"),
             candidate.attempt_id,
         ),
     )

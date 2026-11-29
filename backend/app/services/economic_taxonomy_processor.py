@@ -33,6 +33,7 @@ from app.models.economic_taxonomy_runtime import (
     ExtractionArtifact,
     ProcessingRequest,
     TaxonomyAuthority,
+    TaxonomySourceRevisionLog,
 )
 from app.services.economic_social_taxonomy_adapter import (
     EconomicSocialTaxonomyAdapter,
@@ -307,11 +308,19 @@ class EconomicTaxonomyProcessor:
                 .with_for_update()
             ).scalar_one()
             if request.status == "completed":
+                # Read the pointer under the row lock: once it is released an
+                # operator requeue can clear the completed status.
+                attempt_id = (request.result_payload or {}).get(
+                    "classification_attempt_id"
+                )
                 session.rollback()
-                reused = self._completed_result(plan.request_id)
-                if reused is None:
+                if attempt_id is None:
                     raise RuntimeError("completed_request_missing_attempt")
-                return reused
+                return self._result_from_attempt(
+                    session_factory=self.session_factory,
+                    attempt_id=UUID(attempt_id),
+                    reused=True,
+                )
             if request.status != "leased" or request.lease_token != plan.lease_token:
                 raise WorkLeaseError("lease token does not own request")
             existing = self._find_attempt(
@@ -351,13 +360,24 @@ class EconomicTaxonomyProcessor:
                 session.commit()
                 return _StalePlan()
             if existing is not None:
-                session.rollback()
-                reused = self._result_from_attempt(
+                # A requeue with an unchanged review, input and policies lands
+                # here. The classification exists, so complete the request
+                # from it.
+                if existing.result_status != "completed":
+                    raise RuntimeError("classification_attempt_key_conflict")
+                self._complete_request(
+                    session,
+                    request,
+                    attempt_id=existing.id,
+                    output_version_id=existing.output_taxonomy_version_id,
+                    processing_head_revision=authority.processing_head_revision,
+                )
+                session.commit()
+                return self._result_from_attempt(
                     session_factory=self.session_factory,
                     attempt_id=existing.id,
                     reused=True,
                 )
-                return reused
 
             theme_ids: dict[str, UUID] = {}
             output_version_id = None
@@ -395,32 +415,29 @@ class EconomicTaxonomyProcessor:
                     evidence_packet_id=request.evidence_packet_id,
                     authority_epoch=authority.authority_epoch,
                 )
+            logical_key = f"processing_request:{plan.request_id}"
+            # A requeued request is classified again under a new attempt.
+            latest = session.scalar(
+                select(func.max(TaxonomySourceRevisionLog.revision_number)).where(
+                    TaxonomySourceRevisionLog.producer_kind == "economic_taxonomy",
+                    TaxonomySourceRevisionLog.logical_source_key == logical_key,
+                    TaxonomySourceRevisionLog.revision_kind == "classification_attempt",
+                )
+            )
             EconomicTaxonomyPublicationRepository(session).append_source_revision(
                 producer_kind="economic_taxonomy",
-                logical_source_key=f"processing_request:{plan.request_id}",
+                logical_source_key=logical_key,
                 revision_kind="classification_attempt",
-                revision_number=1,
+                revision_number=int(latest or 0) + 1,
                 content_hash=self._hash(result_payload),
                 authority_epoch=authority.authority_epoch,
             )
-            request.status = "completed"
-            request.completion_code = "completed"
-            request.result_payload = {
-                "classification_attempt_id": str(attempt.id),
-                "output_taxonomy_version_id": (
-                    str(output_version_id) if output_version_id else None
-                ),
-            }
-            request.lease_token = None
-            request.lease_owner = None
-            request.lease_expires_at = None
-            EconomicTaxonomyWorkRepository(session)._append_request_event(
-                request.id,
-                "completed",
-                {
-                    "classification_attempt_id": str(attempt.id),
-                    "processing_head_revision": authority.processing_head_revision,
-                },
+            self._complete_request(
+                session,
+                request,
+                attempt_id=attempt.id,
+                output_version_id=output_version_id,
+                processing_head_revision=authority.processing_head_revision,
             )
             session.commit()
             count = session.scalar(
@@ -681,23 +698,42 @@ class EconomicTaxonomyProcessor:
             )
         ).scalar_one_or_none()
 
+    @staticmethod
+    def _complete_request(
+        session, request, *, attempt_id, output_version_id, processing_head_revision
+    ) -> None:
+        request.status = "completed"
+        request.completion_code = "completed"
+        request.result_payload = {
+            "classification_attempt_id": str(attempt_id),
+            "output_taxonomy_version_id": (
+                str(output_version_id) if output_version_id else None
+            ),
+        }
+        request.lease_token = None
+        request.lease_owner = None
+        request.lease_expires_at = None
+        EconomicTaxonomyWorkRepository(session)._append_request_event(
+            request.id,
+            "completed",
+            {
+                "classification_attempt_id": str(attempt_id),
+                "processing_head_revision": processing_head_revision,
+            },
+        )
+
     def _completed_result(self, request_id: UUID) -> ProcessResult | None:
+        # Completion writes the status and this attempt pointer in one
+        # transaction. A request that is not completed, including a requeued
+        # one, must be classified from the review it selects now.
         with self.session_factory() as session:
-            attempt = session.execute(
-                select(ClassificationAttempt)
-                .where(
-                    ClassificationAttempt.processing_request_id == request_id,
-                    ClassificationAttempt.result_status == "completed",
-                    ClassificationAttempt.resolver_policy_version
-                    == self.resolver_policy_version,
-                    ClassificationAttempt.naming_policy_version
-                    == self.naming_policy_version,
-                    ClassificationAttempt.derivation_policy_version
-                    == self.derivation_policy_version,
-                )
-                .order_by(ClassificationAttempt.created_at.desc())
-                .limit(1)
-            ).scalar_one_or_none()
+            request = session.get(ProcessingRequest, request_id)
+            if request is None or request.status != "completed":
+                return None
+            attempt_id = (request.result_payload or {}).get("classification_attempt_id")
+            if attempt_id is None:
+                return None
+            attempt = session.get(ClassificationAttempt, UUID(attempt_id))
             if attempt is None:
                 return None
             return self._result_from_loaded_attempt(session, attempt, reused=True)
