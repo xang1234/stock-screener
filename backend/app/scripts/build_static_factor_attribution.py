@@ -15,7 +15,6 @@ see a partial bar and cannot reach a price provider. Ken French is downloaded ea
 from __future__ import annotations
 
 import argparse
-import gzip
 import json
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -27,7 +26,7 @@ from sqlalchemy.orm import Session
 from app.database import SessionLocal
 from app.schemas.validation import ValidationSourceKind
 from app.scripts.build_static_scoreboard import StockPriceTable, write_atomic
-from app.scripts.market_history import parse_picks, read_seed
+from app.scripts.market_history import read_picks, read_seed
 from app.scripts.scoreboard_ledger import format_timestamp
 from app.services import factor_returns_service
 from app.services.factor_attribution_service import ATTRIBUTION_HORIZONS, fit_portfolio, portfolio_returns
@@ -48,11 +47,13 @@ PICK_WINDOW = PRICE_WINDOW - EXTENSION_LOOKBEHIND
 
 
 def load_picks(published: Path | None) -> dict[str, dict[str, Any]]:
-    """The seed plus the published list, if one was downloaded; the seed wins on its dates."""
-    if published is None or not published.exists():
+    """The seed plus the published list; the seed wins on its dates. None means the Release
+    has no list. A list that is missing, empty or cut short raises, so a failed download can
+    never fit the seed alone."""
+    if published is None:
         print("::warning::No published factor picks; fitting the committed seed only.", flush=True)
         return read_seed()
-    return {**parse_picks(gzip.decompress(published.read_bytes()).decode("utf-8")), **read_seed()}
+    return {**read_picks(published.read_bytes()), **read_seed()}
 
 
 def build_factor_attribution(
@@ -89,6 +90,8 @@ def build_factor_attribution(
         "as_of_date": as_of_date.isoformat(),
         "generated_at": format_timestamp(generated_at),
         "picks_since": min(counted, default=None),
+        # Shown on the page, so a list that stopped growing is visible.
+        "picks_through": max(counted, default=None),
         "horizons": horizons,
     }
 
@@ -128,7 +131,7 @@ def write_factor_attribution(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--market-dir", required=True, type=Path)
-    parser.add_argument("--picks", type=Path, help="The downloaded factor-picks-v1.jsonl.gz, if any")
+    parser.add_argument("--picks", type=Path, help="The downloaded factor-picks-v1.jsonl.gz; omit when the Release has none")
     args = parser.parse_args(argv)
     factors = factor_returns_service.read_ken_french(MARKET)
     with SessionLocal() as db:

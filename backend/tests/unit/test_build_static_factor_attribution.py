@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import gzip
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.analysis.factor_attribution import FACTOR_MODELS
 from app.models.stock import StockPrice
 from app.schemas.validation import FactorAttributionResponse
 from app.scripts import market_history
@@ -107,7 +109,7 @@ def test_the_asset_fits_adjusted_closes_validates_and_survives_the_combine(
     assert (payload["schema_version"], payload["market"], payload["as_of_date"]) == (
         "static-factor-attribution-v1", "US", "2026-10-30"
     )
-    assert payload["picks_since"] == seed[0]
+    assert (payload["picks_since"], payload["picks_through"]) == (seed[0], sessions[49].isoformat())
     assert list(payload["horizons"]) == ["5", "20", "60"]
     for result in payload["horizons"].values():
         FactorAttributionResponse.model_validate(result)
@@ -134,11 +136,37 @@ def test_with_no_published_list_the_seed_alone_is_fitted(tmp_path, db, calendar,
     add_prices(db, sessions, factors)
     market_dir = write_artifact(tmp_path / "artifacts", as_of=AS_OF.isoformat())
 
-    payload = write(market_dir, tmp_path / "never-downloaded.jsonl.gz", db, calendar, factors)
+    payload = write(market_dir, None, db, calendar, factors)
 
     assert "::warning::No published factor picks; fitting the committed seed only." in capsys.readouterr().out
-    assert payload["picks_since"] == seed[0]
+    assert (payload["picks_since"], payload["picks_through"]) == (seed[0], seed[-1])
     assert payload["horizons"]["5"]["end"] < sessions[50].isoformat()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(None, id="never-downloaded"),
+        pytest.param(b"", id="zero-bytes"),
+        pytest.param(gzip.compress(b"", mtime=0), id="empty-list"),
+        pytest.param(b"not gzip", id="not-gzip"),
+    ],
+)
+def test_a_picks_list_that_is_missing_or_empty_fails_and_advertises_nothing(
+    tmp_path, db, calendar, sessions, factors, seed, body
+) -> None:
+    add_prices(db, sessions, factors)
+    market_dir = write_artifact(tmp_path / "artifacts", as_of=AS_OF.isoformat())
+    manifest = (market_dir / "manifest.market.json").read_text()
+    path = tmp_path / market_history.PICKS_ASSET
+    if body is not None:
+        path.write_bytes(body)
+
+    with pytest.raises((OSError, market_history.LedgerCorrupt)):
+        write(market_dir, path, db, calendar, factors)
+
+    assert (market_dir / "manifest.market.json").read_text() == manifest
+    assert not (market_dir / "factor_attribution.json").exists()
 
 
 def test_a_published_line_cannot_replace_a_seeded_session(tmp_path, db, calendar, sessions, factors, seed) -> None:
@@ -176,6 +204,14 @@ GOOD_FIT = {
 }
 
 
+def every_fit(**fields) -> list[dict]:
+    """One fit per model, each with ``fields`` over a loading and a t-stat for each of its factors."""
+    return [
+        {**GOOD_FIT, "model": model, "loadings": dict.fromkeys(names, 1.0), "t_stats": dict.fromkeys(names, 9.0), **fields}
+        for model, names in FACTOR_MODELS.items()
+    ]
+
+
 def asset(**horizons) -> dict:
     return {
         "schema_version": "static-factor-attribution-v1",
@@ -183,6 +219,7 @@ def asset(**horizons) -> dict:
         "as_of_date": "2026-10-30",
         "generated_at": "2026-10-31T02:00:00Z",
         "picks_since": "2026-07-01",
+        "picks_through": "2026-10-30",
         "horizons": {"5": {"status": "no_picks"}, "20": {"status": "no_picks"}, "60": {"status": "no_picks"}, **horizons},
     }
 
@@ -199,6 +236,9 @@ def asset(**horizons) -> dict:
         pytest.param(json.dumps(asset(**{"20": {"status": "ok", "fits": []}})), "is not a", id="ok-without-fits"),
         pytest.param(json.dumps(asset(**{"20": {"status": "ok", "fits": [GOOD_FIT]}})), "is not a", id="ok-missing-models"),
         pytest.param(json.dumps(asset(**{"20": {"status": "no_picks", "avg_holdings": float("nan")}})), "is not a", id="nan"),
+        pytest.param(json.dumps(asset(**{"20": {"status": "ok", "fits": every_fit(t_stats={})}})), "is not a", id="ok-without-t-stats"),
+        pytest.param(json.dumps(asset(**{"20": {"status": "ok", "fits": every_fit(loadings={"mkt_rf": 1.0})}})), "is not a", id="ok-missing-loadings"),
+        pytest.param(json.dumps({**asset(), "picks_through": 20261030}), "is not a", id="picks-through-not-a-date"),
     ],
 )
 def test_a_broken_asset_loses_its_entry_and_its_file_and_the_market_stays(tmp_path, content, reason) -> None:
@@ -216,3 +256,15 @@ def test_a_broken_asset_loses_its_entry_and_its_file_and_the_market_stays(tmp_pa
     assert result.warnings[0].startswith("US factor_attribution asset ignored: ")
     assert reason in result.warnings[0]
     assert not (tmp_path / "combined" / "markets" / "us" / "factor_attribution.json").exists()
+
+
+def test_an_ok_asset_with_each_model_and_each_of_its_factors_is_kept(tmp_path) -> None:
+    artifacts = tmp_path / "artifacts"
+    market_dir = write_artifact(artifacts)
+    advertise(market_dir, {"path": "markets/us/factor_attribution.json"})
+    (market_dir / "factor_attribution.json").write_text(json.dumps(asset(**{"20": {"status": "ok", "fits": every_fit()}})))
+
+    result = combine_one_market(artifacts, tmp_path / "combined")
+
+    assert result.warnings == ()
+    assert result.manifest["markets"]["US"]["assets"] == {"factor_attribution": {"path": "markets/us/factor_attribution.json"}}

@@ -230,6 +230,7 @@ def _is_factor_attribution(payload: object, market: str) -> bool:
         isinstance(payload, dict)
         and payload.get("schema_version") == STATIC_FACTOR_ATTRIBUTION_SCHEMA_VERSION
         and payload.get("market") == market
+        and _record({"picks_since": _or_null(_is_text), "picks_through": _or_null(_is_text)})(payload)
         and isinstance(payload.get("horizons"), dict)
         and sorted(payload["horizons"]) == sorted(map(str, STATIC_FACTOR_ATTRIBUTION_HORIZONS))
     ):
@@ -241,10 +242,14 @@ def _is_factor_attribution(payload: object, market: str) -> bool:
     # ValidationError is a ValueError. Anything else escaping would cost the market.
     except (ValueError, RecursionError):
         return False
-    # The page reads one fit per model once the status is ok.
+    # The page reads one fit per model once the status is ok, and a loading and a t-stat for
+    # each of the model's factors.
     return all(
         result.status is not FactorAttributionStatus.OK
-        or [fit.model for fit in result.fits] == list(FACTOR_MODELS)
+        or (
+            [fit.model for fit in result.fits] == list(FACTOR_MODELS)
+            and all(set(fit.loadings) == set(fit.t_stats) == set(FACTOR_MODELS[fit.model]) for fit in result.fits)
+        )
         for result in results
     )
 
