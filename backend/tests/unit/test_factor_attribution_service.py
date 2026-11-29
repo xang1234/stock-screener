@@ -1,16 +1,20 @@
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
+import httpx
 import numpy as np
 import pandas as pd
 import pytest
+import pytest_asyncio
 
 from app.analysis.factor_attribution import FACTOR_MODELS
-from app.database import SessionLocal
+from app.database import SessionLocal, get_db
 from app.infra.db.models.backtest_replay import DEFINITION_VERSION, BacktestReplayPick
 from app.models.factor_return import FactorReturn
 from app.schemas.validation import FactorAttributionStatus, ValidationSourceKind
+from app.services import factor_attribution_service
 from app.services.factor_attribution_service import factor_attribution
+from app.wiring.bootstrap import get_market_calendar_service, get_price_cache
 
 START = date(2026, 1, 1)
 DAYS = [START + timedelta(days=offset) for offset in range(90)]
@@ -60,6 +64,11 @@ PRICE_CACHE = SimpleNamespace(
         symbol: HISTORIES.get(symbol) for symbol in symbols
     }
 )
+
+
+@pytest.fixture(autouse=True)
+def _fresh_results(monkeypatch):
+    monkeypatch.setattr(factor_attribution_service, "_RESULTS", {})
 
 
 @pytest.fixture
@@ -120,6 +129,36 @@ def test_every_model_fits_over_the_days_the_factors_cover(db):
     assert five.r_squared > 0.9
 
 
+def test_a_result_is_reused_until_the_factors_reach_a_later_day(db):
+    reads = []
+
+    def counted_read(symbols, **kwargs):
+        reads.append(symbols)
+        return PRICE_CACHE.get_many_cached_only(symbols, **kwargs)
+
+    def attribute():
+        return factor_attribution(
+            db,
+            CALENDAR,
+            SimpleNamespace(get_many_cached_only=counted_read),
+            source_kind=ValidationSourceKind.REPLAY_PICK,
+            market="US",
+            horizon=5,
+        )
+
+    _store_factors(db, DAYS[:-10])
+
+    first = attribute()
+    again = attribute()
+    _store_factors(db, DAYS[-10:-5])
+    later = attribute()
+
+    assert len(reads) == 2
+    assert again == first
+    assert later.factors_through == DAYS[-6].isoformat()
+    assert later.days_after_factors < first.days_after_factors
+
+
 def test_picks_that_start_after_the_factor_data_wait_for_it(db):
     _store_factors(db, [START - timedelta(days=offset) for offset in range(1, 60)])
 
@@ -155,3 +194,47 @@ def test_unfit_selections_name_why(db, source_kind, market, stored, status):
     assert result.status == status
     assert result.n_days == 0
     assert result.fits == []
+
+
+@pytest_asyncio.fixture
+async def client(db, monkeypatch):
+    from app.main import app
+    from app.services import server_auth
+
+    monkeypatch.setattr(server_auth.settings, "server_auth_enabled", False)
+    monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
+    monkeypatch.setitem(app.dependency_overrides, get_market_calendar_service, lambda: CALENDAR)
+    monkeypatch.setitem(app.dependency_overrides, get_price_cache, lambda: PRICE_CACHE)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+        yield c
+
+
+@pytest.mark.asyncio
+async def test_the_endpoint_returns_a_status_and_one_fit_per_model(client, db):
+    _store_factors(db, DAYS[:-10])
+
+    response = await client.get(
+        "/api/v1/validation/factor-attribution",
+        params={"source_kind": "replay_pick", "market": "us", "horizon": 5},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ok"
+    assert set(body) == {
+        "status", "factors_through", "start", "end", "n_days", "avg_holdings",
+        "days_after_factors", "fits",
+    }
+    assert [fit["model"] for fit in body["fits"]] == list(FACTOR_MODELS)
+    assert set(body["fits"][-1]) == {
+        "model", "alpha_annualized_pct", "alpha_t", "loadings", "t_stats", "r_squared",
+        "n_days", "hac_lags",
+    }
+    assert set(body["fits"][-1]["loadings"]) == set(FACTOR_MODELS["ff5_mom"])
+
+
+@pytest.mark.asyncio
+async def test_the_endpoint_rejects_a_horizon_the_page_does_not_count(client):
+    response = await client.get("/api/v1/validation/factor-attribution", params={"horizon": 3})
+
+    assert response.status_code == 422

@@ -50,6 +50,9 @@ FACTOR_SOURCES = {
 }
 # Above every model's regressor count plus MIN_SPARE_OBSERVATIONS, so no fit can raise.
 MIN_FIT_DAYS = 30
+# Keyed by source, market, horizon, last completed session and factors_through. A fresh
+# read takes 3-7 s. ponytail: per process, cleared at 64 entries; Redis if workers multiply.
+_RESULTS: dict[tuple, FactorAttributionResponse] = {}
 
 
 def factor_attribution(
@@ -63,7 +66,12 @@ def factor_attribution(
     factors: pd.DataFrame | None = None,
 ) -> FactorAttributionResponse:
     """Fit every factor model over all of the source's stored picks; ``factors`` defaults to
-    the stored ones."""
+    the stored ones.
+
+    A result is reused until the market completes another session or the factors reach a
+    later day. Replay picks backfilled meanwhile, or prices the after-close refresh lands
+    after the first call of a session, show from the next session on.
+    """
     if market not in factor_returns_service.FACTOR_FILES:
         return FactorAttributionResponse(status=FactorAttributionStatus.UNSUPPORTED_MARKET)
     if source_kind not in FACTOR_SOURCES:
@@ -73,7 +81,21 @@ def factor_attribution(
     if factors.empty:
         return FactorAttributionResponse(status=FactorAttributionStatus.NO_FACTOR_DATA)
 
-    portfolio = collect_portfolio(db, calendar, price_cache, source_kind, market, horizon)
+    try:
+        through = calendar.last_completed_trading_day(market)
+    except CalendarCoverageExpired as exc:
+        through = exc.verified_through
+    factors_through = factors.index[-1]
+    key = (source_kind, market, horizon, through, factors_through)
+    if key not in _RESULTS:
+        if len(_RESULTS) >= 64:
+            _RESULTS.clear()
+        portfolio = collect_portfolio(db, calendar, price_cache, source_kind, market, horizon, through)
+        _RESULTS[key] = _fit(portfolio, factors)
+    return _RESULTS[key]
+
+
+def _fit(portfolio: pd.DataFrame, factors: pd.DataFrame) -> FactorAttributionResponse:
     factors_through = factors.index[-1]
     fully_covered_days = len(portfolio[["ret"]].join(factors, how="inner").dropna())
     fits = (
@@ -94,13 +116,16 @@ def factor_attribution(
 
 
 def collect_portfolio(
-    db: Session, calendar, price_cache, source_kind: ValidationSourceKind, market: str, horizon: int
+    db: Session,
+    calendar,
+    price_cache,
+    source_kind: ValidationSourceKind,
+    market: str,
+    horizon: int,
+    through: date,
 ) -> pd.DataFrame:
-    """Calendar-time returns of the picks counted at ``horizon``, as the validation page counts them."""
-    try:
-        through = calendar.last_completed_trading_day(market)
-    except CalendarCoverageExpired as exc:
-        through = exc.verified_through
+    """Calendar-time returns through ``through`` of the picks counted at ``horizon``, as the
+    validation page counts them."""
     events, _ = FACTOR_SOURCES[source_kind]().collect(
         db, cutoff_date=date.min, market=market, until_date=through
     )
