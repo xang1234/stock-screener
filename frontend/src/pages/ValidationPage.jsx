@@ -12,10 +12,12 @@ import {
 } from '@mui/material';
 
 import { getValidationOverview } from '../api/validation';
+import FactorAttributionCard from '../components/Validation/FactorAttributionCard';
 import { ValidationSection } from '../components/Validation/ValidationPanels';
 import { useMarket } from '../contexts/MarketContext';
 
 const LOOKBACK_OPTIONS = [30, 90, 180];
+const FACTOR_ATTRIBUTION_SOURCES = ['scan_pick', 'replay_pick'];
 
 function ValidationPage() {
   const [sourceKind, setSourceKind] = useState('scan_pick');
@@ -120,6 +122,9 @@ function ValidationPage() {
           benchmarkSymbol={overview.benchmark_symbol}
           stopLossPct={overview.stop_loss_pct}
         />
+      )}
+      {market === 'US' && FACTOR_ATTRIBUTION_SOURCES.includes(sourceKind) && (
+        <FactorAttributionCard sourceKind={sourceKind} market={market} />
       )}
     </Stack>
   );

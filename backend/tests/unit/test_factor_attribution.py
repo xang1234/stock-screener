@@ -310,35 +310,6 @@ def test_ff3_and_carhart_use_the_three_factor_smb():
     assert "smb" in fit_factor_model(portfolio, factors, "ff5_mom").loadings
 
 
-THREE_FACTOR_TEXT = (
-    "This file was created by using the 202609 CRSP database.\r\n"
-    "\r\n"
-    ",Mkt-RF,SMB,HML,RF\r\n"
-    "20260928,   -0.82,    0.45,   -0.50,    0.01\r\n"
-    "20260929,   -0.21,    0.12,  -99.99,    0.01\r\n"
-    "20260930,   -0.26,    0.32,   -0.88,    0.01\r\n"
-    "\r\n"
-    "Copyright 2026 Eugene F. Fama and Kenneth R. French\r\n"
-)
-
-
-def test_load_factors_takes_smb3_from_the_three_factor_file(tmp_path):
-    from scripts.factor_attribution_report import load_factors
-
-    for name, text in (
-        ("F-F_Research_Data_5_Factors_2x3_daily", FIVE_FACTOR_TEXT),
-        ("F-F_Research_Data_Factors_daily", THREE_FACTOR_TEXT),
-        ("F-F_Momentum_Factor_daily", MOMENTUM_TEXT),
-    ):
-        (tmp_path / f"{name}.csv").write_text(text, encoding="latin-1")
-
-    factors = load_factors(tmp_path)
-
-    assert list(factors.index) == list(pd.to_datetime(["2026-09-29", "2026-09-30"]))
-    assert factors["smb"].tolist() == pytest.approx([-0.0003, 0.0010])
-    assert factors["smb3"].tolist() == pytest.approx([0.0012, 0.0032])
-
-
 def _fixed_fixture() -> tuple[pd.DataFrame, pd.DataFrame]:
     """40 days of patterned factors and serially correlated residuals, no RNG."""
     i = np.arange(40)
@@ -369,7 +340,7 @@ def test_newey_west_t_stats_match_an_independent_hac_computation(monkeypatch):
 def test_a_pick_whose_window_is_still_open_is_held_through_the_last_session():
     from types import SimpleNamespace
 
-    from scripts.factor_attribution_report import held_picks
+    from app.services.factor_attribution_service import held_picks
 
     def pick(symbol, exits, suppressed=frozenset(), entry_at=date(2026, 3, 2), entry_price=10.0):
         return SimpleNamespace(
@@ -401,8 +372,8 @@ def test_picks_start_where_the_price_read_still_covers_them(monkeypatch):
     from datetime import timedelta
     from types import SimpleNamespace
 
-    import scripts.factor_attribution_report as report
     from app.schemas.validation import ValidationSourceKind
+    from app.services import factor_attribution_service as service
     from app.services.price_cache_service import PERIOD_DAYS
     from app.services.validation_service import EXTENSION_LOOKBEHIND, RawValidationEvent
 
@@ -420,14 +391,65 @@ def test_picks_start_where_the_price_read_still_covers_them(monkeypatch):
         return {}
 
     calendar = SimpleNamespace(
-        last_completed_trading_day=lambda market: through,
         trading_days=lambda market, start, end: list(pd.bdate_range(start, end).date),
     )
-    monkeypatch.setattr(report, "ReplayPickValidationSource", Source)
+    monkeypatch.setitem(service.FACTOR_SOURCES, ValidationSourceKind.REPLAY_PICK, Source)
 
-    report.collect_portfolio(None, calendar, SimpleNamespace(get_many_cached_only=read), "US", 20)
+    service.collect_portfolio(
+        None,
+        calendar,
+        SimpleNamespace(get_many_cached_only=read),
+        ValidationSourceKind.REPLAY_PICK,
+        "US",
+        20,
+        through,
+    )
 
-    # The earliest pick and the 50 sessions before it sit inside the 5y read, not past 2y.
+    # The earliest pick, overlap lookbehind included, sits inside the 5y read, not past 2y.
     read_days = timedelta(days=PERIOD_DAYS[seen["period"]])
-    assert seen["cutoff"] - EXTENSION_LOOKBEHIND >= through - read_days
-    assert seen["cutoff"] < through - timedelta(days=PERIOD_DAYS["2y"])
+    assert seen["cutoff"] >= through - read_days
+    assert seen["cutoff"] + EXTENSION_LOOKBEHIND < through - timedelta(days=PERIOD_DAYS["2y"])
+
+
+def test_a_pick_before_the_cutoff_still_suppresses_a_repeat_at_the_cutoff(monkeypatch):
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from app.schemas.validation import ValidationSourceKind
+    from app.services import factor_attribution_service as service
+    from app.services.validation_service import RawValidationEvent
+
+    through = date(2026, 11, 27)
+    cutoff = through - service.PICK_WINDOW
+    days = pd.bdate_range(cutoff - timedelta(days=120), through)
+    bars = pd.DataFrame(
+        {"Open": 10.0, "High": 10.5, "Low": 9.5, "Close": 10.0, "Adj Close": 10.0, "Volume": 1e6},
+        index=days,
+    )
+    picks = [
+        RawValidationEvent("AAA", ValidationSourceKind.REPLAY_PICK, "early", cutoff - timedelta(days=7), {}),
+        RawValidationEvent("AAA", ValidationSourceKind.REPLAY_PICK, "repeat", cutoff + timedelta(days=1), {}),
+    ]
+
+    class Source:
+        def collect(self, db, *, cutoff_date, market, until_date):
+            return [pick for pick in picks if cutoff_date <= pick.event_at <= until_date], []
+
+    calendar = SimpleNamespace(
+        trading_days=lambda market, start, end: list(pd.bdate_range(start, end).date),
+    )
+    monkeypatch.setitem(service.FACTOR_SOURCES, ValidationSourceKind.REPLAY_PICK, Source)
+
+    portfolio = service.collect_portfolio(
+        None,
+        calendar,
+        SimpleNamespace(get_many_cached_only=lambda symbols, **_: {"AAA": bars}),
+        ValidationSourceKind.REPLAY_PICK,
+        "US",
+        20,
+        through,
+    )
+
+    # The early pick enters before the cutoff and is not held; its open 20-session window
+    # suppresses the repeat, as on the validation page.
+    assert portfolio.empty

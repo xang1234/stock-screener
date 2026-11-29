@@ -6,9 +6,18 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from ...database import get_db
-from ...schemas.validation import ValidationOverviewResponse, ValidationSourceKind
+from ...schemas.validation import (
+    FactorAttributionResponse,
+    ValidationOverviewResponse,
+    ValidationSourceKind,
+)
 from ...services.benchmark_registry_service import benchmark_registry
+from ...services.factor_attribution_service import (
+    ATTRIBUTION_HORIZONS,
+    factor_attribution,
+)
 from ...services.validation_service import ValidationService
+from ...wiring.bootstrap import get_market_calendar_service, get_price_cache
 
 router = APIRouter()
 
@@ -39,4 +48,33 @@ def get_validation_overview(
         source_kind=source_kind,
         lookback_days=lookback_days,
         market=normalized_market,
+    )
+
+
+@router.get("/factor-attribution", response_model=FactorAttributionResponse)
+def get_factor_attribution(
+    source_kind: ValidationSourceKind = Query(ValidationSourceKind.SCAN_PICK),
+    market: str = Query("US"),
+    horizon: int = Query(20),
+    db: Session = Depends(get_db),
+    calendar=Depends(get_market_calendar_service),
+    price_cache=Depends(get_price_cache),
+):
+    """Fama-French attribution of every stored pick of one source at one horizon.
+
+    Mid-session it reads cached prices through the last completed session only, so it never
+    sees a partial bar or triggers a price fetch; factors come from the database.
+    """
+    if horizon not in ATTRIBUTION_HORIZONS:
+        expected = ", ".join(map(str, ATTRIBUTION_HORIZONS))
+        raise HTTPException(
+            status_code=422, detail=f"Unsupported horizon {horizon}. Expected one of: {expected}."
+        )
+    return factor_attribution(
+        db,
+        calendar,
+        price_cache,
+        source_kind=source_kind,
+        market=market.strip().upper(),
+        horizon=horizon,
     )

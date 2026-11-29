@@ -15,6 +15,10 @@ vi.mock('../api/validation', () => ({
   getValidationOverview: (...args) => getValidationOverview(...args),
 }));
 
+vi.mock('../components/Validation/FactorAttributionCard', () => ({
+  default: ({ sourceKind }) => <div>{`Factor attribution for ${sourceKind}`}</div>,
+}));
+
 vi.mock('../contexts/RuntimeContext', () => ({
   useRuntime: () => ({
     primaryMarket: 'US',
@@ -252,6 +256,22 @@ describe('ValidationPage', () => {
     expect(pair('Median')).toEqual(['Median', '-0.8%', '90D: 1.8%']);
     expect(pair('Median vs SPY')).toEqual(['Median vs SPY', '-1.2% (n=1)', '90D: 0.6%']);
     expect(pair('Stopped out')).toEqual(['Stopped out', '21%', '90D: 18%']);
+  });
+
+  it('shows factor attribution for US scan and replay picks only', async () => {
+    getValidationOverview.mockImplementation((sourceKind) => Promise.resolve({ ...emptyOverview('US'), source_kind: sourceKind }));
+    const user = userEvent.setup();
+    renderWithProviders(
+      <MemoryRouter>
+        <ValidationPage />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('Factor attribution for scan_pick')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Theme Alerts' }));
+    expect(screen.queryByText(/^Factor attribution for/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Replay (Minervini)' }));
+    expect(await screen.findByText('Factor attribution for replay_pick')).toBeInTheDocument();
   });
 
   it('says in one line when the calendar is too short for a recent window', async () => {

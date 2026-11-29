@@ -98,6 +98,7 @@ celery_app = Celery(
         'app.tasks.runtime_bootstrap_tasks',  # Local-default first-run bootstrap orchestration
         'app.tasks.static_export_tasks',  # Scheduled static-data bundle export
         'app.tasks.task_history_tasks',  # Closes runs no task signal reported
+        'app.tasks.factor_returns_tasks',  # Weekly Ken French factor download
         'app.interfaces.tasks.feature_store_tasks',  # Daily feature snapshot
         'app.interfaces.tasks.options_analytics_tasks',  # US options follow-on
         'app.interfaces.tasks.cot_tasks',  # Global CFTC positioning refresh
@@ -450,6 +451,9 @@ celery_app.conf.task_routes[
 celery_app.conf.task_routes[
     'app.interfaces.tasks.cot_tasks.refresh_cot'
 ] = {'queue': SHARED_DATA_FETCH_QUEUE}
+celery_app.conf.task_routes[
+    'app.tasks.factor_returns_tasks.refresh_factor_returns'
+] = {'queue': SHARED_DATA_FETCH_QUEUE}
 celery_app.conf.task_routes.update({
     task_name: {'queue': market_jobs_queue_for_market("US")}
     for task_name in _MARKET_JOB_TASKS
@@ -596,6 +600,12 @@ def _build_cache_warmup_beat_schedule(enabled_markets: list[str]) -> dict:
             ),
             'options': {'queue': SHARED_DATA_FETCH_QUEUE},
             'kwargs': {'origin': 'scheduled'},
+        },
+        # Ken French posts daily factors about monthly, on no fixed day.
+        'weekly-factor-returns-refresh': {
+            'task': 'app.tasks.factor_returns_tasks.refresh_factor_returns',
+            'schedule': crontab(hour=7, minute=0, day_of_week=0),
+            'options': {'queue': SHARED_DATA_FETCH_QUEUE},
         },
         'theme-group-refresh': {
             'task': 'app.tasks.theme_intelligence_tasks.refresh_groups',

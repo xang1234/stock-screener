@@ -1,0 +1,310 @@
+from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
+
+import httpx
+import numpy as np
+import pandas as pd
+import pytest
+import pytest_asyncio
+
+from app.analysis.factor_attribution import FACTOR_MODELS
+from app.database import SessionLocal, get_db
+from app.infra.db.models.backtest_replay import DEFINITION_VERSION, BacktestReplayPick
+from app.models.factor_return import FactorReturn
+from app.schemas.validation import FactorAttributionStatus, ValidationSourceKind
+from app.services import factor_attribution_service
+from app.services.factor_attribution_service import factor_attribution
+from app.wiring.bootstrap import get_market_calendar_service, get_price_cache
+
+START = date(2026, 1, 1)
+DAYS = [START + timedelta(days=offset) for offset in range(90)]
+SYMBOLS = ("AAA", "BBB", "CCC")
+
+
+def _factor_rows(days):
+    rng = np.random.default_rng(3)
+    rows = {
+        day: {
+            "mkt_rf": rng.normal(0.0005, 0.010),
+            "smb": rng.normal(0.0, 0.006),
+            "hml": rng.normal(0.0, 0.005),
+            "rmw": rng.normal(0.0, 0.004),
+            "cma": rng.normal(0.0, 0.004),
+            "mom": rng.normal(0.0, 0.006),
+            "rf": 0.0001,
+        }
+        for day in days
+    }
+    # No model reads both SMBs, so the three-factor one can repeat the five-factor one here.
+    return {day: {**row, "smb3": row["smb"]} for day, row in rows.items()}
+
+
+FACTORS = _factor_rows(START + timedelta(days=offset) for offset in range(-60, 90))
+
+
+def _history(seed: int) -> pd.DataFrame:
+    """Daily bars returning 1.0 x market + 0.5 x size + rf + noise, each opening at the prior close."""
+    rng = np.random.default_rng(seed)
+    close, bars = 100.0, []
+    for day in DAYS:
+        f = FACTORS[day]
+        open_ = close
+        close = open_ * (1 + f["mkt_rf"] + 0.5 * f["smb"] + f["rf"] + rng.normal(0.0, 0.002))
+        bars.append({"Open": open_, "High": max(open_, close), "Low": min(open_, close), "Close": close})
+    return pd.DataFrame(bars, index=pd.DatetimeIndex(DAYS))
+
+
+HISTORIES = {symbol: _history(seed) for seed, symbol in enumerate(SYMBOLS)}
+CALENDAR = SimpleNamespace(
+    last_completed_trading_day=lambda market: DAYS[-1],
+    trading_days=lambda market, start, end: [
+        start + timedelta(days=offset) for offset in range((end - start).days + 1)
+    ],
+)
+PRICE_CACHE = SimpleNamespace(
+    get_many_cached_only=lambda symbols, period="2y", *, minimum_rows=50: {
+        symbol: HISTORIES.get(symbol) for symbol in symbols
+    }
+)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_results(monkeypatch):
+    monkeypatch.setattr(factor_attribution_service, "_RESULTS", {})
+
+
+@pytest.fixture
+def db():
+    session = SessionLocal()
+    for day in DAYS[:-5]:
+        for rank, symbol in enumerate(SYMBOLS, start=1):
+            session.add(
+                BacktestReplayPick(
+                    market="US",
+                    as_of_date=day,
+                    rank=rank,
+                    symbol=symbol,
+                    minervini_score=80.0,
+                    rs_rating=90,
+                    stage=2,
+                    definition_version=DEFINITION_VERSION,
+                    market_rs_run_id=1,
+                )
+            )
+    session.commit()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+def _store_factors(db, days):
+    fetched_at = datetime.now(UTC)
+    db.add_all(
+        FactorReturn(market="US", date=day, **FACTORS[day], source="ken_french", fetched_at=fetched_at)
+        for day in days
+    )
+    db.commit()
+
+
+def _attribution(db, source_kind=ValidationSourceKind.REPLAY_PICK, market="US"):
+    return factor_attribution(
+        db, CALENDAR, PRICE_CACHE, source_kind=source_kind, market=market, horizon=5
+    )
+
+
+def test_every_model_fits_over_the_days_the_factors_cover(db):
+    _store_factors(db, DAYS[:-10])
+
+    result = _attribution(db)
+
+    assert result.status == FactorAttributionStatus.OK
+    assert result.factors_through == DAYS[-11].isoformat()
+    # A pick enters at the next session and earns from the close after that one.
+    assert result.start == DAYS[2].isoformat()
+    assert result.end > result.factors_through
+    assert result.days_after_factors > 0
+    assert [fit.model for fit in result.fits] == list(FACTOR_MODELS)
+    five = result.fits[-1]
+    assert five.n_days == result.n_days - result.days_after_factors
+    assert five.loadings["mkt_rf"] == pytest.approx(1.0, abs=0.1)
+    assert five.loadings["smb"] == pytest.approx(0.5, abs=0.15)
+    assert five.r_squared > 0.9
+
+
+def test_a_result_is_reused_until_the_factors_reach_a_later_day(db):
+    reads = []
+
+    def counted_read(symbols, **kwargs):
+        reads.append(symbols)
+        return PRICE_CACHE.get_many_cached_only(symbols, **kwargs)
+
+    def attribute():
+        return factor_attribution(
+            db,
+            CALENDAR,
+            SimpleNamespace(get_many_cached_only=counted_read),
+            source_kind=ValidationSourceKind.REPLAY_PICK,
+            market="US",
+            horizon=5,
+        )
+
+    _store_factors(db, DAYS[:-10])
+
+    first = attribute()
+    again = attribute()
+    _store_factors(db, DAYS[-10:-5])
+    later = attribute()
+
+    assert len(reads) == 2
+    assert again == first
+    assert later.factors_through == DAYS[-6].isoformat()
+    assert later.days_after_factors < first.days_after_factors
+
+
+def _counting_cache(reads):
+    def counted_read(symbols, **kwargs):
+        reads.append(symbols)
+        return PRICE_CACHE.get_many_cached_only(symbols, **kwargs)
+
+    return SimpleNamespace(get_many_cached_only=counted_read)
+
+
+def test_a_factor_revision_on_the_same_last_day_refits(db):
+    reads = []
+    cache = _counting_cache(reads)
+    _store_factors(db, DAYS[:-10])
+    first = factor_attribution(
+        db, CALENDAR, cache, source_kind=ValidationSourceKind.REPLAY_PICK, market="US", horizon=5
+    )
+
+    db.query(FactorReturn).update({FactorReturn.mkt_rf: FactorReturn.mkt_rf * 2})
+    db.commit()
+    revised = factor_attribution(
+        db, CALENDAR, cache, source_kind=ValidationSourceKind.REPLAY_PICK, market="US", horizon=5
+    )
+
+    assert len(reads) == 2
+    assert revised.factors_through == first.factors_through
+    assert revised.fits[0].loadings["mkt_rf"] == pytest.approx(first.fits[0].loadings["mkt_rf"] / 2, rel=0.05)
+
+
+def test_an_expired_result_rereads_prices(db, monkeypatch):
+    reads = []
+    cache = _counting_cache(reads)
+    _store_factors(db, DAYS[:-10])
+    monkeypatch.setattr(factor_attribution_service, "RESULT_TTL_SECONDS", 0)
+
+    for _ in range(2):
+        factor_attribution(
+            db, CALENDAR, cache, source_kind=ValidationSourceKind.REPLAY_PICK, market="US", horizon=5
+        )
+
+    assert len(reads) == 2
+
+
+def test_a_source_with_no_held_pick_says_so(db):
+    _store_factors(db, DAYS)
+
+    result = _attribution(db, ValidationSourceKind.SCAN_PICK)
+
+    assert result.status == FactorAttributionStatus.NO_PICKS
+    assert result.fits == []
+
+
+def test_days_missing_a_factor_do_not_count_toward_the_fit(db):
+    _store_factors(db, DAYS[:-10])
+    # Every factor day but the last 20 loses momentum, so at most 20 days stay covered.
+    db.query(FactorReturn).filter(FactorReturn.date.in_(DAYS[:-30])).update(
+        {FactorReturn.mom: None}, synchronize_session=False
+    )
+    db.commit()
+
+    result = _attribution(db)
+
+    assert result.status == FactorAttributionStatus.INSUFFICIENT_OVERLAP
+    assert result.fit_days < 30
+    assert result.n_days - result.days_after_factors >= 30
+
+
+def test_picks_that_start_after_the_factor_data_wait_for_it(db):
+    _store_factors(db, [START - timedelta(days=offset) for offset in range(1, 60)])
+
+    result = _attribution(db)
+
+    assert result.status == FactorAttributionStatus.INSUFFICIENT_OVERLAP
+    assert result.factors_through == (START - timedelta(days=1)).isoformat()
+    assert result.n_days > 0
+    assert result.days_after_factors == result.n_days
+    assert result.fits == []
+
+
+def test_fewer_than_thirty_covered_days_do_not_fit(db):
+    _store_factors(db, DAYS[:29])
+
+    assert _attribution(db).status == FactorAttributionStatus.INSUFFICIENT_OVERLAP
+
+
+@pytest.mark.parametrize(
+    ("source_kind", "market", "stored", "status"),
+    [
+        (ValidationSourceKind.REPLAY_PICK, "HK", True, FactorAttributionStatus.UNSUPPORTED_MARKET),
+        (ValidationSourceKind.THEME_ALERT, "US", True, FactorAttributionStatus.UNSUPPORTED_SOURCE),
+        (ValidationSourceKind.REPLAY_PICK, "US", False, FactorAttributionStatus.NO_FACTOR_DATA),
+    ],
+)
+def test_unfit_selections_name_why(db, source_kind, market, stored, status):
+    if stored:
+        _store_factors(db, DAYS)
+
+    result = _attribution(db, source_kind, market)
+
+    assert result.status == status
+    assert result.n_days == 0
+    assert result.fits == []
+
+
+@pytest_asyncio.fixture
+async def client(db, monkeypatch):
+    from app.main import app
+    from app.services import server_auth
+
+    monkeypatch.setattr(server_auth.settings, "server_auth_enabled", False)
+    monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
+    monkeypatch.setitem(app.dependency_overrides, get_market_calendar_service, lambda: CALENDAR)
+    monkeypatch.setitem(app.dependency_overrides, get_price_cache, lambda: PRICE_CACHE)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+        yield c
+
+
+@pytest.mark.asyncio
+async def test_the_endpoint_returns_a_status_and_one_fit_per_model(client, db):
+    _store_factors(db, DAYS[:-10])
+
+    response = await client.get(
+        "/api/v1/validation/factor-attribution",
+        params={"source_kind": "replay_pick", "market": "us", "horizon": 5},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ok"
+    assert set(body) == {
+        "status", "factors_through", "start", "end", "n_days", "avg_holdings",
+        "days_after_factors", "fit_days", "fits",
+    }
+    assert [fit["model"] for fit in body["fits"]] == list(FACTOR_MODELS)
+    assert set(body["fits"][-1]) == {
+        "model", "alpha_daily", "alpha_annualized_pct", "alpha_t", "loadings", "t_stats", "r_squared",
+        "n_days", "hac_lags",
+    }
+    assert set(body["fits"][-1]["loadings"]) == set(FACTOR_MODELS["ff5_mom"])
+
+
+# A one-session hold has no close-to-close day to attribute.
+@pytest.mark.asyncio
+@pytest.mark.parametrize("horizon", [3, 1])
+async def test_the_endpoint_rejects_a_horizon_it_cannot_attribute(client, horizon):
+    response = await client.get("/api/v1/validation/factor-attribution", params={"horizon": horizon})
+
+    assert response.status_code == 422
