@@ -496,12 +496,20 @@ def run_case(
             }
         )
         scope = tuple(trail.sources)
-        service.discover(limit=MAX_BATCH_SIZE, source_lineage_ids=scope)
+        discovered = service.discover(limit=MAX_BATCH_SIZE, source_lineage_ids=scope)
         result = service.process(
             limit=MAX_BATCH_SIZE, worker_id=PRINCIPAL.subject, source_lineage_ids=scope
         )
-        if result["status"] != "ok" or result["retryable"]:
-            raise RuntimeError(f"benchmark step {step.alias} did not settle: {result}")
+        # A claimed request that was held, retried or failed leaves the
+        # cassette without its provider calls and the case without its rows.
+        if (
+            discovered["status"] != "ok"
+            or result["status"] != "ok"
+            or result["processed"] != result["claimed"]
+        ):
+            raise RuntimeError(
+                f"benchmark step {step.alias} did not settle: {discovered} {result}"
+            )
         with session_factory() as session:
             for attempt in session.scalars(_case_attempts(scope)):
                 trail.attempts.setdefault(attempt.id, step.alias)

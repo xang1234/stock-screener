@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,10 @@ from app.models.economic_taxonomy_runtime import (
     ProcessingRequest,
     ReaderCapabilityManifest,
     TaxonomyAuthority,
+)
+from app.services.economic_exposure_extraction import (
+    TerminalProviderError,
+    UncertainProviderError,
 )
 from app.services.economic_source_admission import (
     EconomicSourceAdmissionService,
@@ -162,3 +167,28 @@ def test_copper_passes_on_replay_and_leaves_other_sources_work_alone(live_stand_
 def test_a_replay_miss_fails_the_case_run(live_stand_in):
     with pytest.raises(CassetteMiss):
         run_case(SessionLocal, _copper(), provider=CassetteProvider([]))
+
+
+class _FailingExtract(CassetteProvider):
+    def __init__(self, failure):
+        super().__init__(_cassette())
+        self.failure = failure
+
+    def extract(self, **request):
+        if isinstance(self.failure, Exception):
+            raise self.failure
+        return self.failure
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        TerminalProviderError("provider_output_truncated", actual_cost=Decimal(0)),
+        UncertainProviderError("provider_outcome_uncertain"),
+        {"status": "not_a_status", "candidates": [], "actual_cost": "0"},
+    ],
+    ids=["truncated", "uncertain", "invalid_answer"],
+)
+def test_a_step_that_does_not_settle_fails_the_case_run(live_stand_in, failure):
+    with pytest.raises(RuntimeError, match="did not settle"):
+        run_case(SessionLocal, _copper(), provider=_FailingExtract(failure))
