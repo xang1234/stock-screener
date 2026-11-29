@@ -846,16 +846,23 @@ def configure_economic_taxonomy_pipeline(
     _PIPELINE_FACTORY = factory
 
 
-def build_default_economic_taxonomy_pipeline(session_factory):
-    """Construct the deployed pipeline when sanctioned provider credentials exist."""
+def build_default_economic_taxonomy_pipeline(
+    session_factory, *, provider=None, reservations=None
+):
+    """Construct the deployed pipeline when sanctioned provider credentials exist.
 
-    from app.services.economic_taxonomy_llm_provider import (
-        build_economic_taxonomy_provider,
-    )
+    A supplied ``provider`` and ``reservations`` replace the credentialed ones,
+    such as the benchmark's replayed responses, and keep every deployed policy.
+    """
 
-    provider, reservations = build_economic_taxonomy_provider(session_factory)
     if provider is None:
-        return None
+        from app.services.economic_taxonomy_llm_provider import (
+            build_economic_taxonomy_provider,
+        )
+
+        provider, reservations = build_economic_taxonomy_provider(session_factory)
+        if provider is None:
+            return None
     with session_factory() as session:
         authority = session.get(TaxonomyAuthority, 1)
         if authority is None or authority.processing_taxonomy_version_id is None:

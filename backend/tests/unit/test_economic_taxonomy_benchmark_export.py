@@ -1,18 +1,38 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime, timezone
+from decimal import Decimal
+from unittest.mock import Mock
 from uuid import uuid4
 
+import pytest
+
+from app.database import SessionLocal
+from app.infra.db.repositories.economic_taxonomy_repo import EconomicTaxonomyRepository
+from app.infra.db.repositories.economic_taxonomy_work_repo import (
+    EconomicTaxonomyWorkRepository,
+)
+from app.models.economic_taxonomy_runtime import TaxonomyAuthority
+from app.services.economic_exposure_extraction import EconomicExposureExtractor
+from app.services.economic_source_admission import (
+    EconomicSourceAdmissionService,
+    EvidenceAdmission,
+)
 from app.services.economic_taxonomy_benchmark_export import (
     AssignmentRow,
     AttemptRef,
     CaseRows,
+    CassetteMiss,
+    CassetteProvider,
     RelationshipRow,
     SelectionRow,
     ThemeRow,
     label_case,
 )
+from app.tasks.economic_taxonomy_tasks import build_default_economic_taxonomy_pipeline
 
+NOW = datetime(2026, 9, 21, 8, 0, tzinfo=timezone.utc)
 COPPER = ThemeRow(theme_id=uuid4(), display_name="Copper")
 MINERS = ThemeRow(theme_id=uuid4(), display_name="Copper Miners")
 EMPTY = CaseRows(
@@ -111,3 +131,140 @@ def test_retractions_cover_held_claims_and_attempts_no_longer_served():
         "claim:pseudo-theme",
         "source:43->attempt:old",
     ]
+
+
+class LiveProvider:
+    def __init__(self):
+        self.calls = 0
+
+    def extract(self, *, evidence, policy_version, answer_schema):
+        self.calls += 1
+        return {
+            "status": "successful_empty",
+            "candidates": [],
+            "provider_request_id": f"live-{self.calls}",
+            "actual_cost": Decimal("0.002"),
+        }
+
+
+def _extract_request(packet_id, text="Copper demand is rising."):
+    return {
+        "evidence": {"evidence_packet_id": packet_id, "original_text": text},
+        "policy_version": "economic-extraction-v2",
+        "answer_schema": {"type": "object"},
+    }
+
+
+def test_replay_serves_the_recorded_response_for_any_packet_id():
+    live = LiveProvider()
+    recorder = CassetteProvider(record_with=live)
+    recorded = recorder.extract(**_extract_request("packet-a"))
+
+    replayed = CassetteProvider(recorder.entries).extract(**_extract_request("packet-b"))
+
+    assert replayed == recorded
+    assert replayed["provider_request_id"] == "live-1"
+    assert live.calls == 1
+
+
+def test_replay_miss_raises_for_an_unrecorded_request():
+    recorder = CassetteProvider(record_with=LiveProvider())
+    recorder.extract(**_extract_request("packet-a"))
+
+    with pytest.raises(CassetteMiss):
+        CassetteProvider(recorder.entries).extract(
+            **_extract_request("packet-a", text="Copper miners are expanding.")
+        )
+
+
+def test_replay_miss_escapes_the_extractor_instead_of_becoming_a_provider_failure(
+    db_session,
+):
+    db_session.add(
+        TaxonomyAuthority(
+            id=1,
+            mode="shadow",
+            processing_head_revision=1,
+            authority_epoch=1,
+            writes_fenced=False,
+            rollback_state="ready",
+        )
+    )
+    db_session.flush()
+    admitted = EconomicSourceAdmissionService(db_session).admit_content(
+        EvidenceAdmission(
+            provider="news",
+            canonical_item_id="benchmark-miss",
+            capture_route="benchmark",
+            original_text="Copper demand is rising.",
+            preparation_version="benchmark-v1",
+            captured_at=NOW,
+            available_at=NOW,
+            evidence_channels=("fundamental",),
+        )
+    )
+    request = EconomicTaxonomyWorkRepository(db_session).enqueue_request(
+        source_lineage_id=admitted.source_lineage_id,
+        evidence_packet_id=admitted.packet_id,
+        policy_bundle_version="bundle-v1",
+        available_at=NOW,
+    )
+    db_session.commit()
+    extractor = EconomicExposureExtractor(
+        SessionLocal,
+        provider=CassetteProvider([]),
+        extraction_policy_version="economic-extraction-v2",
+        approved_dimensions={"commodity"},
+    )
+
+    with pytest.raises(CassetteMiss):
+        extractor.extract(request.id)
+
+
+def test_supplied_provider_keeps_the_deployed_pipeline_policies(db_session, monkeypatch):
+    repository = EconomicTaxonomyRepository(db_session)
+    taxonomy = repository.seal_draft(
+        repository.create_draft(actor="benchmark:test", reason="pipeline").id
+    )
+    db_session.add(
+        TaxonomyAuthority(
+            id=1,
+            mode="shadow",
+            processing_taxonomy_version_id=taxonomy.id,
+            processing_head_revision=1,
+            authority_epoch=1,
+            writes_fenced=False,
+            rollback_state="ready",
+        )
+    )
+    db_session.commit()
+    monkeypatch.setattr(
+        "app.services.economic_taxonomy_llm_provider.build_economic_taxonomy_provider",
+        lambda _session_factory: (Mock(), Mock()),
+    )
+    deployed = build_default_economic_taxonomy_pipeline(SessionLocal)
+    monkeypatch.setattr(
+        "app.services.economic_taxonomy_llm_provider.build_economic_taxonomy_provider",
+        Mock(side_effect=AssertionError("a supplied provider needs no credentials")),
+    )
+    provider = CassetteProvider([])
+
+    supplied = build_default_economic_taxonomy_pipeline(SessionLocal, provider=provider)
+
+    assert supplied.extractor.provider is provider
+    assert supplied.reviewer.provider is provider
+    assert supplied.extractor.reservations is None
+    assert supplied.reviewer.reservations is None
+
+    def policies(pipeline):
+        processor = pipeline.processor
+        return (
+            pipeline.extractor.extraction_policy_version,
+            pipeline.reviewer.claim_review_policy_version,
+            processor.resolver_policy_version,
+            processor.naming_policy_version,
+            processor.derivation_policy_version,
+            processor.lifecycle_policy_version,
+        )
+
+    assert policies(supplied) == policies(deployed)

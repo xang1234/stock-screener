@@ -6,11 +6,15 @@ fixture's ``required`` or ``forbidden`` section.
 
 from __future__ import annotations
 
+import copy
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from typing import Any
 from uuid import UUID
+
+from app.services.economic_exposure_extraction import canonical_response_hash, jsonable
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,3 +171,60 @@ def label_case(rows: CaseRows) -> CaseOutcome:
     return CaseOutcome(
         **{category: sorted(set(rule(rows, themes))) for category, rule in _RULES.items()}
     )
+
+
+class CassetteMiss(BaseException):
+    """A replayed provider call has no recorded response.
+
+    It derives from BaseException because the extractor and reviewer turn
+    every Exception from a provider into a recorded terminal failure, which
+    the task service then counts as an ordinary per-request outcome. A miss
+    must stop the run instead.
+    """
+
+
+def _cassette_key(operation: str, request: Mapping[str, Any]) -> str:
+    return canonical_response_hash({"operation": operation, "request": request})
+
+
+def _keyed_request(request: Mapping[str, Any]) -> dict[str, Any]:
+    keyed = jsonable(request)
+    # A fresh database mints a new packet id for the same evidence.
+    keyed.get("evidence", {}).pop("evidence_packet_id", None)
+    return keyed
+
+
+class CassetteProvider:
+    """Replay recorded extraction and review responses, never calling a provider.
+
+    Given ``record_with``, it calls that provider instead and records each
+    request and response in ``entries``.
+    """
+
+    def __init__(self, entries: Iterable[Mapping[str, Any]] = (), *, record_with=None):
+        self.entries = [dict(entry) for entry in entries]
+        self._recorder = record_with
+        self._responses: dict[str, Any] = {}
+        for entry in self.entries:
+            key = _cassette_key(entry["operation"], entry["request"])
+            self._responses.setdefault(key, entry["response"])
+
+    def extract(self, **request):
+        return self._respond("extract", request)
+
+    def review(self, **request):
+        return self._respond("review", request)
+
+    def _respond(self, operation: str, request: Mapping[str, Any]):
+        keyed = _keyed_request(request)
+        key = _cassette_key(operation, keyed)
+        if self._recorder is not None:
+            response = jsonable(getattr(self._recorder, operation)(**request))
+            self.entries.append(
+                {"operation": operation, "request": keyed, "response": response}
+            )
+            self._responses.setdefault(key, response)
+        if key not in self._responses:
+            raise CassetteMiss(f"{operation}:{key}")
+        # Record and replay hand the pipeline the same JSON-shaped response.
+        return copy.deepcopy(self._responses[key])
