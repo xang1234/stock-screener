@@ -266,7 +266,7 @@ def test_newey_west_t_stats_match_an_independent_hac_computation(monkeypatch):
 def test_a_pick_whose_window_is_still_open_is_held_through_the_last_session():
     from types import SimpleNamespace
 
-    from scripts.factor_attribution_report import held_picks
+    from app.services.factor_attribution_service import held_picks
 
     def pick(symbol, exits, suppressed=frozenset()):
         return SimpleNamespace(

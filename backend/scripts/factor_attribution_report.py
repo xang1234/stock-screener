@@ -8,8 +8,8 @@ alpha that survives momentum and size is skill; one that vanishes was factor exp
 
 Mid-session: it reads cached prices through the market's last completed session only, so
 today's partial bar is never used, and it triggers no price fetch (cache-only reads). The
-cut-off is fixed at start, so a close during the run changes nothing. The Ken French
-download is its only network call; --factors-dir skips it. It writes nothing.
+cut-off is fixed at start, so a close during the run changes nothing. It reads the factors
+the weekly task stores, or the Ken French files in --factors-dir, and writes nothing.
 
 Usage:
     python scripts/factor_attribution_report.py --horizon 20 --factors-dir ~/ken-french
@@ -18,113 +18,22 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import io
 import json
 import logging
 import sys
-import zipfile
-from dataclasses import asdict
-from datetime import date
 from pathlib import Path
-from types import SimpleNamespace
-
-import pandas as pd
-import requests
 
 backend_dir = Path(__file__).parent.parent
 sys.path.insert(0, str(backend_dir))
 
-from app.analysis.factor_attribution import (  # noqa: E402
-    FACTOR_MODELS,
-    Holding,
-    calendar_time_returns,
-    fit_factor_model,
-    parse_ken_french_daily,
-)
+from app.analysis.factor_attribution import FACTOR_MODELS  # noqa: E402
 from app.database import SessionLocal  # noqa: E402
-from app.services.validation_service import (  # noqa: E402
-    EXTENSION_LOOKBEHIND,
-    HORIZONS,
-    PRICE_CACHE_PERIOD,
-    PriceOutcomeCalculator,
-    ReplayPickValidationSource,
-    _normalize_price_history,
-    mark_overlapping_windows,
-)
+from app.schemas.validation import FactorAttributionStatus, ValidationSourceKind  # noqa: E402
+from app.services.factor_attribution_service import factor_attribution  # noqa: E402
+from app.services.factor_returns_service import read_ken_french  # noqa: E402
+from app.services.validation_service import HORIZONS  # noqa: E402
 
-KEN_FRENCH_URL = "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/{name}_CSV.zip"
-FACTOR_FILES = ("F-F_Research_Data_5_Factors_2x3_daily", "F-F_Momentum_Factor_daily")
 FACTOR_NAMES = tuple(dict.fromkeys(name for names in FACTOR_MODELS.values() for name in names))
-
-
-def load_factors(factors_dir: Path | None) -> pd.DataFrame:
-    five, momentum = (parse_ken_french_daily(_factor_text(name, factors_dir)) for name in FACTOR_FILES)
-    return five.join(momentum, how="inner")
-
-
-def _factor_text(name: str, factors_dir: Path | None) -> str:
-    if factors_dir is None:
-        response = requests.get(KEN_FRENCH_URL.format(name=name), timeout=60)
-        response.raise_for_status()
-        archive = response.content
-    elif (factors_dir / f"{name}.csv").exists():
-        return (factors_dir / f"{name}.csv").read_text(encoding="latin-1")
-    else:
-        archive = (factors_dir / f"{name}_CSV.zip").read_bytes()
-    with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
-        return zipped.read(zipped.namelist()[0]).decode("latin-1")
-
-
-def collect_portfolio(db, calendar, price_cache, market: str, horizon: int) -> pd.DataFrame:
-    """Calendar-time returns of the picks counted at ``horizon``, as the validation page counts them."""
-    through = calendar.last_completed_trading_day(market)
-    events, _ = ReplayPickValidationSource().collect(
-        db, cutoff_date=date.min, market=market, until_date=through
-    )
-    if not events:
-        return calendar_time_returns([], {}, sessions=[])
-    sessions = calendar.trading_days(
-        market, min(event.event_at for event in events) - EXTENSION_LOOKBEHIND, through
-    )
-    frames = price_cache.get_many_cached_only(
-        sorted({event.symbol for event in events}), period=PRICE_CACHE_PERIOD, minimum_rows=1
-    )
-    # One read serves the evaluation and the returns, so both see the same bars.
-    cached = SimpleNamespace(get_many_cached_only=lambda *_args, **_kwargs: frames)
-    evaluated, _ = PriceOutcomeCalculator(cached).evaluate_many(events, sessions=sessions)
-    holdings = held_picks(mark_overlapping_windows(evaluated), horizon, sessions[-1])
-    histories = {
-        symbol: history
-        for symbol, frame in frames.items()
-        if (history := _normalize_price_history(frame, through)) is not None
-    }
-    return calendar_time_returns(holdings, histories, sessions=sessions)
-
-
-def held_picks(events, horizon: int, last_session: date) -> list[Holding]:
-    """Picks counted at ``horizon``; an open window is held through ``last_session``."""
-    return [
-        Holding(event.raw.symbol, event.entry_at, event.exits.get(horizon, last_session))
-        for event in events
-        if event.entry_at is not None and horizon not in event.suppressed
-    ]
-
-
-def build_report(
-    portfolio: pd.DataFrame, factors: pd.DataFrame, *, market: str, horizon: int, market_open: bool
-) -> dict:
-    return {
-        "market": market,
-        "horizon": horizon,
-        "market_open_during_run": market_open,
-        "start": portfolio.index[0].date().isoformat(),
-        "end": portfolio.index[-1].date().isoformat(),
-        "n_days": len(portfolio),
-        "avg_holdings": round(float(portfolio["n_holdings"].mean()), 1),
-        "factors_through": factors.index[-1].date().isoformat(),
-        "days_after_factors": int((portfolio.index > factors.index[-1]).sum()),
-        "fits": [asdict(fit_factor_model(portfolio, factors, model)) for model in FACTOR_MODELS],
-    }
 
 
 def print_report(report: dict) -> None:
@@ -180,20 +89,35 @@ def main() -> int:
 
     initialize_process_runtime_services()
     calendar = get_market_calendar_service()
-    factors = load_factors(args.factors_dir)
+    factors = read_ken_french(market, args.factors_dir) if args.factors_dir else None
     db = SessionLocal()
     try:
         market_open = calendar.is_market_open(market)
-        portfolio = collect_portfolio(db, calendar, get_price_cache(), market, args.horizon)
+        attribution = factor_attribution(
+            db,
+            calendar,
+            get_price_cache(),
+            source_kind=ValidationSourceKind.REPLAY_PICK,
+            market=market,
+            horizon=args.horizon,
+            factors=factors,
+        )
     finally:
         db.close()
-    if portfolio.empty:
-        print(f"No {market} replay pick was held at the {args.horizon}-session horizon.")
+    if attribution.status != FactorAttributionStatus.OK:
+        print(
+            f"No {market} attribution at the {args.horizon}-session horizon:"
+            f" {attribution.status.value} ({attribution.n_days} portfolio days,"
+            f" factors through {attribution.factors_through})."
+        )
         return 1
 
-    report = build_report(
-        portfolio, factors, market=market, horizon=args.horizon, market_open=market_open
-    )
+    report = {
+        "market": market,
+        "horizon": args.horizon,
+        "market_open_during_run": market_open,
+        **attribution.model_dump(mode="json"),
+    }
     if args.json:
         print(json.dumps(report, indent=2))
     else:

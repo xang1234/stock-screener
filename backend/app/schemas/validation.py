@@ -126,6 +126,44 @@ class ValidationOverviewResponse(BaseModel):
     degraded_reasons: list[str]
 
 
+class FactorAttributionStatus(str, Enum):
+    """``ok`` when every factor model fit; each other value names why none did."""
+
+    OK = "ok"
+    UNSUPPORTED_MARKET = "unsupported_market"
+    UNSUPPORTED_SOURCE = "unsupported_source"
+    NO_FACTOR_DATA = "no_factor_data"
+    INSUFFICIENT_OVERLAP = "insufficient_overlap"
+
+
+class FactorFitSummary(BaseModel):
+    """One factor model's OLS fit, with Newey-West t-stats and alpha compounded to a year."""
+
+    model: str
+    alpha_annualized_pct: float
+    alpha_t: float
+    loadings: dict[str, float]
+    t_stats: dict[str, float]
+    r_squared: float
+    n_days: int
+    hac_lags: int
+
+
+class FactorAttributionResponse(BaseModel):
+    """Calendar-time factor attribution of one source's stored picks at one horizon."""
+
+    status: FactorAttributionStatus
+    factors_through: str | None = None
+    start: str | None = None
+    end: str | None = None
+    # Portfolio days, including the days_after_factors that no fit can use.
+    n_days: int = 0
+    avg_holdings: float | None = None
+    days_after_factors: int = 0
+    # One per factor model when status is ok, else empty.
+    fits: list[FactorFitSummary] = []
+
+
 class StockValidationResponse(BaseModel):
     """Validation payload for one symbol across all supported sources."""
 
