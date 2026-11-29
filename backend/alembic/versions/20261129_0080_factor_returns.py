@@ -15,7 +15,10 @@ def upgrade() -> None:
         "factor_returns",
         sa.Column("market", sa.String(8), primary_key=True),
         sa.Column("date", sa.Date(), primary_key=True),
-        *(sa.Column(name, sa.Float()) for name in ("mkt_rf", "smb", "hml", "rmw", "cma", "mom", "rf")),
+        *(
+            sa.Column(name, sa.Float())
+            for name in ("mkt_rf", "smb", "smb3", "hml", "rmw", "cma", "mom", "rf")
+        ),
         sa.Column("source", sa.String(64), nullable=False),
         sa.Column("fetched_at", sa.DateTime(timezone=True), nullable=False),
     )

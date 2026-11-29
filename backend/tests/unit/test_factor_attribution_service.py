@@ -23,7 +23,7 @@ SYMBOLS = ("AAA", "BBB", "CCC")
 
 def _factor_rows(days):
     rng = np.random.default_rng(3)
-    return {
+    rows = {
         day: {
             "mkt_rf": rng.normal(0.0005, 0.010),
             "smb": rng.normal(0.0, 0.006),
@@ -35,6 +35,8 @@ def _factor_rows(days):
         }
         for day in days
     }
+    # No model reads both SMBs, so the three-factor one can repeat the five-factor one here.
+    return {day: {**row, "smb3": row["smb"]} for day, row in rows.items()}
 
 
 FACTORS = _factor_rows(START + timedelta(days=offset) for offset in range(-60, 90))

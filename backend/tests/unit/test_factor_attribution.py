@@ -161,6 +161,8 @@ def _synthetic(n_days: int = 500) -> tuple[pd.DataFrame, pd.DataFrame]:
         + factors["rf"]
         + rng.normal(0.0, 0.002, n_days)
     )
+    # Three-factor SMB tracks five-factor SMB closely (corr 0.97 in the Ken French files).
+    factors["smb3"] = factors["smb"] + rng.normal(0.0, 0.001, n_days)
     return pd.DataFrame({"ret": ret, "n_holdings": 10}, index=index), factors
 
 
@@ -235,6 +237,32 @@ def test_returns_after_entry_include_dividends_through_adj_close():
 
     # The entry day stays Close/Open - 1, both unadjusted; Adj Close is on another scale.
     assert portfolio["ret"].tolist() == pytest.approx([0.10, 0.0])
+
+
+def test_a_history_without_adjusted_values_uses_close():
+    bars = _history({3: (10.0, 11.0), 4: (11.0, 12.1), 5: (12.1, 13.31)})
+    histories = {
+        # The price cache returns a symbol whose adj_close is all NULL as a column of None.
+        "NONE": bars.assign(**{"Adj Close": None}),
+        "PART": bars.assign(**{"Adj Close": [11.0, None, 13.31]}),
+    }
+    holdings = [Holding(symbol, date(2026, 3, 3), date(2026, 3, 5)) for symbol in histories]
+
+    portfolio = calendar_time_returns(holdings, histories, sessions=SESSIONS)
+
+    # NONE earns +10% a day on Close. PART's 3/4 gap still ends it after the entry day.
+    assert portfolio["ret"].tolist() == pytest.approx([0.10, 0.10, 0.10])
+    assert portfolio["n_holdings"].tolist() == [2, 1, 1]
+
+
+def test_ff3_and_carhart_use_the_three_factor_smb():
+    portfolio, factors = _synthetic()
+
+    assert set(fit_factor_model(portfolio, factors, "ff3").loadings) == {"mkt_rf", "smb3", "hml"}
+    assert set(fit_factor_model(portfolio, factors, "carhart4").loadings) == {
+        "mkt_rf", "smb3", "hml", "mom"
+    }
+    assert "smb" in fit_factor_model(portfolio, factors, "ff5_mom").loadings
 
 
 def _fixed_fixture() -> tuple[pd.DataFrame, pd.DataFrame]:

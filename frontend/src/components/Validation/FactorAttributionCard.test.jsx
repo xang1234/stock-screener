@@ -22,8 +22,8 @@ const REPLAY_20 = {
   days_after_factors: 41,
   fits: [
     { model: 'capm', alpha_daily: -0.00019228, alpha_annualized_pct: -4.73, alpha_t: -0.333, loadings: { mkt_rf: 0.945 }, t_stats: { mkt_rf: 9.71 }, r_squared: 0.397, n_days: 242, hac_lags: 4 },
-    { model: 'ff3', alpha_daily: -0.00034774, alpha_annualized_pct: -8.39, alpha_t: -0.73, loadings: { mkt_rf: 0.93, smb: 0.882, hml: 0.2 }, t_stats: { mkt_rf: 9.92, smb: 8.1, hml: 2.31 }, r_squared: 0.588, n_days: 242, hac_lags: 4 },
-    { model: 'carhart4', alpha_daily: -0.00045798, alpha_annualized_pct: -10.9, alpha_t: -0.976, loadings: { mkt_rf: 0.782, smb: 1.01, hml: 0.183, mom: 0.245 }, t_stats: { mkt_rf: 8.87, smb: 8.99, hml: 2.43, mom: 6.1 }, r_squared: 0.641, n_days: 242, hac_lags: 4 },
+    { model: 'ff3', alpha_daily: -0.00032794, alpha_annualized_pct: -7.93, alpha_t: -0.689, loadings: { mkt_rf: 0.926, smb3: 0.869, hml: 0.411 }, t_stats: { mkt_rf: 9.85, smb3: 8.15, hml: 4.77 }, r_squared: 0.588, n_days: 242, hac_lags: 4 },
+    { model: 'carhart4', alpha_daily: -0.00043045, alpha_annualized_pct: -10.28, alpha_t: -0.914, loadings: { mkt_rf: 0.79, smb3: 0.971, hml: 0.423, mom: 0.229 }, t_stats: { mkt_rf: 8.83, smb3: 8.95, hml: 5.55, mom: 5.47 }, r_squared: 0.634, n_days: 242, hac_lags: 4 },
     {
       model: 'ff5_mom',
       alpha_daily: -0.0004896,
@@ -71,6 +71,13 @@ describe('FactorAttributionCard', () => {
 
     expect(screen.getByText('-4.7%/yr')).toBeInTheDocument();
     expect(screen.queryByText('Size (small caps)')).not.toBeInTheDocument();
+
+    // FF3 loads on the three-factor SMB, which reads as the same size factor.
+    await user.click(screen.getByRole('button', { name: 'FF3' }));
+
+    expect(screen.getByText('-7.9%/yr')).toBeInTheDocument();
+    expect(screen.getByText('Size (small caps)')).toBeInTheDocument();
+    expect(screen.queryByText('smb3')).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '5S' }));
 

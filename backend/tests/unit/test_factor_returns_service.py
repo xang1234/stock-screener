@@ -16,11 +16,19 @@ FIVE_FACTOR_CSV = (
     "20260930,   -0.26,    0.10,   -0.88,   -0.35,    0.19,    0.01\r\n"
     "\r\n"
 )
+THREE_FACTOR_CSV = (
+    ",Mkt-RF,SMB,HML,RF\r\n"
+    "20260928,   -0.82,    0.45,   -0.50,    0.01\r\n"
+    "20260929,   -0.21,    0.12,  -99.99,    0.01\r\n"
+    "20260930,   -0.26,    0.32,   -0.88,    0.01\r\n"
+    "\r\n"
+)
 MOMENTUM_CSV = ",Mom\r\n20260929,  -0.31\r\n20260930,   0.42\r\n\r\n"
 
 
 def _write_factor_files(folder, five=FIVE_FACTOR_CSV):
     (folder / "F-F_Research_Data_5_Factors_2x3_daily.csv").write_text(five, encoding="latin-1")
+    (folder / "F-F_Research_Data_Factors_daily.csv").write_text(THREE_FACTOR_CSV, encoding="latin-1")
     (folder / "F-F_Momentum_Factor_daily.csv").write_text(MOMENTUM_CSV, encoding="latin-1")
 
 
@@ -42,8 +50,11 @@ def test_refreshing_twice_keeps_one_row_per_day_and_a_revision_overwrites(db, tm
 
     assert db.query(FactorReturn).count() == 2
     assert factor_returns_service.load(db, "US").equals(first)
-    assert list(first.columns) == ["mkt_rf", "smb", "hml", "rmw", "cma", "mom", "rf"]
+    assert list(first.columns) == ["mkt_rf", "smb", "smb3", "hml", "rmw", "cma", "mom", "rf"]
     assert first.loc["2026-09-30", "mom"] == pytest.approx(0.0042)
+    # FF3 and Carhart read the three-factor SMB; FF5 keeps the five-factor one.
+    assert first["smb3"].tolist() == pytest.approx([0.0012, 0.0032])
+    assert first["smb"].tolist() == pytest.approx([-0.0003, 0.0010])
     assert np.isnan(first.loc["2026-09-29", "hml"])
 
     _write_factor_files(tmp_path, FIVE_FACTOR_CSV.replace("-0.26,    0.10", "-0.30,    0.10"))

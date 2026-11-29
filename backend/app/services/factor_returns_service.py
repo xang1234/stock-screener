@@ -20,8 +20,14 @@ from app.analysis.factor_attribution import parse_ken_french_daily
 from app.models.factor_return import FactorReturn
 
 KEN_FRENCH_URL = "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/{name}_CSV.zip"
-FACTOR_FILES = {"US": ("F-F_Research_Data_5_Factors_2x3_daily", "F-F_Momentum_Factor_daily")}
-FACTOR_COLUMNS = ("mkt_rf", "smb", "hml", "rmw", "cma", "mom", "rf")
+FACTOR_FILES = {
+    "US": (
+        "F-F_Research_Data_5_Factors_2x3_daily",
+        "F-F_Research_Data_Factors_daily",
+        "F-F_Momentum_Factor_daily",
+    )
+}
+FACTOR_COLUMNS = ("mkt_rf", "smb", "smb3", "hml", "rmw", "cma", "mom", "rf")
 SOURCE = "ken_french"
 _INSERTS = {"postgresql": postgresql.insert, "sqlite": sqlite.insert}
 _UPSERT_BATCH_ROWS = 1000
@@ -30,10 +36,12 @@ _UPSERT_BATCH_ROWS = 1000
 def read_ken_french(market: str = "US", factors_dir: Path | None = None) -> pd.DataFrame:
     """The market's daily factors in decimal returns, downloaded unless ``factors_dir`` holds
     the Ken French CSVs or zips."""
-    five, momentum = (
+    five, three, momentum = (
         parse_ken_french_daily(_factor_text(name, factors_dir)) for name in FACTOR_FILES[market]
     )
-    return five.join(momentum, how="inner")[list(FACTOR_COLUMNS)]
+    # Only SMB differs between the files; Mkt-RF, HML and RF match day for day.
+    smb3 = three[["smb"]].rename(columns={"smb": "smb3"})
+    return five.join(smb3, how="inner").join(momentum, how="inner")[list(FACTOR_COLUMNS)]
 
 
 def _factor_text(name: str, factors_dir: Path | None) -> str:

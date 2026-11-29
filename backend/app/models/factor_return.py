@@ -12,6 +12,8 @@ class FactorReturn(Base):
     date = Column(Date, primary_key=True)
     mkt_rf = Column(Float)
     smb = Column(Float)
+    # The three-factor file's SMB, which FF3 and Carhart use; smb is the five-factor one.
+    smb3 = Column(Float)
     hml = Column(Float)
     rmw = Column(Float)
     cma = Column(Float)

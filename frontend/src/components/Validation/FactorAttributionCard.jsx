@@ -25,6 +25,8 @@ const HORIZONS = [5, 20];
 const FACTOR_LABELS = {
   mkt_rf: 'Market',
   smb: 'Size (small caps)',
+  // FF3 and Carhart use the three-factor file's SMB; same factor, other construction.
+  smb3: 'Size (small caps)',
   hml: 'Value',
   rmw: 'Profitability',
   cma: 'Investment',

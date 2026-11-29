@@ -73,7 +73,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--market", default="US")
     parser.add_argument("--horizon", type=int, default=20, choices=HORIZONS)
-    parser.add_argument("--factors-dir", type=Path, help="folder with the two Ken French CSVs or zips")
+    parser.add_argument("--factors-dir", type=Path, help="folder with the three Ken French CSVs or zips")
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args()
     market = args.market.strip().upper()

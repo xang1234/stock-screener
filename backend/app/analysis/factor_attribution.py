@@ -16,10 +16,12 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
+# smb3 is the three-factor file's SMB, built from size/B-M sorts only. The five-factor smb
+# also averages the size spreads of the profitability and investment sorts.
 FACTOR_MODELS: dict[str, tuple[str, ...]] = {
     "capm": ("mkt_rf",),
-    "ff3": ("mkt_rf", "smb", "hml"),
-    "carhart4": ("mkt_rf", "smb", "hml", "mom"),
+    "ff3": ("mkt_rf", "smb3", "hml"),
+    "carhart4": ("mkt_rf", "smb3", "hml", "mom"),
     "ff5_mom": ("mkt_rf", "smb", "hml", "rmw", "cma", "mom"),
 }
 
@@ -60,7 +62,7 @@ def calendar_time_returns(
     """Daily equal-weight portfolio returns over the market's ``sessions``.
 
     A holding earns Close/Open - 1 on its entry session and AdjClose_t / AdjClose_t-1 - 1
-    after, so dividends count; a history without ``Adj Close`` uses Close. It leaves the
+    after, so dividends count; a history with no ``Adj Close`` value uses Close. It leaves the
     portfolio from the first held session its history lacks or prices at or below zero, so
     no return ever spans a gap. Days with no holding are absent. Returns
     are not stopped out: a stop makes the payoff non-linear and biases the loadings.
@@ -72,8 +74,11 @@ def calendar_time_returns(
             (calendar >= pd.Timestamp(holding.entry_at))
             & (calendar <= pd.Timestamp(holding.exit_at))
         ]
-        bars = histories.get(holding.symbol, pd.DataFrame(columns=["Open", "Close"])).reindex(held)
-        adjusted = bars.get("Adj Close", bars["Close"]).to_numpy(dtype=float)
+        history = histories.get(holding.symbol, pd.DataFrame(columns=["Open", "Close"]))
+        bars = history.reindex(held)
+        # Judged on the whole history, so a gap in a partly adjusted one stays a gap.
+        has_adjusted = history.get("Adj Close", pd.Series(dtype=float)).notna().any()
+        adjusted = bars["Adj Close" if has_adjusted else "Close"].to_numpy(dtype=float)
         ends = np.concatenate([bars["Close"].to_numpy(dtype=float)[:1], adjusted[1:]])
         starts = np.concatenate([bars["Open"].to_numpy(dtype=float)[:1], adjusted[:-1]])
         # NaN compares False, so a missing bar ends the holding like a bad price does.
