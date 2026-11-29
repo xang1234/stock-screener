@@ -8,7 +8,6 @@ import logging
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from decimal import Decimal
-from functools import partial
 from http import HTTPStatus
 from typing import Any
 
@@ -52,13 +51,24 @@ from app.services.social_llm_budget_service import (
 logger = logging.getLogger(__name__)
 
 _EXTRACTION_SYSTEM = """You extract investable economic themes from supplied evidence.
-Return one JSON object only. Use status successful_empty with candidates [] when no
-economic exposure is supported. Otherwise use status accepted_candidates and candidates
-with: candidate_key, display_name, raw_facets, mechanism, evidence_spans,
-relationship_evidence, exposure_support, development_support, candidate_kind, securities,
-and source_membership_keys. For Social evidence, copy the relevant membership_key values
-from source_metadata.social_memberships into each candidate's source_membership_keys.
-Evidence spans must be verbatim substrings. Do not invent securities or facts."""
+Return one JSON object that matches the JSON schema at the end of this prompt.
+Use status successful_empty with candidates [] when no economic exposure is supported,
+such as a bare chart or ticker mention. Otherwise use status accepted_candidates.
+For each candidate:
+- raw_facets gives the theme's value in each dimension, or null when the evidence names
+  none. Write each value as a short term copied from the evidence.
+- evidence_spans are verbatim substrings of original_text or translated_text.
+- When two or more facets are set, relationship_evidence holds a verbatim substring
+  that contains every set facet value.
+- exposure_support says how directly the evidence supports the exposure.
+  development_support says whether the evidence reports a concrete development.
+- securities lists only security_id values from grounding_snapshot.
+- For Social evidence, copy the relevant membership_key values from
+  source_metadata.social_memberships into source_membership_keys.
+- candidate_kind is technical_setup for a chart pattern or trade setup.
+Do not invent securities or facts.
+
+JSON schema:"""
 
 _REVIEW_SYSTEM = """You review extracted economic-theme candidates against their evidence.
 Return one JSON object only with decisions, one per candidate. Each decision has
@@ -114,7 +124,7 @@ class EconomicTaxonomyLLMProvider:
 
     def __init__(
         self,
-        llm: Callable[[], LLMService | AnthropicMeteredLLM],
+        llm: Callable[..., LLMService | AnthropicMeteredLLM],
         *,
         model: str,
         budget: SocialLLMBudgetService | None = None,
@@ -123,10 +133,17 @@ class EconomicTaxonomyLLMProvider:
         self.model = model
         self.budget = budget
 
-    def extract(self, *, evidence: Mapping[str, Any], policy_version: str):
+    def extract(
+        self,
+        *,
+        evidence: Mapping[str, Any],
+        policy_version: str,
+        answer_schema: Mapping[str, Any],
+    ):
         return self._complete(
-            system=_EXTRACTION_SYSTEM,
+            system=f"{_EXTRACTION_SYSTEM}\n{json.dumps(answer_schema, sort_keys=True)}",
             payload={"policy_version": policy_version, "evidence": dict(evidence)},
+            output_schema=answer_schema,
         )
 
     def review(
@@ -143,15 +160,22 @@ class EconomicTaxonomyLLMProvider:
                 "facet_catalog_semantic_hash": facet_catalog_semantic_hash,
                 "extraction": dict(extraction),
             },
+            output_schema=None,
         )
 
-    def _complete(self, *, system: str, payload: Mapping[str, Any]):
+    def _complete(
+        self,
+        *,
+        system: str,
+        payload: Mapping[str, Any],
+        output_schema: Mapping[str, Any] | None,
+    ):
         try:
             # Each dispatch runs in its own event loop, and an async client stays
             # bound to the loop that first used it.
             response = asyncio.run(
                 _dispatch(
-                    self.llm(),
+                    self.llm(output_schema=output_schema),
                     messages=[
                         {"role": "system", "content": system},
                         {
@@ -309,12 +333,13 @@ def build_economic_taxonomy_provider(session_factory):
         daily_limit_usd=settings.social_llm_daily_budget_usd,
         budget_timezone=settings.social_llm_budget_timezone,
     )
-    # Extraction and review each define their JSON shape in the prompt, so
-    # Claude gets no Social schema.
+    # Claude enforces each call's answer schema; the other providers read it in the prompt.
     llm = (
-        partial(AnthropicMeteredLLM, output_schema=None)
+        AnthropicMeteredLLM
         if model.model_id.startswith("anthropic/")
-        else partial(LLMService, use_case="extraction", preset=ModelPreset(primary=model))
+        else lambda output_schema: LLMService(
+            use_case="extraction", preset=ModelPreset(primary=model)
+        )
     )
     provider = EconomicTaxonomyLLMProvider(llm, model=model.model_id, budget=budget)
     reservations = RoutedEconomicReservationManager(

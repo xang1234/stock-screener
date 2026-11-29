@@ -49,6 +49,7 @@ from app.tasks.economic_taxonomy_tasks import (
 )
 
 HAIKU = "anthropic/claude-haiku-5-5"
+ANSWER_SCHEMA = {"type": "object", "properties": {"status": {"enum": ["successful_empty"]}}}
 
 
 class _LLM:
@@ -93,9 +94,10 @@ def _credentials(monkeypatch, *, anthropic="", minimax="", zai="", opencode=""):
 def test_provider_uses_single_metered_json_dispatch():
     llm = _LLM(_response('{"status":"successful_empty","candidates":[]}'))
 
-    result = EconomicTaxonomyLLMProvider(lambda: llm, model="minimax/MiniMax-M2.7").extract(
+    result = EconomicTaxonomyLLMProvider(lambda **_: llm, model="minimax/MiniMax-M2.7").extract(
         evidence={"original_text": "No economic theme."},
-        policy_version="economic-extraction-v1",
+        policy_version="economic-extraction-v2",
+        answer_schema=ANSWER_SCHEMA,
     )
 
     assert result == {
@@ -113,11 +115,14 @@ def test_provider_uses_single_metered_json_dispatch():
 
 def test_provider_configuration_failure_is_retryable_before_dispatch():
     provider = EconomicTaxonomyLLMProvider(
-        lambda: _LLM(LLMPreDispatchError("missing credentials")), model="minimax/MiniMax-M2.7"
+        lambda **_: _LLM(LLMPreDispatchError("missing credentials")),
+        model="minimax/MiniMax-M2.7",
     )
 
     with pytest.raises(RetryableProviderError) as error:
-        provider.extract(evidence={}, policy_version="economic-extraction-v1")
+        provider.extract(
+            evidence={}, policy_version="economic-extraction-v2", answer_schema=ANSWER_SCHEMA
+        )
 
     assert error.value.dispatch_confirmed is False
 
@@ -143,10 +148,12 @@ def test_first_configured_credential_selects_the_provider(
         assert (provider, reservations) == (None, None)
         return
     assert provider.model == reservations.model == expected
-    assert isinstance(provider.llm(), AnthropicMeteredLLM if expected == HAIKU else LLMService)
+    assert isinstance(
+        provider.llm(output_schema=None), AnthropicMeteredLLM if expected == HAIKU else LLMService
+    )
 
 
-def test_haiku_dispatch_sends_free_json_and_settles_social_cost(monkeypatch):
+def test_haiku_extraction_sends_its_answer_schema_and_settles_social_cost(monkeypatch):
     _credentials(monkeypatch, anthropic="test-key", minimax="m")
     with SessionLocal.begin() as db:
         db.add(
@@ -191,12 +198,16 @@ def test_haiku_dispatch_sends_free_json_and_settles_social_cost(monkeypatch):
 
     result = provider.extract(
         evidence={"original_text": "No economic theme."},
-        policy_version="economic-extraction-v1",
+        policy_version="economic-extraction-v2",
+        answer_schema=ANSWER_SCHEMA,
     )
 
     assert sent["model"] == "claude-haiku-5-5"
     assert sent["max_tokens"] == RoutedEconomicReservationManager.OUTPUT_TOKEN_LIMIT == 8_000
-    assert sent["output_config"] == {"effort": "medium"}
+    assert sent["output_config"] == {
+        "effort": "medium",
+        "format": {"type": "json_schema", "schema": ANSWER_SCHEMA},
+    }
     assert 0 < 2 * sent["timeout"] < LEASE_DURATION.total_seconds()
     assert "temperature" not in sent and "response_format" not in sent
     assert result == {
@@ -253,7 +264,9 @@ def test_haiku_extract_then_review_both_reach_the_provider(monkeypatch, messages
     _credentials(monkeypatch, anthropic="test-key")
     provider, _reservations = build_economic_taxonomy_provider(SessionLocal)
 
-    extraction = provider.extract(evidence={"original_text": "x"}, policy_version="v1")
+    extraction = provider.extract(
+        evidence={"original_text": "x"}, policy_version="v1", answer_schema=ANSWER_SCHEMA
+    )
     review = provider.review(
         extraction=extraction, policy_version="v1", facet_catalog_semantic_hash="h"
     )
@@ -277,7 +290,9 @@ def test_each_haiku_dispatch_closes_its_client(monkeypatch, messages_api):
     monkeypatch.setattr(anthropic.AsyncAnthropic, "close", close)
     provider, _reservations = build_economic_taxonomy_provider(SessionLocal)
 
-    extraction = provider.extract(evidence={"original_text": "x"}, policy_version="v1")
+    extraction = provider.extract(
+        evidence={"original_text": "x"}, policy_version="v1", answer_schema=ANSWER_SCHEMA
+    )
     provider.review(extraction=extraction, policy_version="v1", facet_catalog_semantic_hash="h")
 
     assert len({id(client) for client in closed}) == 2
@@ -292,7 +307,9 @@ def test_a_failed_client_close_keeps_the_haiku_answer(monkeypatch, messages_api)
     monkeypatch.setattr(anthropic.AsyncAnthropic, "close", close)
     provider, _reservations = build_economic_taxonomy_provider(SessionLocal)
 
-    extraction = provider.extract(evidence={"original_text": "x"}, policy_version="v1")
+    extraction = provider.extract(
+        evidence={"original_text": "x"}, policy_version="v1", answer_schema=ANSWER_SCHEMA
+    )
 
     assert extraction["provider_request_id"] == "msg_1"
 
@@ -390,7 +407,7 @@ def social_request(monkeypatch, *effects, posts=1, sent=None):
     extractor = EconomicExposureExtractor(
         SessionLocal,
         provider=provider,
-        extraction_policy_version="economic-extraction-v1",
+        extraction_policy_version="economic-extraction-v2",
         approved_dimensions={"industry"},
         reservations=reservations,
     )
@@ -493,8 +510,10 @@ HAIKU_ANSWER_TO_FIELD_NAMES = {
             "Taiwan. A major new advanced-node fab buildout would drive TSMC's capital "
             "spending and future advanced-chip capacity.",
             "evidence_spans": [
-                "TSMC 1nm fabs are expected to land in the Shalun science park in Tainan, "
-                "south Taiwan",
+                (
+                    "TSMC 1nm fabs are expected to land in the Shalun science park in "
+                    "Tainan, south Taiwan"
+                ),
                 "development work is expected to begin next year",
             ],
             "relationship_evidence": [
@@ -516,15 +535,11 @@ HAIKU_ANSWER_TO_FIELD_NAMES = {
 EMPTY_ANSWER = {"status": "successful_empty", "candidates": []}
 
 
-def _haiku_answer_schema(monkeypatch):
+def test_haiku_answer_schema_rejects_what_field_names_alone_produced(monkeypatch):
     sent = []
     _request_id, service = social_request(monkeypatch, EMPTY_ANSWER, sent=sent)
     service.process(limit=1, worker_id="worker:test")
-    return sent[0]["output_config"]["format"]["schema"]
-
-
-def test_haiku_answer_schema_rejects_what_field_names_alone_produced(monkeypatch):
-    schema = _haiku_answer_schema(monkeypatch)
+    schema = sent[0]["output_config"]["format"]["schema"]
     rejected = {
         error.absolute_path[2]
         for error in Draft202012Validator(schema).iter_errors(HAIKU_ANSWER_TO_FIELD_NAMES)
@@ -579,12 +594,11 @@ def test_a_haiku_answer_that_fits_the_sent_schema_becomes_a_candidate(monkeypatc
 
 def test_litellm_providers_read_the_answer_schema_from_the_prompt():
     llm = _LLM(_response('{"status":"successful_empty","candidates":[]}'))
-    schema = {"type": "object", "properties": {"status": {"enum": ["successful_empty"]}}}
 
     EconomicTaxonomyLLMProvider(lambda **_: llm, model="minimax/MiniMax-M2.7").extract(
         evidence={"original_text": "No economic theme."},
         policy_version="economic-extraction-v2",
-        answer_schema=schema,
+        answer_schema=ANSWER_SCHEMA,
     )
 
-    assert json.dumps(schema, sort_keys=True) in llm.calls[0]["messages"][0]["content"]
+    assert json.dumps(ANSWER_SCHEMA, sort_keys=True) in llm.calls[0]["messages"][0]["content"]
