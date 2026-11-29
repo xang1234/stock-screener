@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.domain.economic_taxonomy.contracts import AdminPrincipal
 from app.infra.db.repositories.economic_taxonomy_repo import EconomicTaxonomyRepository
@@ -30,6 +30,7 @@ from app.models.economic_taxonomy_runtime import (
     ClaimAssignment,
     ClaimReviewArtifact,
     ClassificationAttempt,
+    EvidencePacket,
     ExtractionArtifact,
     ProcessingRequest,
     SourceLineage,
@@ -212,6 +213,7 @@ def _interpretation_selections(rows: CaseRows, _themes) -> Iterator[_Label]:
 
 def _retractions(rows: CaseRows, _themes) -> Iterator[_Label]:
     retracted = [(claim.evidence_spans, claim.review_id) for claim in rows.held_claims]
+    held_ids = {claim.review_id for claim in rows.held_claims}
     final = {ref.attempt_id for ref in rows.served[-1]} if rows.served else set()
     for ref in {ref for step in rows.served[:-1] for ref in step}:
         if ref.attempt_id not in final:
@@ -221,9 +223,15 @@ def _retractions(rows: CaseRows, _themes) -> Iterator[_Label]:
                 for row in rows.assignments
                 if row.attempt_id == ref.attempt_id
             ]
+    assigned = {
+        alias
+        for row in _selected_assignments(rows)
+        for alias in _claim_aliases(rows.claim_anchors, row.evidence_spans)
+    }
     for spans, row_id in retracted:
         for alias in _claim_aliases(rows.claim_anchors, spans):
-            yield f"claim:{alias}", row_id
+            if alias not in assigned or row_id in held_ids:
+                yield f"claim:{alias}", row_id
 
 
 # One rule per CaseOutcome field; CaseOutcome(**...) rejects a missing or extra one.
@@ -312,10 +320,11 @@ class CassetteProvider:
     def __init__(self, entries: Iterable[Mapping[str, Any]] = (), *, record_with=None):
         self.entries = [dict(entry) for entry in entries]
         self._recorder = record_with
-        self._responses: dict[str, Any] = {}
+        self._entries: dict[str, dict[str, Any]] = {}
+        self._used: dict[str, dict[str, Any]] = {}
         for entry in self.entries:
             key = _cassette_key(entry["operation"], entry["request"])
-            self._responses.setdefault(key, entry["response"])
+            self._entries.setdefault(key, entry)
 
     def extract(self, **request):
         return self._respond("extract", request)
@@ -326,16 +335,21 @@ class CassetteProvider:
     def _respond(self, operation: str, request: Mapping[str, Any]):
         keyed = _keyed_request(operation, request)
         key = _cassette_key(operation, keyed)
-        if key not in self._responses:
+        if key not in self._entries:
             if self._recorder is None:
                 raise CassetteMiss(f"{operation}:{key}")
             response = jsonable(getattr(self._recorder, operation)(**request))
-            self.entries.append(
-                {"operation": operation, "request": keyed, "response": response}
-            )
-            self._responses[key] = response
+            entry = {"operation": operation, "request": keyed, "response": response}
+            self.entries.append(entry)
+            self._entries[key] = entry
+        self._used.setdefault(key, self._entries[key])
         # Record and replay hand the pipeline the same JSON-shaped response.
-        return copy.deepcopy(self._responses[key])
+        return copy.deepcopy(self._entries[key]["response"])
+
+    def used_entries(self) -> list[dict[str, Any]]:
+        """The entries this provider served, recorded or replayed, in first-use order."""
+
+        return list(self._used.values())
 
 
 @dataclass(frozen=True, slots=True)
@@ -483,6 +497,17 @@ def run_case(
                 step.admission
             )
             session.commit()
+            earlier = session.scalar(
+                select(EvidencePacket.id).where(
+                    EvidencePacket.source_lineage_id == admitted.source_lineage_id,
+                    EvidencePacket.id.not_in((admitted.packet_id, *trail.packets)),
+                )
+            )
+        if earlier is not None:
+            # Its earlier packets would be processed and labeled as this case's.
+            raise RuntimeError(
+                f"benchmark step {step.alias} source already has history in the clone"
+            )
         trail.packets.setdefault(admitted.packet_id, step.alias)
         trail.sources.setdefault(admitted.source_lineage_id, step.source)
         trail.families.setdefault(admitted.source_family_id, step.family)
@@ -496,16 +521,21 @@ def run_case(
             }
         )
         scope = tuple(trail.sources)
+        with session_factory() as session:
+            held_before = _review_held_requests(session, trail.packets)
         discovered = service.discover(limit=MAX_BATCH_SIZE, source_lineage_ids=scope)
         result = service.process(
             limit=MAX_BATCH_SIZE, worker_id=PRINCIPAL.subject, source_lineage_ids=scope
         )
-        # A claimed request that was held, retried or failed leaves the
-        # cassette without its provider calls and the case without its rows.
+        # A claimed request that was retried or failed leaves the cassette
+        # without its provider calls and the case without its rows. A claim
+        # review hold is an outcome: its review artifact names the held claims.
+        with session_factory() as session:
+            review_held = _review_held_requests(session, trail.packets) - held_before
         if (
             discovered["status"] != "ok"
             or result["status"] != "ok"
-            or result["processed"] != result["claimed"]
+            or result["processed"] + review_held != result["claimed"]
         ):
             raise RuntimeError(
                 f"benchmark step {step.alias} did not settle: {discovered} {result}"
@@ -538,10 +568,33 @@ def run_case(
     return CaseRun(label_case(rows), taxonomy_hash, evidence)
 
 
+def _review_held_requests(session, packets: Iterable[UUID]) -> int:
+    """Count the case's requests that claim review held after storing its review."""
+
+    return session.scalar(
+        select(func.count(func.distinct(ProcessingRequest.id)))
+        .join(
+            ExtractionArtifact,
+            ExtractionArtifact.evidence_packet_id == ProcessingRequest.evidence_packet_id,
+        )
+        .join(
+            ClaimReviewArtifact,
+            ClaimReviewArtifact.extraction_artifact_id == ExtractionArtifact.id,
+        )
+        .where(
+            ProcessingRequest.evidence_packet_id.in_(tuple(packets)),
+            ProcessingRequest.policy_bundle_version == POLICY_BUNDLE_VERSION,
+            ProcessingRequest.status == "terminal_failure",
+            ProcessingRequest.completion_code == "claim_review_not_accepted",
+        )
+    )
+
+
 def _step_evidence(session, step: Mapping[str, str]) -> dict[str, Any]:
     request = session.scalar(
         select(ProcessingRequest).where(
-            ProcessingRequest.evidence_packet_id == UUID(step["packet_id"])
+            ProcessingRequest.evidence_packet_id == UUID(step["packet_id"]),
+            ProcessingRequest.policy_bundle_version == POLICY_BUNDLE_VERSION,
         )
     )
     attempts = (

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -113,13 +114,12 @@ def test_a_head_the_processor_moved_returns_to_its_anchor(live_stand_in):
         assert authority.processing_head_revision == revision + 1
 
 
-def test_copper_passes_on_replay_and_leaves_other_sources_work_alone(live_stand_in):
-    _anchor_id, anchor_hash = live_stand_in
+def _admit_live_post(item_id):
     with SessionLocal() as session:
-        EconomicSourceAdmissionService(session).admit_content(
+        admitted = EconomicSourceAdmissionService(session).admit_content(
             EvidenceAdmission(
                 provider="news",
-                canonical_item_id="live-backlog-post",
+                canonical_item_id=item_id,
                 capture_route="content_ingestion",
                 original_text="A live post still waiting for classification.",
                 preparation_version="live-v1",
@@ -127,7 +127,14 @@ def test_copper_passes_on_replay_and_leaves_other_sources_work_alone(live_stand_
             )
         )
         session.commit()
+    return admitted.source_lineage_id
+
+
+def test_copper_passes_on_replay_and_leaves_other_sources_work_alone(live_stand_in):
+    _anchor_id, anchor_hash = live_stand_in
+    _admit_live_post("live-backlog-post")
     EconomicTaxonomyTaskService(SessionLocal).discover(limit=10)
+    undiscovered = _admit_live_post("live-undiscovered-post")
 
     run = run_case(SessionLocal, _copper(), provider=CassetteProvider(_cassette()))
     actual = benchmark_actual(anchor_hash, {COPPER: run.outcome})
@@ -162,6 +169,12 @@ def test_copper_passes_on_replay_and_leaves_other_sources_work_alone(live_stand_
                 ClassificationAttempt.processing_request_id == backlog[0].id
             )
         ) is None
+        # The case's discovery reaches only its own sources.
+        assert session.scalar(
+            select(ProcessingRequest).where(
+                ProcessingRequest.source_lineage_id == undiscovered
+            )
+        ) is None
 
 
 def test_a_replay_miss_fails_the_case_run(live_stand_in):
@@ -192,3 +205,32 @@ class _FailingExtract(CassetteProvider):
 def test_a_step_that_does_not_settle_fails_the_case_run(live_stand_in, failure):
     with pytest.raises(RuntimeError, match="did not settle"):
         run_case(SessionLocal, _copper(), provider=_FailingExtract(failure))
+
+
+class _HeldFirstClaim(CassetteProvider):
+    """Mark the first post's claim a technical setup, which claim review holds."""
+
+    def extract(self, **request):
+        response = super().extract(**request)
+        if request["evidence"]["original_text"].startswith("Copper demand"):
+            for candidate in response["candidates"]:
+                candidate["candidate_kind"] = "technical_setup"
+        return response
+
+
+def test_a_step_held_by_claim_review_settles_and_retracts_its_claim(live_stand_in):
+    run = run_case(SessionLocal, _copper(), provider=_HeldFirstClaim(_cassette()))
+
+    assert "claim:copper-demand" in run.outcome.retractions
+    assert run.evidence["steps"][0]["completion_code"] == "claim_review_not_accepted"
+
+
+def test_a_scenario_source_with_earlier_history_is_refused(live_stand_in):
+    scenario = _copper()
+    earlier = replace(scenario.steps[0].admission, original_text="An earlier capture.")
+    with SessionLocal() as session:
+        EconomicSourceAdmissionService(session).admit_content(earlier)
+        session.commit()
+
+    with pytest.raises(RuntimeError, match="already has history"):
+        run_case(SessionLocal, scenario, provider=CassetteProvider(_cassette()))

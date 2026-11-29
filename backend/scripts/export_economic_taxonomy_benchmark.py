@@ -4,8 +4,10 @@ Takes a read-only pg_dump of the live stack's database, restores it into a
 throwaway postgres:16-alpine container on 127.0.0.1, moves the clone's
 processing head back to the benchmark anchor, and runs each benchmark
 scenario on its own CREATE DATABASE ... TEMPLATE copy of that clone. Provider
-responses come from a cassette, replayed by default. --record calls the
-configured provider (paid) and writes the cassette.
+responses come from a cassette, replayed by default. --record replays the
+cassette's hits, calls the configured provider (paid) on each miss, and
+rewrites the cassette with only the entries the run used. Delete the cassette
+to record every call afresh.
 
 Writes benchmark-actual.json and benchmark-evidence-map.json to --out-dir.
 """
@@ -293,6 +295,7 @@ def _run_cases(server, names, scenarios, entries, *, record_to: Path | None):
     )
 
     results = {}
+    used: dict[str, dict] = {}  # entries some case of this run served
     for index, name in enumerate(names):
         if name not in scenarios:
             continue
@@ -315,8 +318,14 @@ def _run_cases(server, names, scenarios, entries, *, record_to: Path | None):
                 traceback.print_exc()
                 results[name] = f"{type(exc).__name__}: {exc}"
             if record_to:
+                # Later cases replay what this one recorded; the file keeps
+                # only entries this run served, so stale answers drop out.
                 entries = provider.entries
-                record_to.write_text(json.dumps({"entries": entries}, indent=2) + "\n")
+                for entry in provider.used_entries():
+                    used.setdefault(json.dumps(entry, sort_keys=True), entry)
+                record_to.write_text(
+                    json.dumps({"entries": list(used.values())}, indent=2) + "\n"
+                )
         print(
             f"{name}: {'ran' if not isinstance(results[name], str) else results[name]}"
         )
@@ -352,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
     scenarios_path = FIXTURES / "benchmark_scenarios.json"
     entries = (
         json.loads(args.cassette.read_text())["entries"]
-        if args.cassette.exists() and not args.record
+        if args.cassette.exists()
         else []
     )
     with ExitStack() as stack:

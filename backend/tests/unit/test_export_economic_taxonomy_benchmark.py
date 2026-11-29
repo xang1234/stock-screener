@@ -89,8 +89,11 @@ def test_a_dump_is_owner_only_and_a_failed_one_leaves_no_file(tmp_path, monkeypa
     assert list(tmp_path.iterdir()) == [dump]
 
 
-def test_waiting_for_the_clone_stops_when_its_container_is_gone():
+def test_waiting_for_the_clone_stops_when_its_container_is_gone(monkeypatch):
+    def docker(args, **_kwargs):
+        # pg_isready fails and inspect finds no running container.
+        return exporter.subprocess.CompletedProcess(args, 1, stdout="", stderr="")
+
+    monkeypatch.setattr(exporter.subprocess, "run", docker)
     with pytest.raises(RuntimeError, match="exited before PostgreSQL was ready"):
-        exporter.wait_until_ready(
-            "economic-benchmark-clone-no-such-container", timeout=60
-        )
+        exporter.wait_until_ready("economic-benchmark-clone", timeout=60)

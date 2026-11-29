@@ -139,6 +139,26 @@ def test_retractions_cover_held_claims_and_attempts_no_longer_served():
     ]
 
 
+def test_a_claim_the_final_selection_still_assigns_is_not_retracted():
+    old, new = uuid4(), uuid4()
+    spans = ("Memory prices rose.",)
+    rows = replace(
+        EMPTY,
+        claim_anchors={"ai-memory": "memory prices"},
+        assignments=(
+            AssignmentRow(old, COPPER.theme_id, spans),
+            AssignmentRow(new, COPPER.theme_id, spans),
+        ),
+        selections=(SelectionRow("45", "45", new, "complete", "complete"),),
+        served=((AttemptRef("45", old, "first"),), (AttemptRef("45", new, "complete"),)),
+    )
+
+    outcome = label_case(rows)
+
+    assert outcome.retractions == ["source:45->attempt:first"]
+    assert outcome.assignments == ["claim:ai-memory->theme:copper"]
+
+
 def test_anchor_themes_and_relationships_count_only_when_the_case_reaches_them():
     copper = replace(COPPER, in_anchor=True)
     gold = ThemeRow(uuid4(), "Gold", in_anchor=True)
@@ -245,6 +265,21 @@ def test_recording_replays_a_request_it_already_holds():
     assert again == first
     assert live.calls == 1
     assert len(recorder.entries) == 1
+
+
+def test_recording_keeps_only_the_entries_this_run_used():
+    live = LiveProvider()
+    held = CassetteProvider(record_with=live)
+    held.extract(**_extract_request("packet-a"))
+    held.extract(**_extract_request("packet-a", text="Stale post."))
+
+    rerun = CassetteProvider(held.entries, record_with=live)
+    rerun.extract(**_extract_request("packet-b"))
+    rerun.extract(**_extract_request("packet-b", text="New post."))
+
+    assert live.calls == 3
+    texts = [e["request"]["evidence"]["original_text"] for e in rerun.used_entries()]
+    assert texts == ["Copper demand is rising.", "New post."]
 
 
 def test_replay_miss_raises_for_an_unrecorded_request():
