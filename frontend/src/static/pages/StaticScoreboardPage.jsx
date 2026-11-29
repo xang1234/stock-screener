@@ -384,7 +384,7 @@ function FactorAttributionSection({ marketEntry }) {
         </ToggleButtonGroup>
         <FactorAttributionBody data={result} model={model} onModelChange={setModel} />
         <Typography variant="caption" color="text.secondary">
-          {`Picks are the Minervini top 10 each session, replayed before 2026-10-30 and recorded by the site after${data.picks_since ? `, counted from ${data.picks_since}` : ''}.`
+          {`Picks are the Minervini top 10 each session, replayed before 2026-10-30 and recorded by the site after${data.picks_since ? `, counted from ${data.picks_since} through ${data.picks_through}` : ''}.`
             + ' Daily returns with no stop-loss. Replayed picks come from a later universe (survivor bias), and a stock that delists can drop out for lack of prices.'}
         </Typography>
       </Stack>

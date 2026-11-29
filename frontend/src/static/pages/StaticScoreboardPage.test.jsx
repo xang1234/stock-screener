@@ -648,6 +648,7 @@ const factorFile = (horizons) => ({
   as_of_date: '2026-11-27',
   generated_at: '2026-11-28T02:00:00Z',
   picks_since: '2025-10-13',
+  picks_through: '2026-11-20',
   horizons: {
     5: { ...EMPTY_FACTOR, status: 'degenerate_fit', fit_days: 60, n_days: 60 },
     20: FACTOR_OK,
@@ -679,7 +680,7 @@ describe('StaticScoreboardPage factor attribution', () => {
 
     expect(await screen.findByText('-11.6%/yr')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Factor attribution' })).toBeInTheDocument();
-    expect(screen.getByText(/^Picks are the Minervini top 10 each session, replayed before 2026-10-30 and recorded by the site after, counted from 2025-10-13\./))
+    expect(screen.getByText(/^Picks are the Minervini top 10 each session, replayed before 2026-10-30 and recorded by the site after, counted from 2025-10-13 through 2026-11-20\./))
       .toBeInTheDocument();
     expect(factorHorizon('20 sessions')).toHaveAttribute('aria-pressed', 'true');
 
