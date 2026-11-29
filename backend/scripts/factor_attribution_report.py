@@ -53,13 +53,21 @@ from app.services.validation_service import (  # noqa: E402
 )
 
 KEN_FRENCH_URL = "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/{name}_CSV.zip"
-FACTOR_FILES = ("F-F_Research_Data_5_Factors_2x3_daily", "F-F_Momentum_Factor_daily")
+FACTOR_FILES = (
+    "F-F_Research_Data_5_Factors_2x3_daily",
+    "F-F_Research_Data_Factors_daily",
+    "F-F_Momentum_Factor_daily",
+)
 FACTOR_NAMES = tuple(dict.fromkeys(name for names in FACTOR_MODELS.values() for name in names))
 
 
 def load_factors(factors_dir: Path | None) -> pd.DataFrame:
-    five, momentum = (parse_ken_french_daily(_factor_text(name, factors_dir)) for name in FACTOR_FILES)
-    return five.join(momentum, how="inner")
+    five, three, momentum = (
+        parse_ken_french_daily(_factor_text(name, factors_dir)) for name in FACTOR_FILES
+    )
+    # Only SMB differs between the files; Mkt-RF, HML and RF match day for day.
+    smb3 = three[["smb"]].rename(columns={"smb": "smb3"})
+    return five.join(smb3, how="inner").join(momentum, how="inner")
 
 
 def _factor_text(name: str, factors_dir: Path | None) -> str:
@@ -164,7 +172,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--market", default="US")
     parser.add_argument("--horizon", type=int, default=20, choices=HORIZONS)
-    parser.add_argument("--factors-dir", type=Path, help="folder with the two Ken French CSVs or zips")
+    parser.add_argument("--factors-dir", type=Path, help="folder with the three Ken French CSVs or zips")
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args()
     market = args.market.strip().upper()
