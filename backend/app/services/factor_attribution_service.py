@@ -144,8 +144,11 @@ def collect_portfolio(
 ) -> pd.DataFrame:
     """Calendar-time returns through ``through`` of the picks counted at ``horizon``, as the
     validation page counts them."""
+    cutoff = through - PICK_WINDOW
+    # Picks up to EXTENSION_LOOKBEHIND (longer than the longest horizon) before the cutoff only
+    # feed overlap suppression, so a pick at the cutoff is suppressed as the validation page does.
     events, _ = FACTOR_SOURCES[source_kind]().collect(
-        db, cutoff_date=through - PICK_WINDOW, market=market, until_date=through
+        db, cutoff_date=cutoff - EXTENSION_LOOKBEHIND, market=market, until_date=through
     )
     if not events:
         return calendar_time_returns([], {}, sessions=[])
@@ -158,7 +161,12 @@ def collect_portfolio(
     # One read serves the evaluation and the returns, so both see the same bars.
     cached = SimpleNamespace(get_many_cached_only=lambda *_args, **_kwargs: frames)
     evaluated, _ = PriceOutcomeCalculator(cached).evaluate_many(events, sessions=sessions)
-    holdings = held_picks(mark_overlapping_windows(evaluated), horizon, sessions[-1])
+    counted = [
+        event
+        for event in mark_overlapping_windows(evaluated)
+        if event.entry_at is not None and event.entry_at >= cutoff
+    ]
+    holdings = held_picks(counted, horizon, sessions[-1])
     histories = {
         symbol: history
         for symbol, frame in frames.items()

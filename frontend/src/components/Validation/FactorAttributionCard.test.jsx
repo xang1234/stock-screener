@@ -61,6 +61,15 @@ describe('FactorAttributionCard', () => {
     expect(getFactorAttribution).toHaveBeenCalledWith('replay_pick', 'US', 20);
   });
 
+  it('calls alpha significant at the 95% range cutoff, |t| >= 1.96', async () => {
+    const fit = { ...REPLAY_20.fits[3], alpha_daily: 0.001, alpha_annualized_pct: 28.6, alpha_t: 1.98 };
+    getFactorAttribution.mockResolvedValue({ ...REPLAY_20, fits: [fit] });
+
+    renderWithProviders(<FactorAttributionCard sourceKind="replay_pick" market="US" />);
+
+    expect(await screen.findByText(/significantly above 0 \(t 1\.98\)/)).toBeInTheDocument();
+  });
+
   it('switches model on the client and horizon through the API', async () => {
     getFactorAttribution.mockResolvedValue(REPLAY_20);
     const user = userEvent.setup();

@@ -405,7 +405,51 @@ def test_picks_start_where_the_price_read_still_covers_them(monkeypatch):
         through,
     )
 
-    # The earliest pick and the 50 sessions before it sit inside the 5y read, not past 2y.
+    # The earliest pick, overlap lookbehind included, sits inside the 5y read, not past 2y.
     read_days = timedelta(days=PERIOD_DAYS[seen["period"]])
-    assert seen["cutoff"] - EXTENSION_LOOKBEHIND >= through - read_days
-    assert seen["cutoff"] < through - timedelta(days=PERIOD_DAYS["2y"])
+    assert seen["cutoff"] >= through - read_days
+    assert seen["cutoff"] + EXTENSION_LOOKBEHIND < through - timedelta(days=PERIOD_DAYS["2y"])
+
+
+def test_a_pick_before_the_cutoff_still_suppresses_a_repeat_at_the_cutoff(monkeypatch):
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from app.schemas.validation import ValidationSourceKind
+    from app.services import factor_attribution_service as service
+    from app.services.validation_service import RawValidationEvent
+
+    through = date(2026, 11, 27)
+    cutoff = through - service.PICK_WINDOW
+    days = pd.bdate_range(cutoff - timedelta(days=120), through)
+    bars = pd.DataFrame(
+        {"Open": 10.0, "High": 10.5, "Low": 9.5, "Close": 10.0, "Adj Close": 10.0, "Volume": 1e6},
+        index=days,
+    )
+    picks = [
+        RawValidationEvent("AAA", ValidationSourceKind.REPLAY_PICK, "early", cutoff - timedelta(days=7), {}),
+        RawValidationEvent("AAA", ValidationSourceKind.REPLAY_PICK, "repeat", cutoff + timedelta(days=1), {}),
+    ]
+
+    class Source:
+        def collect(self, db, *, cutoff_date, market, until_date):
+            return [pick for pick in picks if cutoff_date <= pick.event_at <= until_date], []
+
+    calendar = SimpleNamespace(
+        trading_days=lambda market, start, end: list(pd.bdate_range(start, end).date),
+    )
+    monkeypatch.setitem(service.FACTOR_SOURCES, ValidationSourceKind.REPLAY_PICK, Source)
+
+    portfolio = service.collect_portfolio(
+        None,
+        calendar,
+        SimpleNamespace(get_many_cached_only=lambda symbols, **_: {"AAA": bars}),
+        ValidationSourceKind.REPLAY_PICK,
+        "US",
+        20,
+        through,
+    )
+
+    # The early pick enters before the cutoff and is not held; its open 20-session window
+    # suppresses the repeat, as on the validation page.
+    assert portfolio.empty

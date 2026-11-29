@@ -52,7 +52,7 @@ const annualizedPct = (daily) => ((1 + daily) ** TRADING_DAYS_PER_YEAR - 1) * 10
 function AlphaHeadline({ fit }) {
   // The t-stat is on the daily intercept, so compound the daily interval's ends.
   const halfWidth = Math.abs((1.96 * fit.alpha_daily) / fit.alpha_t);
-  const significant = Math.abs(fit.alpha_t) >= 2;
+  const significant = Math.abs(fit.alpha_t) >= 1.96;
   const verdict = !significant
     ? 'not distinguishable from 0'
     : `significantly ${fit.alpha_annualized_pct > 0 ? 'above' : 'below'} 0`;
