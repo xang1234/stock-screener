@@ -1,0 +1,218 @@
+from __future__ import annotations
+
+import json
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.models.stock import StockPrice
+from app.schemas.validation import FactorAttributionResponse
+from app.scripts import market_history
+from app.scripts.build_static_factor_attribution import write_factor_attribution
+from app.services.factor_returns_service import FACTOR_COLUMNS
+from app.services.market_calendar_service import MarketCalendarService
+from app.services.static_advertised_paths import validate_advertised_paths
+from tests.unit.test_build_static_scoreboard import combine_one_market, write_artifact
+
+AS_OF = date(2026, 10, 30)
+NOW = datetime(2026, 10, 31, 2, 0, tzinfo=timezone.utc)
+SYMBOLS = ("AAA", "BBB", "CCC")
+
+
+@pytest.fixture(scope="module")
+def calendar() -> MarketCalendarService:
+    return MarketCalendarService()
+
+
+@pytest.fixture
+def db():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    StockPrice.__table__.create(engine)
+    session = sessionmaker(bind=engine)()
+    yield session
+    session.close()
+
+
+@pytest.fixture
+def sessions(calendar) -> list[date]:
+    return calendar.trading_days("US", date(2026, 7, 1), AS_OF)
+
+
+@pytest.fixture
+def factors(sessions) -> pd.DataFrame:
+    rng = np.random.default_rng(7)
+    frame = pd.DataFrame(rng.normal(0.0, 0.008, (len(sessions), len(FACTOR_COLUMNS))), columns=list(FACTOR_COLUMNS))
+    frame["rf"] = 0.0001
+    return frame.set_index(pd.DatetimeIndex(sessions))
+
+
+def add_prices(db, sessions: list[date], factors: pd.DataFrame) -> None:
+    """Closes that never move and adjusted closes that track the market, as after a dividend
+    stream: only a fit on Adj Close sees any return."""
+    rng = np.random.default_rng(11)
+    for symbol in SYMBOLS:
+        adjusted = 100 * np.cumprod(1 + factors["mkt_rf"].to_numpy() + 0.0001 + rng.normal(0.0, 0.002, len(sessions)))
+        db.add_all(
+            StockPrice(symbol=symbol, date=day, open=100.0, high=101.0, low=99.0, close=100.0, adj_close=float(value), volume=1000)
+            for day, value in zip(sessions, adjusted)
+        )
+    db.flush()
+
+
+@pytest.fixture
+def seed(tmp_path, monkeypatch, sessions) -> list[str]:
+    seeded = [day.isoformat() for day in sessions[:40]]
+    path = tmp_path / "seed.jsonl"
+    path.write_text(
+        "".join(
+            f'{market_history.picks_line({"as_of_date": day, "definition": "minervini-top10-v1", "origin": "replay", "symbols": list(SYMBOLS)})}\n'
+            for day in seeded
+        )
+    )
+    monkeypatch.setattr(market_history, "PICKS_SEED", path)
+    return seeded
+
+
+def published(tmp_path: Path, days: list[date]) -> Path:
+    path = tmp_path / market_history.PICKS_ASSET
+    records = {
+        day.isoformat(): {"as_of_date": day.isoformat(), "definition": "minervini-top10-v1", "origin": "archive", "symbols": list(SYMBOLS)}
+        for day in days
+    }
+    path.write_bytes(market_history.picks_bytes(records))
+    return path
+
+
+def write(market_dir: Path, picks: Path | None, db, calendar, factors) -> dict:
+    return write_factor_attribution(
+        market_dir=market_dir, published_picks=picks, db=db, calendar=calendar, factors=factors, now=NOW
+    )
+
+
+def test_the_asset_fits_adjusted_closes_validates_and_survives_the_combine(
+    tmp_path, db, calendar, sessions, factors, seed
+) -> None:
+    add_prices(db, sessions, factors)
+    artifacts = tmp_path / "artifacts"
+    market_dir = write_artifact(artifacts, as_of=AS_OF.isoformat())
+
+    payload = write(market_dir, published(tmp_path, sessions[40:50]), db, calendar, factors)
+
+    assert (payload["schema_version"], payload["market"], payload["as_of_date"]) == (
+        "static-factor-attribution-v1", "US", "2026-10-30"
+    )
+    assert payload["picks_since"] == seed[0]
+    assert list(payload["horizons"]) == ["5", "20", "60"]
+    for result in payload["horizons"].values():
+        FactorAttributionResponse.model_validate(result)
+    twenty = payload["horizons"]["20"]
+    assert twenty["status"] == "ok"
+    # Prices track the market one for one in Adj Close and never move in Close.
+    assert twenty["fits"][0]["loadings"]["mkt_rf"] == pytest.approx(1.0, abs=0.1)
+    # The archive's sessions after the seed are held too.
+    assert payload["horizons"]["5"]["end"] > sessions[45].isoformat()
+    written = (market_dir / "factor_attribution.json").read_text()
+    assert json.loads(written) == payload
+    entry = json.loads((market_dir / "manifest.market.json").read_text())["entry"]
+    assert entry["assets"]["factor_attribution"] == {"path": "markets/us/factor_attribution.json"}
+    validate_advertised_paths(market="US", entry=entry, market_dir=market_dir)
+
+    result = combine_one_market(artifacts, tmp_path / "combined")
+
+    assert result.warnings == ()
+    assert result.manifest["markets"]["US"]["assets"]["factor_attribution"] == {"path": "markets/us/factor_attribution.json"}
+    assert (tmp_path / "combined" / "markets" / "us" / "factor_attribution.json").read_text() == written
+
+
+def test_with_no_published_list_the_seed_alone_is_fitted(tmp_path, db, calendar, sessions, factors, seed, capsys) -> None:
+    add_prices(db, sessions, factors)
+    market_dir = write_artifact(tmp_path / "artifacts", as_of=AS_OF.isoformat())
+
+    payload = write(market_dir, tmp_path / "never-downloaded.jsonl.gz", db, calendar, factors)
+
+    assert "::warning::No published factor picks; fitting the committed seed only." in capsys.readouterr().out
+    assert payload["picks_since"] == seed[0]
+    assert payload["horizons"]["5"]["end"] < sessions[50].isoformat()
+
+
+def test_a_published_line_cannot_replace_a_seeded_session(tmp_path, db, calendar, sessions, factors, seed) -> None:
+    add_prices(db, sessions, factors)
+    market_dir = write_artifact(tmp_path / "artifacts", as_of=AS_OF.isoformat())
+    path = tmp_path / market_history.PICKS_ASSET
+    path.write_bytes(
+        market_history.picks_bytes(
+            {day: {"as_of_date": day, "definition": "minervini-top10-v1", "origin": "archive", "symbols": []} for day in seed}
+        )
+    )
+
+    payload = write(market_dir, path, db, calendar, factors)
+
+    assert payload["horizons"]["20"]["status"] == "ok"
+
+
+def advertise(market_dir: Path, descriptor: object) -> None:
+    manifest_path = market_dir / "manifest.market.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["entry"]["assets"]["factor_attribution"] = descriptor
+    manifest_path.write_text(json.dumps(manifest))
+
+
+GOOD_FIT = {
+    "model": "capm",
+    "alpha_daily": 0.0,
+    "alpha_annualized_pct": 0.0,
+    "alpha_t": 0.1,
+    "loadings": {"mkt_rf": 1.0},
+    "t_stats": {"mkt_rf": 9.0},
+    "r_squared": 0.5,
+    "n_days": 40,
+    "hac_lags": 3,
+}
+
+
+def asset(**horizons) -> dict:
+    return {
+        "schema_version": "static-factor-attribution-v1",
+        "market": "US",
+        "as_of_date": "2026-10-30",
+        "generated_at": "2026-10-31T02:00:00Z",
+        "picks_since": "2026-07-01",
+        "horizons": {"5": {"status": "no_picks"}, "20": {"status": "no_picks"}, "60": {"status": "no_picks"}, **horizons},
+    }
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        pytest.param("{truncated", "does not parse", id="truncated"),
+        pytest.param(None, "advertised file is absent", id="absent"),
+        pytest.param(json.dumps({**asset(), "schema_version": "static-scoreboard-v1"}), "is not a", id="other-schema"),
+        pytest.param(json.dumps({**asset(), "market": "HK"}), "is not a", id="other-market"),
+        pytest.param(json.dumps({**asset(), "horizons": {"5": {"status": "no_picks"}}}), "is not a", id="missing-horizon"),
+        pytest.param(json.dumps(asset(**{"20": {"status": "invented"}})), "is not a", id="unknown-status"),
+        pytest.param(json.dumps(asset(**{"20": {"status": "ok", "fits": []}})), "is not a", id="ok-without-fits"),
+        pytest.param(json.dumps(asset(**{"20": {"status": "ok", "fits": [GOOD_FIT]}})), "is not a", id="ok-missing-models"),
+        pytest.param(json.dumps(asset(**{"20": {"status": "no_picks", "avg_holdings": float("nan")}})), "is not a", id="nan"),
+    ],
+)
+def test_a_broken_asset_loses_its_entry_and_its_file_and_the_market_stays(tmp_path, content, reason) -> None:
+    artifacts = tmp_path / "artifacts"
+    market_dir = write_artifact(artifacts)
+    advertise(market_dir, {"path": "markets/us/factor_attribution.json"})
+    if content is not None:
+        (market_dir / "factor_attribution.json").write_text(content)
+
+    result = combine_one_market(artifacts, tmp_path / "combined")
+
+    assert result.manifest["markets"]["US"]["assets"] == {}
+    assert result.manifest.get("unavailable_markets", []) == []
+    assert len(result.warnings) == 1
+    assert result.warnings[0].startswith("US factor_attribution asset ignored: ")
+    assert reason in result.warnings[0]
+    assert not (tmp_path / "combined" / "markets" / "us" / "factor_attribution.json").exists()
