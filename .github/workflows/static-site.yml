@@ -782,6 +782,27 @@ jobs:
             --market-dir "/tmp/static-data/markets/${MARKET_LOWER}" \
             --ledger-dir /tmp/scoreboard-ledger
 
+      # Ken French factors are US only. Download only, as for the ledger: record-history
+      # in static-site-publish.yml writes the picks list. Without it the fit uses the
+      # committed seed, and the script says so. Its own process and time cap, so neither
+      # a Ken French outage nor a slow fit can lose the market.
+      - name: Build US factor attribution
+        if: ${{ matrix.market == 'US' && steps.export-market.outputs.has_artifact == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/factor-picks
+          gh release download market-history-us-v1 \
+            --repo "${{ github.repository }}" \
+            --pattern factor-picks-v1.jsonl.gz \
+            --dir /tmp/factor-picks || true
+          cd backend
+          python -m app.scripts.build_static_factor_attribution \
+            --market-dir /tmp/static-data/markets/us \
+            --picks /tmp/factor-picks/factor-picks-v1.jsonl.gz
+
       - name: Upload market artifact
         id: upload-market-artifact
         if: ${{ steps.export-market.outputs.has_artifact == 'true' && (steps.breadth-contributor-metadata.outputs.enabled != 'true' || steps.publish-breadth-contributor-metadata.outputs.metadata_state_published == 'true') }}

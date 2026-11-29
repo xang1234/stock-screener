@@ -116,3 +116,18 @@ The `market-history-days` artifact lasts 7 days. After that the rerun fails at i
 | Branch dispatch or PR rehearsal | Job does not run, the build still extracts | Job does not run |
 
 `release-asset-cleanup.yml` has no policy for these Releases, so it never prunes them.
+
+## Factor picks
+
+`market-history-us-v1` also holds `factor-picks-v1.jsonl.gz`, the picks the US build fits on Fama-French factors. Its first lines come from `data/factor_picks_seed_us.jsonl`, the live replay's picks through 2026-10-29. After that, each archived session adds its Minervini top 10: template passers that are not funds, by `minervini_score`, ties by symbol. Sessions from before the Stage fix are skipped.
+
+Unlike a session, this file is derived and rewritten. Every write adds each archived session after the seed that the file lacks. A failed or interrupted write therefore heals on the next one, and no previous copy is kept. `record-history` adds the session it records. If that fails, it prints a `::warning::` and the history record still goes green. The market build reads the seed as well, so it can still fit while the file is missing.
+
+To fill gaps by hand, or to rebuild the file from the seed and the archive, run one of these. The same inputs always give the same bytes:
+
+```bash
+python3 -m app.scripts.market_history factor-picks
+python3 -m app.scripts.market_history factor-picks --rebuild --dry-run /tmp/history-check
+```
+
+A session that cannot be ranked is left out with a warning, and the command exits 1. The next write tries that session again.

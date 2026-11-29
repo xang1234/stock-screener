@@ -1294,6 +1294,37 @@ def test_market_scoreboard_arguments_name_the_uploaded_market_directory() -> Non
     assert _market_step("Upload market artifact")["with"]["path"] == "/tmp/static-data/markets/${{ env.MARKET_LOWER }}"
 
 
+def test_us_factor_attribution_runs_after_the_scoreboard_and_cannot_lose_the_market() -> None:
+    names = _step_names(_site_workflow()["jobs"]["build-market"]["steps"])
+    position = names.index("Build US factor attribution")
+    assert names.index("Build market scoreboard") < position < names.index("Upload market artifact")
+
+    step = _market_step("Build US factor attribution")
+    assert step["if"] == "${{ matrix.market == 'US' && steps.export-market.outputs.has_artifact == 'true' }}"
+    assert step["continue-on-error"] is True
+    assert step["timeout-minutes"] == 15
+    assert _workflow_script_args(step["run"], "app.scripts.build_static_factor_attribution") == [
+        "--market-dir",
+        "/tmp/static-data/markets/us",
+        "--picks",
+        "/tmp/factor-picks/factor-picks-v1.jsonl.gz",
+    ]
+
+
+def test_static_site_workflow_only_reads_the_market_history_release() -> None:
+    # record-history in the publisher owns the picks list; the market job runs from any branch.
+    history_runs = [
+        step["run"]
+        for job in _site_workflow()["jobs"].values()
+        for step in job["steps"]
+        if "market-history" in step.get("run", "") or "market_history" in step.get("run", "")
+    ]
+    assert len(history_runs) == 1
+    assert "gh release download market-history-us-v1" in history_runs[0]
+    for write in ("upload", "create", "delete", "market_history"):
+        assert write not in history_runs[0]
+
+
 def test_static_site_workflow_never_writes_the_ledger_release() -> None:
     # The market job runs from any branch on dispatch, so only download may appear.
     ledger_steps = [
