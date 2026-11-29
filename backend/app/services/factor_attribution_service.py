@@ -3,7 +3,8 @@
 Every stored pick counted at one validation horizon is held from its entry session's close to
 its exit session's close, or through the last completed session while its window is open.
 The held picks' daily returns average into a calendar-time portfolio, and its excess return
-is regressed on each model in FACTOR_MODELS. Returns are not stopped out.
+is regressed on each model in FACTOR_MODELS. Picks come from the five years the price cache
+keeps. Returns are not stopped out.
 
 Mid-session: prices are cache-only reads through the market's last completed session, so a
 partial bar is never used and no price fetch is triggered. The cut-off is fixed at the start,
@@ -15,7 +16,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import asdict
-from datetime import date
+from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pandas as pd
@@ -35,9 +36,9 @@ from app.schemas.validation import (
 )
 from app.services import factor_returns_service
 from app.services.market_calendar_service import CalendarCoverageExpired
+from app.services.price_cache_service import PERIOD_DAYS
 from app.services.validation_service import (
     EXTENSION_LOOKBEHIND,
-    PRICE_CACHE_PERIOD,
     PriceOutcomeCalculator,
     ReplayPickValidationSource,
     ScanPickValidationSource,
@@ -49,6 +50,10 @@ FACTOR_SOURCES = {
     ValidationSourceKind.SCAN_PICK: ScanPickValidationSource,
     ValidationSourceKind.REPLAY_PICK: ReplayPickValidationSource,
 }
+# The price cache keeps five years of bars. Picks start late enough that the 50 sessions
+# before each one fall inside that read too, so no pick drops out for lack of bars.
+PRICE_PERIOD = "5y"
+PICK_WINDOW = timedelta(days=PERIOD_DAYS[PRICE_PERIOD]) - EXTENSION_LOOKBEHIND
 # Above every model's regressor count plus MIN_SPARE_OBSERVATIONS, so no fit can raise.
 MIN_FIT_DAYS = 30
 # Keyed by source, market, horizon, last completed session and a hash of the factor values,
@@ -137,7 +142,7 @@ def collect_portfolio(
     """Calendar-time returns through ``through`` of the picks counted at ``horizon``, as the
     validation page counts them."""
     events, _ = FACTOR_SOURCES[source_kind]().collect(
-        db, cutoff_date=date.min, market=market, until_date=through
+        db, cutoff_date=through - PICK_WINDOW, market=market, until_date=through
     )
     if not events:
         return calendar_time_returns([], {}, sessions=[])
@@ -145,7 +150,7 @@ def collect_portfolio(
         market, min(event.event_at for event in events) - EXTENSION_LOOKBEHIND, through
     )
     frames = price_cache.get_many_cached_only(
-        sorted({event.symbol for event in events}), period=PRICE_CACHE_PERIOD, minimum_rows=1
+        sorted({event.symbol for event in events}), period=PRICE_PERIOD, minimum_rows=1
     )
     # One read serves the evaluation and the returns, so both see the same bars.
     cached = SimpleNamespace(get_many_cached_only=lambda *_args, **_kwargs: frames)

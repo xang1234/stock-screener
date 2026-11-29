@@ -3,8 +3,9 @@
 Holds every replay pick counted at one validation horizon from its entry session's close to
 its exit session's close (the last completed session while its window is open), averages
 the held picks' daily returns into a calendar-time portfolio, and regresses its excess
-return on each model in FACTOR_MODELS. A significant
-alpha that survives momentum and size is skill; one that vanishes was factor exposure.
+return on each model in FACTOR_MODELS. Picks come from the five years the price cache
+keeps. A significant alpha that survives momentum and size is skill; one that vanishes was
+factor exposure.
 
 Mid-session: it reads cached prices through the market's last completed session only, so
 today's partial bar is never used, and it triggers no price fetch (cache-only reads). The
