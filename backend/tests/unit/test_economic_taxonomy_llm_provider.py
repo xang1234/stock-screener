@@ -218,6 +218,14 @@ def test_haiku_extraction_sends_its_answer_schema_and_settles_social_cost(monkey
     }
     assert result["actual_cost"] == Decimal("0.0002")
 
+    # Claim review answers a different shape, so Claude gets neither schema.
+    provider.review(
+        extraction={"candidates": []},
+        policy_version="economic-claim-review-v1",
+        facet_catalog_semantic_hash="catalog",
+    )
+    assert sent["output_config"] == {"effort": "medium"}
+
 
 class _MessagesAPI(BaseHTTPRequestHandler):
     # Keep-alive lets the SDK pool the connection across dispatches.
