@@ -30,6 +30,9 @@ TRADING_DAYS_PER_YEAR = 252
 # Regressions need this many observations beyond their regressor count.
 MIN_SPARE_OBSERVATIONS = 10
 _MISSING_CODES = (-99.99, -999.0)
+# Built once: as .get() defaults they would be built for every symbol, costing more than the returns.
+_NO_HISTORY = pd.DataFrame(columns=["Close"])
+_NO_PRICES = pd.Series(dtype=float)
 
 
 @dataclass(frozen=True)
@@ -70,26 +73,27 @@ def calendar_time_returns(
     are absent. Returns are not stopped out: a stop makes the payoff non-linear and biases
     the loadings.
     """
-    calendar = pd.DatetimeIndex(sessions)
-    held_returns = []
+    calendar = pd.DatetimeIndex(sorted(sessions))
+    # Running sums, not a column per holding: the scoreboard holds hundreds of thousands of picks.
+    total = np.zeros(len(calendar))
+    count = np.zeros(len(calendar), dtype=np.int64)
+    aligned: dict[str, np.ndarray] = {}
     for holding in holdings:
-        held = calendar[
-            (calendar >= pd.Timestamp(holding.entry_at))
-            & (calendar <= pd.Timestamp(holding.exit_at))
-        ]
-        history = histories.get(holding.symbol, pd.DataFrame(columns=["Close"]))
-        # Judged on the whole history, so a gap in a partly adjusted one stays a gap.
-        has_adjusted = history.get("Adj Close", pd.Series(dtype=float)).notna().any()
-        prices = history.reindex(held)["Adj Close" if has_adjusted else "Close"].to_numpy(dtype=float)
+        if (prices := aligned.get(holding.symbol)) is None:
+            history = histories.get(holding.symbol, _NO_HISTORY)
+            # Judged on the whole history, so a gap in a partly adjusted one stays a gap.
+            has_adjusted = history.get("Adj Close", _NO_PRICES).notna().any()
+            column = history["Adj Close" if has_adjusted else "Close"]
+            prices = aligned[holding.symbol] = column.reindex(calendar).to_numpy(dtype=float)
+        start = calendar.searchsorted(pd.Timestamp(holding.entry_at))
+        held = prices[start : calendar.searchsorted(pd.Timestamp(holding.exit_at), side="right")]
         # A missing bar reads as NaN, so it ends the holding like a bad price does.
-        valid = np.logical_and.accumulate(np.isfinite(prices) & (prices > 0))
-        prices = prices[valid]
-        held_returns.append(pd.Series(prices[1:] / prices[:-1] - 1.0, index=held[valid][1:]))
+        held = held[np.logical_and.accumulate(np.isfinite(held) & (held > 0))]
+        total[start + 1 : start + len(held)] += held[1:] / held[:-1] - 1.0
+        count[start + 1 : start + len(held)] += 1
 
-    if not held_returns:
-        return pd.DataFrame({"ret": [], "n_holdings": []}, index=pd.DatetimeIndex([]))
-    wide = pd.concat(held_returns, axis=1).sort_index()
-    return pd.DataFrame({"ret": wide.mean(axis=1), "n_holdings": wide.count(axis=1)})
+    days = count > 0
+    return pd.DataFrame({"ret": total[days] / count[days], "n_holdings": count[days]}, index=calendar[days])
 
 
 def fit_factor_model(
