@@ -23,8 +23,7 @@ import {
 } from '@mui/material';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 
-import { FactorAttributionBody } from '../../components/Validation/FactorAttributionCard';
-import { factorCopy } from '../../components/Validation/factorCopy';
+import { FactorAttributionPanel } from '../../components/Validation/FactorAttributionCard';
 import { formatPercent } from '../../utils/formatUtils';
 import { useStaticMarket } from '../StaticMarketContext';
 import {
@@ -362,34 +361,21 @@ function OriginSection({ market, section, cohorts, sessions, sort, onSort, defau
 function FactorAttributionSection({ marketEntry }) {
   const { data } = useStaticFactorAttribution(marketEntry);
   const [sessions, setSessions] = useState(20);
-  const [model, setModel] = useState('ff5_mom');
   const result = data?.horizons?.[String(sessions)];
   if (!result) return null;
   return (
     <Paper component="section" elevation={0} sx={{ p: 1.5, border: '1px solid', borderColor: 'divider' }}>
-      <Stack spacing={1.5}>
-        <Box>
-          <Typography component="h2" variant="subtitle1" sx={{ fontWeight: 600 }}>Factor attribution</Typography>
-          <Typography variant="caption" sx={CAPTION_SX}>
-            {`Every pick held ${sessions} sessions as one daily portfolio, regressed on ${factorCopy(data.factors).regressedOn}.`}
-          </Typography>
-        </Box>
-        <ToggleButtonGroup
-          exclusive
-          size="small"
-          value={sessions}
-          onChange={(_, next) => next && setSessions(next)}
-          aria-label="Factor horizon"
-        >
-          {HORIZONS.map((horizon) => <ToggleButton key={horizon} value={horizon}>{horizon} sessions</ToggleButton>)}
-        </ToggleButtonGroup>
-        <FactorAttributionBody data={result} model={model} onModelChange={setModel} factors={data.factors} />
-        <Typography variant="caption" color="text.secondary">
-          {`Picks are the Minervini top 10 each session, ${data.replayed_through ? `replayed through ${data.replayed_through} and recorded by the site after` : 'recorded by the site'}`
-            + `${data.picks_since ? `, counted from ${data.picks_since} through ${data.picks_through}` : ''}. Daily returns with no stop-loss.`
-            + `${data.replayed_through ? ' Replayed picks come from a later universe (survivor bias), and a' : ' A'} stock that delists can drop out for lack of prices.`}
-        </Typography>
-      </Stack>
+      <FactorAttributionPanel
+        title="Do Minervini picks beat the market after adjusting for risk?"
+        horizons={HORIZONS}
+        horizon={sessions}
+        onHorizonChange={setSessions}
+        data={result}
+        factors={data.factors}
+        picksNote={`Picks are the Minervini top 10 each session, ${data.replayed_through ? `replayed through ${data.replayed_through} and recorded by the site after` : 'recorded by the site'}`
+          + `${data.picks_since ? `, counted from ${data.picks_since} through ${data.picks_through}` : ''}. Daily returns with no stop-loss.`
+          + `${data.replayed_through ? ' Replayed picks come from a later universe (survivor bias), and a' : ' A'} stock that delists can drop out for lack of prices.`}
+      />
     </Paper>
   );
 }
