@@ -54,6 +54,7 @@ from app.services.static_market_artifact_contract import (
     read_static_market_manifest,
 )
 from app.services.validation_service import (
+    PRICE_CACHE_PERIOD,
     CachedPriceSource,
     EvaluatedValidationEvent,
     PriceOutcomeCalculator,
@@ -250,9 +251,12 @@ def build_scoreboard(
     unique = sorted({(symbol, anchor) for rows in history.values() for _, _, anchor, symbol in rows})
     candidates = benchmark_registry.get_candidate_symbols(market)
     # One read serves the evaluation and the CAPM fits, so both see the same bars.
+    frames = prices.get_many_cached_only(
+        sorted({symbol for symbol, _ in unique} | set(candidates)), period=PRICE_CACHE_PERIOD, minimum_rows=1
+    )
     histories = {
         symbol: normalized
-        for symbol, frame in prices.get_many_cached_only(sorted({symbol for symbol, _ in unique} | set(candidates))).items()
+        for symbol, frame in frames.items()
         if (normalized := _normalize_price_history(frame, as_of_date)) is not None
     }
     cached = SimpleNamespace(get_many_cached_only=lambda *_args, **_kwargs: histories)

@@ -267,8 +267,8 @@ def local_market_factors(prices: CachedPriceSource, benchmark: str, sessions: li
     has its bar and the one before. A non-finite or non-positive close is a missing bar, as on
     the portfolio side. Sessions with no return are left out, so the last row is the
     benchmark's last day and fit_portfolio counts the portfolio days after it."""
-    frame = prices.get_many_cached_only([benchmark]).get(benchmark)
-    closes = (frame["Adj Close"] if frame is not None else pd.Series(dtype=float)).astype(float)
+    frame = prices.get_many_cached_only([benchmark], period=PRICE_CACHE_PERIOD, minimum_rows=1).get(benchmark)
+    closes = (pd.DataFrame() if frame is None else frame).get("Adj Close", pd.Series(dtype=float)).astype(float)
     closes = closes.reindex(pd.DatetimeIndex(sessions))
     market = closes.where(np.isfinite(closes) & (closes > 0)).pct_change(fill_method=None)
     # A broad-market ETF never moves this far in a session; the worst real index day on record
