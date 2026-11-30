@@ -16,7 +16,7 @@ The Theme Catalog needs one global identity for each durable investable exposure
 
 The change succeeds when:
 
-- `AI Memory`, `Memory`, `HBM`, and `AI HBM` can coexist without accidental equivalence;
+- `AI Memory`, `Memory`, and `HBM` can coexist without accidental equivalence;
 - co-occurrence of AI and memory does not create `AI Memory` without evidence connecting them;
 - `AI-Powered Cybersecurity` and `AI Security` stay distinct when their economic mechanisms differ;
 - technical, fundamental, and narrative evidence can attach to the same global identity;
@@ -317,7 +317,7 @@ Canonical normalization distinguishes economic meaning:
 - `product=hbm` means direct HBM product exposure; and
 - `technology=artificial_intelligence` is reserved for cases where AI technology itself is the defining mechanism.
 
-Thus `AI Memory` is normally grounded by `industry=memory_semiconductors` plus `end_market=artificial_intelligence`; `AI HBM` adds `product=hbm`. Synonyms normalize to these governed values before identity resolution.
+Thus `AI Memory` is normally grounded by `industry=memory_semiconductors` plus `end_market=artificial_intelligence`; A claim that also names `product=hbm` still belongs to `AI Memory`; `HBM` is the specialization a claim names without the AI memory pair. Synonyms normalize to these governed values before identity resolution.
 
 ### 7.2 Separate support types
 

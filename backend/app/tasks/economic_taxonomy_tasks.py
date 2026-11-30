@@ -909,7 +909,7 @@ def build_default_economic_taxonomy_pipeline(
     processor = EconomicTaxonomyProcessor(
         session_factory,
         resolver_policy_version="economic-resolver-v1",
-        naming_policy_version="economic-naming-v1",
+        naming_policy_version="economic-naming-v2",
         derivation_policy_version="economic-derivation-v1",
         lifecycle_policy_version="economic-lifecycle-v1",
     )

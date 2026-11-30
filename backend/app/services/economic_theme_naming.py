@@ -60,8 +60,7 @@ def _deterministic_name(facets: Mapping[str, str]) -> str | None:
     is_ai_demand = facets.get("end_market") == "artificial_intelligence"
     is_memory = facets.get("industry") == "memory_semiconductors"
     is_hbm = facets.get("product") == "hbm"
-    if is_ai_demand and is_hbm:
-        return "AI HBM"
+    # HBM is a specialization of AI Memory, so a claim naming both belongs to the broader theme.
     if is_ai_demand and is_memory:
         return "AI Memory"
     if is_hbm:
@@ -70,6 +69,12 @@ def _deterministic_name(facets: Mapping[str, str]) -> str | None:
         return "Memory"
     if facets.get("technology") == "artificial_intelligence":
         return "Artificial Intelligence"
+    commodity, industry = facets.get("commodity"), facets.get("industry")
+    if commodity and industry:
+        # ponytail: commodity plus industry is the only compound name; add pairs as contracts need them.
+        if f"_{commodity}_" in f"_{industry}_":
+            return _display(industry)
+        return _display(f"{commodity}_{industry}")
     for key in (
         "product",
         "industry",

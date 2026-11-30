@@ -46,14 +46,51 @@ def test_ai_memory_uses_end_market_and_industry():
     assert "technology" not in result.normalized_facets
 
 
-def test_ai_hbm_requires_direct_product_specificity():
+def test_ai_memory_names_a_claim_that_also_names_hbm():
     result = name_candidate(
         facets={"end_market": "AI", "industry": "Memory", "product": "HBM"},
         snapshot=_snapshot(),
     )
 
-    assert result.display_name == "AI HBM"
+    assert result.display_name == "AI Memory"
     assert result.normalized_facets["product"] == "hbm"
+
+
+def test_hbm_outranks_plain_memory():
+    result = name_candidate(
+        facets={"industry": "Memory", "product": "high-bandwidth memory"},
+        snapshot=_snapshot(),
+    )
+
+    assert result.display_name == "HBM"
+
+
+def test_ai_with_hbm_but_no_memory_industry_is_hbm():
+    result = name_candidate(
+        facets={"end_market": "AI", "product": "HBM"},
+        snapshot=_snapshot(),
+    )
+
+    assert result.display_name == "HBM"
+
+
+def test_commodity_and_industry_name_the_compound():
+    for industry in ("miners", "Copper miners"):
+        result = name_candidate(
+            facets={"commodity": "Copper", "industry": industry},
+            snapshot=_snapshot(),
+        )
+
+        assert result.display_name == "Copper Miners"
+
+
+def test_commodity_alone_names_the_commodity():
+    result = name_candidate(
+        facets={"commodity": "copper", "infrastructure": "grid buildouts"},
+        snapshot=_snapshot(),
+    )
+
+    assert result.display_name == "Copper"
 
 
 def test_unknown_dimension_preserves_candidate_and_opens_proposal():
