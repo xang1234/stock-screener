@@ -9,7 +9,7 @@ stock_prices: the price cache windows back from today and falls back to provider
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from time import perf_counter
@@ -88,6 +88,19 @@ class SessionReplay:
     failure: str | None
 
 
+@dataclass(frozen=True)
+class ScoredSession:
+    as_of_date: date
+    market_rs_run_id: int
+    # None when the session failed before scoring.
+    resolution: MarketRsResolution | None
+    results: tuple[dict, ...]
+    errors: int
+    seconds: float
+    # No benchmark bar, or a symbol errored: the session's results must not be used.
+    failure: str | None
+
+
 def select_picks(results: Iterable[Mapping]) -> tuple[ReplayPick, ...]:
     """The top passing results by Minervini score, ties by symbol, ranked from 1."""
     passing = sorted(
@@ -128,66 +141,89 @@ def replay_market(
     the ones that have picks. A session with no benchmark bar, or where any symbol
     errored, fails and writes nothing.
     """
-    orchestrator = orchestrator or minervini_orchestrator()
-    reader = SqlMarketRsReader(session_factory)
     db = session_factory()
     try:
         runs = _runs_to_replay(db, market, start=start, end=end, skip_existing=skip_existing)
-        if not runs:
-            return
-        symbols = _eligible_symbols(db, [run_id for _, run_id in runs])
-        benchmarks = benchmark_registry.get_candidate_symbols(market)
-        frames = _load_frames(
-            db, sorted({*symbols, *benchmarks}), start=runs[0][0] - PRICE_WINDOW, end=runs[-1][0]
-        )
-        # Scoring takes hours; don't hold the connection idle in a transaction meanwhile.
-        db.rollback()
-        for as_of_date, run_id in runs:
-            started = perf_counter()
-            benchmark_symbol = next(
-                (
-                    symbol
-                    for symbol in benchmarks
-                    if symbol in frames and pd.Timestamp(as_of_date) in frames[symbol].index
-                ),
-                None,
-            )
-            if benchmark_symbol is None:
-                yield SessionReplay(
-                    as_of_date=as_of_date,
-                    market_rs_run_id=run_id,
-                    scored=0,
-                    passed=0,
-                    errors=0,
-                    picks=(),
-                    seconds=perf_counter() - started,
-                    failure=f"no benchmark bar ({', '.join(benchmarks)})",
-                )
-                continue
-            resolution = reader.get(
-                market=market, symbols=symbols, as_of_date=as_of_date, run_id=run_id
-            )
-            results = list(_score_session(orchestrator, resolution, frames, benchmark_symbol))
-            # A screener's own error leaves the row's overall rating; only minervini_rating says so.
-            errors = sum(
-                "Error" in (result.get("rating"), result.get("minervini_rating"))
-                for result in results
-            )
-            picks = () if errors else select_picks(results)
-            if write and not errors:
-                _replace_picks(db, resolution, picks)
+        for session in score_runs(
+            session_factory, db, market, runs, orchestrator=orchestrator or minervini_orchestrator()
+        ):
+            picks = () if session.failure else select_picks(session.results)
+            if write and not session.failure:
+                _replace_picks(db, session.resolution, picks)
             yield SessionReplay(
-                as_of_date=as_of_date,
-                market_rs_run_id=run_id,
-                scored=len(results),
-                passed=sum(result.get("minervini_passes") is True for result in results),
-                errors=errors,
+                as_of_date=session.as_of_date,
+                market_rs_run_id=session.market_rs_run_id,
+                scored=len(session.results),
+                passed=sum(result.get("minervini_passes") is True for result in session.results),
+                errors=session.errors,
                 picks=picks,
-                seconds=perf_counter() - started,
-                failure="scan errors" if errors else None,
+                seconds=session.seconds,
+                failure=session.failure,
             )
     finally:
         db.close()
+
+
+def score_runs(
+    session_factory: Callable[[], Session],
+    db: Session,
+    market: str,
+    runs: Sequence[tuple[date, int]],
+    *,
+    orchestrator: ScanOrchestrator,
+    screeners: Sequence[str] = SCREENERS,
+) -> Iterator[ScoredSession]:
+    """Score each (session, Market RS run) in order on prices and a benchmark cut at
+    that session. Prices for every run load once through ``db``, which is then left
+    with no open transaction.
+    """
+    if not runs:
+        return
+    reader = SqlMarketRsReader(session_factory)
+    symbols = _eligible_symbols(db, [run_id for _, run_id in runs])
+    benchmarks = benchmark_registry.get_candidate_symbols(market)
+    frames = _load_frames(
+        db, sorted({*symbols, *benchmarks}), start=runs[0][0] - PRICE_WINDOW, end=runs[-1][0]
+    )
+    # Scoring takes hours; don't hold the connection idle in a transaction meanwhile.
+    db.rollback()
+    for as_of_date, run_id in runs:
+        started = perf_counter()
+        benchmark_symbol = next(
+            (
+                symbol
+                for symbol in benchmarks
+                if symbol in frames and pd.Timestamp(as_of_date) in frames[symbol].index
+            ),
+            None,
+        )
+        if benchmark_symbol is None:
+            yield ScoredSession(
+                as_of_date=as_of_date,
+                market_rs_run_id=run_id,
+                resolution=None,
+                results=(),
+                errors=0,
+                seconds=perf_counter() - started,
+                failure=f"no benchmark bar ({', '.join(benchmarks)})",
+            )
+            continue
+        resolution = reader.get(market=market, symbols=symbols, as_of_date=as_of_date, run_id=run_id)
+        results = tuple(_score_session(orchestrator, resolution, frames, benchmark_symbol, screeners))
+        # A screener's own error leaves the row's overall rating; only its <name>_rating says so.
+        errors = sum(
+            "Error" in (result.get("rating"), *(result.get(f"{name}_rating") for name in screeners))
+            for result in results
+        )
+        yield ScoredSession(
+            as_of_date=as_of_date,
+            market_rs_run_id=run_id,
+            resolution=resolution,
+            results=results,
+            errors=errors,
+            seconds=perf_counter() - started,
+            failure="scan errors" if errors else None,
+        )
 
 
 def _runs_to_replay(
@@ -259,6 +295,7 @@ def _score_session(
     resolution: MarketRsResolution,
     frames: Mapping[str, pd.DataFrame],
     benchmark_symbol: str,
+    screeners: Sequence[str] = SCREENERS,
 ) -> Iterator[dict]:
     session = pd.Timestamp(resolution.as_of_date)
     window = slice(session - PRICE_WINDOW, session)
@@ -275,7 +312,7 @@ def _score_session(
             rs_source=resolution.stock_source(symbol),
         )
         yield orchestrator.scan_stock_multi(
-            symbol, SCREENERS, pre_fetched_data=stock, market_rs_resolution=resolution
+            symbol, list(screeners), pre_fetched_data=stock, market_rs_resolution=resolution
         )
 
 

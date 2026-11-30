@@ -30,6 +30,7 @@ from app.services.backtest_replay_service import (
     ReplayPick,
     minervini_orchestrator,
     replay_market,
+    score_runs,
     select_picks,
 )
 
@@ -323,6 +324,26 @@ def test_a_session_without_a_benchmark_bar_fails_before_scoring_and_keeps_its_pi
         [(D1, 0, (), "no benchmark bar (SPY, IVV)")],
     )
     assert _stored_picks(session_factory, D1) == [(1, "OLD", 70.0, 80, run_id)]
+
+
+def test_any_requested_screeners_error_fails_the_session(session_factory):
+    db = session_factory()
+    run_id = _add_run(db, D1, {"AAA": 90})
+    _add_prices(db, "AAA", _uptrend(0.002))
+    _add_prices(db, "SPY", _uptrend(0.001))
+
+    class SetupEngineErrors:
+        def scan_stock_multi(self, symbol, screener_names, **_):
+            return {"symbol": symbol, "rating": "Buy", **{f"{name}_rating": "Pass" for name in screener_names},
+                    "setup_engine_rating": "Error"}
+
+    sessions = list(
+        score_runs(session_factory, db, "US", [(D1, run_id)],
+                   orchestrator=SetupEngineErrors(), screeners=["minervini", "setup_engine"])
+    )
+    db.close()
+
+    assert [(s.errors, s.failure) for s in sessions] == [(1, "scan errors")]
 
 
 def test_a_fetch_attempt_escapes_the_orchestrator_instead_of_becoming_an_error_row():
