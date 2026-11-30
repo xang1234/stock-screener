@@ -22,6 +22,8 @@ Plain-HTML pages for every scannable stock, the main screens, group rankings and
 
 The **[forward-return scoreboard](https://xang1234.github.io/stock-screener/#/scoreboard)** shows what happened after stocks newly entered each preset screen, 5, 20 and 60 sessions later, including how often they beat the market's benchmark. Returns are price only, before costs. The record began in October 2026, and thin samples are labeled.
 
+Below the table, a **factor attribution card** (US, Japan and Hong Kong) asks whether the Minervini screen's 10 highest-scoring stocks each day beat the market after adjusting for risk. It shows the alpha with its 95% range, a growth-of-100 chart against what the picks' exposures predict, and which exposures (small caps, momentum, value and others) drive the returns. US uses the Fama-French and momentum factors, which run about two months behind. Japan and Hong Kong use the local market alone. These picks are not the table's Minervini row, which counts stocks newly entering the screen.
+
 See the **[Static Site Guide](docs/STATIC_SITE.md)** for exactly what works in static mode.
 
 ## Use it from your terminal
