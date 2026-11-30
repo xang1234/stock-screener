@@ -317,20 +317,39 @@ def test_replay_misses_after_the_prompt_or_model_settings_change(
         CassetteProvider(recorder.entries).extract(**_extract_request("packet-a"))
 
 
-def test_replay_misses_after_the_review_prompt_changes(monkeypatch):
-    request = {
-        "extraction": {"candidates": []},
-        "policy_version": "claim-review-v1",
-        "facet_catalog_semantic_hash": "facets",
-    }
-    recorder = CassetteProvider(record_with=Mock(review=Mock(return_value={})))
-    recorder.review(**request)
-    monkeypatch.setattr(
-        "app.services.economic_taxonomy_llm_provider._REVIEW_SYSTEM", "new prompt"
-    )
+@pytest.mark.parametrize(
+    ("operation", "prompt", "request_"),
+    [
+        (
+            "review",
+            "_REVIEW_SYSTEM",
+            {
+                "extraction": {"candidates": []},
+                "policy_version": "claim-review-v1",
+                "facet_catalog_semantic_hash": "facets",
+            },
+        ),
+        (
+            "resolve",
+            "_RESOLVE_SYSTEM",
+            {
+                "claims": [{"claim_ref": "k1", "candidates": [{"ref": "c1"}]}],
+                "policy_version": "economic-resolver-v2",
+                "answer_schema": {"type": "object"},
+            },
+        ),
+    ],
+)
+def test_replay_misses_after_the_review_or_resolve_prompt_changes(
+    monkeypatch, operation, prompt, request_
+):
+    recorder = CassetteProvider(record_with=Mock(**{operation: Mock(return_value={})}))
+    getattr(recorder, operation)(**request_)
+    assert getattr(CassetteProvider(recorder.entries), operation)(**request_) == {}
+    monkeypatch.setattr(f"app.services.economic_taxonomy_llm_provider.{prompt}", "new")
 
     with pytest.raises(CassetteMiss):
-        CassetteProvider(recorder.entries).review(**request)
+        getattr(CassetteProvider(recorder.entries), operation)(**request_)
 
 
 def test_replay_miss_escapes_the_extractor_instead_of_becoming_a_provider_failure(
@@ -411,6 +430,7 @@ def test_supplied_provider_keeps_the_deployed_pipeline_policies(db_session, monk
     assert supplied.reviewer.provider is provider
     assert supplied.extractor.reservations is None
     assert supplied.reviewer.reservations is None
+    assert supplied.processor.provider is provider
 
     def policies(pipeline):
         processor = pipeline.processor

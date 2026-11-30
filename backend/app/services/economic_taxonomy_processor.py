@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
 
+from app.domain.economic_taxonomy.contracts import ProviderAttemptOutcome
 from app.infra.db.repositories.economic_taxonomy_publication_repo import (
     EconomicTaxonomyPublicationRepository,
 )
@@ -32,8 +33,19 @@ from app.models.economic_taxonomy_runtime import (
     ClassificationAttemptEvent,
     ExtractionArtifact,
     ProcessingRequest,
+    ProviderAttempt,
+    ProviderAttemptEvent,
     TaxonomyAuthority,
     TaxonomySourceRevisionLog,
+)
+from app.services.economic_exposure_extraction import (
+    ProviderCallError,
+    TerminalProviderError,
+    canonical_response_hash,
+    jsonable,
+    provider_metadata,
+    record_provider_failure,
+    reserve_provider_call,
 )
 from app.services.economic_social_taxonomy_adapter import (
     EconomicSocialTaxonomyAdapter,
@@ -41,12 +53,19 @@ from app.services.economic_social_taxonomy_adapter import (
 from app.services.economic_taxonomy_fence import producer_write
 from app.services.economic_theme_candidate_retrieval import (
     RetrievedThemeCandidate,
+    deterministic_candidates,
     retrieve_candidates,
+    shortlist,
 )
-from app.services.economic_theme_naming import name_candidate
+from app.services.economic_theme_naming import NamingResult, name_candidate
 from app.services.economic_theme_resolution import (
-    EconomicThemeResolver,
+    RESOLVE_ANSWER_SCHEMA,
+    InvalidResolution,
     ResolutionCandidate,
+    ResolutionResult,
+    ResolverDecision,
+    parse_resolver_decisions,
+    resolve_candidate,
 )
 
 SYSTEM_ACTOR = "system:economic-taxonomy-refresh"
@@ -86,6 +105,20 @@ class _PreparedCandidate:
     alias_to_add: bool
     alias_value: str | None
     facets_to_add: tuple[tuple[str, str], ...]
+    # The theme a distinct claim's evidence contrasts it with, from the resolver.
+    contrast_theme_id: UUID | None = None
+    contrast_comment: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _StagedClaim:
+    """One accepted claim after naming, retrieval and the deterministic pass."""
+
+    candidate: Mapping[str, Any]
+    named: NamingResult
+    retrieved: list[RetrievedThemeCandidate]
+    shortlist: tuple[RetrievedThemeCandidate, ...]
+    result: ResolutionResult
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,7 +156,8 @@ class EconomicTaxonomyProcessor:
         naming_policy_version: str,
         derivation_policy_version: str,
         lifecycle_policy_version: str,
-        resolver=None,
+        provider=None,
+        reservations=None,
         fault_injector=None,
     ):
         versions = (
@@ -139,9 +173,9 @@ class EconomicTaxonomyProcessor:
         self.naming_policy_version = naming_policy_version
         self.derivation_policy_version = derivation_policy_version
         self.lifecycle_policy_version = lifecycle_policy_version
-        self.resolver = resolver or EconomicThemeResolver(
-            policy_version=resolver_policy_version
-        )
+        # Without a provider, the deterministic pass alone resolves claims.
+        self.provider = provider
+        self.reservations = reservations
         self.fault_injector = fault_injector
 
     def process(self, request_id: UUID, lease_token: UUID) -> ProcessResult:
@@ -195,17 +229,22 @@ class EconomicTaxonomyProcessor:
                 accepted = raw_accepted
 
             snapshot = taxonomy_repo.load_snapshot(input_version_id)
-            prepared: list[_PreparedCandidate] = []
-            for raw_candidate in accepted:
-                prepared.append(
-                    self._prepare_candidate(
-                        session,
-                        taxonomy_version_id=input_version_id,
-                        snapshot=snapshot,
-                        candidate=raw_candidate,
-                    )
+            staged = [
+                self._stage_candidate(
+                    session,
+                    taxonomy_version_id=input_version_id,
+                    snapshot=snapshot,
+                    candidate=raw_candidate,
                 )
-            return _PreparedPlan(
+                for raw_candidate in accepted
+            ]
+            classified = self._find_attempt(
+                session,
+                request_id=request.id,
+                review_id=review.id,
+                input_version_id=input_version_id,
+            )
+            plan = _PreparedPlan(
                 request_id=request.id,
                 lease_token=lease_token,
                 authority_epoch=int(request.observed_authority_epoch or 0),
@@ -213,17 +252,31 @@ class EconomicTaxonomyProcessor:
                 input_taxonomy_version_id=input_version_id,
                 claim_review_artifact_id=review.id,
                 successful_empty=review.result_status == "successful_empty",
-                candidates=tuple(prepared),
+                candidates=(),
             )
+        # _commit completes the request from a completed classification, so
+        # that one needs no resolver call.
+        resolved = (
+            {}
+            if classified is not None and classified.result_status == "completed"
+            else self._provider_resolutions(request_id, staged)
+        )
+        return replace(
+            plan,
+            candidates=tuple(
+                self._prepare_candidate(claim, resolved.get(index))
+                for index, claim in enumerate(staged)
+            ),
+        )
 
-    def _prepare_candidate(
+    def _stage_candidate(
         self,
         session,
         *,
         taxonomy_version_id: UUID,
         snapshot: Mapping[str, Any],
         candidate: Mapping[str, Any],
-    ) -> _PreparedCandidate:
+    ) -> _StagedClaim:
         raw_facets = dict(candidate.get("raw_facets") or {})
         named = name_candidate(
             facets=raw_facets,
@@ -242,13 +295,185 @@ class EconomicTaxonomyProcessor:
             taxonomy_version_id=taxonomy_version_id,
             proposed=proposed,
         )
-        resolution_candidates = [self._resolution_candidate(row) for row in retrieved]
-        result = self.resolver.resolve(
+        result = resolve_candidate(
             proposed=proposed,
-            candidates=resolution_candidates,
+            candidates=[
+                self._resolution_candidate(row)
+                for row in deterministic_candidates(retrieved)
+            ],
         )
-        if result.outcome == "ambiguous":
-            raise ResolutionReviewRequired("ambiguous_identity")
+        return _StagedClaim(candidate, named, retrieved, shortlist(retrieved), result)
+
+    def _provider_resolutions(
+        self, request_id: UUID, staged: list[_StagedClaim]
+    ) -> dict[int, tuple[ResolverDecision, str | None]]:
+        """One batched call for the claims the deterministic pass left distinct."""
+
+        if self.provider is None:
+            return {}
+        pending = [
+            index
+            for index, claim in enumerate(staged)
+            if claim.result.outcome == "distinct" and claim.shortlist
+        ]
+        if not pending:
+            return {}
+        refs = {f"k{number}": index for number, index in enumerate(pending, start=1)}
+        request = {
+            "policy_version": self.resolver_policy_version,
+            "claims": [
+                self._resolver_claim(ref, staged[index]) for ref, index in refs.items()
+            ],
+        }
+        shortlists = {
+            ref: [row.theme_id for row in staged[index].shortlist]
+            for ref, index in refs.items()
+        }
+        decisions, provider_request_id = self._resolution(
+            request_id, request, shortlists
+        )
+        return {
+            index: (decisions[ref], provider_request_id) for ref, index in refs.items()
+        }
+
+    def _resolution(self, request_id: UUID, request, shortlists):
+        # A recorded success for this exact request is reused, so a retry after
+        # the success is stored does not pay again. The hash covers the claims
+        # and the shortlisted themes' content, not their ids or the prompt, so
+        # a prompt or model change must bump the resolver policy version.
+        request_hash = canonical_response_hash(request)
+        with self.session_factory() as session:
+            recorded = session.scalars(
+                select(ProviderAttemptEvent.event_payload)
+                .join(
+                    ProviderAttempt,
+                    ProviderAttempt.id == ProviderAttemptEvent.provider_attempt_id,
+                )
+                .where(
+                    ProviderAttempt.logical_request_id == request_id,
+                    ProviderAttempt.operation_kind == "resolve",
+                    ProviderAttemptEvent.outcome
+                    == ProviderAttemptOutcome.SUCCESS.value,
+                )
+            ).all()
+        for payload in recorded:
+            if payload.get("request_hash") == request_hash:
+                return (
+                    parse_resolver_decisions(payload, shortlists),
+                    payload.get("provider_request_id"),
+                )
+
+        dispatch_id = str(uuid4())
+        reservation = reserve_provider_call(
+            self.reservations, request_id, dispatch_id, "resolve"
+        )
+        with self.session_factory() as session:
+            attempt_id = (
+                EconomicTaxonomyWorkRepository(session)
+                .begin_provider_attempt(
+                    request_id, operation="resolve", dispatch_id=dispatch_id
+                )
+                .id
+            )
+            session.commit()
+        reservation.mark_dispatched()
+        try:
+            response = self.provider.resolve(
+                **request, answer_schema=RESOLVE_ANSWER_SCHEMA
+            )
+        except ProviderCallError as exc:
+            record_provider_failure(self.session_factory, attempt_id, reservation, exc)
+            raise AssertionError("unreachable") from exc
+        except Exception as exc:
+            wrapped = TerminalProviderError(str(exc), dispatch_confirmed=True)
+            record_provider_failure(self.session_factory, attempt_id, reservation, wrapped)
+            raise AssertionError("unreachable") from exc
+        provider_request_id, actual_cost = provider_metadata(
+            response if isinstance(response, Mapping) else {}
+        )
+        reservation.reconcile(
+            actual_cost=actual_cost, provider_request_id=provider_request_id
+        )
+        try:
+            decisions = parse_resolver_decisions(response, shortlists)
+        except InvalidResolution:
+            with self.session_factory() as session:
+                EconomicTaxonomyWorkRepository(session).fail_attempt(
+                    attempt_id,
+                    outcome=ProviderAttemptOutcome.TERMINAL_FAILURE.value,
+                    payload={"failure_code": "invalid_schema"},
+                )
+                session.commit()
+            raise
+        with self.session_factory() as session:
+            # No artifact row holds a resolution: this attempt's success event
+            # carries the decisions, so the result link names the attempt itself.
+            EconomicTaxonomyWorkRepository(session).succeed_attempt(
+                attempt_id,
+                result_artifact_id=attempt_id,
+                payload={
+                    "request_hash": request_hash,
+                    "policy_version": self.resolver_policy_version,
+                    "provider_request_id": provider_request_id,
+                    "decisions": jsonable(response["decisions"]),
+                },
+            )
+            session.commit()
+        return decisions, provider_request_id
+
+    @staticmethod
+    def _resolver_claim(ref: str, claim: _StagedClaim) -> dict[str, Any]:
+        # Refs, never UUIDs, so a request is the same on any database.
+        return {
+            "claim_ref": ref,
+            "display_name": claim.named.display_name,
+            "normalized_facets": dict(
+                claim.named.defining_facets or claim.named.normalized_facets
+            ),
+            "mechanism": str(claim.candidate.get("mechanism") or ""),
+            "evidence_spans": list(claim.candidate.get("evidence_spans") or []),
+            "candidates": [
+                {
+                    "ref": f"c{number}",
+                    "display_name": row.display_name,
+                    "definition": row.definition,
+                    "mechanism": row.mechanism,
+                    "normalized_facets": dict(row.normalized_facets),
+                    "aliases": list(row.aliases),
+                }
+                for number, row in enumerate(claim.shortlist, start=1)
+            ],
+        }
+
+    def _prepare_candidate(
+        self,
+        claim: _StagedClaim,
+        resolved: tuple[ResolverDecision, str | None] | None,
+    ) -> _PreparedCandidate:
+        candidate, named, retrieved = claim.candidate, claim.named, claim.retrieved
+        result, contrast_theme_id, contrast_comment = claim.result, None, None
+        if resolved is not None:
+            decision, provider_request_id = resolved
+            if decision.outcome == "ambiguous":
+                raise ResolutionReviewRequired("ambiguous_identity")
+            if decision.outcome != "distinct":
+                result = ResolutionResult(
+                    decision.outcome, decision.target_theme_id, decision.rationale
+                )
+            contrast_theme_id = decision.contrast_with(
+                [str(span) for span in candidate.get("evidence_spans") or []]
+            )
+            if contrast_theme_id is not None:
+                contrast_comment = json.dumps(
+                    {
+                        "policy_version": self.resolver_policy_version,
+                        "rationale": decision.rationale,
+                        "evidence_spans": list(decision.evidence_spans),
+                        "provider_request_id": provider_request_id,
+                    },
+                    sort_keys=True,
+                )
+        raw_facets = dict(candidate.get("raw_facets") or {})
         target = next(
             (row for row in retrieved if row.theme_id == result.target_theme_id), None
         )
@@ -273,6 +498,10 @@ class EconomicTaxonomyProcessor:
             "display_name": named.display_name.casefold(),
             "facets": facets_to_add if target is None else (),
         }
+        if result.outcome == "equivalent":
+            # Same-name claims the resolver matched to different themes keep
+            # their own targets; theme_ids is keyed by this.
+            identity_payload["equivalent_to"] = str(result.target_theme_id)
         identity_key = sha256(
             json.dumps(identity_payload, sort_keys=True).encode("utf-8")
         ).hexdigest()
@@ -291,6 +520,8 @@ class EconomicTaxonomyProcessor:
             alias_to_add=alias_to_add,
             alias_value=observed_name if alias_to_add else None,
             facets_to_add=facets_to_add,
+            contrast_theme_id=contrast_theme_id,
+            contrast_comment=contrast_comment,
         )
 
     def _commit(self, plan: _PreparedPlan) -> ProcessResult | _StalePlan:
@@ -498,10 +729,26 @@ class EconomicTaxonomyProcessor:
                 created += 1
                 self._apply_facets(session, repo, draft.id, theme_id, candidate)
 
+        contrasted: set[UUID] = set()
         for candidate in plan.candidates:
+            new_theme_id = theme_ids[candidate.identity_key]
+            if (
+                candidate.contrast_theme_id not in (None, new_theme_id)
+                and new_theme_id not in contrasted
+            ):
+                contrasted.add(new_theme_id)
+                repo.add_relationship(
+                    draft.id,
+                    source_theme_id=new_theme_id,
+                    target_theme_id=candidate.contrast_theme_id,
+                    kind="distinct",
+                    direction="symmetric",
+                    discriminator="contrast",
+                    actor=SYSTEM_ACTOR,
+                    review_comment=candidate.contrast_comment,
+                )
             if candidate.outcome in {"equivalent", "distinct"}:
                 continue
-            new_theme_id = theme_ids[candidate.identity_key]
             target = candidate.target_theme_id
             if target is None:
                 raise RuntimeError("semantic relationship target missing")

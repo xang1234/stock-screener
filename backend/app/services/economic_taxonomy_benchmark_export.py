@@ -278,8 +278,8 @@ def label_case(rows: CaseRows) -> CaseOutcome:
 class CassetteMiss(BaseException):
     """A replayed provider call has no recorded response.
 
-    It derives from BaseException because the extractor and reviewer turn
-    every Exception from a provider into a recorded terminal failure, which
+    It derives from BaseException because the extractor, reviewer and resolver
+    turn every Exception from a provider into a recorded terminal failure, which
     the task service then counts as an ordinary per-request outcome. A miss
     must stop the run instead.
     """
@@ -299,6 +299,7 @@ def recording_provider(operation: str) -> dict[str, Any]:
     system = {
         "extract": llm_provider._EXTRACTION_SYSTEM,
         "review": llm_provider._REVIEW_SYSTEM,
+        "resolve": llm_provider._RESOLVE_SYSTEM,
     }[operation]
     return {
         "model": llm_provider.CLAUDE_HAIKU_55.model_id,
@@ -317,7 +318,7 @@ def _keyed_request(operation: str, request: Mapping[str, Any]) -> dict[str, Any]
 
 
 class CassetteProvider:
-    """Replay recorded extraction and review responses, never calling a provider.
+    """Replay recorded extraction, review and resolve responses, never calling a provider.
 
     Given ``record_with``, it calls that provider instead and records each
     request and response in ``entries``.
@@ -337,6 +338,9 @@ class CassetteProvider:
 
     def review(self, **request):
         return self._respond("review", request)
+
+    def resolve(self, **request):
+        return self._respond("resolve", request)
 
     def _respond(self, operation: str, request: Mapping[str, Any]):
         keyed = _keyed_request(operation, request)

@@ -2,9 +2,7 @@ from __future__ import annotations
 
 from uuid import uuid4
 
-import pytest
 from app.services.economic_theme_resolution import (
-    InvalidResolution,
     ResolutionCandidate,
     resolve_candidate,
 )
@@ -36,20 +34,6 @@ def test_proposed_copper_miners_is_specialization_of_existing_copper():
     )
 
     assert result.outcome == "specialization"
-
-
-def test_provider_must_reference_a_retrieved_candidate():
-    existing = _existing("Memory")
-
-    def provider(**_kwargs):
-        return {"outcome": "equivalent", "target_theme_id": str(uuid4())}
-
-    with pytest.raises(InvalidResolution, match="target_not_retrieved"):
-        resolve_candidate(
-            proposed={"display_name": "DRAM", "normalized_facets": {}},
-            candidates=[existing],
-            provider=provider,
-        )
 
 
 def test_similarity_alone_does_not_authorize_equivalence():

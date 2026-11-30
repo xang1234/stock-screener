@@ -21,6 +21,9 @@ from app.models.economic_taxonomy_runtime import (
     ClaimAssignment,
     ThemeConstituentExposure,
 )
+from app.services.economic_theme_resolution import SHORTLIST_SIZE
+
+RETRIEVAL_LIMIT = 20
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,16 +43,23 @@ def _tokens(value: str) -> set[str]:
     return set(re.findall(r"[a-z0-9]+", value.casefold()))
 
 
+def _names(text: str, name: str) -> bool:
+    return bool(name) and (
+        re.search(rf"(?<![a-z0-9]){re.escape(name.casefold())}(?![a-z0-9])", text)
+        is not None
+    )
+
+
 def retrieve_candidates(
     session: Session,
     *,
     taxonomy_version_id: UUID,
     proposed: Mapping,
-    limit: int = 20,
+    limit: int = RETRIEVAL_LIMIT,
 ) -> list[RetrievedThemeCandidate]:
     """Retrieve candidates without making an identity decision."""
 
-    bounded_limit = max(1, min(int(limit), 20))
+    bounded_limit = max(1, min(int(limit), RETRIEVAL_LIMIT))
     revisions = session.scalars(
         select(EconomicThemeRevision).where(
             EconomicThemeRevision.taxonomy_version_id == taxonomy_version_id
@@ -137,6 +147,17 @@ def retrieve_candidates(
                 old_score, old_reasons = scored.get(neighbor, (0.0, set()))
                 scored[neighbor] = (max(old_score, 0.25), old_reasons | {"graph"})
 
+    # A theme the claim's evidence names is shortlisted for the resolver. It adds
+    # no score and no graph neighbors; deterministic_candidates() drops the rows
+    # this adds, so the deterministic pass sees the same list as before.
+    evidence = "\n".join(
+        str(span) for span in proposed.get("evidence_spans") or []
+    ).casefold()
+    for revision in revisions:
+        if evidence and _names(evidence, revision.display_name):
+            score, reasons = scored.get(revision.theme_id, (0.0, set()))
+            scored[revision.theme_id] = (score, reasons | {"evidence"})
+
     ordered = sorted(
         scored.items(),
         key=lambda item: (
@@ -144,7 +165,10 @@ def retrieve_candidates(
             revision_by_id[item[0]].display_name.casefold(),
             str(item[0]),
         ),
-    )[:bounded_limit]
+    )
+    ordered = ordered[:bounded_limit] + [
+        item for item in ordered[bounded_limit:] if "evidence" in item[1][1]
+    ]
     return [
         RetrievedThemeCandidate(
             theme_id=theme_id,
@@ -159,3 +183,28 @@ def retrieve_candidates(
         )
         for theme_id, (score, reasons) in ordered
     ]
+
+
+def deterministic_candidates(
+    retrieved: list[RetrievedThemeCandidate],
+) -> list[RetrievedThemeCandidate]:
+    """The ranked list the deterministic pass read before evidence tagging."""
+
+    return [
+        row
+        for row in retrieved[:RETRIEVAL_LIMIT]
+        if row.retrieval_reasons != ("evidence",)
+    ]
+
+
+def shortlist(
+    retrieved: list[RetrievedThemeCandidate],
+) -> tuple[RetrievedThemeCandidate, ...]:
+    """The resolver's candidates: themes the claim's evidence names, then the best retrieved."""
+
+    named = [row for row in retrieved if "evidence" in row.retrieval_reasons]
+    rest = [row for row in retrieved if "evidence" not in row.retrieval_reasons]
+    # ponytail: evidence-named themes come first and the list stops at 8, so
+    # each one the evidence names displaces the lowest-ranked retrieved theme.
+    # The answer schema allows refs c1..c8 only.
+    return tuple((named + rest)[:SHORTLIST_SIZE])

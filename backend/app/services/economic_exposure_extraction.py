@@ -7,7 +7,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from hashlib import sha256
-from typing import Any, Protocol
+from typing import Any, NoReturn, Protocol
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
@@ -158,6 +158,58 @@ def provider_metadata(payload: Mapping[str, Any]) -> tuple[str | None, Decimal |
     )
 
 
+def reserve_provider_call(
+    reservations: ReservationManager | None,
+    request_id: UUID,
+    dispatch_id: str,
+    operation: str,
+) -> ProviderReservation:
+    if reservations is None:
+        return _NoopReservation()
+    reservation = reservations.reserve(
+        attempt_key=dispatch_id,
+        logical_request_id=request_id,
+        operation_kind=operation,
+    )
+    if reservation is None:
+        raise BudgetExhausted("budget_exhausted")
+    return reservation
+
+
+def record_provider_failure(
+    session_factory,
+    attempt_id: UUID,
+    reservation: ProviderReservation,
+    error: ProviderCallError,
+) -> NoReturn:
+    if not error.dispatch_confirmed:
+        reservation.release_pre_dispatch()
+        outcome = ProviderAttemptOutcome.RETRYABLE_FAILURE.value
+        raised = RetryableProviderFailure(str(error))
+    else:
+        reservation.reconcile(
+            actual_cost=error.actual_cost,
+            provider_request_id=error.provider_request_id,
+        )
+        if isinstance(error, TerminalProviderError):
+            outcome = ProviderAttemptOutcome.TERMINAL_FAILURE.value
+            raised = ProviderTerminalFailure(str(error))
+        elif isinstance(error, UncertainProviderError) or error.actual_cost is None:
+            outcome = ProviderAttemptOutcome.UNCERTAIN.value
+            raised = ProviderOutcomeUncertain(str(error))
+        else:
+            outcome = ProviderAttemptOutcome.RETRYABLE_FAILURE.value
+            raised = RetryableProviderFailure(str(error))
+    with session_factory() as session:
+        EconomicTaxonomyWorkRepository(session).fail_attempt(
+            attempt_id,
+            outcome=outcome,
+            payload={"provider_request_id": error.provider_request_id},
+        )
+        session.commit()
+    raise raised from error
+
+
 _CANDIDATE_STATUSES = ("accepted_candidates", "review_required")
 # Claim review holds technical setups; every other candidate is an economic exposure.
 _CANDIDATE_KINDS = ("economic_exposure", "technical_setup")
@@ -257,7 +309,9 @@ class EconomicExposureExtractor:
             evidence_packet_id = packet.id
 
         dispatch_id = str(uuid4())
-        reservation = self._reserve(request_id, dispatch_id, "extract")
+        reservation = reserve_provider_call(
+            self.reservations, request_id, dispatch_id, "extract"
+        )
         with self.session_factory() as session:
             attempt = EconomicTaxonomyWorkRepository(session).begin_provider_attempt(
                 request_id,
@@ -275,10 +329,10 @@ class EconomicExposureExtractor:
                 answer_schema=self.answer_schema,
             )
         except ProviderCallError as exc:
-            self._handle_provider_failure(attempt_id, reservation, exc)
+            record_provider_failure(self.session_factory, attempt_id, reservation, exc)
         except Exception as exc:
             wrapped = TerminalProviderError(str(exc), dispatch_confirmed=True)
-            self._handle_provider_failure(attempt_id, reservation, wrapped)
+            record_provider_failure(self.session_factory, attempt_id, reservation, wrapped)
             raise AssertionError("unreachable") from exc
 
         if not isinstance(raw_response, Mapping):
@@ -372,53 +426,6 @@ class EconomicExposureExtractor:
         return self.record_timeout(
             request_id, provider_dispatch_confirmed=provider_dispatch_confirmed
         )
-
-    def _reserve(
-        self, request_id: UUID, dispatch_id: str, operation: str
-    ) -> ProviderReservation:
-        if self.reservations is None:
-            return _NoopReservation()
-        reservation = self.reservations.reserve(
-            attempt_key=dispatch_id,
-            logical_request_id=request_id,
-            operation_kind=operation,
-        )
-        if reservation is None:
-            raise BudgetExhausted("budget_exhausted")
-        return reservation
-
-    def _handle_provider_failure(
-        self,
-        attempt_id: UUID,
-        reservation: ProviderReservation,
-        error: ProviderCallError,
-    ) -> None:
-        if not error.dispatch_confirmed:
-            reservation.release_pre_dispatch()
-            outcome = ProviderAttemptOutcome.RETRYABLE_FAILURE.value
-            raised = RetryableProviderFailure(str(error))
-        else:
-            reservation.reconcile(
-                actual_cost=error.actual_cost,
-                provider_request_id=error.provider_request_id,
-            )
-            if isinstance(error, TerminalProviderError):
-                outcome = ProviderAttemptOutcome.TERMINAL_FAILURE.value
-                raised = ProviderTerminalFailure(str(error))
-            elif isinstance(error, UncertainProviderError) or error.actual_cost is None:
-                outcome = ProviderAttemptOutcome.UNCERTAIN.value
-                raised = ProviderOutcomeUncertain(str(error))
-            else:
-                outcome = ProviderAttemptOutcome.RETRYABLE_FAILURE.value
-                raised = RetryableProviderFailure(str(error))
-        with self.session_factory() as session:
-            EconomicTaxonomyWorkRepository(session).fail_attempt(
-                attempt_id,
-                outcome=outcome,
-                payload={"provider_request_id": error.provider_request_id},
-            )
-            session.commit()
-        raise raised from error
 
     def _normalize_response(
         self,

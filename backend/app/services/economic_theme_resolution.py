@@ -3,13 +3,47 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-ALLOWED_OUTCOMES = frozenset(
-    {"equivalent", "specialization", "broader", "related", "distinct", "ambiguous"}
+# What the resolver provider may decide about one claim.
+RESOLVE_OUTCOMES = ("equivalent", "specialization", "broader", "distinct", "ambiguous")
+_TARGETED_OUTCOMES = frozenset({"equivalent", "specialization", "broader"})
+SHORTLIST_SIZE = 8
+
+
+def _closed(properties: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": list(properties),
+        "properties": properties,
+    }
+
+
+RESOLVE_ANSWER_SCHEMA = _closed(
+    {
+        "decisions": {
+            "type": "array",
+            "items": _closed(
+                {
+                    "claim_ref": {"type": "string"},
+                    "outcome": {"type": "string", "enum": list(RESOLVE_OUTCOMES)},
+                    "target_ref": {
+                        "type": "string",
+                        "enum": [
+                            "none",
+                            *(f"c{index}" for index in range(1, SHORTLIST_SIZE + 1)),
+                        ],
+                    },
+                    "evidence_spans": {"type": "array", "items": {"type": "string"}},
+                    "rationale": {"type": "string"},
+                }
+            ),
+        }
+    }
 )
 
 
@@ -32,7 +66,29 @@ class ResolutionResult:
     outcome: str
     target_theme_id: UUID | None
     rationale: str | None = None
-    provider_payload: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ResolverDecision:
+    outcome: str
+    target_theme_id: UUID | None
+    evidence_spans: tuple[str, ...]
+    rationale: str
+
+    def contrast_with(self, evidence: Sequence[str]) -> UUID | None:
+        """The theme a distinct claim contrasts with, when every span quotes its evidence."""
+
+        if (
+            self.outcome != "distinct"
+            or self.target_theme_id is None
+            or not self.evidence_spans
+        ):
+            return None
+        quoted = all(
+            span.strip() and any(span in text for text in evidence)
+            for span in self.evidence_spans
+        )
+        return self.target_theme_id if quoted else None
 
 
 def _tokens(value: str) -> frozenset[str]:
@@ -78,8 +134,6 @@ def resolve_candidate(
     proposed: Mapping,
     existing: ResolutionCandidate | None = None,
     candidates: Sequence[ResolutionCandidate] | None = None,
-    provider: Callable[..., Mapping[str, Any]] | Any | None = None,
-    policy_version: str = "resolver-v1",
 ) -> ResolutionResult:
     available = [
         _coerce_candidate(row)
@@ -87,66 +141,62 @@ def resolve_candidate(
             candidates if candidates is not None else ([existing] if existing else [])
         )
     ]
-    if provider is None:
-        results = [_deterministic_pair(proposed, row) for row in available]
-        for outcome in ("equivalent", "specialization", "broader"):
-            match = next((row for row in results if row.outcome == outcome), None)
-            if match is not None:
-                return match
-        return ResolutionResult("distinct", None, "no_supported_relationship")
-
-    callable_provider = provider.resolve if hasattr(provider, "resolve") else provider
-    raw = callable_provider(
-        proposed=dict(proposed),
-        candidates=[
-            {
-                "theme_id": str(row.theme_id),
-                "display_name": row.display_name,
-                "definition": row.definition,
-                "mechanism": row.mechanism,
-                "normalized_facets": dict(row.normalized_facets),
-                "aliases": list(row.aliases),
-            }
-            for row in available
-        ],
-        policy_version=policy_version,
-    )
-    if not isinstance(raw, Mapping):
-        raise InvalidResolution("resolver_response_must_be_object")
-    outcome = str(raw.get("outcome") or "")
-    if outcome not in ALLOWED_OUTCOMES:
-        raise InvalidResolution("invalid_resolver_outcome")
-    raw_target = raw.get("target_theme_id")
-    try:
-        target = UUID(str(raw_target)) if raw_target else None
-    except (TypeError, ValueError) as exc:
-        raise InvalidResolution("invalid_resolver_target") from exc
-    allowed_ids = {row.theme_id for row in available}
-    if target is not None and target not in allowed_ids:
-        raise InvalidResolution("target_not_retrieved")
-    if (
-        outcome in {"equivalent", "specialization", "broader", "related"}
-        and target is None
-    ):
-        raise InvalidResolution("resolver_target_required")
-    return ResolutionResult(
-        outcome=outcome,
-        target_theme_id=target,
-        rationale=str(raw.get("rationale") or "") or None,
-        provider_payload=dict(raw),
-    )
+    results = [_deterministic_pair(proposed, row) for row in available]
+    for outcome in ("equivalent", "specialization", "broader"):
+        match = next((row for row in results if row.outcome == outcome), None)
+        if match is not None:
+            return match
+    return ResolutionResult("distinct", None, "no_supported_relationship")
 
 
-class EconomicThemeResolver:
-    def __init__(self, provider=None, *, policy_version: str = "resolver-v1"):
-        self.provider = provider
-        self.policy_version = policy_version
+_DECISION_FIELDS = frozenset(
+    {"claim_ref", "outcome", "target_ref", "evidence_spans", "rationale"}
+)
 
-    def resolve(self, *, proposed, existing=None, candidates=None) -> ResolutionResult:
-        return resolve_candidate(
-            proposed=proposed,
-            existing=existing,
-            candidates=candidates,
-            provider=self.provider,
-            policy_version=self.policy_version,
+
+def parse_resolver_decisions(
+    response: Any, shortlists: Mapping[str, Sequence[UUID]]
+) -> dict[str, ResolverDecision]:
+    """Map each claim_ref's decision onto theme ids: c<n> is the claim's nth shortlisted theme."""
+
+    decisions = response.get("decisions") if isinstance(response, Mapping) else None
+    if not isinstance(decisions, list):
+        raise InvalidResolution("resolver_decisions_must_be_list")
+    parsed: dict[str, ResolverDecision] = {}
+    for raw in decisions:
+        if not isinstance(raw, Mapping):
+            raise InvalidResolution("resolver_decision_must_be_object")
+        claim_ref = raw.get("claim_ref")
+        if not isinstance(claim_ref, str) or claim_ref not in shortlists:
+            raise InvalidResolution("unknown_claim_ref")
+        if claim_ref in parsed:
+            raise InvalidResolution("duplicate_claim_ref")
+        outcome = raw.get("outcome")
+        if outcome not in RESOLVE_OUTCOMES:
+            raise InvalidResolution("invalid_resolver_outcome")
+        refs = {
+            f"c{index}": theme_id
+            for index, theme_id in enumerate(shortlists[claim_ref], start=1)
+        }
+        target_ref = raw.get("target_ref")
+        if not isinstance(target_ref, str) or (
+            target_ref != "none" and target_ref not in refs
+        ):
+            raise InvalidResolution("unknown_target_ref")
+        target = refs.get(target_ref)
+        if outcome in _TARGETED_OUTCOMES and target is None:
+            raise InvalidResolution("resolver_target_required")
+        spans = raw.get("evidence_spans")
+        if not isinstance(spans, list) or not all(isinstance(span, str) for span in spans):
+            raise InvalidResolution("evidence_spans_must_be_strings")
+        if set(raw) - _DECISION_FIELDS or not isinstance(raw.get("rationale"), str):
+            raise InvalidResolution("invalid_decision_fields")
+        parsed[claim_ref] = ResolverDecision(
+            outcome=outcome,
+            target_theme_id=target,
+            evidence_spans=tuple(spans),
+            rationale=raw["rationale"],
         )
+    if len(parsed) != len(shortlists):
+        raise InvalidResolution("missing_claim_ref")
+    return parsed

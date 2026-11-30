@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -19,6 +20,8 @@ from app.models.economic_taxonomy import (
     EconomicTheme,
     EconomicThemeAlias,
     EconomicThemeFacet,
+    EconomicThemeRelationship,
+    EconomicThemeRevision,
     TaxonomyVersion,
 )
 from app.models.economic_taxonomy_runtime import (
@@ -45,6 +48,7 @@ from app.services.economic_taxonomy_processor import (
     ProviderResultUnavailable,
 )
 from app.services.economic_taxonomy_seed import seed_initial_dimensions
+from app.services.economic_theme_resolution import InvalidResolution
 from sqlalchemy import func, select
 
 NOW = datetime(2026, 9, 21, 8, 0, tzinfo=timezone.utc)
@@ -90,10 +94,20 @@ class AdvanceHeadAfterResolution:
             authority.processing_head_revision += 1
 
 
-def _seed_head(db_session, *, with_memory: bool):
+def _seed_head(db_session, *, with_memory: bool, extra_themes=()):
     repo = EconomicTaxonomyRepository(db_session)
     draft = repo.create_draft(actor="test:author", reason="processor fixture")
     seed_initial_dimensions(repo, draft.id, actor="test:author")
+    for name in extra_themes:
+        repo.create_theme(
+            draft.id,
+            display_name=name,
+            definition=f"{name} exposure.",
+            mechanism=f"{name} supply and demand",
+            lifecycle="established",
+            lifecycle_policy_version="lifecycle-v1",
+            actor="test:author",
+        )
     memory = None
     if with_memory:
         memory = repo.create_theme(
@@ -672,3 +686,227 @@ def test_economic_mode_social_assignment_preserves_source_identity_and_recapture
         assert latest.state == "rejected"
         assert latest.evidence_packet_id == recaptured.packet_id
         assert session.scalar(select(func.count()).select_from(ClassificationAttempt)) == 1
+
+
+class ResolveProvider:
+    def __init__(self, *decisions):
+        self.decisions = list(decisions)
+        self.calls = []
+
+    def resolve(self, **request):
+        self.calls.append(request)
+        return {
+            "decisions": self.decisions,
+            "provider_request_id": "resolve-request-1",
+            "actual_cost": "0",
+        }
+
+
+class CrashAfterResolution:
+    def __init__(self):
+        self.raised = False
+
+    def after(self, point: str):
+        if point == "resolution_complete" and not self.raised:
+            self.raised = True
+            raise RuntimeError("injected crash")
+
+
+def _decision(
+    outcome="distinct", target_ref="c1", spans=("as Memory prices fell",), ref="k1"
+):
+    return {
+        "claim_ref": ref,
+        "outcome": outcome,
+        "target_ref": target_ref,
+        "evidence_spans": list(spans),
+        "rationale": "HBM pricing moves apart from commodity memory.",
+    }
+
+
+def _hbm_naming_memory():
+    # Its name shares no word or facet with Memory; only the evidence names it.
+    candidate = _candidate()
+    candidate["evidence_spans"] = ["HBM demand rose as Memory prices fell."]
+    return candidate
+
+
+def _resolver_processor(provider, *, fault=None):
+    return EconomicTaxonomyProcessor(
+        SessionLocal,
+        resolver_policy_version="resolver-v2",
+        naming_policy_version="naming-v1",
+        derivation_policy_version="derive-v1",
+        lifecycle_policy_version="lifecycle-v1",
+        provider=provider,
+        fault_injector=fault,
+    )
+
+
+def _head_relationships(session):
+    head = session.get(TaxonomyAuthority, 1).processing_taxonomy_version_id
+    return session.scalars(
+        select(EconomicThemeRelationship).where(
+            EconomicThemeRelationship.taxonomy_version_id == head
+        )
+    ).all()
+
+
+def test_provider_distinct_with_quoted_evidence_writes_one_contrast_row(db_session):
+    _seed_head(db_session, with_memory=True)
+    memory_id = db_session.scalar(select(EconomicTheme.id))
+    request = _leased_request(db_session, item="contrast-post")
+    _reviewed(db_session, request, _hbm_naming_memory())
+
+    _resolver_processor(ResolveProvider(_decision())).process(
+        request.id, request.lease_token
+    )
+
+    with SessionLocal() as session:
+        hbm_id = session.scalar(select(ClaimAssignment.economic_theme_id))
+        rows = _head_relationships(session)
+        assert [
+            (row.source_theme_id, row.target_theme_id, row.kind, row.discriminator)
+            for row in rows
+        ] == [(hbm_id, memory_id, "distinct", "contrast")]
+        comment = json.loads(rows[0].review_comment)
+        assert comment == {
+            "policy_version": "resolver-v2",
+            "rationale": "HBM pricing moves apart from commodity memory.",
+            "evidence_spans": ["as Memory prices fell"],
+            "provider_request_id": "resolve-request-1",
+        }
+        attempt = session.scalar(
+            select(ProviderAttempt).where(ProviderAttempt.operation_kind == "resolve")
+        )
+        assert attempt.outcome == "success"
+        assert attempt.events[-1].event_payload["decisions"] == [_decision()]
+
+
+def test_provider_distinct_span_missing_from_evidence_writes_no_row(db_session):
+    _seed_head(db_session, with_memory=True)
+    request = _leased_request(db_session, item="unquoted-contrast-post")
+    _reviewed(db_session, request, _hbm_naming_memory())
+    provider = ResolveProvider(_decision(spans=("Memory prices collapsed",)))
+
+    result = _resolver_processor(provider).process(request.id, request.lease_token)
+
+    with SessionLocal() as session:
+        assert _head_relationships(session) == []
+        assert session.scalar(select(func.count()).select_from(EconomicTheme)) == 2
+    assert result.created_identity_count == 1
+    assert len(provider.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "decisions",
+    (
+        [_decision(target_ref="c2")],
+        [_decision(), _decision()],
+        [{key: value for key, value in _decision().items() if key != "rationale"}],
+        [{**_decision(), "confidence": 0.9}],
+    ),
+    ids=("unknown-target-ref", "duplicate-claim-ref", "missing-rationale", "extra-field"),
+)
+def test_invalid_resolver_refs_are_a_terminal_provider_failure(db_session, decisions):
+    _seed_head(db_session, with_memory=True)
+    request = _leased_request(db_session, item="invalid-refs-post")
+    _reviewed(db_session, request, _hbm_naming_memory())
+
+    with pytest.raises(InvalidResolution):
+        _resolver_processor(ResolveProvider(*decisions)).process(
+            request.id, request.lease_token
+        )
+
+    with SessionLocal() as session:
+        attempt = session.scalar(
+            select(ProviderAttempt).where(ProviderAttempt.operation_kind == "resolve")
+        )
+        assert attempt.outcome == "terminal_failure"
+        assert attempt.events[-1].event_payload == {"failure_code": "invalid_schema"}
+        assert session.scalar(select(func.count()).select_from(ClassificationAttempt)) == 0
+
+
+def test_provider_equivalent_reuses_the_shortlisted_theme(db_session):
+    _seed_head(db_session, with_memory=True)
+    memory_id = db_session.scalar(select(EconomicTheme.id))
+    request = _leased_request(db_session, item="equivalent-post")
+    _reviewed(db_session, request, _hbm_naming_memory())
+    provider = ResolveProvider(_decision(outcome="equivalent"))
+
+    result = _resolver_processor(provider).process(request.id, request.lease_token)
+
+    with SessionLocal() as session:
+        assert session.scalar(select(ClaimAssignment.economic_theme_id)) == memory_id
+        assert session.scalar(select(func.count()).select_from(EconomicTheme)) == 1
+    assert result.created_identity_count == 0
+
+
+def test_same_name_claims_keep_their_own_equivalent_targets(db_session):
+    _seed_head(db_session, with_memory=True, extra_themes=("Storage",))
+    request = _leased_request(db_session, item="two-equivalents-post")
+    first, second = _hbm_naming_memory(), _hbm_naming_memory()
+    first["evidence_spans"] = ["HBM demand rose as Memory and Storage prices fell."]
+    second["evidence_spans"] = ["HBM output grew while Memory and Storage lagged."]
+    second["candidate_key"] = "hbm-2"
+    _reviewed(db_session, request, candidates=[first, second])
+    provider = ResolveProvider(
+        _decision(outcome="equivalent", target_ref="c1", ref="k1"),
+        _decision(outcome="equivalent", target_ref="c2", ref="k2"),
+    )
+
+    _resolver_processor(provider).process(request.id, request.lease_token)
+
+    with SessionLocal() as session:
+        names = dict(
+            session.execute(
+                select(EconomicThemeRevision.theme_id, EconomicThemeRevision.display_name)
+            ).all()
+        )
+        assigned = sorted(
+            names[theme_id]
+            for theme_id in session.scalars(select(ClaimAssignment.economic_theme_id))
+        )
+    assert assigned == ["Memory", "Storage"]
+
+
+def test_only_distinct_claims_with_a_shortlist_reach_the_provider(db_session):
+    _seed_head(db_session, with_memory=True)
+    request = _leased_request(db_session, item="mixed-post")
+    no_shortlist = _candidate("Artificial Intelligence", {"technology": "AI"})
+    no_shortlist["evidence_spans"] = ["AI demand rose."]
+    _reviewed(
+        db_session,
+        request,
+        candidates=[
+            _candidate("Memory", {"industry": "Memory"}),
+            _hbm_naming_memory(),
+            no_shortlist,
+        ],
+    )
+    provider = ResolveProvider(_decision())
+
+    _resolver_processor(provider).process(request.id, request.lease_token)
+
+    [call] = provider.calls
+    assert [(claim["claim_ref"], claim["display_name"]) for claim in call["claims"]] == [
+        ("k1", "HBM")
+    ]
+    assert [row["ref"] for row in call["claims"][0]["candidates"]] == ["c1"]
+    assert call["policy_version"] == "resolver-v2"
+
+
+def test_retry_after_a_crash_reuses_the_recorded_resolution(db_session):
+    _seed_head(db_session, with_memory=True)
+    request = _leased_request(db_session, item="resolve-crash-post")
+    _reviewed(db_session, request, _hbm_naming_memory())
+    provider = ResolveProvider(_decision())
+    processor = _resolver_processor(provider, fault=CrashAfterResolution())
+
+    with pytest.raises(RuntimeError, match="injected crash"):
+        processor.process(request.id, request.lease_token)
+    processor.process(request.id, request.lease_token)
+
+    assert len(provider.calls) == 1
+    with SessionLocal() as session:
+        assert len(_head_relationships(session)) == 1
