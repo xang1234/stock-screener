@@ -40,7 +40,7 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _read_only_session_factory():
+def read_only_session_factory():
     """Sessions whose every transaction is READ ONLY. SQLite, the test database, has no such mode."""
     if engine.dialect.name != "postgresql":
         return SessionLocal
@@ -55,7 +55,7 @@ def _read_only_session_factory():
     )
     with factory() as db:
         if db.execute(text("SHOW transaction_read_only")).scalar() != "on":
-            raise RuntimeError("the dry run could not open a read-only transaction")
+            raise RuntimeError("could not open a read-only transaction")
     return factory
 
 
@@ -73,7 +73,7 @@ def _session_line(replay: SessionReplay) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     options = _build_parser().parse_args(argv)
-    session_factory = _read_only_session_factory() if options.dry_run else SessionLocal
+    session_factory = read_only_session_factory() if options.dry_run else SessionLocal
     mode = "dry run, nothing written" if options.dry_run else "writing picks"
     print(f"Replaying {options.market}: {mode}", flush=True)
     sessions = picks = failed = 0
