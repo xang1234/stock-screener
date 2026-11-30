@@ -31,6 +31,7 @@ from app.scripts.scoreboard_ledger import (
     parse_timestamp,
     write_ledger,
 )
+from app.services.factor_attribution_service import local_market_factors
 from app.services.market_calendar_service import MarketCalendarService
 from app.services.static_advertised_paths import (
     StaticAdvertisedPathError,
@@ -120,13 +121,13 @@ def after_baseline(*days: LedgerDay) -> dict[date, LedgerDay]:
     return as_ledger(ledger_day(date(2026, 10, 2), "2026-10-03T02:00:00Z", presets, days[0].origin), *days)
 
 
-def score(db, calendar, ledger, as_of: date, *, market: str = "US", presets=PRESETS) -> dict:
+def score(db, calendar, ledger, as_of: date, *, market: str = "US", presets=PRESETS, wrap=lambda table: table) -> dict:
     return build_scoreboard(
         ledger,
         market=market,
         as_of_date=as_of,
         preset_screens=presets,
-        prices=StockPriceTable(db, start=min(ledger), through=as_of),
+        prices=wrap(StockPriceTable(db, start=min(ledger), through=as_of)),
         calendar=calendar,
         generated_at=NOW,
     )
@@ -872,6 +873,57 @@ def test_a_ledger_with_no_sessions_scores_without_alpha(db, calendar) -> None:
 
     assert payload["benchmark"] == "SPY"
     assert {block["capm"]["status"] for block in only_cohort(payload)["horizons"]} == {"no_factor_data"}
+
+
+class PriceCache:
+    """``table``'s frames as PriceCacheService serves them: none under ``minimum_rows``, 50 by default."""
+
+    def __init__(self, table: StockPriceTable) -> None:
+        self._table = table
+
+    def get_many_cached_only(self, symbols, period="5y", *, minimum_rows=50):
+        return {
+            symbol: frame if frame is not None and len(frame) >= minimum_rows else None
+            for symbol, frame in self._table.get_many_cached_only(symbols).items()
+        }
+
+
+class OhlcOnly(PriceCache):
+    """``table``'s frames with no ``Adj Close`` column."""
+
+    def get_many_cached_only(self, symbols, period="", *, minimum_rows=1):
+        frames = self._table.get_many_cached_only(symbols)
+        return {symbol: None if frame is None else frame.drop(columns="Adj Close") for symbol, frame in frames.items()}
+
+
+def test_a_price_cache_serves_histories_shorter_than_its_default_minimum(db, calendar) -> None:
+    add_capm_bars(db, calendar, beta=1.5, alpha_daily=0.002)
+    # 43 sessions of bars, under PriceCacheService's default of 50.
+    as_of = date(2026, 9, 30)
+
+    payload = score(db, calendar, CAPM_LEDGER, as_of, wrap=PriceCache)
+
+    assert payload["benchmark"] == "SPY"
+    assert horizon(only_cohort(payload), 60)["capm"]["status"] == "ok"
+    assert payload == score(db, calendar, CAPM_LEDGER, as_of)
+
+
+def test_local_market_factors_serves_a_benchmark_shorter_than_the_cache_default(db, calendar) -> None:
+    add_capm_bars(db, calendar, beta=1.5, alpha_daily=0.002)
+    sessions = calendar.trading_days("US", date(2026, 7, 31), date(2026, 9, 30))
+    prices = PriceCache(StockPriceTable(db, start=sessions[0], through=sessions[-1]))
+
+    assert len(local_market_factors(prices, "SPY", sessions)) == len(sessions) - 1
+
+
+def test_frames_without_an_adjusted_close_column_leave_alpha_unavailable(db, calendar) -> None:
+    add_capm_bars(db, calendar, beta=1.5, alpha_daily=0.002)
+    with_adjusted = score(db, calendar, CAPM_LEDGER, CAPM_AS_OF)
+
+    payload = score(db, calendar, CAPM_LEDGER, CAPM_AS_OF, wrap=OhlcOnly)
+
+    assert {block["capm"]["status"] for block in only_cohort(payload)["horizons"]} == {"no_factor_data"}
+    assert without_capm(payload) == without_capm(with_adjusted)
 
 
 def write_artifact(root: Path, as_of: str = "2026-10-12", market: str = "US") -> Path:
