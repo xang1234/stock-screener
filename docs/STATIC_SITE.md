@@ -94,6 +94,8 @@ Each horizon block has `sample_size`, `signal_dates`, `effective_dates`, `pendin
 
 ## Factor Attribution
 
+The scoreboard's factor card asks whether the Minervini top 10 beats the market after adjusting for risk. Each completed session takes the 10 template passers with the highest Minervini score. Funds are left out when their industry label names them as one, so a fund with no industry label can still be picked. Each pick is held for 5, 20 or 60 sessions, equal weight, close to close. The daily returns of the stocks held are regressed on the market's factors. The card shows the alpha with its 95% range, a growth-of-100 chart of the picks against what the selected model predicts and against the market, and each factor's loading in plain words. These picks differ from the scoreboard table's Minervini row, which counts stocks newly entering the screen's filter. The US chart ends where Ken French's data does, about two months back, and the card counts the portfolio days after that.
+
 Each market in `FACTOR_MARKETS` (`backend/app/scripts/factor_markets.py`: US, JP and HK) can advertise `assets.factor_attribution = {"path": "markets/<m>/factor_attribution.json"}`, the Backtest page's fit of the Minervini top 10 each session. US is fitted on Ken French's Fama-French and momentum factors, with every model. JP and HK are fitted on the local market alone (CAPM): `mkt_rf` is the daily return of the market's ETF (`1306.T`, `2800.HK`) from its adjusted close, so dividends count, and `rf` is 0. That biases alpha by about (1 - beta) x rf, far inside the alpha's standard error.
 
 The file holds:
