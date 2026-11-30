@@ -855,6 +855,25 @@ def test_adjusted_closes_reach_only_the_capm_fit(db, calendar) -> None:
     assert horizon(only_cohort(after), 60)["capm"] != horizon(only_cohort(before), 60)["capm"]
 
 
+def test_a_ledger_with_no_sessions_scores_without_alpha(db, calendar) -> None:
+    add_capm_bars(db, calendar, beta=1.5, alpha_daily=0.002)
+    saturday = date(2026, 10, 10)
+    ledger = as_ledger(ledger_day(saturday, "2026-10-11T02:00:00Z", {"minervini": (DEF_A, ["PICK"])}))
+
+    payload = build_scoreboard(
+        ledger,
+        market="US",
+        as_of_date=saturday,
+        preset_screens=PRESETS,
+        prices=StockPriceTable(db, start=date(2026, 7, 31), through=saturday),
+        calendar=calendar,
+        generated_at=NOW,
+    )
+
+    assert payload["benchmark"] == "SPY"
+    assert {block["capm"]["status"] for block in only_cohort(payload)["horizons"]} == {"no_factor_data"}
+
+
 def write_artifact(root: Path, as_of: str = "2026-10-12", market: str = "US") -> Path:
     market_dir = root / f"static-market-{market}"
     prefix = f"markets/{market.lower()}"
