@@ -307,11 +307,10 @@ MU_GROUNDING = {
 }
 
 
-def _hbm_spans(db_session, spans, grounding=MU_GROUNDING):
-    request = _request(db_session, text=HBM_POST, grounding_snapshot=grounding)
-    result = _extractor(
-        FakeProvider(_payload(_candidate("HBM Memory", spans=spans)))
-    ).extract(request)
+def _hbm_spans(db_session, spans, grounding=MU_GROUNDING, text=HBM_POST, **fields):
+    request = _request(db_session, text=text, grounding_snapshot=grounding)
+    candidate = {**_candidate("HBM Memory"), "evidence_spans": spans, **fields}
+    result = _extractor(FakeProvider(_payload(candidate))).extract(request)
     return result.result_payload["candidates"][0]
 
 
@@ -352,6 +351,106 @@ def test_security_whose_token_is_not_in_the_text_adds_nothing(db_session):
     }
 
     assert _hbm_spans(db_session, spans, grounding)["evidence_spans"] == spans
+
+
+def test_security_sentence_never_stands_in_for_missing_spans(db_session):
+    candidate = _hbm_spans(db_session, [])
+
+    assert candidate["evidence_spans"] == []
+    assert "quoted_evidence_required" in candidate["review_reasons"]
+
+
+def test_securities_that_are_not_a_list_add_no_quote(db_session):
+    spans = ["its HBM output is sold out through 2027"]
+
+    assert _hbm_spans(db_session, spans, securities=42)["evidence_spans"] == spans
+
+
+@pytest.mark.parametrize(
+    ("span", "text", "token", "quote"),
+    [
+        (
+            "HBM demand rose.",
+            "HBM demand rose.\n关注$MU，HBM产能售罄。",
+            "$MU",
+            "关注$MU，HBM产能售罄。",
+        ),
+        (
+            "HBM demand rose.",
+            "HBM demand rose. Traders bought $MU.T today. Micron ($MU) sold out.",
+            "$MU",
+            "Micron ($MU) sold out.",
+        ),
+        (
+            "AI demand rose.",
+            "AI demand rose. Acme ($AI) is hiring.",
+            "$AI",
+            "Acme ($AI) is hiring.",
+        ),
+    ],
+    ids=["cjk_before_token", "exchange_suffix_is_another_token", "bare_symbol"],
+)
+def test_security_quote_matches_only_the_grounded_token(
+    db_session, span, text, token, quote
+):
+    grounding = {
+        "company_resolutions": [
+            {
+                "raw_token": token,
+                "symbol": token[1:],
+                "security_id": "42",
+                "status": "resolved",
+            }
+        ]
+    }
+
+    candidate = _hbm_spans(db_session, [span], grounding, text=text)
+
+    assert candidate["evidence_spans"] == [span, quote]
+
+
+def test_facet_value_inside_another_word_is_not_quoted(db_session):
+    request = _request(
+        db_session, text="Management said margins rose. AI chips sold out."
+    )
+    provider = FakeProvider(
+        _payload(
+            _candidate(
+                "AI Chips",
+                facets={"end_market": "AI", "product": "chips"},
+                spans=["AI chips sold out."],
+                relationship_evidence=["Management said margins rose"],
+            )
+        )
+    )
+
+    candidate = _extractor(provider).extract(request).result_payload["candidates"][0]
+
+    assert "relationship_evidence_not_in_packet" in candidate["review_reasons"]
+    assert candidate["raw_facets"] == {"end_market": "AI", "product": "chips"}
+
+
+def test_quotes_tied_on_different_facets_are_held(db_session):
+    text = "HBM supplies AI accelerators. AI memory demand rose."
+    request = _request(db_session, text=text)
+    provider = FakeProvider(
+        _payload(
+            _candidate(
+                "AI Memory",
+                facets={"end_market": "AI", "industry": "memory", "product": "HBM"},
+                spans=[text],
+                relationship_evidence=[
+                    "HBM supplies AI accelerators",
+                    "AI memory demand rose",
+                ],
+            )
+        )
+    )
+
+    candidate = _extractor(provider).extract(request).result_payload["candidates"][0]
+
+    assert "relationship_evidence_not_in_packet" in candidate["review_reasons"]
+    assert candidate["dropped_facets"] == []
 
 
 def test_relationship_quote_supporting_no_facet_is_still_held(db_session):

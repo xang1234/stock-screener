@@ -216,6 +216,17 @@ _CANDIDATE_STATUSES = ("accepted_candidates", "review_required")
 _CANDIDATE_KINDS = ("economic_exposure", "technical_setup")
 
 
+def _names(term: str, text: str) -> bool:
+    """Whether text names term as a whole word or phrase, ignoring case.
+
+    Word boundaries are ASCII, so "关注$MU" names "$MU", and a following
+    ".<letter>" continues the word, so "$MU.T" does not.
+    """
+    word = "[A-Za-z0-9_]"
+    pattern = rf"(?<!{word}){re.escape(term)}(?!{word}|\.[A-Za-z])"
+    return re.search(pattern, text, re.IGNORECASE) is not None
+
+
 def _answer_schema(dimensions: Iterable[str]) -> dict[str, Any]:
     """JSON schema of the provider answer the extractor accepts."""
 
@@ -601,11 +612,14 @@ class EconomicExposureExtractor:
         """Packet sentences naming each listed security that no span names.
 
         The claim reviewer sees only the quotes, so a listed security needs one
-        that shows its grounded ticker.
+        that shows its grounded ticker. The sentence supplements the model's
+        spans and never replaces them, so a candidate without spans gets none.
         """
+        if not spans or not isinstance(securities, list):
+            return []
         listed = {
             str(row.get("security_id"))
-            for row in securities or []
+            for row in securities
             if isinstance(row, Mapping) and row.get("security_id") is not None
         }
         resolutions = (evidence.get("grounding_snapshot") or {}).get(
@@ -623,22 +637,10 @@ class EconomicExposureExtractor:
         for row in resolutions:
             if not isinstance(row, Mapping) or str(row.get("security_id")) not in listed:
                 continue
-            raw_token, symbol = (
-                re.compile(rf"(?<!\w){re.escape(str(token))}(?!\w)", re.IGNORECASE)
-                if token
-                else None
-                for token in (row.get("raw_token"), row.get("symbol"))
-            )
-            if raw_token is None or any(
-                pattern.search(span)
-                for span in spans
-                for pattern in (raw_token, symbol)
-                if pattern
-            ):
+            token = str(row.get("raw_token") or "")
+            if not token or any(_names(token, span) for span in spans):
                 continue
-            quotes.extend(
-                next(([s] for s in sentences if raw_token.search(s)), [])
-            )
+            quotes.extend(next(([s] for s in sentences if _names(token, s)), []))
         return quotes
 
     @staticmethod
@@ -646,27 +648,25 @@ class EconomicExposureExtractor:
         relationship_evidence: list[str],
         raw_facets: Mapping[str, Any],
         evidence_text: str,
-    ) -> set[str]:
+    ) -> frozenset[str]:
         """Facets named by the packet quote that covers the most of them.
 
-        On a tie, prefer the quote that does not rest on `product`, the facet
-        the model most often adds incidentally.
+        Empty when quotes tie on count but name different facets, since no
+        single quote then supports the claim.
         """
         corpus = evidence_text.casefold()
         candidates = [
-            {
+            frozenset(
                 key
                 for key, value in raw_facets.items()
-                if value is not None and str(value).casefold() in quote.casefold()
-            }
+                if value is not None and _names(str(value), quote)
+            )
             for quote in relationship_evidence
             if quote.casefold() in corpus
         ]
-        return max(
-            candidates,
-            key=lambda kept: (len(kept), "product" not in kept),
-            default=set(),
-        )
+        most = max(map(len, candidates), default=0)
+        best = {kept for kept in candidates if len(kept) == most}
+        return best.pop() if len(best) == 1 else frozenset()
 
     @staticmethod
     def _packet_snapshot(packet: EvidencePacket) -> dict[str, Any]:
