@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_validator
 
 
 class ValidationSourceKind(str, Enum):
@@ -151,6 +151,18 @@ class FactorFitSummary(BaseModel):
     r_squared: float
     n_days: int
     hac_lags: int
+    # The model's predicted growth of 1.0 over FactorAttributionResponse.growth.dates: each day
+    # compounds rf plus the loadings times the factors, with no alpha.
+    expected: list[float] = []
+
+
+class FactorGrowth(BaseModel):
+    """Growth of 1.0 over the fit days, in order: the picks' portfolio and the market (mkt_rf + rf)."""
+
+    # The card draws from the first day, so a series with none is broken.
+    dates: list[str] = Field(min_length=1)
+    picks: list[float]
+    market: list[float]
 
 
 class FactorAttributionResponse(BaseModel):
@@ -168,6 +180,17 @@ class FactorAttributionResponse(BaseModel):
     fit_days: int = 0
     # One per factor model when status is ok, else empty.
     fits: list[FactorFitSummary] = []
+    # Present when status is ok; files written before it have none.
+    growth: FactorGrowth | None = None
+
+    @model_validator(mode="after")
+    def _one_value_per_date(self) -> FactorAttributionResponse:
+        if self.growth is not None:
+            days = len(self.growth.dates)
+            series = [self.growth.picks, self.growth.market, *(fit.expected for fit in self.fits)]
+            if any(len(values) != days for values in series):
+                raise ValueError("every growth series needs one value per date")
+        return self
 
 
 class StockValidationResponse(BaseModel):

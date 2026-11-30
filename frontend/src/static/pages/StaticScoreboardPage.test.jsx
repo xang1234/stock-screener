@@ -664,7 +664,9 @@ const serveFactor = (body, { scoreboard = scoreboardFixture } = {}) => fetch.moc
   '/static-data/g/g1/markets/us/scoreboard.json': scoreboard,
   [FACTOR_URL]: body,
 }[url]));
-const factorHorizon = (name) => within(screen.getByRole('group', { name: 'Factor horizon' })).getByRole('button', { name });
+const FACTOR_HEADING = 'Do Minervini picks beat the market after adjusting for risk?';
+const factorHorizon = (name) => within(screen.getByRole('group', { name: 'Holding period' })).getByRole('button', { name });
+const openFactorMethod = () => fireEvent.click(screen.getByRole('button', { name: 'How this is calculated' }));
 const factorModels = () => within(screen.getByRole('group', { name: 'Factor model' })).getAllByRole('button').map((button) => button.textContent);
 
 describe('StaticScoreboardPage factor attribution', () => {
@@ -677,22 +679,24 @@ describe('StaticScoreboardPage factor attribution', () => {
     window.localStorage.clear();
   });
 
-  it('opens at 20 sessions with the FF5+Mom alpha, names its picks, and switches horizon', async () => {
+  it('opens at 20 sessions with the all-six alpha, names its picks under the method, and switches holding period', async () => {
     serveFactor(factorFile());
     renderRoute('/scoreboard');
 
-    expect(await screen.findByText('-11.6%/yr')).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Factor attribution' })).toBeInTheDocument();
+    expect(await screen.findByText('\u221211.6%')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: FACTOR_HEADING })).toBeInTheDocument();
+    expect(factorHorizon('20 sessions')).toHaveAttribute('aria-pressed', 'true');
+    openFactorMethod();
     expect(screen.getByText(/^Picks are the Minervini top 10 each session, replayed through 2026-10-29 and recorded by the site after, counted from 2025-10-13 through 2026-11-20\./))
       .toBeInTheDocument();
-    expect(screen.getByText('Every pick held 20 sessions as one daily portfolio, regressed on Fama-French factors.')).toBeInTheDocument();
-    expect(factorModels()).toEqual(['CAPM', 'FF3', 'Carhart', 'FF5+Mom']);
+    expect(screen.getByText('Every pick is held 20 sessions. The picks held each day form one equal-weight portfolio, and its daily return'
+      + ' above the risk-free rate is regressed on Fama-French factors.')).toBeInTheDocument();
+    expect(factorModels()).toEqual(['Market only', '+ Size & value', '+ Momentum', 'All six']);
     expect(screen.getByText(/factor data through 2026-09-30 \(Ken French, monthly\)\. 41 portfolio days after that are left out\./)).toBeInTheDocument();
-    expect(factorHorizon('20 sessions')).toHaveAttribute('aria-pressed', 'true');
 
     fireEvent.click(factorHorizon('5 sessions'));
     expect(screen.getByText('No stable fit')).toBeInTheDocument();
-    expect(screen.queryByText('-11.6%/yr')).not.toBeInTheDocument();
+    expect(screen.queryByText('\u221211.6%')).not.toBeInTheDocument();
 
     fireEvent.click(factorHorizon('60 sessions'));
     expect(screen.getByText('No picks yet')).toBeInTheDocument();
@@ -710,14 +714,38 @@ describe('StaticScoreboardPage factor attribution', () => {
     renderRoute('/scoreboard');
 
     expect(await screen.findByText(title)).toBeInTheDocument();
-    expect(screen.queryByText(/\/yr/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/a year/)).not.toBeInTheDocument();
+  });
+
+  it('sits after the live table and before the recovered sections', async () => {
+    serveFactor(factorFile());
+    renderRoute('/scoreboard');
+
+    const card = await screen.findByRole('heading', { name: FACTOR_HEADING });
+    const before = (earlier, later) => Boolean(earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(before(screen.getByText('Recorded live'), card)).toBe(true);
+    expect(before(card, screen.getByText('Recovered'))).toBe(true);
+  });
+
+  it('draws growth of 100 when the file has it, and leaves the chart out of a file written before it', async () => {
+    const growth = { dates: ['2026-10-01', '2026-10-02'], picks: [1.01, 1.08], market: [1.0, 1.12] };
+    const fits = FACTOR_OK.fits.map((fit) => ({ ...fit, expected: [1.0, 1.15] }));
+    serveFactor(factorFile({ 20: { ...FACTOR_OK, growth, fits }, 60: FACTOR_OK }));
+    renderRoute('/scoreboard');
+
+    expect(await screen.findByRole('img', { name: 'Growth of 100 from 2026-10-01 to 2026-10-02: picks 108, expected from exposures 115, market 112.' }))
+      .toBeInTheDocument();
+
+    fireEvent.click(factorHorizon('60 sessions'));
+    expect(screen.getByText('\u221211.6%')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Growth of 100' })).not.toBeInTheDocument();
   });
 
   it('is left out and never fetched when the market does not advertise it', async () => {
     renderRoute('/scoreboard');
     await screen.findByText('Recorded live');
 
-    expect(screen.queryByRole('heading', { name: 'Factor attribution' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: FACTOR_HEADING })).not.toBeInTheDocument();
     expect(fetch.mock.calls.map(([url]) => url)).not.toContain(FACTOR_URL);
   });
 
@@ -727,7 +755,7 @@ describe('StaticScoreboardPage factor attribution', () => {
     await screen.findByText('Recorded live');
 
     await waitFor(() => expect(fetch.mock.calls.map(([url]) => url)).toContain(FACTOR_URL));
-    expect(screen.queryByRole('heading', { name: 'Factor attribution' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: FACTOR_HEADING })).not.toBeInTheDocument();
   });
 
   const capm = (fields) => ({ ...FACTOR_OK, factors_through: '2026-11-27', days_after_factors: 0, fits: [loadingsFit('capm', { mkt_rf: 1.1 }, 3.2)], ...fields });
@@ -746,17 +774,30 @@ describe('StaticScoreboardPage factor attribution', () => {
     },
   }[url]));
 
-  it('names a local market fit, offers only its CAPM, and says the site recorded its picks', async () => {
+  it('names a local market fit, offers no model choice for its CAPM alone, and says the site recorded its picks', async () => {
     serveJapan({ 20: capm() });
     renderRoute('/scoreboard?market=JP');
 
-    expect(await screen.findByText('+3.2%/yr')).toBeInTheDocument();
-    expect(screen.getByText('Every pick held 20 sessions as one daily portfolio, regressed on the local market, 1306.T with dividends.')).toBeInTheDocument();
-    expect(factorModels()).toEqual(['CAPM']);
-    expect(screen.getByText('242 days, 35.8 holdings a day on average, market data through 2026-11-27.')).toBeInTheDocument();
+    expect(await screen.findByText('+3.2%')).toBeInTheDocument();
+    openFactorMethod();
+    expect(screen.getByText('Every pick is held 20 sessions. The picks held each day form one equal-weight portfolio, and its daily return'
+      + ' is regressed on the local market, 1306.T with dividends (CAPM).')).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Factor model' })).not.toBeInTheDocument();
+    expect(screen.getByText('242 trading days, 35.8 holdings a day on average. Uses market data through 2026-11-27.')).toBeInTheDocument();
     expect(screen.getByText('Picks are the Minervini top 10 each session, recorded by the site, counted from 2026-10-22 through 2026-11-20.'
       + ' Daily returns with no stop-loss. A stock that delists can drop out for lack of prices.')).toBeInTheDocument();
     expect(screen.queryByText(/Ken French|Fama-French|Replayed/)).not.toBeInTheDocument();
+  });
+
+  it('draws a local market growth of 100 with no currency sign', async () => {
+    const growth = { dates: ['2026-10-01', '2026-10-02'], picks: [1.01, 1.08], market: [1.0, 1.12] };
+    serveJapan({ 20: capm({ growth, fits: capm().fits.map((fit) => ({ ...fit, expected: [1.0, 1.15] })) }) });
+    renderRoute('/scoreboard?market=JP');
+
+    expect(await screen.findByRole('img', { name: 'Growth of 100 from 2026-10-01 to 2026-10-02: picks 108, expected from exposures 115, market 112.' }))
+      .toBeInTheDocument();
+    const card = screen.getByRole('heading', { name: FACTOR_HEADING }).closest('section');
+    expect(within(card).queryByText(/[$¥]/)).not.toBeInTheDocument();
   });
 
   it('says how many portfolio days a lagging benchmark leaves out, and names it while the fit waits', async () => {
@@ -766,7 +807,9 @@ describe('StaticScoreboardPage factor attribution', () => {
     });
     renderRoute('/scoreboard?market=JP');
 
-    expect(await screen.findByText('242 days, 35.8 holdings a day on average, market data through 2026-11-20.'
+    await screen.findByText('+3.2%');
+    openFactorMethod();
+    expect(screen.getByText('242 trading days, 35.8 holdings a day on average. Uses market data through 2026-11-20.'
       + ' 5 portfolio days after that are left out.')).toBeInTheDocument();
     fireEvent.click(factorHorizon('60 sessions'));
     expect(screen.getByText('Waiting for factor data')).toBeInTheDocument();
@@ -774,11 +817,34 @@ describe('StaticScoreboardPage factor attribution', () => {
     expect(screen.queryByText(/Ken French/)).not.toBeInTheDocument();
   });
 
+  it('keeps its picked holding period when the market changes back to one already loaded', async () => {
+    const withFactor = (market) => ({ ...manifest.markets[market], assets: { ...manifest.markets[market].assets, factor_attribution: { path: `markets/${market.toLowerCase()}/factor_attribution.json` } } });
+    fetch.mockImplementation(async (url) => respondWith({
+      ...STATIC_FILES,
+      '/static-data/manifest.json': { ...manifest, markets: { ...manifest.markets, US: withFactor('US'), HK: withFactor('HK') } },
+      [FACTOR_URL]: factorFile({ 60: FACTOR_OK }),
+      '/static-data/g/g1/markets/hk/factor_attribution.json': {
+        ...factorFile({ 60: capm() }), market: 'HK', factors: { kind: 'local_market', benchmark: '2800.HK' },
+      },
+    }[url]));
+    renderRoute('/scoreboard');
+    await screen.findByText('\u221211.6%');
+    await switchMarket('Hong Kong');
+    await screen.findByText('\u221211.6%');
+
+    fireEvent.click(factorHorizon('60 sessions'));
+    expect(screen.getByText('+3.2%')).toBeInTheDocument();
+    await switchMarket('United States');
+
+    expect(await screen.findByText('\u221211.6%')).toBeInTheDocument();
+    expect(factorHorizon('60 sessions')).toHaveAttribute('aria-pressed', 'true');
+  });
+
   it('still shows when the scoreboard cannot be read', async () => {
     serveFactor(factorFile(), { scoreboard: null });
     renderRoute('/scoreboard');
 
     expect(await screen.findByText('The scoreboard is not available for US in this snapshot.')).toBeInTheDocument();
-    expect(await screen.findByText('-11.6%/yr')).toBeInTheDocument();
+    expect(await screen.findByText('\u221211.6%')).toBeInTheDocument();
   });
 });
