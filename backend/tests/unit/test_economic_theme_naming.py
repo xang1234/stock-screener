@@ -103,6 +103,19 @@ def test_an_industry_that_restates_ai_or_memory_never_doubles_the_name():
     assert named("AI memory") == "Artificial Intelligence"
 
 
+def test_ai_industry_spellings_share_one_defining_facet():
+    def named(industry):
+        result = name_candidate(
+            facets={"technology": "AI", "industry": industry}, snapshot=_snapshot()
+        )
+        return result.display_name, result.defining_facets
+
+    assert named("AI chip") == named("chip") == (
+        "AI Chip",
+        {"technology": "artificial_intelligence", "industry": "chip"},
+    )
+
+
 def test_commodity_and_industry_name_the_compound():
     for industry in ("miners", "Copper miners"):
         result = name_candidate(

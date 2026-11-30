@@ -114,11 +114,10 @@ def _deterministic_name(facets: Mapping[str, str]) -> tuple[str, tuple[str, ...]
     return None
 
 
-def _without_commodity(industry: str, commodity: str) -> str:
+def _without_tokens(industry: str, tokens) -> str:
     """'copper_miners' under commodity copper is the industry 'miners'."""
 
-    commodity_tokens = set(commodity.split("_"))
-    remainder = [token for token in industry.split("_") if token not in commodity_tokens]
+    remainder = [token for token in industry.split("_") if token not in tokens]
     return "_".join(remainder) or industry
 
 
@@ -174,9 +173,12 @@ def name_candidate(
         normalized[key] = normalize_facet(key, str(raw_value))
 
     if "commodity" in normalized and "industry" in normalized:
-        normalized["industry"] = _without_commodity(
-            normalized["industry"], normalized["commodity"]
+        normalized["industry"] = _without_tokens(
+            normalized["industry"], set(normalized["commodity"].split("_"))
         )
+    if normalized.get("technology") == "artificial_intelligence" and "industry" in normalized:
+        # The name and its defining facet agree: "AI chip" and "chip" are one industry.
+        normalized["industry"] = _without_tokens(normalized["industry"], _AI_TOKENS)
     candidate = ThemeNamingCandidate(raw_facets, normalized, validated_mechanism)
     if provider_namer is None:
         named = _deterministic_name(normalized)
