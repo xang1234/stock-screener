@@ -109,7 +109,13 @@ def _payload(*candidates, status="accepted_candidates"):
     }
 
 
-def _request(db_session, *, text="Memory pricing rose.", source_metadata=None):
+def _request(
+    db_session,
+    *,
+    text="Memory pricing rose.",
+    source_metadata=None,
+    grounding_snapshot=None,
+):
     db_session.add(
         TaxonomyAuthority(
             id=1,
@@ -132,6 +138,7 @@ def _request(db_session, *, text="Memory pricing rose.", source_metadata=None):
             available_at=NOW,
             evidence_channels=("narrative",),
             source_metadata=source_metadata or {},
+            grounding_snapshot=grounding_snapshot or {},
         )
     )
     request = EconomicTaxonomyWorkRepository(db_session).enqueue_request(
@@ -287,6 +294,64 @@ def test_incidental_facet_outside_relationship_quote_is_dropped(db_session):
         "product": None,
     }
     assert candidate["dropped_facets"] == ["product"]
+
+
+HBM_POST = (
+    "HBM demand is the fastest-growing part of AI memory, and Micron ($MU) says "
+    "its HBM output is sold out through 2027."
+)
+MU_GROUNDING = {
+    "company_resolutions": [
+        {"raw_token": "$MU", "symbol": "MU", "security_id": "42", "status": "resolved"}
+    ]
+}
+
+
+def _hbm_spans(db_session, spans, grounding=MU_GROUNDING):
+    request = _request(db_session, text=HBM_POST, grounding_snapshot=grounding)
+    result = _extractor(
+        FakeProvider(_payload(_candidate("HBM Memory", spans=spans)))
+    ).extract(request)
+    return result.result_payload["candidates"][0]
+
+
+def test_listed_security_gets_the_sentence_that_names_it(db_session):
+    candidate = _hbm_spans(
+        db_session,
+        [
+            "HBM demand is the fastest-growing part of AI memory",
+            "its HBM output is sold out through 2027",
+        ],
+    )
+
+    assert candidate["evidence_spans"] == [
+        "HBM demand is the fastest-growing part of AI memory",
+        "its HBM output is sold out through 2027",
+        HBM_POST,
+    ]
+    assert "evidence_span_not_in_packet" not in candidate["review_reasons"]
+
+
+def test_span_already_naming_the_ticker_adds_nothing(db_session):
+    spans = ["Micron ($MU) says its HBM output is sold out through 2027."]
+
+    assert _hbm_spans(db_session, spans)["evidence_spans"] == spans
+
+
+def test_security_whose_token_is_not_in_the_text_adds_nothing(db_session):
+    spans = ["its HBM output is sold out through 2027"]
+    grounding = {
+        "company_resolutions": [
+            {
+                "raw_token": "$NVDA",
+                "symbol": "NVDA",
+                "security_id": "42",
+                "status": "resolved",
+            }
+        ]
+    }
+
+    assert _hbm_spans(db_session, spans, grounding)["evidence_spans"] == spans
 
 
 def test_relationship_quote_supporting_no_facet_is_still_held(db_session):

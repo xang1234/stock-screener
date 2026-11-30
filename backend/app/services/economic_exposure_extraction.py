@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
@@ -502,6 +503,9 @@ class EconomicExposureExtractor:
         if not isinstance(spans, list):
             raise EvidenceSchemaError("evidence_spans_must_be_list")
         spans = [str(span).strip() for span in spans if str(span).strip()]
+        for quote in self._security_quotes(spans, candidate.get("securities"), evidence):
+            if quote not in spans:
+                spans.append(quote)
         relationship_evidence = candidate.get("relationship_evidence") or []
         if not isinstance(relationship_evidence, list):
             raise EvidenceSchemaError("relationship_evidence_must_be_list")
@@ -587,6 +591,55 @@ class EconomicExposureExtractor:
             "dropped_facets": dropped_facets,
             "review_reasons": reasons,
         }
+
+    @staticmethod
+    def _security_quotes(
+        spans: list[str],
+        securities: Any,
+        evidence: Mapping[str, Any],
+    ) -> list[str]:
+        """Packet sentences naming each listed security that no span names.
+
+        The claim reviewer sees only the quotes, so a listed security needs one
+        that shows its grounded ticker.
+        """
+        listed = {
+            str(row.get("security_id"))
+            for row in securities or []
+            if isinstance(row, Mapping) and row.get("security_id") is not None
+        }
+        resolutions = (evidence.get("grounding_snapshot") or {}).get(
+            "company_resolutions"
+        ) or []
+        # ponytail: splits on . ! ? and newlines, so "Inc. ($X)" yields a partial
+        # sentence (still verbatim). Use a real segmenter if quotes read short.
+        sentences = [
+            sentence.strip()
+            for field in ("original_text", "translated_text")
+            for sentence in re.split(r"(?<=[.!?])\s+|\n+", str(evidence.get(field) or ""))
+            if sentence.strip()
+        ]
+        quotes: list[str] = []
+        for row in resolutions:
+            if not isinstance(row, Mapping) or str(row.get("security_id")) not in listed:
+                continue
+            raw_token, symbol = (
+                re.compile(rf"(?<!\w){re.escape(str(token))}(?!\w)", re.IGNORECASE)
+                if token
+                else None
+                for token in (row.get("raw_token"), row.get("symbol"))
+            )
+            if raw_token is None or any(
+                pattern.search(span)
+                for span in spans
+                for pattern in (raw_token, symbol)
+                if pattern
+            ):
+                continue
+            quotes.extend(
+                next(([s] for s in sentences if raw_token.search(s)), [])
+            )
+        return quotes
 
     @staticmethod
     def _facets_in_best_relationship_quote(
