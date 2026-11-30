@@ -30,6 +30,8 @@ class NamingResult:
     candidate: ThemeNamingCandidate
     failure_code: str | None = None
     proposal: DimensionProposal | None = None
+    # The facets the name stands for; the rest only enrich the theme.
+    defining_facets: dict[str, str] | None = None
 
 
 ProviderNamer = Callable[..., str | Mapping[str, Any]]
@@ -56,25 +58,29 @@ def _display(value: str) -> str:
     return labels.get(value, value.replace("_", " ").title())
 
 
-def _deterministic_name(facets: Mapping[str, str]) -> str | None:
+def _deterministic_name(facets: Mapping[str, str]) -> tuple[str, tuple[str, ...]] | None:
+    """Return the name and the facets that define it.
+
+    Resolution compares only the defining facets, so claims that share a name
+    but differ in an incidental facet (end market, product) join one theme.
+    """
     is_ai_demand = facets.get("end_market") == "artificial_intelligence"
     is_memory = facets.get("industry") == "memory_semiconductors"
-    is_hbm = facets.get("product") == "hbm"
     # HBM specializes AI Memory, so a claim that names HBM belongs to HBM.
-    if is_hbm:
-        return "HBM"
+    if facets.get("product") == "hbm":
+        return "HBM", ("product",)
     if is_ai_demand and is_memory:
-        return "AI Memory"
+        return "AI Memory", ("end_market", "industry")
     if is_memory:
-        return "Memory"
+        return "Memory", ("industry",)
     if facets.get("technology") == "artificial_intelligence":
-        return "Artificial Intelligence"
-    commodity, industry = facets.get("commodity"), facets.get("industry")
-    if commodity and industry:
+        return "Artificial Intelligence", ("technology",)
+    if facets.get("commodity") and facets.get("industry"):
         # ponytail: commodity plus industry is the only compound name; add pairs as contracts need them.
-        if f"_{commodity}_" in f"_{industry}_":
-            return _display(industry)
-        return _display(f"{commodity}_{industry}")
+        return _display(f"{facets['commodity']}_{facets['industry']}"), (
+            "commodity",
+            "industry",
+        )
     for key in (
         "product",
         "industry",
@@ -90,8 +96,16 @@ def _deterministic_name(facets: Mapping[str, str]) -> str | None:
         "macro",
     ):
         if key in facets:
-            return _display(facets[key])
+            return _display(facets[key]), (key,)
     return None
+
+
+def _without_commodity(industry: str, commodity: str) -> str:
+    """'copper_miners' under commodity copper is the industry 'miners'."""
+
+    commodity_tokens = set(commodity.split("_"))
+    remainder = [token for token in industry.split("_") if token not in commodity_tokens]
+    return "_".join(remainder) or industry
 
 
 def _implies_unsupported_specificity(
@@ -145,12 +159,18 @@ def name_candidate(
             )
         normalized[key] = normalize_facet(key, str(raw_value))
 
+    if "commodity" in normalized and "industry" in normalized:
+        normalized["industry"] = _without_commodity(
+            normalized["industry"], normalized["commodity"]
+        )
     candidate = ThemeNamingCandidate(raw_facets, normalized, validated_mechanism)
     if provider_namer is None:
+        named = _deterministic_name(normalized)
         return NamingResult(
-            display_name=_deterministic_name(normalized),
+            display_name=named[0] if named else None,
             normalized_facets=normalized,
             candidate=candidate,
+            defining_facets={key: normalized[key] for key in named[1]} if named else None,
         )
 
     if validated_mechanism is None:

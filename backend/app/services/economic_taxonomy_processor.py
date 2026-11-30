@@ -235,7 +235,7 @@ class EconomicTaxonomyProcessor:
         proposed = {
             **dict(candidate),
             "display_name": named.display_name,
-            "normalized_facets": dict(named.normalized_facets),
+            "normalized_facets": dict(named.defining_facets or named.normalized_facets),
         }
         retrieved = retrieve_candidates(
             session,

@@ -434,6 +434,21 @@ def test_supported_alias_and_facet_change_publish_without_new_identity(db_sessio
     assert result.created_identity_count == 0
 
 
+def test_an_enriched_theme_still_takes_a_claim_with_another_incidental_facet(db_session):
+    _seed_head(db_session, with_memory=True)
+    for item, geography in (("enrich-us", "US"), ("enrich-jp", "JP")):
+        request = _leased_request(db_session, item=item)
+        _reviewed(
+            db_session,
+            request,
+            _candidate("Memory", {"industry": "Memory", "geography": geography}),
+        )
+        _processor().process(request.id, request.lease_token)
+
+    with SessionLocal() as session:
+        assert session.scalar(select(func.count()).select_from(EconomicTheme)) == 1
+
+
 def test_multiple_new_themes_from_one_source_publish_one_version(db_session):
     _seed_head(db_session, with_memory=False)
     request = _leased_request(db_session, item="multi-post")
