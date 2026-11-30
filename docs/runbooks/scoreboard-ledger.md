@@ -64,7 +64,7 @@ Unlike the rest of this runbook, it needs the app and its database, so run `run`
      --ledger-dir /app/data/scoreboard-replay/current --out /app/data/scoreboard-replay/jp-1.jsonl
    ```
 
-3. Merge. Confirm that no publish is running or queued, download the ledger again with `--clobber`, and merge every file for the market. The output keeps every existing line byte for byte. The merge exits 1 on a date in two files or a date on or after the ledger's first day.
+3. Merge. First pause publishing for the rest of this procedure, because a publish that starts after your last check could still append a day that the upload then erases. Run `gh workflow disable static-site-publish.yml`, then wait until `gh run list --workflow static-site-publish.yml --status in_progress` and `--status queued` both list nothing. Download the ledger again with `--clobber`, and merge every file for the market. The output keeps every existing line byte for byte. The merge exits 1 on a date in two files or a date on or after the ledger's first day.
 
    ```bash
    docker compose exec -T celery-general python -m app.scripts.replay_scoreboard_ledger merge --market JP \
@@ -79,7 +79,7 @@ Unlike the rest of this runbook, it needs the app and its database, so run `run`
    gh release upload scoreboard-ledger-data ../data/scoreboard-replay/merged/scoreboard-ledger-jp-v1.jsonl.gz --clobber
    ```
 
-5. Run `verify --market JP` against the Release once more. Its `through` date must equal the merged file's. A publish that appended a day between your check and the upload would have been overwritten, and the record job does not notice, because its `.previous` copy lacks that day too. If the dates differ, [recover](#recover-a-lost-day) the missing day.
+5. Run `verify --market JP` against the Release once more, and check that its `through` date equals the merged file's. Then resume publishing with `gh workflow enable static-site-publish.yml` and `gh workflow run static-site-publish.yml`. The publisher is stateless, so a wake-up it missed while disabled is covered by this run, which publishes each market's newest artifact and records its day.
 
 The replay scores the symbols each session's Market RS run rated or placed, funds and young stocks included. A stock the run excluded but the live scan listed is missing, which matters only for screens with no RS filter (4% Daily Gainers, the movers screens, Club 97): on JP 2026-11-06 that left out 2 of the 16 recorded gainers.
 
