@@ -433,6 +433,285 @@
           }
         }
       ]
+    },
+    {
+      "name": "tanker_segmentation",
+      "claim_anchors": {
+        "crude-tankers": "Crude tankers are earning",
+        "product-tankers": "Product tankers are a different market"
+      },
+      "steps": [
+        {
+          "alias": "crude",
+          "source": "crude-tankers",
+          "admission": {
+            "provider": "news",
+            "canonical_item_id": "benchmark-crude-tankers",
+            "capture_route": "benchmark",
+            "original_text": "Crude tankers are earning their best day rates in years as crude voyages lengthen, and Frontline ($FRO) runs one of the largest crude tanker fleets.",
+            "preparation_version": "benchmark-v1",
+            "evidence_channels": [
+              "fundamental"
+            ],
+            "grounding_snapshot": {
+              "company_resolutions": [
+                {
+                  "raw_token": "$FRO",
+                  "symbol": "FRO",
+                  "market": "US",
+                  "security_id": "6226",
+                  "status": "resolved",
+                  "reason_codes": [
+                    "company_identity_single_listing"
+                  ],
+                  "company_id": "security:6226",
+                  "related_symbols": [],
+                  "security_kind": "stock",
+                  "ranking_eligible": true,
+                  "company_count_eligible": true,
+                  "explicit_listing": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "alias": "product",
+          "source": "product-tankers",
+          "admission": {
+            "provider": "news",
+            "canonical_item_id": "benchmark-product-tankers",
+            "capture_route": "benchmark",
+            "original_text": "Product tankers are a different market from crude tankers, and Scorpio Tankers ($STNG) runs one of the largest product tanker fleets, earning higher product tanker rates as voyages lengthen.",
+            "preparation_version": "benchmark-v1",
+            "evidence_channels": [
+              "fundamental"
+            ],
+            "grounding_snapshot": {
+              "company_resolutions": [
+                {
+                  "raw_token": "$STNG",
+                  "symbol": "STNG",
+                  "market": "US",
+                  "security_id": "11216",
+                  "status": "resolved",
+                  "reason_codes": [
+                    "company_identity_single_listing"
+                  ],
+                  "company_id": "security:11216",
+                  "related_symbols": [],
+                  "security_kind": "stock",
+                  "ranking_eligible": true,
+                  "company_count_eligible": true,
+                  "explicit_listing": true
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "ai_security_mechanism_contrast",
+      "claim_anchors": {
+        "cybersecurity": "Cybersecurity spending keeps climbing",
+        "model-safety": "AI model safety"
+      },
+      "steps": [
+        {
+          "alias": "cybersecurity",
+          "source": "cybersecurity",
+          "admission": {
+            "provider": "news",
+            "canonical_item_id": "benchmark-cybersecurity",
+            "capture_route": "benchmark",
+            "original_text": "Cybersecurity spending keeps climbing as ransomware attacks multiply, and CrowdStrike ($CRWD) is a cybersecurity company winning a growing share of that spending.",
+            "preparation_version": "benchmark-v1",
+            "evidence_channels": [
+              "fundamental"
+            ],
+            "grounding_snapshot": {
+              "company_resolutions": [
+                {
+                  "raw_token": "$CRWD",
+                  "symbol": "CRWD",
+                  "market": "US",
+                  "security_id": "4826",
+                  "status": "resolved",
+                  "reason_codes": [
+                    "company_identity_single_listing"
+                  ],
+                  "company_id": "security:4826",
+                  "related_symbols": [],
+                  "security_kind": "stock",
+                  "ranking_eligible": true,
+                  "company_count_eligible": true,
+                  "explicit_listing": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "alias": "ai-security",
+          "source": "ai-security",
+          "admission": {
+            "provider": "news",
+            "canonical_item_id": "benchmark-ai-security",
+            "capture_route": "benchmark",
+            "original_text": "AI model safety is a security market of its own, separate from cybersecurity: Palo Alto Networks ($PANW) sells security for the AI technology itself, guarding AI models against prompt injection and model theft.",
+            "preparation_version": "benchmark-v1",
+            "evidence_channels": [
+              "fundamental"
+            ],
+            "grounding_snapshot": {
+              "company_resolutions": [
+                {
+                  "raw_token": "$PANW",
+                  "symbol": "PANW",
+                  "market": "US",
+                  "security_id": "9493",
+                  "status": "resolved",
+                  "reason_codes": [
+                    "company_identity_single_listing"
+                  ],
+                  "company_id": "security:9493",
+                  "related_symbols": [],
+                  "security_kind": "stock",
+                  "ranking_eligible": true,
+                  "company_count_eligible": true,
+                  "explicit_listing": true
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "ai_memory_hbm_specificity",
+      "claim_anchors": {
+        "ai-memory": "AI memory demand is outrunning",
+        "hbm-demand": "HBM demand"
+      },
+      "steps": [
+        {
+          "alias": "ai-memory",
+          "source": "ai-memory",
+          "admission": {
+            "provider": "news",
+            "canonical_item_id": "benchmark-ai-memory",
+            "capture_route": "benchmark",
+            "original_text": "AI memory demand is outrunning supply as hyperscalers build AI clusters, and Micron ($MU) sells the memory those clusters need.",
+            "preparation_version": "benchmark-v1",
+            "evidence_channels": [
+              "fundamental"
+            ],
+            "grounding_snapshot": {
+              "company_resolutions": [
+                {
+                  "raw_token": "$MU",
+                  "symbol": "MU",
+                  "market": "US",
+                  "security_id": "8743",
+                  "status": "resolved",
+                  "reason_codes": [
+                    "company_identity_single_listing"
+                  ],
+                  "company_id": "security:8743",
+                  "related_symbols": [],
+                  "security_kind": "stock",
+                  "ranking_eligible": true,
+                  "company_count_eligible": true,
+                  "explicit_listing": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "alias": "hbm",
+          "source": "hbm",
+          "admission": {
+            "provider": "news",
+            "canonical_item_id": "benchmark-hbm",
+            "capture_route": "benchmark",
+            "original_text": "HBM demand is the fastest-growing part of AI memory, and Micron ($MU) says its HBM output is sold out through 2027.",
+            "preparation_version": "benchmark-v1",
+            "evidence_channels": [
+              "fundamental"
+            ],
+            "grounding_snapshot": {
+              "company_resolutions": [
+                {
+                  "raw_token": "$MU",
+                  "symbol": "MU",
+                  "market": "US",
+                  "security_id": "8743",
+                  "status": "resolved",
+                  "reason_codes": [
+                    "company_identity_single_listing"
+                  ],
+                  "company_id": "security:8743",
+                  "related_symbols": [],
+                  "security_kind": "stock",
+                  "ranking_eligible": true,
+                  "company_count_eligible": true,
+                  "explicit_listing": true
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "same_source_reclassification",
+      "claim_anchors": {
+        "memory": "AI memory demand"
+      },
+      "steps": [
+        {
+          "alias": "policy-v1",
+          "source": "42",
+          "resolver": "off",
+          "admission": {
+            "provider": "news",
+            "canonical_item_id": "benchmark-post-42",
+            "capture_route": "benchmark",
+            "original_text": "Data center operators are lifting AI memory demand again, and Micron ($MU) is adding memory capacity to supply it.",
+            "preparation_version": "benchmark-v1",
+            "evidence_channels": [
+              "fundamental"
+            ],
+            "grounding_snapshot": {
+              "company_resolutions": [
+                {
+                  "raw_token": "$MU",
+                  "symbol": "MU",
+                  "market": "US",
+                  "security_id": "8743",
+                  "status": "resolved",
+                  "reason_codes": [
+                    "company_identity_single_listing"
+                  ],
+                  "company_id": "security:8743",
+                  "related_symbols": [],
+                  "security_kind": "stock",
+                  "ranking_eligible": true,
+                  "company_count_eligible": true,
+                  "explicit_listing": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "alias": "policy-v2",
+          "source": "42",
+          "requeue": true
+        }
+      ]
     }
   ]
 }

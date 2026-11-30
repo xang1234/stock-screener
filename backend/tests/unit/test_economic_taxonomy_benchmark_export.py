@@ -519,6 +519,10 @@ PRODUCIBLE_CASES = {
     "late_archive_after_corrected_empty_benchmark",
     "less_complete_recapture",
     "duplicate_route_deduplication",
+    "tanker_segmentation",
+    "ai_security_mechanism_contrast",
+    "ai_memory_hbm_specificity",
+    "same_source_reclassification",
 }
 
 
@@ -542,7 +546,11 @@ def test_every_producible_case_has_a_scenario_whose_anchors_quote_its_posts():
 
     assert set(scenarios) == PRODUCIBLE_CASES
     for scenario in scenarios.values():
-        texts = [step.admission.original_text.casefold() for step in scenario.steps]
+        texts = [
+            step.admission.original_text.casefold()
+            for step in scenario.steps
+            if step.admission is not None
+        ]
         for alias, phrase in scenario.claim_anchors.items():
             assert any(phrase.casefold() in text for text in texts), (scenario.name, alias)
 
