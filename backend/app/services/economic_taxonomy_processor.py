@@ -766,16 +766,6 @@ class EconomicTaxonomyProcessor:
                     broader=new_theme_id,
                     actor=SYSTEM_ACTOR,
                 )
-            elif candidate.outcome == "related":
-                repo.add_relationship(
-                    draft.id,
-                    source_theme_id=new_theme_id,
-                    target_theme_id=target,
-                    kind="distinct",
-                    direction="symmetric",
-                    discriminator="related",
-                    actor=SYSTEM_ACTOR,
-                )
         sealed = repo.seal_draft(draft.id)
         return sealed.id, theme_ids, created
 
