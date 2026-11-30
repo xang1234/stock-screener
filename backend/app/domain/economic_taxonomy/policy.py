@@ -20,7 +20,7 @@ DEPLOYED_POLICY_VERSIONS = {
     "extraction": "economic-extraction-v4",
     "claim_review": "economic-claim-review-v1",
     "resolver": "economic-resolver-v2",
-    "naming": "economic-naming-v4",
+    "naming": "economic-naming-v5",
     "derivation": "economic-derivation-v1",
     "lifecycle": "economic-lifecycle-v1",
 }
