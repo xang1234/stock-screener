@@ -14,6 +14,7 @@ import {
 } from '@mui/material';
 
 import { getFactorAttribution } from '../../api/validation';
+import { factorCopy } from './factorCopy';
 
 const MODELS = [
   ['capm', 'CAPM'],
@@ -149,7 +150,7 @@ function LoadingBars({ fit }) {
   );
 }
 
-export function FactorAttributionBody({ data, model, onModelChange }) {
+export function FactorAttributionBody({ data, model, onModelChange, factors }) {
   if (data.status !== 'ok') {
     const [title, detail] = EMPTY_STATES[data.status]?.(data) ?? [data.status, ''];
     return (
@@ -173,7 +174,7 @@ export function FactorAttributionBody({ data, model, onModelChange }) {
         value={fit.model}
         onChange={(_, value) => value && onModelChange(value)}
       >
-        {MODELS.map(([value, label]) => (
+        {MODELS.filter(([value]) => data.fits.some((item) => item.model === value)).map(([value, label]) => (
           <ToggleButton key={value} value={value}>{label}</ToggleButton>
         ))}
       </ToggleButtonGroup>
@@ -188,8 +189,7 @@ export function FactorAttributionBody({ data, model, onModelChange }) {
         {`Factors explain ${Math.round(fit.r_squared * 100)}% of daily return swings.`}
       </Typography>
       <Typography variant="caption" color="text.secondary">
-        {`${fit.n_days} days, ${data.avg_holdings} holdings a day on average, factor data through ${data.factors_through}`
-          + ` (Ken French, monthly). ${data.days_after_factors} portfolio days after that are left out.`}
+        {`${fit.n_days} days, ${data.avg_holdings} holdings a day on average, ${factorCopy(factors).coverage(data)}`}
       </Typography>
     </Stack>
   );

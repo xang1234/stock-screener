@@ -24,6 +24,7 @@ import {
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 
 import { FactorAttributionBody } from '../../components/Validation/FactorAttributionCard';
+import { factorCopy } from '../../components/Validation/factorCopy';
 import { formatPercent } from '../../utils/formatUtils';
 import { useStaticMarket } from '../StaticMarketContext';
 import {
@@ -370,7 +371,7 @@ function FactorAttributionSection({ marketEntry }) {
         <Box>
           <Typography component="h2" variant="subtitle1" sx={{ fontWeight: 600 }}>Factor attribution</Typography>
           <Typography variant="caption" sx={CAPTION_SX}>
-            {`Every pick held ${sessions} sessions as one daily portfolio, regressed on Fama-French factors.`}
+            {`Every pick held ${sessions} sessions as one daily portfolio, regressed on ${factorCopy(data.factors).regressedOn}.`}
           </Typography>
         </Box>
         <ToggleButtonGroup
@@ -382,10 +383,11 @@ function FactorAttributionSection({ marketEntry }) {
         >
           {HORIZONS.map((horizon) => <ToggleButton key={horizon} value={horizon}>{horizon} sessions</ToggleButton>)}
         </ToggleButtonGroup>
-        <FactorAttributionBody data={result} model={model} onModelChange={setModel} />
+        <FactorAttributionBody data={result} model={model} onModelChange={setModel} factors={data.factors} />
         <Typography variant="caption" color="text.secondary">
-          {`Picks are the Minervini top 10 each session, replayed before 2026-10-30 and recorded by the site after${data.picks_since ? `, counted from ${data.picks_since} through ${data.picks_through}` : ''}.`
-            + ' Daily returns with no stop-loss. Replayed picks come from a later universe (survivor bias), and a stock that delists can drop out for lack of prices.'}
+          {`Picks are the Minervini top 10 each session, ${data.replayed_through ? `replayed through ${data.replayed_through} and recorded by the site after` : 'recorded by the site'}`
+            + `${data.picks_since ? `, counted from ${data.picks_since} through ${data.picks_through}` : ''}. Daily returns with no stop-loss.`
+            + `${data.replayed_through ? ' Replayed picks come from a later universe (survivor bias), and a' : ' A'} stock that delists can drop out for lack of prices.`}
         </Typography>
       </Stack>
     </Paper>
