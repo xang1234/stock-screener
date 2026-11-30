@@ -22,8 +22,9 @@ function growthTicks(rows) {
   const step = STEPS.find((candidate) => count(candidate) <= MAX_TICKS) ?? STEPS[STEPS.length - 1];
   const first = Math.floor(low / step);
   const multiples = Array.from({ length: count(step) }, (_, index) => (first + index) * step);
-  // The start is always labelled. A step that skips it, such as 250, gives up the multiples crowding it.
-  const ticks = multiples.filter((tick) => Math.abs(tick - START) > step / 2).concat(START).sort((a, b) => a - b);
+  // The start is always labelled. A step that skips it, such as 250, gives up the multiples within
+  // a step of it, so no two labels sit closer than a step.
+  const ticks = multiples.filter((tick) => Math.abs(tick - START) >= step).concat(START).sort((a, b) => a - b);
   return { ticks, domain: [Math.min(low, ticks[0]), ticks[ticks.length - 1]] };
 }
 
@@ -91,6 +92,8 @@ export default function FactorGrowthChart({ growth, expected }) {
             <YAxis
               domain={axis.domain}
               ticks={axis.ticks}
+              // Every tick, 100 included: the spacing above already keeps labels apart.
+              interval={0}
               tickFormatter={whole}
               // About 7px a digit at 11px, plus the gap to the plot.
               width={8 + 7 * Math.max(...axis.ticks.map((value) => whole(value).length))}
