@@ -532,6 +532,17 @@ def run_case(
     pipeline = build_default_economic_taxonomy_pipeline(
         session_factory, provider=provider, reservations=reservations
     )
+    ran = {
+        "extraction": pipeline.extractor.extraction_policy_version,
+        "claim_review": pipeline.reviewer.claim_review_policy_version,
+        **{
+            key: getattr(pipeline.processor, f"{key}_policy_version")
+            for key in ("resolver", "naming", "derivation", "lifecycle")
+        },
+    }
+    # The report records DEPLOYED_POLICY_VERSIONS, so refuse to run under any other set.
+    if ran != DEPLOYED_POLICY_VERSIONS:
+        raise ValueError(f"benchmark_pipeline_policy_versions_differ:{ran}")
     services = {
         True: EconomicTaxonomyTaskService(session_factory, pipeline=pipeline),
         False: EconomicTaxonomyTaskService(
@@ -834,6 +845,6 @@ def benchmark_actual(taxonomy_hash: str, outcomes: Mapping[str, CaseOutcome]) ->
     return {
         "taxonomy_hash": taxonomy_hash,
         "policy_bundle": POLICY_BUNDLE_VERSION,
-        "policy_versions": DEPLOYED_POLICY_VERSIONS,
+        "policy_versions": dict(DEPLOYED_POLICY_VERSIONS),
         "cases": {name: asdict(outcome) for name, outcome in outcomes.items()},
     }

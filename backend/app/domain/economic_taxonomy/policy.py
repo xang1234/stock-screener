@@ -13,7 +13,9 @@ from .contracts import (
 )
 
 # The policies the deployed pipeline runs under. A benchmark report records
-# them, and publication refuses a report recorded under any other set.
+# them, and publication refuses a report recorded under any other set. A
+# benchmark step with ``resolver: "off"`` runs under a benchmark-only resolver
+# policy, but its report still records this set.
 DEPLOYED_POLICY_VERSIONS = {
     "extraction": "economic-extraction-v3",
     "claim_review": "economic-claim-review-v1",
