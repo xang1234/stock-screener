@@ -131,7 +131,10 @@ def _cached(key: tuple) -> FactorAttributionResponse | None:
     return None
 
 
-def fit_portfolio(portfolio: pd.DataFrame, factors: pd.DataFrame) -> FactorAttributionResponse:
+def fit_portfolio(
+    portfolio: pd.DataFrame, factors: pd.DataFrame, models: tuple[str, ...] = tuple(FACTOR_MODELS)
+) -> FactorAttributionResponse:
+    """The fit of each of ``models``; ``factors`` holds their factors and ``rf``."""
     factors_through = factors.index[-1]
     if portfolio.empty:
         return FactorAttributionResponse(
@@ -140,7 +143,7 @@ def fit_portfolio(portfolio: pd.DataFrame, factors: pd.DataFrame) -> FactorAttri
     fully_covered_days = len(portfolio[["ret"]].join(factors, how="inner").dropna())
     if fully_covered_days < MIN_FIT_DAYS:
         status, fits = FactorAttributionStatus.INSUFFICIENT_OVERLAP, []
-    elif (fits := _fit_models(portfolio, factors)) is None:
+    elif (fits := _fit_models(portfolio, factors, models)) is None:
         status, fits = FactorAttributionStatus.DEGENERATE_FIT, []
     else:
         status = FactorAttributionStatus.OK
@@ -157,10 +160,12 @@ def fit_portfolio(portfolio: pd.DataFrame, factors: pd.DataFrame) -> FactorAttri
     )
 
 
-def _fit_models(portfolio: pd.DataFrame, factors: pd.DataFrame) -> list[FactorFitSummary] | None:
-    """Every model's fit, or None when one is singular or not finite, as a flat portfolio's is."""
+def _fit_models(
+    portfolio: pd.DataFrame, factors: pd.DataFrame, models: tuple[str, ...]
+) -> list[FactorFitSummary] | None:
+    """Each model's fit, or None when one is singular or not finite, as a flat portfolio's is."""
     try:
-        fits = [fit_factor_model(portfolio, factors, model) for model in FACTOR_MODELS]
+        fits = [fit_factor_model(portfolio, factors, model) for model in models]
     except np.linalg.LinAlgError:
         return None
     numbers = [

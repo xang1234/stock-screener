@@ -643,12 +643,14 @@ const FACTOR_OK = {
 };
 const EMPTY_FACTOR = { factors_through: '2026-09-30', n_days: 40, avg_holdings: 12, days_after_factors: 0, fit_days: 29, fits: [] };
 const factorFile = (horizons) => ({
-  schema_version: 'static-factor-attribution-v1',
+  schema_version: 'static-factor-attribution-v2',
   market: 'US',
   as_of_date: '2026-11-27',
   generated_at: '2026-11-28T02:00:00Z',
+  factors: { kind: 'ken_french' },
   picks_since: '2025-10-13',
   picks_through: '2026-11-20',
+  replayed_through: '2026-10-29',
   horizons: {
     5: { ...EMPTY_FACTOR, status: 'degenerate_fit', fit_days: 60, n_days: 60 },
     20: FACTOR_OK,
@@ -663,6 +665,7 @@ const serveFactor = (body, { scoreboard = scoreboardFixture } = {}) => fetch.moc
   [FACTOR_URL]: body,
 }[url]));
 const factorHorizon = (name) => within(screen.getByRole('group', { name: 'Factor horizon' })).getByRole('button', { name });
+const factorModels = () => within(screen.getByRole('group', { name: 'Factor model' })).getAllByRole('button').map((button) => button.textContent);
 
 describe('StaticScoreboardPage factor attribution', () => {
   beforeEach(() => {
@@ -680,8 +683,11 @@ describe('StaticScoreboardPage factor attribution', () => {
 
     expect(await screen.findByText('-11.6%/yr')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Factor attribution' })).toBeInTheDocument();
-    expect(screen.getByText(/^Picks are the Minervini top 10 each session, replayed before 2026-10-30 and recorded by the site after, counted from 2025-10-13 through 2026-11-20\./))
+    expect(screen.getByText(/^Picks are the Minervini top 10 each session, replayed through 2026-10-29 and recorded by the site after, counted from 2025-10-13 through 2026-11-20\./))
       .toBeInTheDocument();
+    expect(screen.getByText('Every pick held 20 sessions as one daily portfolio, regressed on Fama-French factors.')).toBeInTheDocument();
+    expect(factorModels()).toEqual(['CAPM', 'FF3', 'Carhart', 'FF5+Mom']);
+    expect(screen.getByText(/factor data through 2026-09-30 \(Ken French, monthly\)\. 41 portfolio days after that are left out\./)).toBeInTheDocument();
     expect(factorHorizon('20 sessions')).toHaveAttribute('aria-pressed', 'true');
 
     fireEvent.click(factorHorizon('5 sessions'));
@@ -722,6 +728,50 @@ describe('StaticScoreboardPage factor attribution', () => {
 
     await waitFor(() => expect(fetch.mock.calls.map(([url]) => url)).toContain(FACTOR_URL));
     expect(screen.queryByRole('heading', { name: 'Factor attribution' })).not.toBeInTheDocument();
+  });
+
+  const capm = (fields) => ({ ...FACTOR_OK, factors_through: '2026-11-27', days_after_factors: 0, fits: [loadingsFit('capm', { mkt_rf: 1.1 }, 3.2)], ...fields });
+  const serveJapan = (horizons) => fetch.mockImplementation(async (url) => respondWith({
+    ...STATIC_FILES,
+    '/static-data/manifest.json': {
+      ...manifest,
+      markets: { ...manifest.markets, JP: { display_name: 'Japan', assets: { factor_attribution: { path: 'markets/jp/factor_attribution.json' } } } },
+    },
+    '/static-data/g/g1/markets/jp/factor_attribution.json': {
+      ...factorFile(horizons),
+      market: 'JP',
+      factors: { kind: 'local_market', benchmark: '1306.T' },
+      picks_since: '2026-10-22',
+      replayed_through: null,
+    },
+  }[url]));
+
+  it('names a local market fit, offers only its CAPM, and says the site recorded its picks', async () => {
+    serveJapan({ 20: capm() });
+    renderRoute('/scoreboard?market=JP');
+
+    expect(await screen.findByText('+3.2%/yr')).toBeInTheDocument();
+    expect(screen.getByText('Every pick held 20 sessions as one daily portfolio, regressed on the local market, 1306.T with dividends.')).toBeInTheDocument();
+    expect(factorModels()).toEqual(['CAPM']);
+    expect(screen.getByText('242 days, 35.8 holdings a day on average, market data through 2026-11-27.')).toBeInTheDocument();
+    expect(screen.getByText('Picks are the Minervini top 10 each session, recorded by the site, counted from 2026-10-22 through 2026-11-20.'
+      + ' Daily returns with no stop-loss. A stock that delists can drop out for lack of prices.')).toBeInTheDocument();
+    expect(screen.queryByText(/Ken French|Fama-French|Replayed/)).not.toBeInTheDocument();
+  });
+
+  it('says how many portfolio days a lagging benchmark leaves out, and names it while the fit waits', async () => {
+    serveJapan({
+      20: capm({ factors_through: '2026-11-20', days_after_factors: 5 }),
+      60: { ...EMPTY_FACTOR, status: 'insufficient_overlap', factors_through: '2026-11-20', fit_days: 25, days_after_factors: 10 },
+    });
+    renderRoute('/scoreboard?market=JP');
+
+    expect(await screen.findByText('242 days, 35.8 holdings a day on average, market data through 2026-11-20.'
+      + ' 5 portfolio days after that are left out.')).toBeInTheDocument();
+    fireEvent.click(factorHorizon('60 sessions'));
+    expect(screen.getByText('Waiting for factor data')).toBeInTheDocument();
+    expect(screen.getByText('25 of 40 portfolio days have 1306.T data through 2026-11-20; the fit needs 30.')).toBeInTheDocument();
+    expect(screen.queryByText(/Ken French/)).not.toBeInTheDocument();
   });
 
   it('still shows when the scoreboard cannot be read', async () => {

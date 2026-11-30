@@ -21,6 +21,7 @@ on:
       - backend/app/scripts/report_static_market_freshness.py
       - backend/app/scripts/scoreboard_ledger.py
       - backend/app/scripts/market_history.py
+      - backend/app/scripts/factor_markets.py
       - backend/app/services/static_site_export_service.py
       - backend/app/services/static_global_artifacts.py
       - backend/app/services/static_market_artifact_contract.py

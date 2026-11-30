@@ -323,14 +323,19 @@ class FakeRelease:
         (self.state / "artifacts.json").write_text(json.dumps([{"artifacts": listing}]))
 
 
+def seed_file(market: str) -> Path:
+    return history.PICKS_SEED_DIR / f"factor_picks_seed_{market.lower()}.jsonl"
+
+
 @pytest.fixture(autouse=True)
 def seed_through_2099(tmp_path, monkeypatch) -> None:
-    """A seed past every session here, so only the factor picks tests rank one."""
-    seed = tmp_path / "seed.jsonl"
-    seed.write_text(
-        '{"as_of_date":"2099-12-31","definition":"minervini-top10-v1","origin":"replay","symbols":["AAA"]}\n'
-    )
-    monkeypatch.setattr(history, "PICKS_SEED", seed)
+    """A seed past every session here for each factor market, so only the factor picks tests rank one."""
+    monkeypatch.setattr(history, "PICKS_SEED_DIR", tmp_path / "seeds")
+    history.PICKS_SEED_DIR.mkdir()
+    for market in history.FACTOR_MARKETS:
+        seed_file(market).write_text(
+            '{"as_of_date":"2099-12-31","definition":"minervini-top10-v1","origin":"replay","symbols":["AAA"]}\n'
+        )
 
 
 @pytest.fixture
@@ -1088,18 +1093,16 @@ SEED_PICKS = [
 
 
 @pytest.fixture
-def seed(tmp_path, monkeypatch) -> None:
-    path = tmp_path / "picks-seed.jsonl"
-    path.write_text("".join(f"{history.picks_line(record)}\n" for record in SEED_PICKS))
-    monkeypatch.setattr(history, "PICKS_SEED", path)
+def seed() -> None:
+    seed_file("US").write_text("".join(f"{history.picks_line(record)}\n" for record in SEED_PICKS))
 
 
-def ranked_document(as_of: str, *leaders: str) -> dict:
+def ranked_document(as_of: str, *leaders: str, market: str = "US") -> dict:
     """A session whose template passers rank ``leaders`` first, behind a fund that scores higher."""
     rows = [["Exchange Traded Fund", 99.0, True, "FUND"]]
     rows += [["Software", 90.0 - offset, True, symbol] for offset, symbol in enumerate(leaders)]
     return {
-        **document_for(as_of=as_of, presets=NO_MATCHES),
+        **document_for(market, as_of=as_of, presets=NO_MATCHES),
         "columns": PICK_COLUMNS,
         "rows": sorted(rows, key=lambda row: row[3]),
     }
@@ -1107,7 +1110,10 @@ def ranked_document(as_of: str, *leaders: str) -> dict:
 
 def archive_session(release: FakeRelease, document: dict, origin: str = "live") -> None:
     stamped = history.stamped(document, ledger.parse_timestamp(PUBLISHED_AT), ledger.Origin(origin))
-    release.put(history.session_asset("US", document["as_of_date"]), history.session_bytes(stamped))
+    market = document["market"]
+    release.put(
+        history.session_asset(market, document["as_of_date"]), history.session_bytes(stamped), tag=history.release_tag(market)
+    )
 
 
 def put_picks(release: FakeRelease, *records: dict) -> None:
@@ -1118,12 +1124,12 @@ def archived(as_of: str, *symbols: str) -> dict:
     return {"as_of_date": as_of, "definition": "minervini-top10-v1", "origin": "archive", "symbols": list(symbols)}
 
 
-def published_picks(release: FakeRelease) -> list[dict]:
-    return list(history.parse_picks(gzip.decompress(release.read(history.PICKS_ASSET)).decode()).values())
+def published_picks(release: FakeRelease, tag: str = TAG) -> list[dict]:
+    return list(history.parse_picks(gzip.decompress(release.read(history.PICKS_ASSET, tag)).decode()).values())
 
 
-def factor_picks(*flags: str) -> int:
-    return history.main(["factor-picks", *flags])
+def factor_picks(*flags: str, market: str = "US") -> int:
+    return history.main(["factor-picks", "--market", market, *flags])
 
 
 def test_the_fund_prefixes_match_the_universe_ingestion() -> None:
@@ -1245,7 +1251,7 @@ def test_a_session_that_cannot_be_ranked_is_left_for_the_next_write(tmp_path, re
 
 def test_the_committed_seed_is_canonical_and_ends_where_the_archive_takes_over(monkeypatch) -> None:
     monkeypatch.undo()
-    seed = history.read_seed()
+    seed = history.read_seed("US")
 
     assert (min(seed), max(seed), len(seed)) == ("2025-10-13", "2026-10-29", 264)
     assert {record["origin"] for record in seed.values()} == {"replay"}
@@ -1255,7 +1261,7 @@ def test_factor_picks_runs_without_site_packages_against_the_committed_seed(tmp_
     release.create()
     archive_session(release, ranked_document("2026-11-06", "NEW"))
 
-    result = run_without_site_packages("factor-picks", "--dry-run", str(tmp_path / "dry"))
+    result = run_without_site_packages("factor-picks", "--market", "US", "--dry-run", str(tmp_path / "dry"))
 
     assert result.returncode == 0, result.stdout + result.stderr
     written = history.parse_picks(gzip.decompress((tmp_path / "dry" / "us" / history.PICKS_ASSET).read_bytes()).decode())
@@ -1384,3 +1390,46 @@ def test_a_picks_list_mid_upload_is_not_reported_as_stuck(tmp_path, release, see
 
     assert f"{history.PICKS_ASSET} is starter" not in capsys.readouterr().out
     assert published_picks(release) == [*SEED_PICKS, archived("2026-11-06", "NEW")]
+
+
+JP_TAG = "market-history-jp-v1"
+
+
+def test_a_market_with_no_seed_ranks_its_archive_into_its_own_release(tmp_path, release, capsys) -> None:
+    seed_file("JP").unlink()
+    release.create(JP_TAG)
+    archive_session(release, ranked_document("2026-10-21", "PREFIX", market="JP"), origin="artifact_pre_stage_fix")
+    archive_session(release, ranked_document("2026-10-22", "J1", "J2", market="JP"))
+    archive_session(release, ranked_document("2026-10-23", "J3", market="JP"))
+
+    assert factor_picks(market="JP") == 0
+
+    assert published_picks(release, JP_TAG) == [archived("2026-10-22", "J1", "J2"), archived("2026-10-23", "J3")]
+    assert "JP: 2026-10-21 predates the Stage fix and has no factor picks" in capsys.readouterr().out
+    assert not release.directory().exists()
+
+    # A rerun and a rebuild give the same bytes, so neither uploads.
+    assert factor_picks(market="JP") == 0
+    assert factor_picks("--rebuild", market="JP") == 0
+
+    assert release.uploads() == [history.PICKS_ASSET]
+    assert capsys.readouterr().out.count("JP: factor picks hold every archived session, nothing to upload") == 2
+
+
+def test_record_adds_a_session_to_its_own_markets_picks_list(tmp_path, release) -> None:
+    seed_file("JP").unlink()
+
+    assert record(write_days(tmp_path / "days", ranked_document("2026-11-06", "J1", market="JP"))) == 0
+
+    assert published_picks(release, JP_TAG) == [archived("2026-11-06", "J1")]
+    assert not release.directory().exists()
+
+
+def test_a_market_with_nothing_to_rank_never_uploads_an_empty_list(release, capsys) -> None:
+    seed_file("JP").unlink()
+    release.put(history.PICKS_ASSET, b"", state="starter", tag=JP_TAG)
+
+    assert factor_picks(market="JP") == 0
+
+    assert release.uploads() == []
+    assert "JP: factor picks hold every archived session, nothing to upload" in capsys.readouterr().out

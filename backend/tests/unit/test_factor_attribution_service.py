@@ -449,11 +449,12 @@ def test_the_static_build_fits_what_the_backtest_page_fits(db, monkeypatch, pick
     _store_factors(db, DAYS[:-10])
     factors = factor_returns_service.load(db, "US")
     picks = {
-        day.isoformat(): {"as_of_date": day.isoformat(), "symbols": list(SYMBOLS)} for day in DAYS[:-5]
+        day.isoformat(): {"as_of_date": day.isoformat(), "origin": "replay", "symbols": list(SYMBOLS)}
+        for day in DAYS[:-5]
     }
 
     payload = static.build_factor_attribution(
-        picks, as_of_date=DAYS[-1], prices=PRICE_CACHE, calendar=CALENDAR, factors=factors,
+        picks, market="US", as_of_date=DAYS[-1], prices=PRICE_CACHE, calendar=CALENDAR, factors=factors,
         generated_at=datetime(2026, 4, 1, tzinfo=UTC),
     )
 

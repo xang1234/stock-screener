@@ -94,9 +94,23 @@ Each horizon block has `sample_size`, `signal_dates`, `effective_dates`, `pendin
 
 ## Factor Attribution
 
-The US entry can advertise `assets.factor_attribution = {"path": "markets/us/factor_attribution.json"}`, the Backtest page's Fama-French fit of the Minervini top 10 each session. The file holds `schema_version` (`static-factor-attribution-v1`), `market`, `as_of_date`, `generated_at`, `picks_since` and `picks_through` (the first and last session fitted, which the page shows so a picks list that stopped growing is visible) and `horizons`, which maps `"5"`, `"20"` and `"60"` to the API's `FactorAttributionResponse`. Like the scoreboard, a market never depends on it: the combiner drops a broken file and its entry with a warning.
+Each market in `FACTOR_MARKETS` (`backend/app/scripts/factor_markets.py`: US, JP and HK) can advertise `assets.factor_attribution = {"path": "markets/<m>/factor_attribution.json"}`, the Backtest page's fit of the Minervini top 10 each session. US is fitted on Ken French's Fama-French and momentum factors, with every model. JP and HK are fitted on the local market alone (CAPM): `mkt_rf` is the daily return of the market's ETF (`1306.T`, `2800.HK`) from its adjusted close, so dividends count, and `rf` is 0. That biases alpha by about (1 - beta) x rf, far inside the alpha's standard error.
 
-In `static-site.yml`, `Download US factor picks` reads `factor-picks-v1.jsonl.gz` from `market-history-us-v1`, and `Build US factor attribution` then runs `backend/app/scripts/build_static_factor_attribution.py` with `continue-on-error` and a 15 minute cap. A Release without the file fits the seed alone, with a warning. If the file is not `uploaded`, or the listing or download fails, the fit is skipped and the market publishes without the asset. The script refuses a list that is empty or cut short. The picks are `data/factor_picks_seed_us.jsonl`, the live replay's picks through 2026-10-29, then each archived session's top 10 (see [Factor picks](runbooks/market-history.md#factor-picks)). Prices come from the build's `stock_prices` with adjusted closes. Picks start late enough that their 50 sessions before entry fit in the 730-day price bundle, so older picks drop out. Factors are downloaded from Ken French on each run. A failed download fails the step, and the market publishes without the asset.
+The file holds:
+
+- `schema_version` (`static-factor-attribution-v2`), `market`, `as_of_date` and `generated_at`.
+- `factors`, which names what the fit is regressed on: `{"kind":"ken_french"}` or `{"kind":"local_market","benchmark":"1306.T"}`. The card's copy reads it.
+- `picks_since` and `picks_through`, the first and last session fitted. The page shows them, so a picks list that stopped growing is visible.
+- `replayed_through`, the last counted pick that was replayed, or null when none is counted, as for a market with no seed.
+- `horizons`, which maps `"5"`, `"20"` and `"60"` to the API's `FactorAttributionResponse`.
+
+An `ok` result holds one fit per model of the market's source, and the card offers only those models. Like the scoreboard, a market never depends on the file. The combiner drops a broken file and its entry with a warning, and that includes a file whose `factors` or models differ from what `FACTOR_MARKETS` names for its market.
+
+In `static-site.yml`, `Download factor picks` first asks `python -m app.scripts.factor_markets <m>` whether the market is fitted. For every other market that step exits there, and `Build factor attribution` is skipped. A fitted market reads `factor-picks-v1.jsonl.gz` from `market-history-<m>-v1`, and `Build factor attribution` then runs `backend/app/scripts/build_static_factor_attribution.py --market <m>` with `continue-on-error` and a 15 minute cap. A Release without the file fits the seed alone, with a warning, and a market with no seed then fails the step and writes nothing. If the file is not `uploaded`, or the listing or download fails, the fit is skipped and the market publishes without the asset. The script refuses a list that is empty or cut short.
+
+The picks are `data/factor_picks_seed_<m>.jsonl` where it exists, then each archived session's top 10 (see [Factor picks](runbooks/market-history.md#factor-picks)). The US seed holds the live replay's picks through 2026-10-29. JP and HK have no seed yet. Prices come from the build's `stock_prices` with adjusted closes. Picks start late enough that their 50 sessions before entry fit in the 730-day price bundle, so older picks drop out.
+
+US factors are downloaded from Ken French on each run, and a failed download fails the step. A local market's benchmark comes from the same `stock_prices`, where a close that is not finite and positive is a missing bar, and a benchmark that ends before the picks leaves the later portfolio days out of the fit, which the card counts. The static daily refresh fetches it as one of `critical_price_symbols`, with two years of history when the build database has none. A benchmark with no adjusted close fails the step with a warning. Either way, the market publishes without the asset.
 
 ## Market History Archive
 
@@ -129,7 +143,7 @@ Each session file is `<m>-<YYYY-MM-DD>.json.gz`, gzip with `mtime=0`:
 - `origin` takes the scoreboard ledger's values: `live`, `artifact` or `artifact_pre_stage_fix`.
 - `definition` is the ledger's hash of `filter_expression`, so a reader can see a rule change.
 
-`market-history-us-v1` also holds `factor-picks-v1.jsonl.gz`, the factor attribution's picks: one line per session, `{"as_of_date","definition","origin","symbols"}`, with `origin` `replay` for the committed seed and `archive` for a session ranked from this archive. It is derived and rewritten, unlike a session file. See [Factor picks](runbooks/market-history.md#factor-picks).
+The Release of each market in `FACTOR_MARKETS` also holds `factor-picks-v1.jsonl.gz`, the factor attribution's picks: one line per session, `{"as_of_date","definition","origin","symbols"}`, with `origin` `replay` for the committed seed and `archive` for a session ranked from this archive. It is derived and rewritten, unlike a session file. See [Factor picks](runbooks/market-history.md#factor-picks).
 
 `index.json` lists the sessions, for example `{"schema_version":"market-history-index-v1","market":"US","sessions":["2026-11-05","2026-11-06"]}`. It is derived from the Release listing and never authoritative. Every run compares it with the listing and rewrites it when they differ, so a crash between the two uploads heals on the next run. `gh release upload --clobber` deletes before it uploads, so a reader can briefly find no index.
 

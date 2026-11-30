@@ -9,6 +9,7 @@ from pathlib import Path
 
 from app.analysis.factor_attribution import FACTOR_MODELS
 from app.schemas.validation import FactorAttributionResponse, FactorAttributionStatus
+from app.scripts.factor_markets import FACTOR_MARKETS, describe
 from app.services.static_market_artifact_contract import (
     STATIC_FACTOR_ATTRIBUTION_HORIZONS,
     STATIC_FACTOR_ATTRIBUTION_SCHEMA_VERSION,
@@ -226,11 +227,20 @@ def validate_scoreboard_asset(*, market: str, market_dir: Path, descriptor: obje
 
 
 def _is_factor_attribution(payload: object, market: str) -> bool:
+    source = FACTOR_MARKETS.get(market)
     if not (
-        isinstance(payload, dict)
+        source is not None
+        and isinstance(payload, dict)
         and payload.get("schema_version") == STATIC_FACTOR_ATTRIBUTION_SCHEMA_VERSION
         and payload.get("market") == market
-        and _record({"picks_since": _or_null(_is_text), "picks_through": _or_null(_is_text)})(payload)
+        and payload.get("factors") == describe(source)
+        and _record(
+            {
+                "picks_since": _or_null(_is_text),
+                "picks_through": _or_null(_is_text),
+                "replayed_through": _or_null(_is_text),
+            }
+        )(payload)
         and isinstance(payload.get("horizons"), dict)
         and sorted(payload["horizons"]) == sorted(map(str, STATIC_FACTOR_ATTRIBUTION_HORIZONS))
     ):
@@ -242,12 +252,12 @@ def _is_factor_attribution(payload: object, market: str) -> bool:
     # ValidationError is a ValueError. Anything else escaping would cost the market.
     except (ValueError, RecursionError):
         return False
-    # The page reads one fit per model once the status is ok, and a loading and a t-stat for
-    # each of the model's factors.
+    # The page reads one fit per model of the market's source once the status is ok, and a
+    # loading and a t-stat for each of the model's factors.
     return all(
         result.status is not FactorAttributionStatus.OK
         or (
-            [fit.model for fit in result.fits] == list(FACTOR_MODELS)
+            [fit.model for fit in result.fits] == list(source.models)
             and all(set(fit.loadings) == set(fit.t_stats) == set(FACTOR_MODELS[fit.model]) for fit in result.fits)
         )
         for result in results

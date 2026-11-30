@@ -14,6 +14,7 @@ import {
 } from '@mui/material';
 
 import { getFactorAttribution } from '../../api/validation';
+import { factorCopy } from './factorCopy';
 
 const MODELS = [
   ['capm', 'CAPM'],
@@ -38,11 +39,10 @@ const EMPTY_STATES = {
   no_picks: () => ['No picks yet', 'No stored pick of this source has been held at this horizon.'],
   no_factor_data: () => ['No factor data yet', 'Ken French factors have not been downloaded yet. They refresh weekly.'],
   // Only days after the factor data can still gain coverage, so wait only if they can reach 30.
-  insufficient_overlap: (data) => (data.days_after_factors > 0 && data.fit_days + data.days_after_factors >= 30 ? [
+  insufficient_overlap: (data, copy) => (data.days_after_factors > 0 && data.fit_days + data.days_after_factors >= 30 ? [
     'Waiting for factor data',
-    `${data.fit_days} of ${data.n_days} portfolio days have Ken French data`
-      + `${data.factors_through ? ` through ${data.factors_through}` : ''}; the fit needs 30.`
-      + ' Ken French posts new data about once a month.',
+    `${data.fit_days} of ${data.n_days} portfolio days have ${copy.data}`
+      + `${data.factors_through ? ` through ${data.factors_through}` : ''}; the fit needs 30.${copy.refresh}`,
   ] : [
     'Sample too short',
     `${data.fit_days} of ${data.n_days} portfolio days have every factor; the fit needs 30.`,
@@ -149,9 +149,10 @@ function LoadingBars({ fit }) {
   );
 }
 
-export function FactorAttributionBody({ data, model, onModelChange }) {
+export function FactorAttributionBody({ data, model, onModelChange, factors }) {
+  const copy = factorCopy(factors);
   if (data.status !== 'ok') {
-    const [title, detail] = EMPTY_STATES[data.status]?.(data) ?? [data.status, ''];
+    const [title, detail] = EMPTY_STATES[data.status]?.(data, copy) ?? [data.status, ''];
     return (
       <Box sx={{ py: 1 }}>
         <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
@@ -173,7 +174,7 @@ export function FactorAttributionBody({ data, model, onModelChange }) {
         value={fit.model}
         onChange={(_, value) => value && onModelChange(value)}
       >
-        {MODELS.map(([value, label]) => (
+        {MODELS.filter(([value]) => data.fits.some((item) => item.model === value)).map(([value, label]) => (
           <ToggleButton key={value} value={value}>{label}</ToggleButton>
         ))}
       </ToggleButtonGroup>
@@ -188,8 +189,7 @@ export function FactorAttributionBody({ data, model, onModelChange }) {
         {`Factors explain ${Math.round(fit.r_squared * 100)}% of daily return swings.`}
       </Typography>
       <Typography variant="caption" color="text.secondary">
-        {`${fit.n_days} days, ${data.avg_holdings} holdings a day on average, factor data through ${data.factors_through}`
-          + ` (Ken French, monthly). ${data.days_after_factors} portfolio days after that are left out.`}
+        {`${fit.n_days} days, ${data.avg_holdings} holdings a day on average, ${copy.coverage(data)}`}
       </Typography>
     </Stack>
   );
