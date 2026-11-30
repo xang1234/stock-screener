@@ -17,10 +17,10 @@ from .contracts import (
 # benchmark step with ``resolver: "off"`` runs under a benchmark-only resolver
 # policy, but its report still records this set.
 DEPLOYED_POLICY_VERSIONS = {
-    "extraction": "economic-extraction-v3",
+    "extraction": "economic-extraction-v4",
     "claim_review": "economic-claim-review-v1",
     "resolver": "economic-resolver-v2",
-    "naming": "economic-naming-v4",
+    "naming": "economic-naming-v5",
     "derivation": "economic-derivation-v1",
     "lifecycle": "economic-lifecycle-v1",
 }

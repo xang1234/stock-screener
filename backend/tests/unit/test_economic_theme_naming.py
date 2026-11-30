@@ -84,9 +84,7 @@ def test_ai_technology_within_an_industry_names_the_ai_compound():
         "AI Security",
         {"technology": "artificial_intelligence", "industry": "security"},
     )
-    assert named({"technology": "AI", "product": "accelerator"}).display_name == (
-        "Artificial Intelligence"
-    )
+    assert named({"technology": "AI"}).display_name == "Artificial Intelligence"
     assert named({"technology": "AI", "industry": "memory"}).display_name == "AI Memory"
 
 
@@ -125,6 +123,18 @@ def test_ai_technology_in_the_memory_industry_is_ai_memory():
         "AI Memory",
         {"industry": "memory_semiconductors"},
     )
+
+
+def test_an_ai_product_names_the_product_whichever_facet_holds_ai():
+    for ai_facet in ("end_market", "technology"):
+        named = name_candidate(
+            facets={ai_facet: "AI", "product": "accelerator"}, snapshot=_snapshot()
+        )
+
+        assert (named.display_name, named.defining_facets) == (
+            "Accelerator",
+            {"product": "accelerator"},
+        )
 
 
 def test_commodity_and_industry_name_the_compound():
