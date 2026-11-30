@@ -4,6 +4,7 @@ import json
 from datetime import date, datetime, timezone
 from pathlib import Path
 
+import numpy as np
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.exc import OperationalError
@@ -148,6 +149,7 @@ EMPTY_STATS = {
     "median_excess_return_pct": None,
     "excess_sample_size": 0,
 }
+NO_CAPM = {"fit_days": None, "alpha_annualized_pct": None, "alpha_t": None, "beta": None}
 
 
 @pytest.mark.parametrize(
@@ -205,6 +207,8 @@ def test_the_payload_is_exactly_the_published_schema(db, calendar) -> None:
         "skipped_missing_history": 0,
         "suppressed_overlapping": 0,
     }
+    # Held 2026-10-06 through 2026-10-12, open windows included: four close-to-close days.
+    short_capm = {**NO_CAPM, "status": "insufficient_overlap", "fit_days": 4}
     assert score(db, calendar, ledger, date(2026, 10, 12)) == {
         "schema_version": "static-scoreboard-v1",
         "market": "US",
@@ -242,9 +246,10 @@ def test_the_payload_is_exactly_the_published_schema(db, calendar) -> None:
                         "excess_sample_size": 1,
                         "skipped_missing_history": 0,
                         "suppressed_overlapping": 0,
+                        "capm": short_capm,
                     },
-                    {"horizon_sessions": 20, **pending},
-                    {"horizon_sessions": 60, **pending},
+                    {"horizon_sessions": 20, **pending, "capm": short_capm},
+                    {"horizon_sessions": 60, **pending, "capm": short_capm},
                 ],
             }
         ],
@@ -532,6 +537,7 @@ def test_bars_after_the_as_of_date_are_never_read(db, calendar) -> None:
         **EMPTY_STATS,
         "skipped_missing_history": 0,
         "suppressed_overlapping": 0,
+        "capm": {**NO_CAPM, "status": "no_factor_data"},
     }
 
 
@@ -660,6 +666,7 @@ def test_a_zero_match_preset_is_listed_with_null_stats(db, calendar) -> None:
         **EMPTY_STATS,
         "skipped_missing_history": 0,
         "suppressed_overlapping": 0,
+        "capm": {**NO_CAPM, "status": "no_picks", "fit_days": 0},
     }
 
 
@@ -748,6 +755,104 @@ def test_effective_dates_count_only_closed_events(db, calendar) -> None:
     block = horizon(only_cohort(score(db, calendar, ledger, date(2026, 10, 13))), 5)
 
     assert (block["sample_size"], block["pending_windows"], block["effective_dates"]) == (1, 1, 1.0)
+
+
+CAPM_AS_OF = date(2026, 10, 30)
+# Published after the 2026-08-03 close, so the pick enters on 2026-08-04 and its 60-session window
+# closes inside the bars; the 5- and 20-session windows give 4 and 19 close-to-close days.
+CAPM_LEDGER = as_ledger(
+    ledger_day(date(2026, 7, 31), "2026-08-01T02:00:00Z", {"minervini": (DEF_A, [])}),
+    ledger_day(date(2026, 8, 3), "2026-08-04T02:00:00Z", {"minervini": (DEF_A, ["PICK"])}),
+)
+
+
+def add_capm_bars(db, calendar, *, beta: float, alpha_daily: float) -> None:
+    """SPY on a seeded random walk, and PICK earning ``alpha_daily + beta * SPY`` plus small noise each day."""
+    sessions = calendar.trading_days("US", date(2026, 7, 31), CAPM_AS_OF)
+    rng = np.random.default_rng(7)
+    market = rng.normal(0.0005, 0.01, len(sessions))
+    pick = alpha_daily + beta * market + rng.normal(0.0, 0.002, len(sessions))
+    for symbol, start, daily in (("SPY", 400.0, market), ("PICK", 50.0, pick)):
+        closes = dict(zip(sessions, start * np.cumprod(1 + daily)))
+        add_bars(db, calendar, symbol, sessions[0], sessions[-1], opens=closes, closes=closes)
+
+
+def without_capm(payload: dict) -> dict:
+    return {
+        **payload,
+        "cohorts": [
+            {**cohort, "horizons": [{k: v for k, v in block.items() if k != "capm"} for block in cohort["horizons"]]}
+            for cohort in payload["cohorts"]
+        ],
+    }
+
+
+@pytest.mark.parametrize("alpha_daily", [0.002, -0.002], ids=["beats", "trails"])
+def test_capm_recovers_the_picks_beta_and_the_sign_of_their_alpha(db, calendar, alpha_daily) -> None:
+    add_capm_bars(db, calendar, beta=1.5, alpha_daily=alpha_daily)
+
+    capm = horizon(only_cohort(score(db, calendar, CAPM_LEDGER, CAPM_AS_OF)), 60)["capm"]
+
+    assert (capm["status"], capm["fit_days"]) == ("ok", 59)
+    assert capm["beta"] == pytest.approx(1.5, abs=0.1)
+    assert np.sign(capm["alpha_annualized_pct"]) == np.sign(alpha_daily)
+    assert abs(capm["alpha_t"]) > 1.96
+
+
+def test_capm_needs_thirty_days_so_shorter_windows_report_insufficient_overlap(db, calendar) -> None:
+    add_capm_bars(db, calendar, beta=1.5, alpha_daily=0.002)
+
+    cohort = only_cohort(score(db, calendar, CAPM_LEDGER, CAPM_AS_OF))
+
+    assert horizon(cohort, 5)["capm"] == {**NO_CAPM, "status": "insufficient_overlap", "fit_days": 4}
+    assert horizon(cohort, 20)["capm"] == {**NO_CAPM, "status": "insufficient_overlap", "fit_days": 19}
+
+
+def test_capm_of_a_cohort_with_no_picks_says_so(db, calendar) -> None:
+    add_capm_bars(db, calendar, beta=1.5, alpha_daily=0.002)
+    ledger = as_ledger(ledger_day(date(2026, 8, 3), "2026-08-04T02:00:00Z", {"minervini": (DEF_A, ["PICK"])}))
+
+    capm = horizon(only_cohort(score(db, calendar, ledger, CAPM_AS_OF)), 60)["capm"]
+
+    assert (capm["status"], capm["alpha_annualized_pct"]) == ("no_picks", None)
+
+
+def test_a_benchmark_without_adjusted_closes_leaves_alpha_unavailable_and_every_other_number_as_it_was(
+    db, calendar, capsys
+) -> None:
+    add_capm_bars(db, calendar, beta=1.5, alpha_daily=0.002)
+    with_adjusted = score(db, calendar, CAPM_LEDGER, CAPM_AS_OF)
+    db.query(StockPrice).filter(StockPrice.symbol == "SPY").update({StockPrice.adj_close: None})
+
+    payload = score(db, calendar, CAPM_LEDGER, CAPM_AS_OF)
+
+    assert payload["benchmark"] == "SPY"
+    assert {block["capm"]["status"] for block in only_cohort(payload)["horizons"]} == {"no_factor_data"}
+    assert horizon(only_cohort(payload), 60)["capm"] == {**NO_CAPM, "status": "no_factor_data"}
+    assert without_capm(payload) == without_capm(with_adjusted)
+    assert "::warning::SPY has no adjusted closes" in capsys.readouterr().out
+
+
+def test_a_market_with_no_benchmark_prices_leaves_alpha_unavailable(db, calendar) -> None:
+    add_capm_bars(db, calendar, beta=1.5, alpha_daily=0.002)
+    db.query(StockPrice).filter(StockPrice.symbol == "SPY").delete()
+
+    payload = score(db, calendar, CAPM_LEDGER, CAPM_AS_OF)
+
+    assert payload["benchmark"] is None
+    assert {block["capm"]["status"] for block in only_cohort(payload)["horizons"]} == {"no_factor_data"}
+
+
+def test_adjusted_closes_reach_only_the_capm_fit(db, calendar) -> None:
+    add_capm_bars(db, calendar, beta=1.5, alpha_daily=0.002)
+    before = score(db, calendar, CAPM_LEDGER, CAPM_AS_OF)
+    # Affine, so every adjusted daily return moves, unlike a uniform rescale.
+    db.query(StockPrice).update({StockPrice.adj_close: StockPrice.close * 0.5 + 7.0})
+
+    after = score(db, calendar, CAPM_LEDGER, CAPM_AS_OF)
+
+    assert json.dumps(without_capm(after)) == json.dumps(without_capm(before))
+    assert horizon(only_cohort(after), 60)["capm"] != horizon(only_cohort(before), 60)["capm"]
 
 
 def write_artifact(root: Path, as_of: str = "2026-10-12", market: str = "US") -> Path:
@@ -1063,6 +1168,9 @@ BOARD_FIELDS = (
 )
 COUNTS = ("sample_size", "signal_dates", "pending_windows", "excess_sample_size", "skipped_missing_history", "suppressed_overlapping")
 STATISTICS = ("positive_rate", "beat_benchmark_rate", "median_return_pct", "median_excess_return_pct", "effective_dates")
+FIRST_CAPM = (*FIRST_HORIZON, "capm")
+CAPM_FIELDS = ("status", "fit_days", "alpha_annualized_pct", "alpha_t", "beta")
+CAPM_NUMBERS = ("alpha_annualized_pct", "alpha_t", "beta")
 
 
 def change(path: tuple, value: object, name: str) -> object:
@@ -1120,6 +1228,16 @@ MALFORMED = [
     *[change((*FIRST_HORIZON, name), True, f"{name}-boolean") for name in STATISTICS],
     *[change((*FIRST_HORIZON, name), float("nan"), f"{name}-nan") for name in STATISTICS],
     *[change((*FIRST_HORIZON, name), float("inf"), f"{name}-infinite") for name in STATISTICS],
+    change(FIRST_CAPM, 1, "capm-not-an-object"),
+    change(FIRST_CAPM, None, "capm-null"),
+    change((*FIRST_CAPM, "status"), "imagined", "capm-status-unknown"),
+    change((*FIRST_CAPM, "status"), [], "capm-status-unhashable"),
+    change((*FIRST_CAPM, "fit_days"), -1, "capm-fit-days-negative"),
+    change((*FIRST_CAPM, "fit_days"), 1.5, "capm-fit-days-fractional"),
+    *[change((*FIRST_CAPM, name), MISSING, f"capm-without-{name}") for name in CAPM_FIELDS],
+    *[change((*FIRST_CAPM, name), "12", f"capm-{name}-text") for name in CAPM_NUMBERS],
+    *[change((*FIRST_CAPM, name), True, f"capm-{name}-boolean") for name in CAPM_NUMBERS],
+    *[change((*FIRST_CAPM, name), float("nan"), f"capm-{name}-nan") for name in CAPM_NUMBERS],
 ]
 
 
@@ -1218,6 +1336,13 @@ def test_real_output_of_every_origin_keeps_its_entry(tmp_path, db, calendar, ori
     board = json.loads(json.dumps(score(db, calendar, as_ledger(day), date(2026, 10, 12))))
 
     assert board["cohorts"][0]["origin"] == origin.value
+    assert combined_scoreboard(tmp_path, board) == {"scoreboard": {"path": "markets/us/scoreboard.json"}}
+
+
+def test_a_file_written_before_capm_keeps_its_entry(tmp_path, db, calendar) -> None:
+    board = without_capm(closed_window_board(db, calendar))
+
+    assert "capm" not in horizon(board["cohorts"][0], 5)
     assert combined_scoreboard(tmp_path, board) == {"scoreboard": {"path": "markets/us/scoreboard.json"}}
 
 

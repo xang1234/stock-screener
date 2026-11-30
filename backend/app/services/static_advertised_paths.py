@@ -154,7 +154,18 @@ def _list_of(check: Check) -> Check:
     return lambda value: isinstance(value, list) and all(check(item) for item in value)
 
 
-_is_horizon = _record(
+_is_capm = _record(
+    {
+        # A tuple, so an unhashable value reads as unknown instead of raising.
+        "status": lambda value: value in tuple(status.value for status in FactorAttributionStatus),
+        "fit_days": _or_null(_is_count),
+        "alpha_annualized_pct": _or_null(_is_finite_number),
+        "alpha_t": _or_null(_is_finite_number),
+        "beta": _or_null(_is_finite_number),
+    }
+)
+
+_has_horizon_fields = _record(
     {
         "horizon_sessions": _is_count,
         "sample_size": _is_count,
@@ -172,6 +183,11 @@ _is_horizon = _record(
         "suppressed_overlapping": _is_count,
     }
 )
+
+
+def _is_horizon(value: object) -> bool:
+    # Files written before the alpha column have no capm.
+    return _has_horizon_fields(value) and ("capm" not in value or _is_capm(value["capm"]))
 
 
 def _holds_each_horizon_once(value: object) -> bool:
