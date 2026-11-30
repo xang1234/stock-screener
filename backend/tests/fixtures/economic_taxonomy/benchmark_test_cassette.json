@@ -238,7 +238,7 @@
           "effort": "medium",
           "max_output_tokens": 8000,
           "model": "anthropic/claude-haiku-5-5",
-          "system_sha256": "a9bc1678213e965f9593d12e76b70937dde7f06e6abb15e824241d800993c9ff"
+          "system_sha256": "27de776835312a2b6a8653901022f3104a51d567b16a20b9631d935f6fa65d5f"
         }
       },
       "response": {
@@ -576,7 +576,7 @@
           "effort": "medium",
           "max_output_tokens": 8000,
           "model": "anthropic/claude-haiku-5-5",
-          "system_sha256": "a9bc1678213e965f9593d12e76b70937dde7f06e6abb15e824241d800993c9ff"
+          "system_sha256": "27de776835312a2b6a8653901022f3104a51d567b16a20b9631d935f6fa65d5f"
         }
       },
       "response": {

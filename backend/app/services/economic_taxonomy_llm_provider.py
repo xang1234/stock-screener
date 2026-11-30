@@ -60,7 +60,8 @@ For each candidate:
   evidence is in English. Set at least one facet.
 - Name these categories with the evidence's shortest word for them, in this dimension:
   AI demand or AI technology is end_market or technology "AI", not "AI servers";
-  memory chips are industry "memory", even when product names the chip (DRAM, HBM);
+  memory chips are industry "memory" when the evidence says memory, even when product
+  names the chip (DRAM, HBM);
   high-bandwidth memory is product, spelled as the evidence spells it.
 - evidence_spans are verbatim substrings of original_text or translated_text.
 - When two or more facets are set, relationship_evidence holds a verbatim substring
