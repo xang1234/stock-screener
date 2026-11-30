@@ -41,6 +41,7 @@ from app.services.economic_taxonomy_llm_provider import (
     RoutedEconomicReservationManager,
     build_economic_taxonomy_provider,
 )
+from app.services.economic_theme_resolution import RESOLVE_ANSWER_SCHEMA
 from app.services.llm.llm_service import LLMPreDispatchError, LLMService
 from app.services.social_anthropic_llm import AnthropicMeteredLLM
 from app.tasks.economic_taxonomy_tasks import (
@@ -110,7 +111,40 @@ def test_provider_uses_single_metered_json_dispatch():
     assert llm.calls[0]["metered"] is True
     assert llm.calls[0]["allow_fallbacks"] is False
     assert llm.calls[0]["num_retries"] == 0
-    assert 0 < 2 * llm.calls[0]["timeout"] < LEASE_DURATION.total_seconds()
+    assert 0 < 3 * llm.calls[0]["timeout"] < LEASE_DURATION.total_seconds()
+
+
+def test_resolve_sends_its_claims_and_answer_schema():
+    llm = _LLM(_response('{"decisions":[]}'))
+    schemas = []
+    provider = EconomicTaxonomyLLMProvider(
+        lambda output_schema: schemas.append(output_schema) or llm,
+        model="minimax/MiniMax-M2.7",
+    )
+    claims = [{"claim_ref": "k1", "display_name": "HBM", "candidates": []}]
+
+    provider.resolve(
+        claims=claims,
+        policy_version="economic-resolver-v2",
+        answer_schema=RESOLVE_ANSWER_SCHEMA,
+    )
+
+    assert schemas == [RESOLVE_ANSWER_SCHEMA]
+    decision = {
+        "claim_ref": "k1",
+        "outcome": "distinct",
+        "target_ref": "none",
+        "evidence_spans": [],
+        "rationale": "No shortlisted theme matches.",
+    }
+    Draft202012Validator(RESOLVE_ANSWER_SCHEMA).validate({"decisions": [decision]})
+    assert not Draft202012Validator(RESOLVE_ANSWER_SCHEMA).is_valid(
+        {"decisions": [{**decision, "target_theme_id": "a uuid"}]}
+    )
+    assert json.loads(llm.calls[0]["messages"][1]["content"]) == {
+        "policy_version": "economic-resolver-v2",
+        "claims": claims,
+    }
 
 
 def test_provider_configuration_failure_is_retryable_before_dispatch():
@@ -208,7 +242,7 @@ def test_haiku_extraction_sends_its_answer_schema_and_settles_social_cost(monkey
         "effort": "medium",
         "format": {"type": "json_schema", "schema": ANSWER_SCHEMA},
     }
-    assert 0 < 2 * sent["timeout"] < LEASE_DURATION.total_seconds()
+    assert 0 < 3 * sent["timeout"] < LEASE_DURATION.total_seconds()
     assert "temperature" not in sent and "response_format" not in sent
     assert result == {
         "status": "successful_empty",

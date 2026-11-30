@@ -40,6 +40,7 @@ from app.services.economic_taxonomy_publication import (
     CompatibilityProjection,
     EconomicTaxonomyPublicationCoordinator,
 )
+from app.services.economic_theme_resolution import InvalidResolution
 from app.tasks.economic_taxonomy_tasks import (
     EconomicExtractionReviewPipeline,
     EconomicTaxonomyTaskService,
@@ -201,6 +202,8 @@ def test_default_pipeline_wires_provider_to_all_processing_stages(
     assert pipeline.reviewer.provider is provider
     assert pipeline.extractor.reservations is reservations
     assert pipeline.reviewer.reservations is reservations
+    assert pipeline.processor.provider is provider
+    assert pipeline.processor.reservations is reservations
 
 
 def test_legacy_mode_processing_is_noop(db_session):
@@ -284,8 +287,9 @@ def test_budget_exhaustion_stops_batch_before_another_provider_call(
     (
         EvidenceSchemaError("invalid extraction schema"),
         ClaimReviewSchemaError("invalid review schema"),
+        InvalidResolution("unknown_target_ref"),
     ),
-    ids=("extraction", "claim-review"),
+    ids=("extraction", "claim-review", "resolution"),
 )
 def test_invalid_provider_schema_terminalizes_processing_request(
     db_session, failure

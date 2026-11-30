@@ -21,6 +21,7 @@ from app.models.economic_taxonomy_runtime import (
     ClaimAssignment,
     ThemeConstituentExposure,
 )
+from app.services.economic_theme_resolution import SHORTLIST_SIZE
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +39,13 @@ class RetrievedThemeCandidate:
 
 def _tokens(value: str) -> set[str]:
     return set(re.findall(r"[a-z0-9]+", value.casefold()))
+
+
+def _names(text: str, name: str) -> bool:
+    return bool(name) and (
+        re.search(rf"(?<![a-z0-9]){re.escape(name.casefold())}(?![a-z0-9])", text)
+        is not None
+    )
 
 
 def retrieve_candidates(
@@ -137,6 +145,16 @@ def retrieve_candidates(
                 old_score, old_reasons = scored.get(neighbor, (0.0, set()))
                 scored[neighbor] = (max(old_score, 0.25), old_reasons | {"graph"})
 
+    # A theme the claim's evidence names is shortlisted for the resolver. It adds
+    # no score and no graph neighbors, so the deterministic pass ranks as before.
+    evidence = "\n".join(
+        str(span) for span in proposed.get("evidence_spans") or []
+    ).casefold()
+    for revision in revisions:
+        if evidence and _names(evidence, revision.display_name):
+            score, reasons = scored.get(revision.theme_id, (0.0, set()))
+            scored[revision.theme_id] = (score, reasons | {"evidence"})
+
     ordered = sorted(
         scored.items(),
         key=lambda item: (
@@ -144,7 +162,10 @@ def retrieve_candidates(
             revision_by_id[item[0]].display_name.casefold(),
             str(item[0]),
         ),
-    )[:bounded_limit]
+    )
+    ordered = ordered[:bounded_limit] + [
+        item for item in ordered[bounded_limit:] if "evidence" in item[1][1]
+    ]
     return [
         RetrievedThemeCandidate(
             theme_id=theme_id,
@@ -159,3 +180,15 @@ def retrieve_candidates(
         )
         for theme_id, (score, reasons) in ordered
     ]
+
+
+def shortlist(
+    retrieved: list[RetrievedThemeCandidate],
+) -> tuple[RetrievedThemeCandidate, ...]:
+    """The resolver's candidates: themes the claim's evidence names, then the best retrieved."""
+
+    named = [row for row in retrieved if "evidence" in row.retrieval_reasons]
+    rest = [row for row in retrieved if "evidence" not in row.retrieval_reasons]
+    # ponytail: past 8 evidence-named themes the lowest-scored drop; the answer
+    # schema allows refs c1..c8 only.
+    return tuple((named + rest)[:SHORTLIST_SIZE])

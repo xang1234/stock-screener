@@ -81,10 +81,25 @@ Return one JSON object only with decisions, one per candidate. Each decision has
 candidate_key, decision (accepted, held, or rejected), and reason. Accept only claims
 whose theme, mechanism, facets, securities, and quoted evidence are mutually supported."""
 
+_RESOLVE_SYSTEM = """You decide how each proposed economic theme relates to the existing themes
+shortlisted for it. Return one JSON object that matches the JSON schema at the end of this
+prompt, with exactly one decision per claim_ref. Decide by economic mechanism, not by the
+words the names share:
+- equivalent: the claim and target_ref are the same exposure.
+- specialization: the claim is a narrower exposure within target_ref.
+- broader: the claim is a broader exposure that contains target_ref.
+- distinct: the claim is a separate exposure. When its evidence contrasts it with one of its
+  candidates, target_ref names that candidate; otherwise target_ref is none.
+- ambiguous: the evidence cannot settle the relationship; target_ref is none.
+target_ref is one of that claim's own candidate refs (c1, c2, ...) or none.
+evidence_spans are verbatim substrings of that claim's evidence_spans supporting the decision.
+
+JSON schema:"""
+
 
 CLAUDE_HAIKU_55 = ModelConfig(model_id="anthropic/claude-haiku-5-5")
-# Extraction and review both dispatch inside one processing lease.
-REQUEST_TIMEOUT_SECONDS = LEASE_DURATION.total_seconds() / 3
+# Extraction, review and resolution each dispatch inside one processing lease.
+REQUEST_TIMEOUT_SECONDS = LEASE_DURATION.total_seconds() / 4
 # Claude's thinking counts against this cap.
 MAX_OUTPUT_TOKENS = 8_000
 
@@ -126,7 +141,7 @@ async def _dispatch(llm, **kwargs):
 
 
 class EconomicTaxonomyLLMProvider:
-    """One-dispatch JSON provider shared by extraction and claim review."""
+    """One-dispatch JSON provider shared by extraction, claim review and resolution."""
 
     def __init__(
         self,
@@ -167,6 +182,19 @@ class EconomicTaxonomyLLMProvider:
                 "extraction": dict(extraction),
             },
             output_schema=None,
+        )
+
+    def resolve(
+        self,
+        *,
+        claims: list[Mapping[str, Any]],
+        policy_version: str,
+        answer_schema: Mapping[str, Any],
+    ):
+        return self._complete(
+            system=f"{_RESOLVE_SYSTEM}\n{json.dumps(answer_schema, sort_keys=True)}",
+            payload={"policy_version": policy_version, "claims": list(claims)},
+            output_schema=answer_schema,
         )
 
     def _complete(

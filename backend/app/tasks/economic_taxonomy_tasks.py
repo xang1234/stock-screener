@@ -63,6 +63,7 @@ from app.services.economic_taxonomy_publication import (
 from app.services.economic_taxonomy_runtime import EconomicTaxonomyRuntimeService
 from app.services.economic_theme_lifecycle_service import EconomicThemeLifecycleService
 from app.services.economic_theme_metrics_service import EconomicThemeMetricsService
+from app.services.economic_theme_resolution import InvalidResolution
 from app.utils.datetime_utils import as_aware_utc as _utc
 
 logger = logging.getLogger(__name__)
@@ -432,7 +433,7 @@ class EconomicTaxonomyTaskService:
                     revision_kind="claim_review_required",
                 )
                 result["held"] += 1
-            except (EvidenceSchemaError, ClaimReviewSchemaError) as exc:
+            except (EvidenceSchemaError, ClaimReviewSchemaError, InvalidResolution) as exc:
                 self._terminal_request(
                     request_id,
                     lease_token,
@@ -908,10 +909,12 @@ def build_default_economic_taxonomy_pipeline(
     )
     processor = EconomicTaxonomyProcessor(
         session_factory,
-        resolver_policy_version="economic-resolver-v1",
+        resolver_policy_version="economic-resolver-v2",
         naming_policy_version="economic-naming-v2",
         derivation_policy_version="economic-derivation-v1",
         lifecycle_policy_version="economic-lifecycle-v1",
+        provider=provider,
+        reservations=reservations,
     )
     return EconomicExtractionReviewPipeline(
         session_factory,
