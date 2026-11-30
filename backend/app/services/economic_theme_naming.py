@@ -60,11 +60,11 @@ def _deterministic_name(facets: Mapping[str, str]) -> str | None:
     is_ai_demand = facets.get("end_market") == "artificial_intelligence"
     is_memory = facets.get("industry") == "memory_semiconductors"
     is_hbm = facets.get("product") == "hbm"
-    # HBM is a specialization of AI Memory, so a claim naming both belongs to the broader theme.
-    if is_ai_demand and is_memory:
-        return "AI Memory"
+    # HBM specializes AI Memory, so a claim that names HBM belongs to HBM.
     if is_hbm:
         return "HBM"
+    if is_ai_demand and is_memory:
+        return "AI Memory"
     if is_memory:
         return "Memory"
     if facets.get("technology") == "artificial_intelligence":

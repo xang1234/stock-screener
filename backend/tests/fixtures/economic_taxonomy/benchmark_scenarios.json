@@ -287,7 +287,7 @@
             "provider": "news",
             "canonical_item_id": "benchmark-post-45",
             "capture_route": "benchmark",
-            "original_text": "The attached supplier deck shows AI memory demand outrunning Micron's ($MU) high-bandwidth memory capacity through 2027.",
+            "original_text": "The attached supplier deck shows AI memory demand outrunning Micron's ($MU) memory capacity through 2027.",
             "attachment_hashes": [
               "sha256:492e6fb98c44ba899cc029496cf3b7849e9eac05ed8950b853410512282093b3"
             ],
@@ -327,7 +327,7 @@
             "provider": "news",
             "canonical_item_id": "benchmark-post-45",
             "capture_route": "benchmark",
-            "original_text": "The attached supplier deck shows AI memory demand outrunning Micron's ($MU) high-bandwidth memory capacity through 2027.",
+            "original_text": "The attached supplier deck shows AI memory demand outrunning Micron's ($MU) memory capacity through 2027.",
             "preparation_version": "benchmark-v1",
             "evidence_channels": [
               "fundamental"

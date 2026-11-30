@@ -317,7 +317,7 @@ Canonical normalization distinguishes economic meaning:
 - `product=hbm` means direct HBM product exposure; and
 - `technology=artificial_intelligence` is reserved for cases where AI technology itself is the defining mechanism.
 
-Thus `AI Memory` is normally grounded by `industry=memory_semiconductors` plus `end_market=artificial_intelligence`; A claim that also names `product=hbm` still belongs to `AI Memory`; `HBM` is the specialization a claim names without the AI memory pair. Synonyms normalize to these governed values before identity resolution.
+Thus `AI Memory` is normally grounded by `industry=memory_semiconductors` plus `end_market=artificial_intelligence`; A claim that names `product=hbm` belongs to `HBM`, the specialization of `AI Memory`. Synonyms normalize to these governed values before identity resolution.
 
 ### 7.2 Separate support types
 

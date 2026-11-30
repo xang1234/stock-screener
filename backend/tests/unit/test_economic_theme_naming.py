@@ -46,13 +46,13 @@ def test_ai_memory_uses_end_market_and_industry():
     assert "technology" not in result.normalized_facets
 
 
-def test_ai_memory_names_a_claim_that_also_names_hbm():
+def test_hbm_names_a_claim_that_also_names_ai_memory():
     result = name_candidate(
         facets={"end_market": "AI", "industry": "Memory", "product": "HBM"},
         snapshot=_snapshot(),
     )
 
-    assert result.display_name == "AI Memory"
+    assert result.display_name == "HBM"
     assert result.normalized_facets["product"] == "hbm"
 
 
