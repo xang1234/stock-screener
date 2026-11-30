@@ -25,6 +25,9 @@ const PRE_FIX_TITLE = 'Recovered, pre-Stage fix';
 const ARTIFACT_TOGGLE = `${ARTIFACT_TITLE} Not live`;
 const PRE_FIX_TOGGLE = `${PRE_FIX_TITLE} Not live`;
 const ALL_PENDING = 'No window has closed yet. Nothing here is a result.';
+const ALPHA_HELP = "Yearly return beyond what the market's moves explain (CAPM against the benchmark). Bold when significant.";
+const ALPHA_RULE = 'Alpha is the yearly return beyond what the daily moves of SPY explain (CAPM, no risk-free rate),'
+  + ' holding each pick from the close of its entry day, open windows included. Bold values are significant at 95%.';
 const DARK = getDesignTokens('dark').palette;
 const DARK_TEXT = DARK.text;
 
@@ -69,7 +72,7 @@ const renderRoute = (entry) => renderWithProviders(
   </MemoryRouter>,
 );
 
-const HEADER_NAMES = ['Screen', 'Sample', 'Median', 'Positive', 'Beat benchmark', 'Median excess'];
+const HEADER_NAMES = ['Screen', 'Sample', 'Median', 'Positive', 'Beat benchmark', 'Median excess', 'Alpha'];
 // Each full label must name exactly one header, in column order.
 const headerNames = (section) => {
   const headers = within(section).getAllByRole('columnheader');
@@ -91,7 +94,7 @@ const sampleOf = (row) => {
 };
 const namesIn = (section) => within(section).getAllByRole('row').slice(1)
   .map((row) => within(row).getAllByRole('cell')[0].firstChild.textContent);
-const statCell = (row, label) => within(row).getAllByRole('cell')[2 + ['Median', 'Positive', 'Beat benchmark', 'Median excess'].indexOf(label)];
+const statCell = (row, label) => within(row).getAllByRole('cell')[2 + HEADER_NAMES.slice(2).indexOf(label)];
 const switchMarket = async (name) => {
   fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Static market selector' }));
   fireEvent.click(await screen.findByRole('option', { name: new RegExp(name) }));
@@ -166,7 +169,7 @@ describe('StaticScoreboardPage', () => {
     expect(sampleOf(row))
       .toEqual(['1,298 closed · 12 dates', 'effective 8.4 · 40 pending · 3 no price · 100 overlapping · excess on 1,250']);
     expect(within(row).getAllByRole('cell').slice(2).map((cell) => cell.textContent))
-      .toEqual(['+0.9%', '57%', '48%', '+0.1%']);
+      .toEqual(['+0.9%', '57%', '48%', '+0.1%', '+18.2%']);
     expect(row).not.toHaveTextContent('Small sample');
   });
 
@@ -185,7 +188,7 @@ describe('StaticScoreboardPage', () => {
 
     expect(headerNames(live)).toEqual(HEADER_NAMES);
     expect(headers.slice(2).map((cell) => [...cell.querySelectorAll('[role="button"] > span')].map((span) => span.textContent)))
-      .toEqual([['Median', 'Median'], ['Positive', 'Pos.'], ['Beat benchmark', 'Beat'], ['Median excess', 'Excess']]);
+      .toEqual([['Median', 'Median'], ['Positive', 'Pos.'], ['Beat benchmark', 'Beat'], ['Median excess', 'Excess'], ['Alpha', 'α']]);
   });
 
   it('keeps the screen name beside the numbers when a narrow table scrolls sideways', async () => {
@@ -219,7 +222,7 @@ describe('StaticScoreboardPage', () => {
     const row = rowFor(sectionFor(ARTIFACT_TITLE), 'Minervini');
     expect(row).toBeVisible();
     expect(within(row).getAllByRole('cell').slice(2).map((cell) => cell.textContent))
-      .toEqual(['+0.9%', '57%', '48%', '+0.1%']);
+      .toEqual(['+0.9%', '57%', '48%', '+0.1%', '+18.2%']);
     expect(within(sectionFor(ARTIFACT_TITLE)).queryByText(/Nothing here is a result/)).not.toBeInTheDocument();
   });
 
@@ -468,6 +471,69 @@ describe('StaticScoreboardPage', () => {
     expect(vcpMedian).toHaveStyle({ color: DARK.success.main });
   });
 
+  it('shows alpha a year with a true minus sign, tinted and bold only when significant', async () => {
+    renderRoute('/scoreboard');
+    await screen.findByText('Recorded live');
+    openSection(PRE_FIX_TOGGLE);
+    const section = sectionFor(ARTIFACT_TITLE);
+
+    const significant = statCell(rowFor(section, 'Minervini'), 'Alpha');
+    expect(significant).toHaveTextContent('+18.2%');
+    expect(significant).toHaveStyle({ color: DARK.success.main, fontWeight: 600 });
+    const negative = statCell(rowFor(sectionFor(PRE_FIX_TITLE), 'VCP'), 'Alpha');
+    expect(negative).toHaveTextContent('−31.5%');
+    expect(negative).toHaveStyle({ color: DARK.error.main, fontWeight: 600 });
+    for (const [name, shown] of [['Pocket Pivot', '+4.1%'], ['CANSLIM', '−7.4%']]) {
+      const noise = statCell(rowFor(section, name), 'Alpha');
+      expect(noise).toHaveTextContent(shown);
+      expect(noise).toHaveStyle({ color: DARK_TEXT.secondary });
+      expect(noise).not.toHaveStyle({ fontWeight: 600 });
+    }
+  });
+
+  it('repeats alpha under the screen name for phones, which have no room for its column', async () => {
+    renderRoute('/scoreboard');
+    await screen.findByText('Recorded live');
+    const section = sectionFor(ARTIFACT_TITLE);
+
+    expect(within(rowFor(section, 'Minervini')).getAllByRole('cell')[0]).toHaveTextContent('α +18.2% a year');
+    expect(within(rowFor(section, 'Old Breakout')).getAllByRole('cell')[0]).not.toHaveTextContent('α');
+  });
+
+  it('shows a dash with its reason when alpha is unavailable, and a bare dash for a file written before it', async () => {
+    renderRoute('/scoreboard');
+    await screen.findByText('Recorded live');
+    openSection(PRE_FIX_TOGGLE);
+    const section = sectionFor(ARTIFACT_TITLE);
+
+    const short = statCell(rowFor(section, 'Old Breakout'), 'Alpha');
+    expect(within(short).getByTitle('Under 30 days of data')).toHaveTextContent('—');
+    expect(short).toHaveTextContent('Under 30 days of data');
+    const before = statCell(rowFor(section, 'High Tight Flag'), 'Alpha');
+    expect(before.textContent).toBe('—');
+    expect(before.querySelector('[title]')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '20 sessions' }));
+    expect(within(statCell(rowFor(sectionFor(PRE_FIX_TITLE), 'VCP'), 'Alpha')).getByTitle('No benchmark prices to fit against'))
+      .toHaveTextContent('—');
+  });
+
+  it('sorts by alpha with significant values first, then the rest, then unavailable ones', async () => {
+    renderRoute('/scoreboard');
+    await screen.findByText('Recorded live');
+    const section = sectionFor(ARTIFACT_TITLE);
+
+    const header = within(section).getByRole('button', { name: 'Alpha' });
+    expect(header).toHaveAttribute('title', ALPHA_HELP);
+    fireEvent.click(header);
+    expect(namesIn(section)).toEqual(['Minervini', 'Pocket Pivot', 'CANSLIM', 'Old Breakout', 'High Tight Flag']);
+    expect(within(section).getByRole('columnheader', { name: 'Alpha' })).toHaveAttribute('aria-sort', 'descending');
+
+    fireEvent.click(header);
+    expect(namesIn(section)).toEqual(['Minervini', 'CANSLIM', 'Pocket Pivot', 'Old Breakout', 'High Tight Flag']);
+    expect(within(section).getByRole('columnheader', { name: 'Alpha' })).toHaveAttribute('aria-sort', 'ascending');
+  });
+
   it('labels a retired preset', async () => {
     renderRoute('/scoreboard');
     await screen.findByText('Recorded live');
@@ -539,6 +605,7 @@ describe('StaticScoreboardPage', () => {
     expect(rules[rules.indexOf("A pick is a stock newly entering the screen. Stocks on the list on the first recorded day, or on a day the screen's definition or the Stage calculation changed, are not counted.") + 1])
       .toBe('A stock that returns after its window ends counts again.');
     expect(screen.getByText('Prices are as the provider reports them, so an unadjusted split can appear as a false move. Medians limit the effect.')).toBeInTheDocument();
+    expect(screen.getByText(ALPHA_RULE)).toBeInTheDocument();
   });
 
   it('keeps the scoring method collapsed until it is opened', async () => {
@@ -571,7 +638,7 @@ describe('StaticScoreboardPage', () => {
     const row = rowFor(live, 'CANSLIM');
     expect(sampleOf(row)).toEqual(['64 closed · 11 dates', 'effective 7.3 · 0 pending · excess on 0']);
     expect(within(row).getAllByRole('cell').slice(2).map((cell) => cell.textContent))
-      .toEqual(['+1.1%', '55%', '-', '-']);
+      .toEqual(['+1.1%', '55%', '-', '-', '—']);
     expect(document.body).not.toHaveTextContent(/against|null|None|undefined/);
   });
 
@@ -714,7 +781,8 @@ describe('StaticScoreboardPage factor attribution', () => {
     renderRoute('/scoreboard');
 
     expect(await screen.findByText(title)).toBeInTheDocument();
-    expect(screen.queryByText(/a year/)).not.toBeInTheDocument();
+    // The card's own section: the scoreboard's phone captions give alpha a year too.
+    expect(within(screen.getByText(title).closest('section')).queryByText(/a year/)).not.toBeInTheDocument();
   });
 
   it('sits after the live table and before the recovered sections', async () => {

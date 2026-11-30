@@ -20,7 +20,7 @@ import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 
 import { getFactorAttribution } from '../../api/validation';
 import FactorGrowthChart from './FactorGrowthChart';
-import { factorCopy } from './factorCopy';
+import { SIGNIFICANT_T, factorCopy, formatPct, signed } from './factorCopy';
 
 // Each model adds factors to the one before it; the academic name is the tooltip.
 const MODELS = [
@@ -64,16 +64,7 @@ const EMPTY_STATES = {
 };
 
 const TRADING_DAYS_PER_YEAR = 252;
-// The 95% two-sided cutoff, for alpha and every exposure alike.
-const SIGNIFICANT_T = 1.96;
 const annualizedPct = (daily) => ((1 + daily) ** TRADING_DAYS_PER_YEAR - 1) * 100;
-// A true minus sign, and no sign on a value that rounds to zero.
-const signed = (value, digits, plus = '') => {
-  const text = Math.abs(value).toFixed(digits);
-  if (Number(text) === 0) return text;
-  return `${value < 0 ? '−' : plus}${text}`;
-};
-const formatPct = (value) => `${signed(value, 1, '+')}%`;
 
 const drivers = (fit) => Object.entries(fit.loadings)
   .map(([name, loading]) => {
