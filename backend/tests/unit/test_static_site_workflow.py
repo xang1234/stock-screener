@@ -1196,9 +1196,16 @@ def test_publisher_rehearses_a_change_to_the_history_script_or_any_module_it_imp
         if module not in modules:
             modules.add(module)
             tree = ast.parse((ROOT / "backend" / f"{module.replace('.', '/')}.py").read_text(encoding="utf-8"))
-            pending += [
-                node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("app.")
+            imported = [
+                name
+                for node in ast.walk(tree)
+                for name in (
+                    [node.module or ""] if isinstance(node, ast.ImportFrom)
+                    else [alias.name for alias in node.names] if isinstance(node, ast.Import)
+                    else []
+                )
             ]
+            pending += [name for name in imported if name.startswith("app.")]
     # PyYAML reads the bare ``on`` key as True.
     paths = _publish_workflow()[True]["pull_request"]["paths"]
     assert {f"backend/{module.replace('.', '/')}.py" for module in modules} - set(paths) == set()

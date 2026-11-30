@@ -450,6 +450,23 @@ def test_a_bad_benchmark_close_is_a_missing_bar_and_cannot_skew_the_fit(
     assert twenty["fit_days"] == twenty["n_days"] - 2
 
 
+def test_a_split_the_provider_adjusts_twice_cannot_skew_the_fit(tmp_path, db, calendar, jp_sessions) -> None:
+    # Yahoo's 1306.T history held two closes at a tenth of their level around its 10:1 split
+    # (2026-03-30/31): a -90% day, then a +900% one.
+    add_local_market(db, jp_sessions, "1306.T")
+    for day in jp_sessions[50:52]:
+        close = db.query(StockPrice).filter_by(symbol="1306.T", date=day).one().adj_close
+        set_close(db, "1306.T", day, close / 10)
+    market_dir = write_artifact(tmp_path / "artifacts", as_of=jp_sessions[-1].isoformat(), market="JP")
+
+    twenty = write(market_dir, published(tmp_path, jp_sessions[:60]), db, calendar, market="JP")["horizons"]["20"]
+
+    assert twenty["status"] == "ok"
+    assert twenty["fits"][0]["loadings"]["mkt_rf"] == pytest.approx(1.0, abs=0.1)
+    # The jump into the glitch and the one out of it are left out.
+    assert twenty["fit_days"] == twenty["n_days"] - 2
+
+
 def test_a_lagging_benchmark_reports_its_last_day_and_the_portfolio_days_after_it(
     tmp_path, db, calendar, jp_sessions
 ) -> None:

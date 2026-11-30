@@ -805,7 +805,7 @@ jobs:
           assets="$(gh release view "$release" --repo "${{ github.repository }}" --json assets)"
           state="$(jq -r '.assets[] | select(.name == "factor-picks-v1.jsonl.gz") | .state' <<<"$assets")"
           if [ -z "$state" ]; then
-            echo "::warning::${release} has no factor-picks-v1.jsonl.gz; the fit uses the committed seed only."
+            echo "::warning::${release} has no factor-picks-v1.jsonl.gz; the fit uses the committed seed only, and is skipped if the market has none."
             exit 0
           fi
           if [ "$state" != uploaded ]; then

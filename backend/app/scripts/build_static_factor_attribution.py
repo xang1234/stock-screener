@@ -49,6 +49,9 @@ PRICE_WINDOW = timedelta(days=730)
 PICK_WINDOW = PRICE_WINDOW - EXTENSION_LOOKBEHIND
 
 
+MAX_BENCHMARK_DAILY_MOVE = 0.5
+
+
 class MissingBenchmark(RuntimeError):
     """The local market's benchmark has no adjusted close to regress on."""
 
@@ -77,7 +80,11 @@ def local_market_factors(prices: CachedPriceSource, benchmark: str, sessions: li
     frame = prices.get_many_cached_only([benchmark]).get(benchmark)
     closes = (frame["Adj Close"] if frame is not None else pd.Series(dtype=float)).astype(float)
     closes = closes.reindex(pd.DatetimeIndex(sessions))
-    market = closes.where(np.isfinite(closes) & (closes > 0)).pct_change(fill_method=None).dropna()
+    market = closes.where(np.isfinite(closes) & (closes > 0)).pct_change(fill_method=None)
+    # A broad-market ETF never moves this far in a session; the worst real index day on record
+    # (HSI, 1987-10-26) was -33%. A bigger move is a provider glitch, such as Yahoo adjusting
+    # 1306.T's 2026-03-30 10:1 split twice (-90%, then +948%), so it is left out.
+    market = market[market.abs() <= MAX_BENCHMARK_DAILY_MOVE]
     if market.empty:
         raise MissingBenchmark(f"{benchmark} has no adjusted closes in stock_prices through {sessions[-1]}")
     # ponytail: rf=0 biases alpha by about (1-beta)*rf, measured <=0.5 pt/yr on US against an
