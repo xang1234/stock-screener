@@ -90,3 +90,10 @@ def test_seed_refuses_the_reserved_system_actor_before_writing():
     finally:
         session.close()
         engine.dispose()
+
+
+def test_an_industry_drops_a_trailing_generic_market_word():
+    assert normalize_facet("industry", "security market") == "security"
+    assert normalize_facet("industry", "Cybersecurity spending") == "cybersecurity"
+    assert normalize_facet("industry", "market") == "market"
+    assert normalize_facet("end_market", "data center market") == "data_center_market"

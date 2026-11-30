@@ -120,6 +120,9 @@ _VALUE_ALIASES = {
 }
 
 
+_GENERIC_INDUSTRY_SUFFIX = r"(?<=.)_(market|markets|demand|spending|sector)$"
+
+
 class UnknownFacetDimension(ValueError):
     pass
 
@@ -138,6 +141,9 @@ def normalize_facet(dimension_key: str, value: str) -> str:
     if key not in INITIAL_DIMENSIONS:
         raise UnknownFacetDimension(key)
     normalized = _slug(value)
+    if key == "industry":
+        # "security market" and "cybersecurity spending" name the industry itself.
+        normalized = re.sub(_GENERIC_INDUSTRY_SUFFIX, "", normalized) or normalized
     return _VALUE_ALIASES.get(key, {}).get(normalized, normalized)
 
 
