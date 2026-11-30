@@ -172,6 +172,7 @@ def score_runs(
     *,
     orchestrator: ScanOrchestrator,
     screeners: Sequence[str] = SCREENERS,
+    funds: bool = False,
 ) -> Iterator[ScoredSession]:
     """Score each (session, Market RS run) in order on prices and a benchmark cut at
     that session. Prices for every run load once through ``db``, which is then left
@@ -180,7 +181,7 @@ def score_runs(
     if not runs:
         return
     reader = SqlMarketRsReader(session_factory)
-    symbols = _eligible_symbols(db, [run_id for _, run_id in runs])
+    symbols = _eligible_symbols(db, [run_id for _, run_id in runs], funds=funds)
     benchmarks = benchmark_registry.get_candidate_symbols(market)
     frames = _load_frames(
         db, sorted({*symbols, *benchmarks}), start=runs[0][0] - PRICE_WINDOW, end=runs[-1][0]
@@ -256,15 +257,17 @@ def _runs_to_replay(
     )
 
 
-def _eligible_symbols(db: Session, run_ids: list[int]) -> list[str]:
-    """Every symbol rated in any of the runs that is common stock or no longer listed."""
-    return sorted(
-        symbol
-        for (symbol,) in db.query(StockRsSnapshot.symbol)
+def _eligible_symbols(db: Session, run_ids: list[int], *, funds: bool = False) -> list[str]:
+    """Every symbol rated in any of the runs; without ``funds``, only those that are
+    common stock or no longer listed."""
+    query = (
+        db.query(StockRsSnapshot.symbol)
         .outerjoin(StockUniverse, StockUniverse.symbol == StockRsSnapshot.symbol)
-        .filter(StockRsSnapshot.run_id.in_(run_ids), COMMON_STOCK_OR_UNLISTED)
-        .distinct()
+        .filter(StockRsSnapshot.run_id.in_(run_ids))
     )
+    if not funds:
+        query = query.filter(COMMON_STOCK_OR_UNLISTED)
+    return sorted(symbol for (symbol,) in query.distinct())
 
 
 def _load_frames(
