@@ -500,6 +500,29 @@ describe('StaticScoreboardPage', () => {
     expect(within(rowFor(section, 'Old Breakout')).getAllByRole('cell')[0]).not.toHaveTextContent('α');
   });
 
+  it('tints and bolds the phone alpha caption only when significant, like its column', async () => {
+    renderRoute('/scoreboard');
+    await screen.findByText('Recorded live');
+    const section = sectionFor(ARTIFACT_TITLE);
+
+    expect(within(rowFor(section, 'Minervini')).getByText('α +18.2% a year'))
+      .toHaveStyle({ color: DARK.success.main, fontWeight: 600 });
+    const noise = within(rowFor(section, 'Pocket Pivot')).getByText('α +4.1% a year');
+    expect(noise).toHaveStyle({ color: DARK_TEXT.secondary });
+    expect(noise).not.toHaveStyle({ fontWeight: 600 });
+  });
+
+  it('tints a significant alpha by its sign alone, however small', async () => {
+    renderRoute('/scoreboard');
+    await screen.findByText('Recorded live');
+    openSection(PRE_FIX_TOGGLE);
+    fireEvent.click(screen.getByRole('button', { name: '60 sessions' }));
+
+    const small = statCell(rowFor(sectionFor(PRE_FIX_TITLE), 'VCP'), 'Alpha');
+    expect(small).toHaveTextContent('+0.3%');
+    expect(small).toHaveStyle({ color: DARK.success.main, fontWeight: 600 });
+  });
+
   it('shows a dash with its reason when alpha is unavailable, and a bare dash for a file written before it', async () => {
     renderRoute('/scoreboard');
     await screen.findByText('Recorded live');
