@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Iterable
 from datetime import date
 from pathlib import Path
 
@@ -29,7 +30,7 @@ from app.scripts.scoreboard_ledger import (
     read_asset,
     write_ledger,
 )
-from app.services.scoreboard_replay_service import replay_days
+from app.services.scoreboard_replay_service import replay_days, replay_presets
 
 
 def current_ledger(ledger_dir: Path, market: str) -> AssetRead:
@@ -55,11 +56,29 @@ def read_replay(path: Path) -> dict[date, str]:
     return lines
 
 
+def screens(lines: Iterable[str]) -> set[frozenset[str]]:
+    """Each distinct set of presets the lines hold."""
+    return {frozenset(parse_line(line).presets) for line in lines}
+
+
+def drop_partial_line(path: Path) -> None:
+    """Cut an unfinished last line, as an interrupted write leaves, so the run redoes that date."""
+    text = path.read_text(encoding="utf-8")
+    if text and not text.endswith("\n"):
+        path.write_text(text[: text.rfind("\n") + 1], encoding="utf-8")
+        print(f"::warning::Dropped a partial last line from {path}", flush=True)
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     first = min(current_ledger(args.ledger_dir, args.market).days, default=None)
     if first is not None and args.end >= first:
         raise LedgerError(f"--end {args.end} is not before the {args.market} ledger's first day, {first}")
+    screeners = args.screeners.split(",")
+    if args.out.exists():
+        drop_partial_line(args.out)
     done = read_replay(args.out) if args.out.exists() else {}
+    if screens(done.values()) - {replay_presets(screeners)}:
+        raise LedgerError(f"{args.out} was replayed with other screeners than {args.screeners}")
     print(f"Replaying {args.market} {args.start} to {args.end} with {args.screeners}; {len(done)} dates already in {args.out}", flush=True)
     written = failed = 0
     with args.out.open("a", encoding="utf-8") as out:
@@ -68,7 +87,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             args.market,
             start=args.start,
             end=args.end,
-            screeners=args.screeners.split(","),
+            screeners=screeners,
             skip=set(done),
         ):
             outcome = (
@@ -96,6 +115,8 @@ def cmd_merge(args: argparse.Namespace) -> int:
             if as_of in replayed:
                 raise LedgerError(f"{as_of} is in more than one replay file")
             replayed[as_of] = line
+    if len(screens(replayed.values())) > 1:
+        raise LedgerError("the replay files hold different sets of screens")
     late = sorted(as_of for as_of in replayed if first is not None and as_of >= first)
     if late:
         raise LedgerError(f"replay dates from {late[0]} are not before the {args.market} ledger's first day, {first}")

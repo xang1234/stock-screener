@@ -56,7 +56,7 @@ Unlike the rest of this runbook, it needs the app and its database, so run `run`
    gh release download scoreboard-ledger-data --pattern scoreboard-ledger-jp-v1.jsonl.gz --dir ../data/scoreboard-replay/current
    ```
 
-2. Replay. Each session appends one line to `--out` when it finishes, and a rerun skips the dates the file holds, so a stopped run resumes. A session where a symbol errored, or with no benchmark bar, writes nothing and prints `FAILED`, and the exit code is 1. Run again to retry it. To finish sooner, start several processes over disjoint date ranges, each with its own `--out`:
+2. Replay. Each session appends one line to `--out` when it finishes, and a rerun skips the dates the file holds, so a stopped run resumes. A partial last line from an interrupted write is dropped and that date is redone. A session where a symbol errored, or with no benchmark bar, writes nothing and prints `FAILED`, and the exit code is 1. Run again to retry it. To finish sooner, start several processes over disjoint date ranges, each with its own `--out`:
 
    ```bash
    docker compose exec -T celery-general python -m app.scripts.replay_scoreboard_ledger run --market JP \
@@ -78,6 +78,10 @@ Unlike the rest of this runbook, it needs the app and its database, so run `run`
    ```bash
    gh release upload scoreboard-ledger-data ../data/scoreboard-replay/merged/scoreboard-ledger-jp-v1.jsonl.gz --clobber
    ```
+
+5. Run `verify --market JP` against the Release once more. Its `through` date must equal the merged file's. A publish that appended a day between your check and the upload would have been overwritten, and the record job does not notice, because its `.previous` copy lacks that day too. If the dates differ, [recover](#recover-a-lost-day) the missing day.
+
+A replay file holds no market, so pass `merge` only the files you replayed for that market. `run` and `merge` refuse files whose days hold different sets of screens, such as one replayed with `minervini` and one with `minervini,setup_engine`. A session where a requested screener did not run, as Setup Engine does not when `SETUP_ENGINE_ENABLED=false`, fails rather than writing its screens empty.
 
 Once the replay is in, `recording_since` is the first replayed day, and `missing_sessions` also counts sessions the replay could not fill.
 

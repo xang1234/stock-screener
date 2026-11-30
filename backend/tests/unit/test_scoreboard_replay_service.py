@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from app.scanners import scan_orchestrator
+
 from app.models.stock_universe import StockUniverse
 from app.scripts.scoreboard_ledger import Origin, canonical_line, definition_hash, parse_line
 from app.services.market_calendar_service import MarketCalendarService
@@ -73,3 +75,16 @@ def test_a_replayed_day_rests_on_its_close_counts_funds_and_skips_done_dates(ses
     assert (day.origin, day.published_at) == (Origin.REPLAY, MarketCalendarService().session_close("US", D2))
     assert day.presets["minervini"].symbols == ("AAA", "ETFX")
     assert parse_line(canonical_line(day)) == day
+
+
+def test_a_session_where_a_requested_screener_never_ran_fails(session_factory, monkeypatch):
+    db = session_factory()
+    _add_run(db, D1, {"AAA": 95})
+    _add_prices(db, "AAA", _uptrend(0.004))
+    _add_prices(db, "SPY", _uptrend(0.001))
+    db.close()
+    monkeypatch.setattr(scan_orchestrator.settings, "setup_engine_enabled", False)
+
+    (session,) = replay_days(session_factory, "US", start=D1, end=D1, screeners=("minervini", "setup_engine"))
+
+    assert (session.day, session.failure) == (None, "setup_engine did not run")

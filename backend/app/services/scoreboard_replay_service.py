@@ -82,6 +82,11 @@ def _scan_row(result: Mapping[str, Any]) -> dict[str, Any]:
     )
 
 
+def replay_presets(screeners: Collection[str]) -> frozenset[str]:
+    """The replayable presets whose screeners all run in ``screeners``."""
+    return frozenset(preset for preset, needed in REPLAY_PRESETS.items() if needed <= set(screeners))
+
+
 def preset_matches(
     results: Iterable[Mapping[str, Any]], market: str, screeners: Collection[str]
 ) -> dict[str, PresetMatch]:
@@ -91,9 +96,10 @@ def preset_matches(
     presets = resolve_preset_screens_for_defaults(
         PRESET_SCREENS, StaticScanBundleExporter.resolve_static_default_filters(market)
     )
+    replayed = replay_presets(screeners)
     matches = {}
     for preset in presets:
-        if preset["id"] not in REPLAY_PRESETS or not REPLAY_PRESETS[preset["id"]] <= set(screeners):
+        if preset["id"] not in replayed:
             continue
         expression = expression_from_payload(preset["filter_expression"])
         matches[preset["id"]] = PresetMatch(
@@ -126,7 +132,14 @@ def replay_days(
         for session in score_runs(
             session_factory, db, market, runs, orchestrator=minervini_orchestrator(), screeners=screeners, funds=True
         ):
-            day = None if session.failure else LedgerDay(
+            # A disabled screener is dropped without an error, which would write its presets empty.
+            missing = [
+                name
+                for name in screeners
+                if session.results and not any(name in result.get("screeners_run", ()) for result in session.results)
+            ]
+            failure = session.failure or (f"{', '.join(missing)} did not run" if missing else None)
+            day = None if failure else LedgerDay(
                 as_of_date=session.as_of_date,
                 published_at=calendar.session_close(market, session.as_of_date),
                 origin=Origin.REPLAY,
@@ -137,7 +150,7 @@ def replay_days(
                 scored=len(session.results),
                 errors=session.errors,
                 seconds=session.seconds,
-                failure=session.failure,
+                failure=failure,
                 day=day,
             )
     finally:
