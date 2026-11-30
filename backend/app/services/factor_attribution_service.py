@@ -276,7 +276,7 @@ def local_market_factors(prices: CachedPriceSource, benchmark: str, sessions: li
     # 1306.T's 2026-03-30 10:1 split twice (-90%, then +948%), so it is left out.
     market = market[market.abs() <= MAX_BENCHMARK_DAILY_MOVE]
     if market.empty:
-        raise MissingBenchmark(f"{benchmark} has no adjusted closes in stock_prices through {sessions[-1]}")
+        raise MissingBenchmark(f"{benchmark} has no adjusted closes in stock_prices over {len(sessions)} sessions")
     # ponytail: rf=0 biases alpha by about (1-beta)*rf, measured <=0.5 pt/yr on US against an
     # alpha SE of 12-21 pt/yr. A per-market risk-free rate is the upgrade.
     return pd.DataFrame({"mkt_rf": market, "rf": 0.0})
