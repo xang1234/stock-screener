@@ -149,6 +149,11 @@ def resolve_candidate(
     return ResolutionResult("distinct", None, "no_supported_relationship")
 
 
+_DECISION_FIELDS = frozenset(
+    {"claim_ref", "outcome", "target_ref", "evidence_spans", "rationale"}
+)
+
+
 def parse_resolver_decisions(
     response: Any, shortlists: Mapping[str, Sequence[UUID]]
 ) -> dict[str, ResolverDecision]:
@@ -184,11 +189,13 @@ def parse_resolver_decisions(
         spans = raw.get("evidence_spans")
         if not isinstance(spans, list) or not all(isinstance(span, str) for span in spans):
             raise InvalidResolution("evidence_spans_must_be_strings")
+        if set(raw) - _DECISION_FIELDS or not isinstance(raw.get("rationale"), str):
+            raise InvalidResolution("invalid_decision_fields")
         parsed[claim_ref] = ResolverDecision(
             outcome=outcome,
             target_theme_id=target,
             evidence_spans=tuple(spans),
-            rationale=str(raw.get("rationale") or ""),
+            rationale=raw["rationale"],
         )
     if len(parsed) != len(shortlists):
         raise InvalidResolution("missing_claim_ref")

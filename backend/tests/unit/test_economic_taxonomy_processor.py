@@ -21,6 +21,7 @@ from app.models.economic_taxonomy import (
     EconomicThemeAlias,
     EconomicThemeFacet,
     EconomicThemeRelationship,
+    EconomicThemeRevision,
     TaxonomyVersion,
 )
 from app.models.economic_taxonomy_runtime import (
@@ -93,10 +94,20 @@ class AdvanceHeadAfterResolution:
             authority.processing_head_revision += 1
 
 
-def _seed_head(db_session, *, with_memory: bool):
+def _seed_head(db_session, *, with_memory: bool, extra_themes=()):
     repo = EconomicTaxonomyRepository(db_session)
     draft = repo.create_draft(actor="test:author", reason="processor fixture")
     seed_initial_dimensions(repo, draft.id, actor="test:author")
+    for name in extra_themes:
+        repo.create_theme(
+            draft.id,
+            display_name=name,
+            definition=f"{name} exposure.",
+            mechanism=f"{name} supply and demand",
+            lifecycle="established",
+            lifecycle_policy_version="lifecycle-v1",
+            actor="test:author",
+        )
     memory = None
     if with_memory:
         memory = repo.create_theme(
@@ -792,8 +803,10 @@ def test_provider_distinct_span_missing_from_evidence_writes_no_row(db_session):
     (
         [_decision(target_ref="c2")],
         [_decision(), _decision()],
+        [{key: value for key, value in _decision().items() if key != "rationale"}],
+        [{**_decision(), "confidence": 0.9}],
     ),
-    ids=("unknown-target-ref", "duplicate-claim-ref"),
+    ids=("unknown-target-ref", "duplicate-claim-ref", "missing-rationale", "extra-field"),
 )
 def test_invalid_resolver_refs_are_a_terminal_provider_failure(db_session, decisions):
     _seed_head(db_session, with_memory=True)
@@ -827,6 +840,34 @@ def test_provider_equivalent_reuses_the_shortlisted_theme(db_session):
         assert session.scalar(select(ClaimAssignment.economic_theme_id)) == memory_id
         assert session.scalar(select(func.count()).select_from(EconomicTheme)) == 1
     assert result.created_identity_count == 0
+
+
+def test_same_name_claims_keep_their_own_equivalent_targets(db_session):
+    _seed_head(db_session, with_memory=True, extra_themes=("Storage",))
+    request = _leased_request(db_session, item="two-equivalents-post")
+    first, second = _hbm_naming_memory(), _hbm_naming_memory()
+    first["evidence_spans"] = ["HBM demand rose as Memory and Storage prices fell."]
+    second["evidence_spans"] = ["HBM output grew while Memory and Storage lagged."]
+    second["candidate_key"] = "hbm-2"
+    _reviewed(db_session, request, candidates=[first, second])
+    provider = ResolveProvider(
+        _decision(outcome="equivalent", target_ref="c1", ref="k1"),
+        _decision(outcome="equivalent", target_ref="c2", ref="k2"),
+    )
+
+    _resolver_processor(provider).process(request.id, request.lease_token)
+
+    with SessionLocal() as session:
+        names = dict(
+            session.execute(
+                select(EconomicThemeRevision.theme_id, EconomicThemeRevision.display_name)
+            ).all()
+        )
+        assigned = sorted(
+            names[theme_id]
+            for theme_id in session.scalars(select(ClaimAssignment.economic_theme_id))
+        )
+    assert assigned == ["Memory", "Storage"]
 
 
 def test_only_distinct_claims_with_a_shortlist_reach_the_provider(db_session):

@@ -498,6 +498,10 @@ class EconomicTaxonomyProcessor:
             "display_name": named.display_name.casefold(),
             "facets": facets_to_add if target is None else (),
         }
+        if result.outcome == "equivalent":
+            # Same-name claims the resolver matched to different themes keep
+            # their own targets; theme_ids is keyed by this.
+            identity_payload["equivalent_to"] = str(result.target_theme_id)
         identity_key = sha256(
             json.dumps(identity_payload, sort_keys=True).encode("utf-8")
         ).hexdigest()
