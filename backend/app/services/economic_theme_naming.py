@@ -68,13 +68,19 @@ def _deterministic_name(facets: Mapping[str, str]) -> tuple[str, tuple[str, ...]
     Resolution compares only the defining facets, so claims that share a name
     but differ in an incidental facet (end market, product) join one theme.
     """
-    is_ai_demand = facets.get("end_market") == "artificial_intelligence"
+    # AI demand or AI technology both make memory AI Memory.
+    is_ai = "artificial_intelligence" in (
+        facets.get("end_market"),
+        facets.get("technology"),
+    )
     is_memory = facets.get("industry") == "memory_semiconductors"
     # HBM specializes AI Memory, so a claim that names HBM belongs to HBM.
     if facets.get("product") == "hbm":
         return "HBM", ("product",)
-    if is_ai_demand and is_memory:
-        return "AI Memory", ("end_market", "industry")
+    if is_ai and is_memory:
+        # Defined by industry alone, so AI demand and AI technology claims, and
+        # their incidental facets, never split AI Memory in two.
+        return "AI Memory", ("industry",)
     if is_memory:
         return "Memory", ("industry",)
     if facets.get("technology") == "artificial_intelligence":

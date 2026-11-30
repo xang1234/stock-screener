@@ -87,7 +87,7 @@ def test_ai_technology_within_an_industry_names_the_ai_compound():
     assert named({"technology": "AI", "product": "accelerator"}).display_name == (
         "Artificial Intelligence"
     )
-    assert named({"technology": "AI", "industry": "memory"}).display_name == "Memory"
+    assert named({"technology": "AI", "industry": "memory"}).display_name == "AI Memory"
 
 
 def test_an_industry_that_restates_ai_or_memory_never_doubles_the_name():
@@ -113,6 +113,17 @@ def test_ai_industry_spellings_share_one_defining_facet():
     assert named("AI chip") == named("chip") == (
         "AI Chip",
         {"technology": "artificial_intelligence", "industry": "chip"},
+    )
+
+
+def test_ai_technology_in_the_memory_industry_is_ai_memory():
+    named = name_candidate(
+        facets={"technology": "AI", "industry": "memory"}, snapshot=_snapshot()
+    )
+
+    assert (named.display_name, named.defining_facets) == (
+        "AI Memory",
+        {"industry": "memory_semiconductors"},
     )
 
 
@@ -258,6 +269,21 @@ def test_an_ai_memory_claim_naming_another_product_joins_the_ai_memory_theme():
     result = _resolve({"end_market": "AI", "industry": "memory", "product": "DRAM"}, existing)
 
     assert result.outcome == "equivalent"
+
+
+def test_ai_technology_memory_joins_an_ai_memory_theme_from_ai_demand():
+    existing = _existing(
+        "AI Memory",
+        {
+            "end_market": "data_centers",
+            "technology": "artificial_intelligence",
+            "industry": "memory_semiconductors",
+        },
+    )
+
+    result = _resolve({"end_market": "AI", "industry": "memory"}, existing)
+
+    assert (result.outcome, result.target_theme_id) == ("equivalent", existing.theme_id)
 
 
 def test_both_copper_miner_spellings_join_one_theme():

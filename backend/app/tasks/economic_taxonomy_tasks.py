@@ -896,7 +896,7 @@ def build_default_economic_taxonomy_pipeline(
     extractor = EconomicExposureExtractor(
         session_factory,
         provider=provider,
-        extraction_policy_version="economic-extraction-v2",
+        extraction_policy_version="economic-extraction-v3",
         approved_dimensions=approved_dimensions,
         reservations=reservations,
     )
@@ -910,7 +910,7 @@ def build_default_economic_taxonomy_pipeline(
     processor = EconomicTaxonomyProcessor(
         session_factory,
         resolver_policy_version="economic-resolver-v2",
-        naming_policy_version="economic-naming-v3",
+        naming_policy_version="economic-naming-v4",
         derivation_policy_version="economic-derivation-v1",
         lifecycle_policy_version="economic-lifecycle-v1",
         provider=provider,

@@ -233,12 +233,12 @@
           "translated_text": null,
           "translation_version": null
         },
-        "policy_version": "economic-extraction-v2",
+        "policy_version": "economic-extraction-v3",
         "provider": {
           "effort": "medium",
           "max_output_tokens": 8000,
           "model": "anthropic/claude-haiku-5-5",
-          "system_sha256": "27de776835312a2b6a8653901022f3104a51d567b16a20b9631d935f6fa65d5f"
+          "system_sha256": "50176767709e8dc7de745e9798a55c44ac2bded8684528fa4c4780c01ad0e11b"
         }
       },
       "response": {
@@ -571,12 +571,12 @@
           "translated_text": null,
           "translation_version": null
         },
-        "policy_version": "economic-extraction-v2",
+        "policy_version": "economic-extraction-v3",
         "provider": {
           "effort": "medium",
           "max_output_tokens": 8000,
           "model": "anthropic/claude-haiku-5-5",
-          "system_sha256": "27de776835312a2b6a8653901022f3104a51d567b16a20b9631d935f6fa65d5f"
+          "system_sha256": "50176767709e8dc7de745e9798a55c44ac2bded8684528fa4c4780c01ad0e11b"
         }
       },
       "response": {
