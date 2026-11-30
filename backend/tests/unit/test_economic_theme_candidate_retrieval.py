@@ -52,3 +52,25 @@ def test_retrieval_is_bounded_and_includes_alias_and_facet_matches(db_session):
     assert all(row.retrieval_reasons for row in results)
 
 
+
+
+def test_deterministic_candidates_ignore_rows_only_evidence_tagging_added():
+    from uuid import uuid4
+
+    from app.services.economic_theme_candidate_retrieval import (
+        RETRIEVAL_LIMIT,
+        RetrievedThemeCandidate,
+        deterministic_candidates,
+    )
+
+    def row(reasons):
+        return RetrievedThemeCandidate(
+            uuid4(), "Theme", "d", "m", "established", {}, (), 1.0, reasons
+        )
+
+    ranked = [row(("facet",)) for _ in range(RETRIEVAL_LIMIT)]
+    # Past the limit only because the evidence names it, and score-0 evidence-only.
+    appended = [row(("evidence", "facet")), row(("evidence",))]
+
+    assert deterministic_candidates(ranked + appended) == ranked
+    assert deterministic_candidates(ranked[:3] + [row(("evidence",))]) == ranked[:3]

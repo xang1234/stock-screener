@@ -23,6 +23,8 @@ from app.models.economic_taxonomy_runtime import (
 )
 from app.services.economic_theme_resolution import SHORTLIST_SIZE
 
+RETRIEVAL_LIMIT = 20
+
 
 @dataclass(frozen=True, slots=True)
 class RetrievedThemeCandidate:
@@ -53,11 +55,11 @@ def retrieve_candidates(
     *,
     taxonomy_version_id: UUID,
     proposed: Mapping,
-    limit: int = 20,
+    limit: int = RETRIEVAL_LIMIT,
 ) -> list[RetrievedThemeCandidate]:
     """Retrieve candidates without making an identity decision."""
 
-    bounded_limit = max(1, min(int(limit), 20))
+    bounded_limit = max(1, min(int(limit), RETRIEVAL_LIMIT))
     revisions = session.scalars(
         select(EconomicThemeRevision).where(
             EconomicThemeRevision.taxonomy_version_id == taxonomy_version_id
@@ -146,7 +148,8 @@ def retrieve_candidates(
                 scored[neighbor] = (max(old_score, 0.25), old_reasons | {"graph"})
 
     # A theme the claim's evidence names is shortlisted for the resolver. It adds
-    # no score and no graph neighbors, so the deterministic pass ranks as before.
+    # no score and no graph neighbors; deterministic_candidates() drops the rows
+    # this adds, so the deterministic pass sees the same list as before.
     evidence = "\n".join(
         str(span) for span in proposed.get("evidence_spans") or []
     ).casefold()
@@ -182,6 +185,18 @@ def retrieve_candidates(
     ]
 
 
+def deterministic_candidates(
+    retrieved: list[RetrievedThemeCandidate],
+) -> list[RetrievedThemeCandidate]:
+    """The ranked list the deterministic pass read before evidence tagging."""
+
+    return [
+        row
+        for row in retrieved[:RETRIEVAL_LIMIT]
+        if row.retrieval_reasons != ("evidence",)
+    ]
+
+
 def shortlist(
     retrieved: list[RetrievedThemeCandidate],
 ) -> tuple[RetrievedThemeCandidate, ...]:
@@ -189,6 +204,7 @@ def shortlist(
 
     named = [row for row in retrieved if "evidence" in row.retrieval_reasons]
     rest = [row for row in retrieved if "evidence" not in row.retrieval_reasons]
-    # ponytail: past 8 evidence-named themes the lowest-scored drop; the answer
-    # schema allows refs c1..c8 only.
+    # ponytail: evidence-named themes come first and the list stops at 8, so
+    # each one the evidence names displaces the lowest-ranked retrieved theme.
+    # The answer schema allows refs c1..c8 only.
     return tuple((named + rest)[:SHORTLIST_SIZE])

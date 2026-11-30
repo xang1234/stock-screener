@@ -784,6 +784,7 @@ def test_provider_distinct_span_missing_from_evidence_writes_no_row(db_session):
         assert _head_relationships(session) == []
         assert session.scalar(select(func.count()).select_from(EconomicTheme)) == 2
     assert result.created_identity_count == 1
+    assert len(provider.calls) == 1
 
 
 @pytest.mark.parametrize(

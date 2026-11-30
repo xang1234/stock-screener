@@ -53,6 +53,7 @@ from app.services.economic_social_taxonomy_adapter import (
 from app.services.economic_taxonomy_fence import producer_write
 from app.services.economic_theme_candidate_retrieval import (
     RetrievedThemeCandidate,
+    deterministic_candidates,
     retrieve_candidates,
     shortlist,
 )
@@ -296,7 +297,10 @@ class EconomicTaxonomyProcessor:
         )
         result = resolve_candidate(
             proposed=proposed,
-            candidates=[self._resolution_candidate(row) for row in retrieved],
+            candidates=[
+                self._resolution_candidate(row)
+                for row in deterministic_candidates(retrieved)
+            ],
         )
         return _StagedClaim(candidate, named, retrieved, shortlist(retrieved), result)
 
@@ -334,8 +338,9 @@ class EconomicTaxonomyProcessor:
 
     def _resolution(self, request_id: UUID, request, shortlists):
         # A recorded success for this exact request is reused, so a retry after
-        # a crash never pays twice; any change to the claims or shortlists
-        # changes the hash and calls again.
+        # the success is stored does not pay again. The hash covers the claims
+        # and the shortlisted themes' content, not their ids or the prompt, so
+        # a prompt or model change must bump the resolver policy version.
         request_hash = canonical_response_hash(request)
         with self.session_factory() as session:
             recorded = session.scalars(
@@ -378,9 +383,11 @@ class EconomicTaxonomyProcessor:
             )
         except ProviderCallError as exc:
             record_provider_failure(self.session_factory, attempt_id, reservation, exc)
+            raise AssertionError("unreachable") from exc
         except Exception as exc:
             wrapped = TerminalProviderError(str(exc), dispatch_confirmed=True)
             record_provider_failure(self.session_factory, attempt_id, reservation, wrapped)
+            raise AssertionError("unreachable") from exc
         provider_request_id, actual_cost = provider_metadata(
             response if isinstance(response, Mapping) else {}
         )
