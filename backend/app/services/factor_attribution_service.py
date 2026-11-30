@@ -146,15 +146,15 @@ def fit_portfolio(
     growth = None
     if len(covered) < MIN_FIT_DAYS:
         status, fits = FactorAttributionStatus.INSUFFICIENT_OVERLAP, []
-    elif (fits := _fit_models(covered, models)) is None:
+    elif (fits := _fit_models(covered, models)) is None or not np.isfinite(
+        [*(picks := _growth(covered["ret"])), *(market := _growth(covered["mkt_rf"] + covered["rf"])),
+         *(value for fit in fits for value in fit.expected)]
+    ).all():
+        # A growth series compounding past a float has no JSON form, like a non-finite fit.
         status, fits = FactorAttributionStatus.DEGENERATE_FIT, []
     else:
         status = FactorAttributionStatus.OK
-        growth = FactorGrowth(
-            dates=[day.date().isoformat() for day in covered.index],
-            picks=_growth(covered["ret"]),
-            market=_growth(covered["mkt_rf"] + covered["rf"]),
-        )
+        growth = FactorGrowth(dates=[day.date().isoformat() for day in covered.index], picks=picks, market=market)
     return FactorAttributionResponse(
         status=status,
         factors_through=factors_through.date().isoformat(),

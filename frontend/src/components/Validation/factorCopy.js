@@ -1,5 +1,8 @@
 // A static file names its factors; the live API fits Ken French's only.
-const leftOut = (data) => (data.days_after_factors > 0 ? ` ${data.days_after_factors} portfolio days after that are left out.` : '');
+const leftOut = ({ days_after_factors: days }) => {
+  if (days === 1) return ' 1 portfolio day after that is left out.';
+  return days > 0 ? ` ${days} portfolio days after that are left out.` : '';
+};
 
 export const factorCopy = (factors) => (factors?.kind === 'local_market'
   ? {

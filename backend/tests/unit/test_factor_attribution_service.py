@@ -488,6 +488,22 @@ def test_a_singular_fit_names_a_degenerate_fit(db, monkeypatch):
     assert _attribution(db).status == FactorAttributionStatus.DEGENERATE_FIT
 
 
+def test_growth_that_compounds_past_a_float_names_a_degenerate_fit_and_still_serializes():
+    # Finite loadings, but returns this large overflow (1 + r).cumprod() to inf, which JSON refuses.
+    rng = np.random.default_rng(3)
+    index = pd.DatetimeIndex(DAYS[:60])
+    market = rng.uniform(1e6, 2e6, len(index))
+    # Little enough noise that alpha, its t-stat and R² stay finite: only the growth overflows.
+    portfolio = pd.DataFrame({"ret": market + rng.normal(0, 1e-3, len(index)), "n_holdings": 3}, index=index)
+    factors = pd.DataFrame({"mkt_rf": market, "rf": 0.0}, index=index)
+
+    result = factor_attribution_service.fit_portfolio(portfolio, factors, ("capm",))
+
+    assert result.status == FactorAttributionStatus.DEGENERATE_FIT
+    assert result.growth is None
+    result.model_dump_json()
+
+
 @pytest.mark.parametrize("pick_window", [None, timedelta(days=60)], ids=["every-pick", "cutoff-mid-sample"])
 def test_the_static_build_fits_what_the_backtest_page_fits(db, monkeypatch, pick_window):
     from app.scripts import build_static_factor_attribution as static
