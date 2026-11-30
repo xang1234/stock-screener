@@ -63,6 +63,13 @@ For each candidate:
   memory chips are industry "memory" when the evidence says memory, even when product
   names the chip (DRAM, HBM);
   high-bandwidth memory is product, spelled as the evidence spells it.
+- Keep a value's plural and qualifiers as the evidence writes them: "product tankers",
+  not "product tanker" or "tankers". A segment of an industry is one industry value
+  ("crude tankers"), not a commodity plus a product.
+- product is a specific good or service the companies sell. A category or market
+  belongs in industry or end_market.
+- When the evidence sets the theme apart from another named category ("separate from
+  cybersecurity"), include that phrase in an evidence span.
 - evidence_spans are verbatim substrings of original_text or translated_text.
 - When two or more facets are set, relationship_evidence holds a verbatim substring
   that contains every set facet value.
