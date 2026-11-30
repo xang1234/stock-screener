@@ -253,6 +253,66 @@ def test_compound_relationship_quote_must_come_from_frozen_packet(db_session):
     )
 
 
+def test_incidental_facet_outside_relationship_quote_is_dropped(db_session):
+    request = _request(
+        db_session,
+        text=(
+            "Data center operators are lifting AI memory demand again, and "
+            "Micron ($MU) is adding memory capacity to supply it."
+        ),
+    )
+    provider = FakeProvider(
+        _payload(
+            _candidate(
+                "AI Memory",
+                facets={
+                    "end_market": "AI",
+                    "industry": "memory",
+                    "product": "memory capacity",
+                },
+                spans=["lifting AI memory demand"],
+                relationship_evidence=["lifting AI memory demand"],
+            )
+        )
+    )
+
+    result = _extractor(provider).extract(request)
+
+    candidate = result.result_payload["candidates"][0]
+    assert result.result_status == "accepted_candidates"
+    assert candidate["review_reasons"] == []
+    assert candidate["raw_facets"] == {
+        "end_market": "AI",
+        "industry": "memory",
+        "product": None,
+    }
+    assert candidate["dropped_facets"] == ["product"]
+
+
+def test_relationship_quote_supporting_no_facet_is_still_held(db_session):
+    request = _request(
+        db_session,
+        text="Operators keep spending. AI spending rose. Memory pricing rose.",
+    )
+    provider = FakeProvider(
+        _payload(
+            _candidate(
+                "AI Memory",
+                facets={"end_market": "AI", "industry": "Memory"},
+                spans=["AI spending rose.", "Memory pricing rose."],
+                relationship_evidence=["Operators keep spending."],
+            )
+        )
+    )
+
+    result = _extractor(provider).extract(request)
+
+    candidate = result.result_payload["candidates"][0]
+    assert result.result_status == "review_required"
+    assert "relationship_evidence_not_in_packet" in candidate["review_reasons"]
+    assert candidate["raw_facets"] == {"end_market": "AI", "industry": "Memory"}
+
+
 def test_unknown_dimension_is_review_required_not_parse_failure(db_session):
     request = _request(db_session)
     provider = FakeProvider(

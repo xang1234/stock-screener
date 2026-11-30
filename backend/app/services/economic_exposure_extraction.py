@@ -519,14 +519,27 @@ class EconomicExposureExtractor:
         elif any(span.casefold() not in evidence_text.casefold() for span in spans):
             reasons.append("evidence_span_not_in_packet")
         facet_count = sum(value is not None for value in raw_facets.values())
+        dropped_facets: list[str] = []
         if facet_count > 1 and not relationship_evidence:
             reasons.append("compound_relationship_evidence_required")
-        elif facet_count > 1 and not self._supports_compound_relationship(
-            relationship_evidence,
-            raw_facets,
-            evidence_text,
-        ):
-            reasons.append("relationship_evidence_not_in_packet")
+        elif facet_count > 1:
+            kept = self._facets_in_best_relationship_quote(
+                relationship_evidence,
+                raw_facets,
+                evidence_text,
+            )
+            if not kept:
+                reasons.append("relationship_evidence_not_in_packet")
+            else:
+                dropped_facets = sorted(
+                    key
+                    for key, value in raw_facets.items()
+                    if value is not None and key not in kept
+                )
+                raw_facets = {
+                    key: value if key in kept else None
+                    for key, value in raw_facets.items()
+                }
         if exposure_support in {
             ExposureSupport.UNSUPPORTED.value,
             ExposureSupport.UNRESOLVED.value,
@@ -571,23 +584,35 @@ class EconomicExposureExtractor:
             "securities": jsonable(candidate.get("securities") or []),
             "source_membership_keys": source_membership_keys,
             "unknown_dimensions": unknown,
+            "dropped_facets": dropped_facets,
             "review_reasons": reasons,
         }
 
     @staticmethod
-    def _supports_compound_relationship(
+    def _facets_in_best_relationship_quote(
         relationship_evidence: list[str],
         raw_facets: Mapping[str, Any],
         evidence_text: str,
-    ) -> bool:
+    ) -> set[str]:
+        """Facets named by the packet quote that covers the most of them.
+
+        On a tie, prefer the quote that does not rest on `product`, the facet
+        the model most often adds incidentally.
+        """
         corpus = evidence_text.casefold()
-        facet_values = [
-            str(value).casefold() for value in raw_facets.values() if value is not None
-        ]
-        return any(
-            quote.casefold() in corpus
-            and all(value in quote.casefold() for value in facet_values)
+        candidates = [
+            {
+                key
+                for key, value in raw_facets.items()
+                if value is not None and str(value).casefold() in quote.casefold()
+            }
             for quote in relationship_evidence
+            if quote.casefold() in corpus
+        ]
+        return max(
+            candidates,
+            key=lambda kept: (len(kept), "product" not in kept),
+            default=set(),
         )
 
     @staticmethod

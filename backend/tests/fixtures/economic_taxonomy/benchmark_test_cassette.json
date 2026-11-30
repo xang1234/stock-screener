@@ -233,7 +233,7 @@
           "translated_text": null,
           "translation_version": null
         },
-        "policy_version": "economic-extraction-v4",
+        "policy_version": "economic-extraction-v5",
         "provider": {
           "effort": "medium",
           "max_output_tokens": 8000,
@@ -571,7 +571,7 @@
           "translated_text": null,
           "translation_version": null
         },
-        "policy_version": "economic-extraction-v4",
+        "policy_version": "economic-extraction-v5",
         "provider": {
           "effort": "medium",
           "max_output_tokens": 8000,
