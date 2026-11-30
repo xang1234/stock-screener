@@ -1,5 +1,5 @@
 // A static file names its factors; the live API fits Ken French's only.
-const leftOut = (data) => ` ${data.days_after_factors} portfolio days after that are left out.`;
+const leftOut = (data) => (data.days_after_factors > 0 ? ` ${data.days_after_factors} portfolio days after that are left out.` : '');
 
 export const factorCopy = (factors) => (factors?.kind === 'local_market'
   ? {
@@ -8,7 +8,7 @@ export const factorCopy = (factors) => (factors?.kind === 'local_market'
     excess: '',
     data: `${factors.benchmark} data`,
     refresh: '',
-    coverage: (data) => `market data through ${data.factors_through}.${data.days_after_factors > 0 ? leftOut(data) : ''}`,
+    coverage: (data) => `market data through ${data.factors_through}.${leftOut(data)}`,
   }
   : {
     regressedOn: 'Fama-French factors',

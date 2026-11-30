@@ -10,6 +10,11 @@ const getFactorAttribution = vi.fn();
 vi.mock('../../api/validation', () => ({
   getFactorAttribution: (...args) => getFactorAttribution(...args),
 }));
+// jsdom lays nothing out, so a ResponsiveContainer chart is 0 wide and draws no axis; give it a size.
+vi.mock('recharts', async (importOriginal) => {
+  const [recharts, { cloneElement }] = await Promise.all([importOriginal(), import('react')]);
+  return { ...recharts, ResponsiveContainer: ({ children }) => cloneElement(children, { width: 600, height: 220 }) };
+});
 
 const DATES = ['2025-10-14', '2025-10-15', '2025-10-16'];
 // Replay picks at 20 sessions on the live database, 2026-11-29; growth cut to three days.
@@ -50,6 +55,7 @@ const renderCard = (data, sourceKind = 'replay_pick') => {
 const exposureRows = () => within(screen.getByRole('list', { name: 'Factor exposures' }))
   .getAllByRole('listitem')
   .map((row) => row.textContent);
+const yTicks = () => [...document.querySelectorAll('.recharts-yAxis .recharts-cartesian-axis-tick-value')].map((tick) => tick.textContent);
 const follows = (earlier, later) => Boolean(earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING);
 
 describe('FactorAttributionCard', () => {
@@ -115,34 +121,85 @@ describe('FactorAttributionCard', () => {
     expect(screen.getByText('Beat what small-cap exposure explains, by more than noise.')).toBeInTheDocument();
   });
 
+  it('names the tilts the fit is surest of, not the largest loadings', async () => {
+    renderCard({
+      ...REPLAY_20,
+      fits: [{
+        ...SIX,
+        loadings: { mkt_rf: 0.9, rmw: -1.4, cma: 1.2 },
+        t_stats: { mkt_rf: 12.0, rmw: -2.2, cma: 2.1 },
+      }],
+    });
+
+    expect(await screen.findByText('Mostly explained by market and low-profitability exposure; the gap is within noise.')).toBeInTheDocument();
+    // The rows keep their order by loading, so each bar is no longer than the one above it.
+    expect(exposureRows().map((row) => row.split(' ')[0])).toEqual(['Profitability', 'Investment', 'Market']);
+  });
+
+  it.each([
+    [0.001, 2.5, 'No factor stands out, and the picks beat what their exposures predict, by more than noise.'],
+    [-0.001, -2.5, 'No factor stands out, and the picks trailed what their exposures predict, by more than noise.'],
+  ])('compares a significant alpha %s with what the exposures predict, not with zero', async (alphaDaily, alphaT, sentence) => {
+    // The picks lost money, so a gain would contradict the chart.
+    const growth = { ...REPLAY_20.growth, picks: [0.99, 0.97, 0.95] };
+    renderCard({
+      ...REPLAY_20,
+      growth,
+      fits: [{ ...SIX, alpha_daily: alphaDaily, alpha_t: alphaT, loadings: { mkt_rf: 0.1 }, t_stats: { mkt_rf: 0.4 } }],
+    });
+
+    expect(await screen.findByText(sentence)).toBeInTheDocument();
+  });
+
   it('says so when no factor is significant', async () => {
     renderCard({ ...REPLAY_20, fits: [{ ...SIX, loadings: { mkt_rf: 0.1 }, t_stats: { mkt_rf: 0.4 } }] });
 
     expect(await screen.findByText('No factor stands out, and the gap is within noise.')).toBeInTheDocument();
   });
 
-  it('draws growth of $1 for the picks, the market and the chosen model, and redraws the expected line per model', async () => {
+  it('draws growth of 100, in no currency, for the picks, the market and the chosen model, and redraws the expected line per model', async () => {
     const user = userEvent.setup();
     renderCard(REPLAY_20);
     await screen.findByText('−11.6%');
 
-    expect(screen.getByRole('heading', { name: 'Growth of $1' })).toBeInTheDocument();
-    expect(screen.getByRole('img', { name: 'Growth of $1 from 2025-10-14 to 2025-10-16: picks $1.05, expected from exposures $1.10, market $1.20.' }))
+    expect(screen.getByRole('heading', { name: 'Growth of 100' })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Growth of 100 from 2025-10-14 to 2025-10-16: picks 105, expected from exposures 110, market 120.' }))
       .toBeInTheDocument();
-    expect(screen.getByText('Expected from exposures $1.10')).toBeInTheDocument();
+    expect(screen.getByText('Expected from exposures 110')).toBeInTheDocument();
+    expect(yTicks()).toEqual(['100', '105', '110', '115', '120']);
+    expect(screen.getByText('The gap between picks and expected is roughly the alpha. Day-to-day noise also drags the picks line down a little as it compounds.'))
+      .toBeInTheDocument();
+    expect(screen.queryByText(/\$/)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'How this is calculated' }));
     await user.click(screen.getByRole('button', { name: 'Market only' }));
 
-    expect(screen.getByText('Expected from exposures $1.04')).toBeInTheDocument();
-    expect(screen.getByText('Picks $1.05')).toBeInTheDocument();
+    expect(screen.getByText('Expected from exposures 104')).toBeInTheDocument();
+    expect(screen.getByText('Picks 105')).toBeInTheDocument();
   });
 
-  it('leaves the chart out for a result with no growth', async () => {
-    renderCard({ ...REPLAY_20, growth: undefined, fits: REPLAY_20.fits.map((fit) => ({ ...fit, expected: undefined })) });
+  it.each([
+    // 1.1 x 100 is 110.00000000000001 in floating point, which would round up to a spare 115.
+    ['a loss and a gain, with no spare tick past them', [0.95, 1.0, 1.1], ['95', '100', '105', '110']],
+    ['past 10x, in at most six ticks', [1.2, 4.0, 11.5], ['100', '250', '500', '750', '1000', '1250']],
+    ['past 20x, in at most six ticks', [1.0, 5.0, 21.0], ['100', '500', '1000', '1500', '2000', '2500']],
+  ])('labels the growth axis for %s, always with 100', async (_, picks, ticks) => {
+    renderCard({ ...REPLAY_20, growth: { ...REPLAY_20.growth, picks, market: [1.0, 1.0, 1.0] }, fits: [{ ...SIX, expected: [1.0, 1.0, 1.0] }] });
     await screen.findByText('−11.6%');
 
-    expect(screen.queryByRole('heading', { name: 'Growth of $1' })).not.toBeInTheDocument();
+    expect(yTicks()).toEqual(ticks);
+  });
+
+  it.each([
+    ['no growth', { growth: undefined, fits: REPLAY_20.fits.map((fit) => ({ ...fit, expected: undefined })) }],
+    ['growth with no days', { growth: { dates: [], picks: [], market: [] }, fits: REPLAY_20.fits.map((fit) => ({ ...fit, expected: [] })) }],
+    ['an expected line of another length', { fits: REPLAY_20.fits.map((fit) => ({ ...fit, expected: [1.0, 1.01] })) }],
+  ])('leaves the chart out for a result with %s and still answers', async (_, fields) => {
+    renderCard({ ...REPLAY_20, ...fields });
+    await screen.findByText('−11.6%');
+
+    expect(screen.queryByRole('heading', { name: 'Growth of 100' })).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'What drives the returns' })).toBeInTheDocument();
   });
 
   it('keeps the model choice and the fine print under How this is calculated', async () => {
@@ -150,8 +207,10 @@ describe('FactorAttributionCard', () => {
     renderCard(REPLAY_20);
     await screen.findByText('−11.6%');
 
-    await user.click(screen.getByRole('button', { name: 'How this is calculated' }));
+    const toggle = screen.getByRole('button', { name: 'How this is calculated' });
+    await user.click(toggle);
 
+    expect(screen.getByRole('region', { name: 'How this is calculated' })).toHaveAttribute('id', toggle.getAttribute('aria-controls'));
     const models = within(screen.getByRole('group', { name: 'Factor model' })).getAllByRole('button');
     expect(models.map((button) => button.textContent)).toEqual(['Market only', '+ Size & value', '+ Momentum', 'All six']);
     expect(models.map((button) => button.getAttribute('title')))
@@ -162,6 +221,18 @@ describe('FactorAttributionCard', () => {
     expect(screen.getByText('242 trading days, 35.8 holdings a day on average. Uses factor data through 2026-09-30 (Ken French, monthly).'
       + ' 41 portfolio days after that are left out.')).toBeInTheDocument();
     expect(screen.getByText(/today's universe \(survivor bias\)/)).toBeInTheDocument();
+  });
+
+  it('leaves out survivor bias for scan picks and a count of days left out when none are', async () => {
+    const user = userEvent.setup();
+    renderCard({ ...REPLAY_20, days_after_factors: 0 }, 'scan_pick');
+    await screen.findByText('−11.6%');
+
+    await user.click(screen.getByRole('button', { name: 'How this is calculated' }));
+
+    expect(screen.getByText('242 trading days, 35.8 holdings a day on average. Uses factor data through 2026-09-30 (Ken French, monthly).'))
+      .toBeInTheDocument();
+    expect(screen.getByText('Daily returns without the stop-loss the stats above apply. US only.')).toBeInTheDocument();
   });
 
   it('switches model on the client and holding period through the API', async () => {

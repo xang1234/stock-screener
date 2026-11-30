@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Accordion,
@@ -84,12 +84,20 @@ const drivers = (fit) => Object.entries(fit.loadings)
   })
   .sort((a, b) => Math.abs(b.loading) - Math.abs(a.loading));
 
+// The rows run by loading, so the bars shrink down the list. The sentence names the tilts by |t|
+// instead: a loading's size depends on how much its factor moves, and a quiet factor's can dwarf the market's.
 function summary(fit, rows) {
-  const tilts = rows.filter((row) => row.significant).slice(0, 2).map((row) => row.noun).join(' and ');
+  const tilts = rows
+    .filter((row) => row.significant)
+    .sort((a, b) => Math.abs(b.t) - Math.abs(a.t))
+    .slice(0, 2)
+    .map((row) => row.noun)
+    .join(' and ');
   const significant = Math.abs(fit.alpha_t) >= SIGNIFICANT_T;
   if (!tilts) {
+    // Alpha is against the exposures' prediction, so picks that lost money can still beat it.
     return significant
-      ? `No factor stands out, and the ${fit.alpha_daily > 0 ? 'gain' : 'loss'} is more than noise.`
+      ? `No factor stands out, and the picks ${fit.alpha_daily > 0 ? 'beat' : 'trailed'} what their exposures predict, by more than noise.`
       : 'No factor stands out, and the gap is within noise.';
   }
   if (!significant) return `${fit.r_squared >= 0.5 ? 'Mostly' : 'Partly'} explained by ${tilts} exposure; the gap is within noise.`;
@@ -235,10 +243,12 @@ function Drivers({ fit, rows }) {
 
 function Method({ data, fit, horizon, factors, picksNote, onModelChange }) {
   const copy = factorCopy(factors);
+  const id = useId();
   const models = MODELS.filter(([value]) => data.fits.some((item) => item.model === value));
   return (
     <Accordion disableGutters elevation={0} sx={{ bgcolor: 'transparent', borderTop: 1, borderColor: 'divider', '&::before': { display: 'none' } }}>
-      <AccordionSummary expandIcon={<ExpandMoreIcon />} sx={{ px: 0 }}>
+      {/* Accordion names its panel region from these two props. */}
+      <AccordionSummary expandIcon={<ExpandMoreIcon />} id={`${id}-toggle`} aria-controls={`${id}-panel`} sx={{ px: 0 }}>
         <Typography component="span" variant="subtitle2" sx={{ fontWeight: 700 }}>How this is calculated</Typography>
       </AccordionSummary>
       <AccordionDetails sx={{ px: 0, pt: 0 }}>
@@ -295,10 +305,12 @@ function FactorAttributionBody({ data, model, onModelChange, horizon, factors, p
   // The richest model is last, and the default.
   const fit = data.fits.find((item) => item.model === model) ?? data.fits[data.fits.length - 1];
   const rows = drivers(fit);
+  // Files written before growth have none, and a chart needs every line on every day.
+  const days = data.growth?.dates.length ?? 0;
   return (
     <Stack spacing={2.5}>
       <Verdict fit={fit} rows={rows} />
-      {data.growth && <FactorGrowthChart growth={data.growth} expected={fit.expected} />}
+      {days > 0 && fit.expected?.length === days && <FactorGrowthChart growth={data.growth} expected={fit.expected} />}
       <Drivers fit={fit} rows={rows} />
       <Method data={data} fit={fit} horizon={horizon} factors={factors} picksNote={picksNote} onModelChange={onModelChange} />
     </Stack>
@@ -369,7 +381,8 @@ export default function FactorAttributionCard({ sourceKind, market }) {
           data={data}
           loading={isLoading}
           error={error}
-          picksNote="Daily returns without the stop-loss the stats above apply. Picks come from today's universe (survivor bias). US only."
+          // Replay picks are chosen from today's universe; scan picks were recorded on their day.
+          picksNote={`Daily returns without the stop-loss the stats above apply.${sourceKind === 'replay_pick' ? " Picks come from today's universe (survivor bias)." : ''} US only.`}
         />
       </CardContent>
     </Card>

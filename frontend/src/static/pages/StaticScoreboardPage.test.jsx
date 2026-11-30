@@ -727,18 +727,18 @@ describe('StaticScoreboardPage factor attribution', () => {
     expect(before(card, screen.getByText('Recovered'))).toBe(true);
   });
 
-  it('draws growth of $1 when the file has it, and leaves the chart out of a file written before it', async () => {
+  it('draws growth of 100 when the file has it, and leaves the chart out of a file written before it', async () => {
     const growth = { dates: ['2026-10-01', '2026-10-02'], picks: [1.01, 1.08], market: [1.0, 1.12] };
     const fits = FACTOR_OK.fits.map((fit) => ({ ...fit, expected: [1.0, 1.15] }));
     serveFactor(factorFile({ 20: { ...FACTOR_OK, growth, fits }, 60: FACTOR_OK }));
     renderRoute('/scoreboard');
 
-    expect(await screen.findByRole('img', { name: 'Growth of $1 from 2026-10-01 to 2026-10-02: picks $1.08, expected from exposures $1.15, market $1.12.' }))
+    expect(await screen.findByRole('img', { name: 'Growth of 100 from 2026-10-01 to 2026-10-02: picks 108, expected from exposures 115, market 112.' }))
       .toBeInTheDocument();
 
     fireEvent.click(factorHorizon('60 sessions'));
     expect(screen.getByText('\u221211.6%')).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Growth of $1' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Growth of 100' })).not.toBeInTheDocument();
   });
 
   it('is left out and never fetched when the market does not advertise it', async () => {
@@ -787,6 +787,17 @@ describe('StaticScoreboardPage factor attribution', () => {
     expect(screen.getByText('Picks are the Minervini top 10 each session, recorded by the site, counted from 2026-10-22 through 2026-11-20.'
       + ' Daily returns with no stop-loss. A stock that delists can drop out for lack of prices.')).toBeInTheDocument();
     expect(screen.queryByText(/Ken French|Fama-French|Replayed/)).not.toBeInTheDocument();
+  });
+
+  it('draws a local market growth of 100 with no currency sign', async () => {
+    const growth = { dates: ['2026-10-01', '2026-10-02'], picks: [1.01, 1.08], market: [1.0, 1.12] };
+    serveJapan({ 20: capm({ growth, fits: capm().fits.map((fit) => ({ ...fit, expected: [1.0, 1.15] })) }) });
+    renderRoute('/scoreboard?market=JP');
+
+    expect(await screen.findByRole('img', { name: 'Growth of 100 from 2026-10-01 to 2026-10-02: picks 108, expected from exposures 115, market 112.' }))
+      .toBeInTheDocument();
+    const card = screen.getByRole('heading', { name: FACTOR_HEADING }).closest('section');
+    expect(within(card).queryByText(/[$¥]/)).not.toBeInTheDocument();
   });
 
   it('says how many portfolio days a lagging benchmark leaves out, and names it while the fit waits', async () => {

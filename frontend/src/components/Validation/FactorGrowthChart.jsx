@@ -6,18 +6,25 @@ import { format, parseISO } from 'date-fns';
 // Against primary.main on each mode's paper, these pass the dataviz palette checks (CVD, contrast).
 const EXPECTED_COLOR = { light: '#d9480f', dark: '#e07b39' };
 
-// Steps that divide 1, so the $1 start is always a labelled tick.
-const STEPS = [0.01, 0.02, 0.05, 0.1, 0.2, 0.25, 0.5, 1];
+// Growth of 100 reads the same in yen, dollars or Hong Kong dollars: 110 is a 10% gain.
+const START = 100;
+// The API's growth of 1.0 has 4 decimals, so this is exact to 2 and 1.15 ticks as 115, not 114.99999.
+const fromOne = (value) => Math.round(value * 10_000) / 100;
+const MAX_TICKS = 6;
+const STEPS = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000];
+const whole = (value) => String(Math.round(value));
 
-const dollars = (value) => `$${value.toFixed(2)}`;
-
-function dollarTicks(rows) {
+function growthTicks(rows) {
   const values = rows.flatMap((row) => [row.picks, row.expected, row.market]);
-  const low = Math.min(1, ...values);
-  const high = Math.max(1, ...values);
-  const step = STEPS.find((candidate) => (high - low) / candidate <= 5) ?? 1;
+  const low = Math.min(START, ...values);
+  const high = Math.max(START, ...values);
+  const count = (step) => Math.ceil(high / step) - Math.floor(low / step) + 1;
+  const step = STEPS.find((candidate) => count(candidate) <= MAX_TICKS) ?? STEPS[STEPS.length - 1];
   const first = Math.floor(low / step);
-  return Array.from({ length: Math.ceil(high / step) - first + 1 }, (_, index) => Number(((first + index) * step).toFixed(2)));
+  const multiples = Array.from({ length: count(step) }, (_, index) => (first + index) * step);
+  // The start is always labelled. A step that skips it, such as 250, gives up the multiples crowding it.
+  const ticks = multiples.filter((tick) => Math.abs(tick - START) > step / 2).concat(START).sort((a, b) => a - b);
+  return { ticks, domain: [Math.min(low, ticks[0]), ticks[ticks.length - 1]] };
 }
 
 function Swatch({ color, dashed }) {
@@ -33,7 +40,7 @@ function GrowthTooltip({ active, payload, label, series }) {
       {series.map((line) => (
         <Stack key={line.key} direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
           <Swatch color={line.color} dashed={line.dashed} />
-          <Typography variant="caption">{`${line.name} ${dollars(row[line.key])}`}</Typography>
+          <Typography variant="caption">{`${line.name} ${whole(row[line.key])}`}</Typography>
         </Stack>
       ))}
     </Paper>
@@ -42,15 +49,15 @@ function GrowthTooltip({ active, payload, label, series }) {
 
 export default function FactorGrowthChart({ growth, expected }) {
   const { palette } = useTheme();
-  const { rows, months, ticks } = useMemo(() => {
+  const { rows, months, axis } = useMemo(() => {
     const points = growth.dates.map((date, index) => ({
-      date, picks: growth.picks[index], expected: expected[index], market: growth.market[index],
+      date, picks: fromOne(growth.picks[index]), expected: fromOne(expected[index]), market: fromOne(growth.market[index]),
     }));
     return {
       rows: points,
       // One x tick per month, on its first fit day.
       months: points.filter((row, index) => index === 0 || row.date.slice(0, 7) !== points[index - 1].date.slice(0, 7)).map((row) => row.date),
-      ticks: dollarTicks(points),
+      axis: growthTicks(points),
     };
   }, [growth, expected]);
   const series = [
@@ -62,11 +69,11 @@ export default function FactorGrowthChart({ growth, expected }) {
   const tick = { fill: palette.text.secondary, fontSize: 11 };
   return (
     <Stack spacing={0.75}>
-      <Typography component="h3" variant="subtitle2" sx={{ fontWeight: 700 }}>Growth of $1</Typography>
+      <Typography component="h3" variant="subtitle2" sx={{ fontWeight: 700 }}>{`Growth of ${START}`}</Typography>
       <Box
         role="img"
-        aria-label={`Growth of $1 from ${rows[0].date} to ${last.date}: `
-          + `${series.map((line) => `${line.name.toLowerCase()} ${dollars(last[line.key])}`).join(', ')}.`}
+        aria-label={`Growth of ${START} from ${rows[0].date} to ${last.date}: `
+          + `${series.map((line) => `${line.name.toLowerCase()} ${whole(last[line.key])}`).join(', ')}.`}
         sx={{ height: { xs: 180, sm: 220 } }}
       >
         <ResponsiveContainer width="100%" height="100%">
@@ -82,15 +89,16 @@ export default function FactorGrowthChart({ growth, expected }) {
               tickLine={false}
             />
             <YAxis
-              domain={[ticks[0], ticks[ticks.length - 1]]}
-              ticks={ticks}
-              tickFormatter={dollars}
-              width={44}
+              domain={axis.domain}
+              ticks={axis.ticks}
+              tickFormatter={whole}
+              // About 7px a digit at 11px, plus the gap to the plot.
+              width={8 + 7 * Math.max(...axis.ticks.map((value) => whole(value).length))}
               tick={tick}
               axisLine={false}
               tickLine={false}
             />
-            <ReferenceLine y={1} stroke={palette.text.disabled} />
+            <ReferenceLine y={START} stroke={palette.text.disabled} />
             <Tooltip content={<GrowthTooltip series={series} />} cursor={{ stroke: palette.text.disabled }} />
             {/* Drawn bottom to top, so the picks sit over the lines they are compared with. */}
             {[...series].reverse().map((line) => (
@@ -112,12 +120,12 @@ export default function FactorGrowthChart({ growth, expected }) {
         {series.map((line) => (
           <Stack key={line.key} direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
             <Swatch color={line.color} dashed={line.dashed} />
-            <Typography variant="caption">{`${line.name} ${dollars(last[line.key])}`}</Typography>
+            <Typography variant="caption">{`${line.name} ${whole(last[line.key])}`}</Typography>
           </Stack>
         ))}
       </Stack>
       <Typography variant="caption" color="text.secondary">
-        The gap between picks and expected is the alpha, plus noise.
+        The gap between picks and expected is roughly the alpha. Day-to-day noise also drags the picks line down a little as it compounds.
       </Typography>
     </Stack>
   );
