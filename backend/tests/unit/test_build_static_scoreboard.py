@@ -461,6 +461,40 @@ def test_crossing_the_stage_fix_is_judged_by_the_presets_own_last_day(db, calend
     ]
 
 
+@pytest.mark.parametrize("recorded", [Origin.ARTIFACT_PRE_STAGE_FIX, Origin.ARTIFACT, Origin.LIVE])
+def test_the_first_recorded_day_after_a_replay_is_a_baseline(db, calendar, recorded) -> None:
+    for symbol in ("AAPL", "FLOOD", "NEW"):
+        add_bars(db, calendar, symbol, date(2026, 10, 5), date(2026, 10, 23), close=110.0)
+    ledger = after_baseline(
+        ledger_day(date(2026, 10, 5), "2026-10-05T20:00:00Z", {"minervini": (DEF_A, ["AAPL"])}, Origin.REPLAY),
+        ledger_day(date(2026, 10, 6), "2026-10-07T02:00:00Z", {"minervini": (DEF_A, ["AAPL", "FLOOD"])}, recorded),
+        ledger_day(date(2026, 10, 7), "2026-10-08T02:00:00Z", {"minervini": (DEF_A, ["AAPL", "FLOOD", "NEW"])}, recorded),
+    )
+
+    cohorts = {cohort["origin"]: cohort for cohort in score(db, calendar, ledger, date(2026, 10, 23))["cohorts"]}
+
+    assert (cohorts["replay"]["events"], cohorts[recorded.value]["events"]) == (1, 1)
+
+
+def test_a_replay_cohort_sorts_after_every_recorded_one(db, calendar) -> None:
+    add_bars(db, calendar, "AAPL", date(2026, 10, 1), date(2026, 10, 9))
+    ledger = as_ledger(
+        ledger_day(date(2026, 10, 1), "2026-10-01T20:00:00Z", {"minervini": (DEF_A, [])}, Origin.REPLAY),
+        ledger_day(date(2026, 10, 5), "2026-10-06T02:00:00Z", {"minervini": (DEF_A, [])}, Origin.ARTIFACT_PRE_STAGE_FIX),
+        ledger_day(date(2026, 10, 6), "2026-10-07T02:00:00Z", {"minervini": (DEF_A, [])}, Origin.ARTIFACT),
+        ledger_day(date(2026, 10, 7), "2026-10-08T02:00:00Z", {"minervini": (DEF_A, ["AAPL"])}),
+    )
+
+    payload = score(db, calendar, ledger, date(2026, 10, 9))
+
+    assert [(c["origin"], c["first_date"]) for c in payload["cohorts"]] == [
+        ("live", "2026-10-07"),
+        ("artifact", "2026-10-06"),
+        ("artifact_pre_stage_fix", "2026-10-05"),
+        ("replay", "2026-10-01"),
+    ]
+
+
 def test_the_day_before_the_window_with_another_definition_makes_the_first_scored_day_a_baseline(db, calendar) -> None:
     add_bars(db, calendar, "NEW", date(2025, 10, 31), date(2025, 11, 17))
     ledger = as_ledger(

@@ -195,10 +195,14 @@ def _horizon_block(
 
 def _same_screen(before: LedgerDay, day: LedgerDay, preset: str) -> bool:
     """Whether a preset's two days can be compared. If not, whatever changed the
-    screen moved stocks onto the list, and none of them is a pick.
+    screen moved stocks onto the list, and none of them is a pick. A replay runs
+    today's code on stored prices, so its lists differ from recorded ones by more
+    than the stocks that newly qualified.
     """
-    crossed_stage_fix = before.origin is Origin.ARTIFACT_PRE_STAGE_FIX and day.origin is not before.origin
-    return not crossed_stage_fix and before.presets[preset].definition == day.presets[preset].definition
+    crossed_era = day.origin is not before.origin and (
+        before.origin is Origin.ARTIFACT_PRE_STAGE_FIX or Origin.REPLAY in (before.origin, day.origin)
+    )
+    return not crossed_era and before.presets[preset].definition == day.presets[preset].definition
 
 
 def _scored_from(as_of_date: date) -> date:
