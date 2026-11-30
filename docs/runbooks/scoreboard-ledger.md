@@ -81,6 +81,8 @@ Unlike the rest of this runbook, it needs the app and its database, so run `run`
 
 5. Run `verify --market JP` against the Release once more. Its `through` date must equal the merged file's. A publish that appended a day between your check and the upload would have been overwritten, and the record job does not notice, because its `.previous` copy lacks that day too. If the dates differ, [recover](#recover-a-lost-day) the missing day.
 
+The replay scores the symbols each session's Market RS run rated or placed, funds and young stocks included. A stock the run excluded but the live scan listed is missing, which matters only for screens with no RS filter (4% Daily Gainers, the movers screens, Club 97): on JP 2026-11-06 that left out 2 of the 16 recorded gainers.
+
 A replay file holds no market, so pass `merge` only the files you replayed for that market. `run` and `merge` refuse files whose days hold different sets of screens, such as one replayed with `minervini` and one with `minervini,setup_engine`. A session where a requested screener did not run, as Setup Engine does not when `SETUP_ENGINE_ENABLED=false`, fails rather than writing its screens empty.
 
 Once the replay is in, `recording_since` is the first replayed day, and `missing_sessions` also counts sessions the replay could not fill.

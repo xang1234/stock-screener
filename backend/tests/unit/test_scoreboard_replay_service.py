@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from app.scanners import scan_orchestrator
 
+from app.infra.db.models.relative_strength import StockRsPlacementSnapshot
 from app.models.stock_universe import StockUniverse
 from app.scripts.scoreboard_ledger import Origin, canonical_line, definition_hash, parse_line
 from app.services.market_calendar_service import MarketCalendarService
@@ -10,6 +11,7 @@ from app.services.scoreboard_replay_service import preset_matches, replay_days
 from tests.unit.test_backtest_replay_service import (  # noqa: F401 - session_factory is a fixture
     D1,
     D2,
+    SESSIONS,
     _add_prices,
     _add_run,
     _uptrend,
@@ -88,3 +90,31 @@ def test_a_session_where_a_requested_screener_never_ran_fails(session_factory, m
     (session,) = replay_days(session_factory, "US", start=D1, end=D1, screeners=("minervini", "setup_engine"))
 
     assert (session.day, session.failure) == (None, "setup_engine did not run")
+
+
+def test_a_session_where_no_symbol_scored_fails(session_factory):
+    db = session_factory()
+    _add_run(db, D1, {"AAA": 95})
+    _add_prices(db, "SPY", _uptrend(0.001))
+    db.close()
+
+    (session,) = replay_days(session_factory, "US", start=D1, end=D1, screeners=("minervini",))
+
+    assert (session.day, session.failure) == (None, "no symbol scored")
+
+
+def test_a_young_stock_the_run_only_placed_can_enter_a_price_screen(session_factory):
+    db = session_factory()
+    run_id = _add_run(db, D1, {"AAA": 95})
+    db.add(StockRsPlacementSnapshot(run_id=run_id, symbol="YNG", rs_1d=99, excess_return_1d=0.05))
+    db.commit()
+    _add_prices(db, "AAA", _uptrend(0.004))
+    young = SESSIONS[290:301]
+    _add_prices(db, "YNG", [10.0] * (len(young) - 1) + [10.6], sessions=young)
+    _add_prices(db, "SPY", _uptrend(0.001))
+    db.close()
+
+    (session,) = replay_days(session_factory, "US", start=D1, end=D1, screeners=("minervini",))
+
+    assert session.failure is None
+    assert "YNG" in session.day.presets["gainers_4pct"].symbols

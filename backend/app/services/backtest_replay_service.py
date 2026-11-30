@@ -23,7 +23,7 @@ from app.domain.relative_strength import (
 )
 from app.domain.scanning.ports import MarketRsResolution, StockDataProvider
 from app.infra.db.models.backtest_replay import DEFINITION_VERSION, BacktestReplayPick
-from app.infra.db.models.relative_strength import StockRsSnapshot
+from app.infra.db.models.relative_strength import StockRsPlacementSnapshot, StockRsSnapshot
 from app.infra.db.repositories.market_rs_repo import MarketRsRunRepository
 from app.models.stock import StockPrice
 from app.models.stock_universe import StockUniverse
@@ -172,7 +172,7 @@ def score_runs(
     *,
     orchestrator: ScanOrchestrator,
     screeners: Sequence[str] = SCREENERS,
-    funds: bool = False,
+    site_universe: bool = False,
 ) -> Iterator[ScoredSession]:
     """Score each (session, Market RS run) in order on prices and a benchmark cut at
     that session. Prices for every run load once through ``db``, which is then left
@@ -181,7 +181,7 @@ def score_runs(
     if not runs:
         return
     reader = SqlMarketRsReader(session_factory)
-    symbols = _eligible_symbols(db, [run_id for _, run_id in runs], funds=funds)
+    symbols = _eligible_symbols(db, [run_id for _, run_id in runs], site_universe=site_universe)
     benchmarks = benchmark_registry.get_candidate_symbols(market)
     frames = _load_frames(
         db, sorted({*symbols, *benchmarks}), start=runs[0][0] - PRICE_WINDOW, end=runs[-1][0]
@@ -210,7 +210,9 @@ def score_runs(
             )
             continue
         resolution = reader.get(market=market, symbols=symbols, as_of_date=as_of_date, run_id=run_id)
-        results = tuple(_score_session(orchestrator, resolution, frames, benchmark_symbol, screeners))
+        results = tuple(
+            _score_session(orchestrator, resolution, frames, benchmark_symbol, screeners, placed=site_universe)
+        )
         # A screener's own error leaves the row's overall rating; only its <name>_rating says so.
         errors = sum(
             "Error" in (result.get("rating"), *(result.get(f"{name}_rating") for name in screeners))
@@ -257,17 +259,27 @@ def _runs_to_replay(
     )
 
 
-def _eligible_symbols(db: Session, run_ids: list[int], *, funds: bool = False) -> list[str]:
-    """Every symbol rated in any of the runs; without ``funds``, only those that are
-    common stock or no longer listed."""
-    query = (
-        db.query(StockRsSnapshot.symbol)
+def _eligible_symbols(db: Session, run_ids: list[int], *, site_universe: bool = False) -> list[str]:
+    """Every symbol rated in any of the runs that is common stock or no longer listed.
+    With ``site_universe``, what the site's scan lists: funds too, and the young stocks
+    the runs only placed."""
+    if site_universe:
+        return sorted(
+            {symbol for (symbol,) in db.query(StockRsSnapshot.symbol).filter(StockRsSnapshot.run_id.in_(run_ids))}
+            | {
+                symbol
+                for (symbol,) in db.query(StockRsPlacementSnapshot.symbol).filter(
+                    StockRsPlacementSnapshot.run_id.in_(run_ids)
+                )
+            }
+        )
+    return sorted(
+        symbol
+        for (symbol,) in db.query(StockRsSnapshot.symbol)
         .outerjoin(StockUniverse, StockUniverse.symbol == StockRsSnapshot.symbol)
-        .filter(StockRsSnapshot.run_id.in_(run_ids))
+        .filter(StockRsSnapshot.run_id.in_(run_ids), COMMON_STOCK_OR_UNLISTED)
+        .distinct()
     )
-    if not funds:
-        query = query.filter(COMMON_STOCK_OR_UNLISTED)
-    return sorted(symbol for (symbol,) in query.distinct())
 
 
 def _load_frames(
@@ -299,11 +311,16 @@ def _score_session(
     frames: Mapping[str, pd.DataFrame],
     benchmark_symbol: str,
     screeners: Sequence[str] = SCREENERS,
+    *,
+    placed: bool = False,
 ) -> Iterator[dict]:
     session = pd.Timestamp(resolution.as_of_date)
     window = slice(session - PRICE_WINDOW, session)
     benchmark = frames[benchmark_symbol].loc[window]
-    for symbol in sorted(resolution.ratings_by_symbol):
+    rated = set(resolution.ratings_by_symbol)
+    if placed:
+        rated |= set(resolution.source.placed_ratings_by_symbol)
+    for symbol in sorted(rated):
         if symbol not in frames:
             continue
         stock = StockData(

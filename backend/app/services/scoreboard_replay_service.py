@@ -120,7 +120,8 @@ def replay_days(
     calendar: MarketCalendarService | None = None,
 ) -> Iterator[ReplayedSession]:
     """Replay every session in [start, end] with a completed Market RS run, oldest first,
-    except the dates in ``skip``. Funds are scored, because the site's screens list them."""
+    except the dates in ``skip``. Funds and young stocks the run only placed are scored,
+    because the site's screens list them."""
     calendar = calendar or MarketCalendarService()
     db = session_factory()
     try:
@@ -130,7 +131,7 @@ def replay_days(
             if run[0] not in skip
         ]
         for session in score_runs(
-            session_factory, db, market, runs, orchestrator=minervini_orchestrator(), screeners=screeners, funds=True
+            session_factory, db, market, runs, orchestrator=minervini_orchestrator(), screeners=screeners, site_universe=True
         ):
             # A disabled screener is dropped without an error, which would write its presets empty.
             missing = [
@@ -138,7 +139,11 @@ def replay_days(
                 for name in screeners
                 if session.results and not any(name in result.get("screeners_run", ()) for result in session.results)
             ]
-            failure = session.failure or (f"{', '.join(missing)} did not run" if missing else None)
+            failure = (
+                session.failure
+                or (None if session.results else "no symbol scored")
+                or (f"{', '.join(missing)} did not run" if missing else None)
+            )
             day = None if failure else LedgerDay(
                 as_of_date=session.as_of_date,
                 published_at=calendar.session_close(market, session.as_of_date),
