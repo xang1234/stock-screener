@@ -63,11 +63,12 @@ For each candidate:
   memory chips are industry "memory" when the evidence says memory, even when product
   names the chip (DRAM, HBM);
   high-bandwidth memory is product, spelled as the evidence spells it.
-- Keep a value's plural and the words that name its segment as the evidence writes
-  them: "product tankers", not "product tanker" or "tankers". A segment of an industry
-  is one industry value ("crude tankers"), not a commodity plus a product. Leave out
-  words for demand or spending ("cybersecurity", not "cybersecurity spending"), and
-  leave out "AI" when end_market or technology already says AI ("accelerator").
+- Apart from the categories above, keep a value's plural and the words that name its
+  segment as the evidence writes them: "product tankers", not "product tanker" or
+  "tankers". A segment of an industry is one industry value ("crude tankers"), not a
+  commodity plus a product. Drop a leading or trailing word for demand or spending
+  ("cybersecurity", not "cybersecurity spending"), and a leading "AI" when end_market
+  or technology already says AI. What remains is still a verbatim substring.
 - product is a specific good or service the companies sell. A category or market
   belongs in industry or end_market.
 - When the evidence sets the theme apart from another named category ("separate from

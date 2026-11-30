@@ -69,17 +69,18 @@ def _deterministic_name(facets: Mapping[str, str]) -> tuple[str, tuple[str, ...]
     but differ in an incidental facet (end market, product) join one theme.
     """
     # AI demand or AI technology both make memory AI Memory.
-    ai_key = next(
-        (key for key in ("end_market", "technology")
-         if facets.get(key) == "artificial_intelligence"),
-        None,
+    is_ai = "artificial_intelligence" in (
+        facets.get("end_market"),
+        facets.get("technology"),
     )
     is_memory = facets.get("industry") == "memory_semiconductors"
     # HBM specializes AI Memory, so a claim that names HBM belongs to HBM.
     if facets.get("product") == "hbm":
         return "HBM", ("product",)
-    if ai_key and is_memory:
-        return "AI Memory", (ai_key, "industry")
+    if is_ai and is_memory:
+        # Defined by industry alone, so AI demand and AI technology claims, and
+        # their incidental facets, never split AI Memory in two.
+        return "AI Memory", ("industry",)
     if is_memory:
         return "Memory", ("industry",)
     if facets.get("technology") == "artificial_intelligence":

@@ -123,7 +123,7 @@ def test_ai_technology_in_the_memory_industry_is_ai_memory():
 
     assert (named.display_name, named.defining_facets) == (
         "AI Memory",
-        {"technology": "artificial_intelligence", "industry": "memory_semiconductors"},
+        {"industry": "memory_semiconductors"},
     )
 
 
@@ -269,6 +269,21 @@ def test_an_ai_memory_claim_naming_another_product_joins_the_ai_memory_theme():
     result = _resolve({"end_market": "AI", "industry": "memory", "product": "DRAM"}, existing)
 
     assert result.outcome == "equivalent"
+
+
+def test_ai_technology_memory_joins_an_ai_memory_theme_from_ai_demand():
+    existing = _existing(
+        "AI Memory",
+        {
+            "end_market": "data_centers",
+            "technology": "artificial_intelligence",
+            "industry": "memory_semiconductors",
+        },
+    )
+
+    result = _resolve({"end_market": "AI", "industry": "memory"}, existing)
+
+    assert (result.outcome, result.target_theme_id) == ("equivalent", existing.theme_id)
 
 
 def test_both_copper_miner_spellings_join_one_theme():
