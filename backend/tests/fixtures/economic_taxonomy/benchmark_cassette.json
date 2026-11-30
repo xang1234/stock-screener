@@ -2513,7 +2513,7 @@
       "operation": "extract",
       "request": {
         "evidence": {
-          "original_text": "The attached supplier deck shows AI memory demand outrunning Micron's ($MU) high-bandwidth memory capacity through 2027.",
+          "original_text": "The attached supplier deck shows AI memory demand outrunning Micron's ($MU) memory capacity through 2027.",
           "translated_text": null,
           "translation_version": null,
           "attachment_hashes": [
@@ -2757,8 +2757,8 @@
         "status": "accepted_candidates",
         "candidates": [
           {
-            "candidate_key": "ai-memory-demand-micron-hbm-capacity",
-            "display_name": "AI memory demand vs Micron HBM capacity",
+            "candidate_key": "ai-memory-demand-mu-capacity",
+            "display_name": "AI memory demand",
             "raw_facets": {
               "commodity": null,
               "customer": null,
@@ -2768,17 +2768,17 @@
               "infrastructure": null,
               "macro": null,
               "policy": null,
-              "product": "high-bandwidth memory",
+              "product": null,
               "regulation": null,
-              "supply_chain": "capacity",
-              "technology": "AI"
+              "supply_chain": "memory capacity",
+              "technology": null
             },
-            "mechanism": "AI memory demand is outrunning Micron's high-bandwidth memory capacity through 2027, which could support Micron's memory revenue.",
+            "mechanism": "AI memory demand is outrunning Micron's memory capacity through 2027, per the attached supplier deck.",
             "evidence_spans": [
-              "The attached supplier deck shows AI memory demand outrunning Micron's ($MU) high-bandwidth memory capacity through 2027."
+              "AI memory demand outrunning Micron's ($MU) memory capacity through 2027"
             ],
             "relationship_evidence": [
-              "AI memory demand outrunning Micron's ($MU) high-bandwidth memory capacity"
+              "AI memory demand outrunning Micron's ($MU) memory capacity through 2027"
             ],
             "exposure_support": "direct",
             "development_support": "present",
@@ -2791,8 +2791,8 @@
             "source_membership_keys": []
           }
         ],
-        "provider_request_id": "msg_011ChY7AeRAGKsezXeXpFSbV",
-        "actual_cost": "0.000709600000"
+        "provider_request_id": "msg_011ChYBNMiNES4Xfrp1PvcpE",
+        "actual_cost": "0.000705400000"
       }
     },
     {
@@ -2802,8 +2802,8 @@
           "status": "accepted_candidates",
           "candidates": [
             {
-              "candidate_key": "ai-memory-demand-micron-hbm-capacity",
-              "display_name": "AI memory demand vs Micron HBM capacity",
+              "candidate_key": "ai-memory-demand-mu-capacity",
+              "display_name": "AI memory demand",
               "raw_facets": {
                 "commodity": null,
                 "customer": null,
@@ -2813,17 +2813,17 @@
                 "infrastructure": null,
                 "macro": null,
                 "policy": null,
-                "product": "high-bandwidth memory",
+                "product": null,
                 "regulation": null,
-                "supply_chain": "capacity",
-                "technology": "AI"
+                "supply_chain": "memory capacity",
+                "technology": null
               },
-              "mechanism": "AI memory demand is outrunning Micron's high-bandwidth memory capacity through 2027, which could support Micron's memory revenue.",
+              "mechanism": "AI memory demand is outrunning Micron's memory capacity through 2027, per the attached supplier deck.",
               "evidence_spans": [
-                "The attached supplier deck shows AI memory demand outrunning Micron's ($MU) high-bandwidth memory capacity through 2027."
+                "AI memory demand outrunning Micron's ($MU) memory capacity through 2027"
               ],
               "relationship_evidence": [
-                "AI memory demand outrunning Micron's ($MU) high-bandwidth memory capacity"
+                "AI memory demand outrunning Micron's ($MU) memory capacity through 2027"
               ],
               "exposure_support": "direct",
               "development_support": "present",
@@ -2839,7 +2839,7 @@
             }
           ],
           "accepted_names": [
-            "AI memory demand vs Micron HBM capacity"
+            "AI memory demand"
           ]
         },
         "policy_version": "economic-claim-review-v1",
@@ -2854,13 +2854,13 @@
       "response": {
         "decisions": [
           {
-            "candidate_key": "ai-memory-demand-micron-hbm-capacity",
+            "candidate_key": "ai-memory-demand-mu-capacity",
             "decision": "accepted",
-            "reason": "The quoted span directly states that AI memory demand is outrunning Micron's ($MU) high-bandwidth memory capacity through 2027. The mechanism (demand exceeding capacity could support Micron's memory revenue) follows from that span. The facets (memory industry, HBM product, AI end market, capacity supply-chain dimension) match the evidence, and the linked security is the one named as $MU. Exposure and development support are both marked present and direct."
+            "reason": "The theme (AI memory demand), mechanism (demand outrunning Micron's memory capacity through 2027), and facets (AI end market, memory industry, memory-capacity supply chain) are consistent with the quoted evidence. The evidence explicitly names Micron ($MU), which matches the attached security_id 8743. Exposure is direct and development support is present."
           }
         ],
-        "provider_request_id": "msg_011ChY7Aw9EJjqAXJdKs2BK8",
-        "actual_cost": "0.000278800000"
+        "provider_request_id": "msg_011ChYBNnWsX3P6t7fJNzBqv",
+        "actual_cost": "0.000251200000"
       }
     },
     {

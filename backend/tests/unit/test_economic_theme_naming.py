@@ -46,14 +46,51 @@ def test_ai_memory_uses_end_market_and_industry():
     assert "technology" not in result.normalized_facets
 
 
-def test_ai_hbm_requires_direct_product_specificity():
+def test_hbm_names_a_claim_that_also_names_ai_memory():
     result = name_candidate(
         facets={"end_market": "AI", "industry": "Memory", "product": "HBM"},
         snapshot=_snapshot(),
     )
 
-    assert result.display_name == "AI HBM"
+    assert result.display_name == "HBM"
     assert result.normalized_facets["product"] == "hbm"
+
+
+def test_hbm_outranks_plain_memory():
+    result = name_candidate(
+        facets={"industry": "Memory", "product": "high-bandwidth memory"},
+        snapshot=_snapshot(),
+    )
+
+    assert result.display_name == "HBM"
+
+
+def test_ai_with_hbm_but_no_memory_industry_is_hbm():
+    result = name_candidate(
+        facets={"end_market": "AI", "product": "HBM"},
+        snapshot=_snapshot(),
+    )
+
+    assert result.display_name == "HBM"
+
+
+def test_commodity_and_industry_name_the_compound():
+    for industry in ("miners", "Copper miners"):
+        result = name_candidate(
+            facets={"commodity": "Copper", "industry": industry},
+            snapshot=_snapshot(),
+        )
+
+        assert result.display_name == "Copper Miners"
+
+
+def test_commodity_alone_names_the_commodity():
+    result = name_candidate(
+        facets={"commodity": "copper", "infrastructure": "grid buildouts"},
+        snapshot=_snapshot(),
+    )
+
+    assert result.display_name == "Copper"
 
 
 def test_unknown_dimension_preserves_candidate_and_opens_proposal():
@@ -139,3 +176,60 @@ def test_provider_returned_facets_must_equal_validated_input():
 
     assert result.failure_code == "requires_naming_review"
     assert result.display_name is None
+
+
+def _existing(name, facets):
+    from uuid import uuid4
+
+    from app.services.economic_theme_resolution import ResolutionCandidate
+
+    return ResolutionCandidate(uuid4(), name, "", "", facets)
+
+
+def _resolve(facets, existing):
+    from app.services.economic_theme_resolution import resolve_candidate
+
+    named = name_candidate(facets=facets, snapshot=_snapshot())
+    return resolve_candidate(
+        proposed={
+            "display_name": named.display_name,
+            "normalized_facets": named.defining_facets,
+        },
+        candidates=[existing],
+    )
+
+
+def test_an_hbm_claim_in_another_end_market_joins_the_hbm_theme():
+    existing = _existing("HBM", {"product": "hbm", "end_market": "high_performance_computing"})
+
+    result = _resolve({"end_market": "AI", "industry": "memory", "product": "HBM"}, existing)
+
+    assert (result.outcome, result.target_theme_id) == ("equivalent", existing.theme_id)
+
+
+def test_an_ai_memory_claim_naming_another_product_joins_the_ai_memory_theme():
+    existing = _existing(
+        "AI Memory",
+        {"end_market": "artificial_intelligence", "industry": "memory_semiconductors", "product": "nand"},
+    )
+
+    result = _resolve({"end_market": "AI", "industry": "memory", "product": "DRAM"}, existing)
+
+    assert result.outcome == "equivalent"
+
+
+def test_both_copper_miner_spellings_join_one_theme():
+    first = name_candidate(facets={"commodity": "Copper", "industry": "Copper miners"}, snapshot=_snapshot())
+    existing = _existing(first.display_name, first.defining_facets)
+
+    result = _resolve({"commodity": "copper", "industry": "miners"}, existing)
+
+    assert (result.outcome, result.target_theme_id) == ("equivalent", existing.theme_id)
+
+
+def test_different_commodities_stay_distinct():
+    existing = _existing("Copper Miners", {"commodity": "copper", "industry": "miners"})
+
+    result = _resolve({"commodity": "gold", "industry": "miners"}, existing)
+
+    assert result.outcome == "distinct"
