@@ -492,14 +492,16 @@ export default function StaticScoreboardPage() {
               <li>Entry is the first open after publication. Exit is the close of the Nth session.</li>
               <li>A pick is a stock newly entering the screen. Stocks on the list on the first recorded day, or on a day the screen&apos;s definition or the Stage calculation changed, are not counted.</li>
               <li>A stock that returns after its window ends counts again.</li>
-              <li>{`Returns are price only, in local currency, with no costs.${scoreboard.benchmark ? ` Excess is against ${scoreboard.benchmark}.` : ''}`}</li>
+              <li>{`Except for alpha, returns are price only, in local currency, with no costs.${scoreboard.benchmark ? ` Excess is against ${scoreboard.benchmark}.` : ''}`}</li>
               <li>Prices are as the provider reports them, so an unadjusted split can appear as a false move. Medians limit the effect.</li>
               <li>Funds that match a screen are included.</li>
               <li>A stock counts once per screen until its window ends. A repeat that enters earlier is left out and shown as overlapping.</li>
               <li>Effective dates count each date by how many picks it holds, so one busy day counts as about one.</li>
               <li>Stocks that later delist can drop out as no price, which can flatter results.</li>
               <li>{`Alpha is the yearly return beyond what the daily moves of ${scoreboard.benchmark ?? 'the market'} explain (CAPM, no risk-free rate),`
-                + ' holding each pick from the close of its entry day, open windows included. Bold values are significant at 95%.'}</li>
+                + ' holding each pick from the close of its entry day, open windows included. Its pick returns include dividends.'
+                + " Most markets' benchmarks are price indices that leave dividends out, which raises alpha there by about beta × the index's dividend yield."
+                + ' Bold values are significant at 95%.'}</li>
             </Box>
           </AccordionDetails>
         </Accordion>
