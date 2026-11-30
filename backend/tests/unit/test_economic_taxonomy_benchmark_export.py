@@ -35,6 +35,7 @@ from app.services.economic_taxonomy_benchmark_export import (
     label_evidence,
     load_scenarios,
 )
+from app.services.economic_taxonomy_migration_benchmark import load_migration_scenarios
 from app.services.llm.config import ModelConfig
 from app.tasks.economic_taxonomy_tasks import build_default_economic_taxonomy_pipeline
 
@@ -445,6 +446,21 @@ PRODUCIBLE_CASES = {
     "less_complete_recapture",
     "duplicate_route_deduplication",
 }
+
+
+def test_migration_scenarios_cover_exactly_the_migration_producer_cases(tmp_path):
+    fixtures = json.loads((FIXTURES / "contract_cases.json").read_text())
+    scenarios = load_migration_scenarios(FIXTURES / "migration_benchmark_scenarios.json")
+    path = tmp_path / "scenarios.json"
+    case = {"name": "x", "themes": {}, "steps": [{"kind": "requeue"}]}
+    path.write_text(json.dumps({"scenario_version": 1, "cases": [case]}))
+
+    assert set(scenarios) == {
+        row["name"] for row in fixtures["benchmark_cases"] if row.get("producer") == "migration"
+    }
+    assert not set(scenarios) & PRODUCIBLE_CASES
+    with pytest.raises(ValueError, match="unknown step kind"):
+        load_migration_scenarios(path)
 
 
 def test_every_producible_case_has_a_scenario_whose_anchors_quote_its_posts():

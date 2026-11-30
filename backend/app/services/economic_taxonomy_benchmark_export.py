@@ -244,16 +244,22 @@ _RULES: dict[str, Callable[[CaseRows, Mapping[UUID, str]], Iterable[_Label]]] = 
 }
 
 
-def label_evidence(rows: CaseRows) -> dict[str, Any]:
-    """Each label with the ids of the rows behind it, and the claims no anchor quotes."""
+def collect_labels(rules, rows, themes: Mapping[UUID, str]) -> dict[str, dict[str, list[str]]]:
+    """Run each category's rule; map every label it yields to its rows' ids."""
 
-    themes = _theme_labels(rows.themes)
     labels = {}
-    for category, rule in _RULES.items():
+    for category, rule in rules.items():
         found: defaultdict[str, set[str]] = defaultdict(set)
         for label, row_id in rule(rows, themes):
             found[label].add(str(row_id))
         labels[category] = {label: sorted(found[label]) for label in sorted(found)}
+    return labels
+
+
+def label_evidence(rows: CaseRows) -> dict[str, Any]:
+    """Each label with the ids of the rows behind it, and the claims no anchor quotes."""
+
+    labels = collect_labels(_RULES, rows, _theme_labels(rows.themes))
     claims = [(row.evidence_spans, row.row_id) for row in rows.assignments]
     claims += [(claim.evidence_spans, claim.review_id) for claim in rows.held_claims]
     unlabeled = sorted(
@@ -383,8 +389,8 @@ def _scenario_step(raw: Mapping[str, Any]) -> ScenarioStep:
     )
 
 
-def load_scenarios(path: Path) -> dict[str, Scenario]:
-    """Parse benchmark inputs, refusing a file that names any outcome label."""
+def read_scenario_inputs(path: Path) -> dict[str, Any]:
+    """Read a benchmark input file, refusing one that names any outcome label."""
 
     text = Path(path).read_text(encoding="utf-8")
     if "theme:" in text:
@@ -392,8 +398,14 @@ def load_scenarios(path: Path) -> dict[str, Scenario]:
     raw = json.loads(text)
     if raw.get("scenario_version") != 1:
         raise ValueError("unsupported benchmark scenario_version")
+    return raw
+
+
+def load_scenarios(path: Path) -> dict[str, Scenario]:
+    """Parse benchmark inputs, refusing a file that names any outcome label."""
+
     scenarios: dict[str, Scenario] = {}
-    for case in raw["cases"]:
+    for case in read_scenario_inputs(path)["cases"]:
         steps = tuple(_scenario_step(step) for step in case["steps"])
         if case["name"] in scenarios or len({step.alias for step in steps}) < len(steps):
             raise ValueError(f"duplicate benchmark case or step alias: {case['name']}")

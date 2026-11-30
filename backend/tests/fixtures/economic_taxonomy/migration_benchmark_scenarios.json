@@ -1,0 +1,87 @@
+{
+  "scenario_version": 1,
+  "cases": [
+    {
+      "name": "refining_split",
+      "themes": {
+        "petroleum": {
+          "display_name": "Petroleum Refining",
+          "definition": "Petroleum refining economics.",
+          "mechanism": "Crude inputs become fuels and products."
+        },
+        "metals": {
+          "display_name": "Metals Refining",
+          "definition": "Metals refining economics.",
+          "mechanism": "Ore and concentrates become refined metals."
+        }
+      },
+      "steps": [
+        {
+          "kind": "migration_review",
+          "identities": [
+            {
+              "alias": "refining",
+              "cluster_name": "Refining",
+              "claims": ["mention:petroleum", "mention:metals"]
+            }
+          ],
+          "decisions": [
+            {
+              "identity": "refining",
+              "disposition": "split_required",
+              "destinations": ["petroleum", "metals"],
+              "allocations": {"mention:petroleum": "petroleum", "mention:metals": "metals"},
+              "reason": "Legacy Refining mixed petroleum and metals refining."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "social_consolidation",
+      "themes": {
+        "memory": {
+          "display_name": "AI Memory",
+          "definition": "Memory demand serving AI workloads.",
+          "mechanism": "AI infrastructure increases memory intensity."
+        }
+      },
+      "steps": [
+        {
+          "kind": "social_projection",
+          "security": {"symbol": "MU", "market": "US"},
+          "legacy_associations": [
+            {"alias": "a", "cluster_name": "AI Memory A", "state": "accepted", "decision_owner": "admin"},
+            {"alias": "b", "cluster_name": "AI Memory B", "state": "accepted", "decision_owner": "admin"}
+          ],
+          "memberships": [
+            {"alias": "consolidated-membership", "theme": "memory", "legacy_associations": ["a", "b"]}
+          ]
+        }
+      ]
+    },
+    {
+      "name": "social_decision_conflict",
+      "themes": {
+        "memory": {
+          "display_name": "AI Memory",
+          "definition": "Memory demand serving AI workloads.",
+          "mechanism": "AI infrastructure increases memory intensity."
+        }
+      },
+      "steps": [
+        {
+          "kind": "social_projection",
+          "security": {"symbol": "MU", "market": "US"},
+          "legacy_associations": [
+            {"alias": "a", "cluster_name": "Memory", "state": "accepted", "decision_owner": "admin"},
+            {"alias": "b", "cluster_name": "Memory Chips", "state": "rejected", "decision_owner": "admin"}
+          ],
+          "memberships": [
+            {"alias": "conflicted-membership", "theme": "memory", "legacy_associations": ["a", "b"]}
+          ]
+        }
+      ]
+    }
+  ]
+}
