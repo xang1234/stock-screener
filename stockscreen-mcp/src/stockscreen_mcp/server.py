@@ -104,8 +104,8 @@ TRACK_RECORD_STATS = (
 )
 TRACK_RECORD_NOTES = (
     "A pick is a stock entering a screen it was not in on the previous recorded day, so re-entries count. "
-    "A screen's first recorded day, a rule change and crossing the stage fix are baseline days, which produce no "
-    "picks. "
+    "A screen's first recorded day, a rule change, crossing the stage fix and crossing into or out of a replay are "
+    "baseline days, which produce no picks. "
     "Entry is the first open after publication. "
     "Exit is the close of the Nth session, where N is horizon_sessions and the entry day is session 1. "
     "Returns are in local currency, price only, with no costs. "
@@ -125,7 +125,8 @@ TRACK_RECORD_NOTES = (
     "definition is a hash of the screen's rules, and retired marks a screen list_screens no longer has. "
     "first_date and last_date are the first and last scored days a row spans, baseline days included. "
     "Origin live was recorded at publication, artifact was read from a retained build whose time only approximates "
-    "publication, and artifact_pre_stage_fix is a retained build from before a stage fix. "
+    "publication, artifact_pre_stage_fix is a retained build from before a stage fix, and replay was rebuilt later "
+    "from stored prices with today's screen rules for days before recording began, so delisted stocks may be missing. "
     "sample_size counts closed windows and signal_dates the dates they came from. "
     "effective_dates counts a busy day as about one date. "
     "thin means sample_size below 20 or effective_dates below 5, so do not rank a thin row. "
