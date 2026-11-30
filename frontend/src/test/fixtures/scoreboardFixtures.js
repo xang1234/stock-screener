@@ -168,6 +168,16 @@ const preStageFixCohort = {
   ],
 };
 
+const replayCohort = {
+  ...preStageFixCohort,
+  preset: 'minervini',
+  name: 'Minervini',
+  definition: '241a0f65f493c25e',
+  origin: 'replay',
+  first_date: '2025-10-13',
+  last_date: '2026-10-02',
+};
+
 export const scoreboardFixture = {
   schema_version: 'static-scoreboard-v1',
   market: 'US',
@@ -187,6 +197,7 @@ export const scoreboardFixture = {
     artifactThinCohort,
     artifactRetiredCohort,
     preStageFixCohort,
+    replayCohort,
   ],
 };
 

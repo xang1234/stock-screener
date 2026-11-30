@@ -43,6 +43,50 @@ python3 -m app.scripts.scoreboard_ledger seed --input ../.audit/scoreboard-seed 
 
 If the capture lacks a market, add `--allow-missing`, and that market's current ledger stays as it is. Check each market with `verify --dir`. Then run `verify --market <m>` against the Release for each market and compare its `through` date with your download. If a date moved, a publish appended a day that your merged file lacks, and uploading would erase it without any error, so start again from the download. Otherwise upload the files with `--clobber`. For one or two lost days, [recover](#recover-a-lost-day) is simpler. `--merge-with` exits 1 if any market's current ledger is absent or corrupt.
 
+## Replay the pre-ledger era
+
+`replay_scoreboard_ledger` rebuilds days before a market's first ledger day, with `origin: replay`. For each session with a completed Market RS run, it scores prices cut at that session with RS from that run, and matches today's preset definitions. It writes only the presets that need nothing but prices and RS, listed in `REPLAY_PRESETS` in `backend/app/services/scoreboard_replay_service.py`. A replayed day is published at its session's close, so its picks enter at the next open. The scoreboard keeps replay cohorts apart, and the first recorded day after a replay is a baseline.
+
+Unlike the rest of this runbook, it needs the app and its database, so run `run` and `merge` in a worker container, not the API container. Its transactions on PostgreSQL are read-only, and it never fetches from a provider. Each process keeps a CPU core busy for hours on the machine that serves the app, so start it only while its market is closed and after that market's post-close refresh has finished. A prototype of this replay took about 57 seconds per JP session (3,618 symbols) with `--screeners minervini` and about 480 with `minervini,setup_engine` (measured 2026-12-01).
+
+1. Download the market's ledger. `run` reads it only to refuse an `--end` on or after the ledger's first day.
+
+   ```bash
+   mkdir -p ../data/scoreboard-replay/current
+   gh release download scoreboard-ledger-data --pattern scoreboard-ledger-jp-v1.jsonl.gz --dir ../data/scoreboard-replay/current
+   ```
+
+2. Replay. Each session appends one line to `--out` when it finishes, and a rerun skips the dates the file holds, so a stopped run resumes. A partial last line from an interrupted write is dropped and that date is redone. A session where a symbol errored, or with no benchmark bar, writes nothing and prints `FAILED`, and the exit code is 1. Run again to retry it. To finish sooner, start several processes over disjoint date ranges, each with its own `--out`:
+
+   ```bash
+   docker compose exec -T celery-general python -m app.scripts.replay_scoreboard_ledger run --market JP \
+     --start 2025-10-14 --end 2026-03-31 --screeners minervini,setup_engine \
+     --ledger-dir /app/data/scoreboard-replay/current --out /app/data/scoreboard-replay/jp-1.jsonl
+   ```
+
+3. Merge. First pause publishing for the rest of this procedure, because a publish that starts after your last check could still append a day that the upload then erases. Run `gh workflow disable static-site-publish.yml`, then wait until `gh run list --workflow static-site-publish.yml --status in_progress` and `--status queued` both list nothing. Download the ledger again with `--clobber`, and merge every file for the market. The output keeps every existing line byte for byte. The merge exits 1 on a date in two files or a date on or after the ledger's first day.
+
+   ```bash
+   docker compose exec -T celery-general python -m app.scripts.replay_scoreboard_ledger merge --market JP \
+     --ledger-dir /app/data/scoreboard-replay/current \
+     --replay /app/data/scoreboard-replay/jp-1.jsonl /app/data/scoreboard-replay/jp-2.jsonl \
+     --output /app/data/scoreboard-replay/merged
+   ```
+
+4. Check the merged file with `verify --market JP --dir ../data/scoreboard-replay/merged`. Then run `verify --market JP` against the Release and compare its `through` date with your download, as in [re-seeding](#re-seeding-after-live-days-exist). If it moved, start again from step 3. Otherwise upload:
+
+   ```bash
+   gh release upload scoreboard-ledger-data ../data/scoreboard-replay/merged/scoreboard-ledger-jp-v1.jsonl.gz --clobber
+   ```
+
+5. Run `verify --market JP` against the Release once more, and check that its `through` date equals the merged file's. Then resume publishing with `gh workflow enable static-site-publish.yml` and `gh workflow run static-site-publish.yml`. The publisher is stateless, so a wake-up it missed while disabled is covered by this run, which publishes each market's newest artifact and records its day.
+
+The replay scores the symbols each session's Market RS run rated or placed, funds and young stocks included. A stock the run excluded but the live scan listed is missing, which matters only for screens with no RS filter (4% Daily Gainers, the movers screens, Club 97): on JP 2026-11-06 that left out 2 of the 16 recorded gainers.
+
+A replay file holds no market, so pass `merge` only the files you replayed for that market. `run` and `merge` refuse files whose days hold different sets of screens, such as one replayed with `minervini` and one with `minervini,setup_engine`. A session where a requested screener did not run, as Setup Engine does not when `SETUP_ENGINE_ENABLED=false`, fails rather than writing its screens empty.
+
+Once the replay is in, `recording_since` is the first replayed day, and `missing_sessions` also counts sessions the replay could not fill.
+
 ## Check a ledger
 
 ```bash

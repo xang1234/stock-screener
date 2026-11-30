@@ -40,6 +40,9 @@ class Origin(str, Enum):
     LIVE = "live"
     ARTIFACT = "artifact"
     ARTIFACT_PRE_STAGE_FIX = "artifact_pre_stage_fix"
+    # Reconstructed from stored prices for sessions before the ledger's first day.
+    # Last, because cohorts sort by this order.
+    REPLAY = "replay"
 
 
 STAGE_FIX_MERGED_AT = datetime(2026, 10, 21, 23, 5, 12, tzinfo=timezone.utc)  # #671

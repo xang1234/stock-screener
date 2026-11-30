@@ -94,6 +94,7 @@ SCOREBOARD = {
             horizon(20, sample_size=3, signal_dates=1, effective_dates=1.0, pending_windows=5, positive_rate=0.6,
                     median_return_pct=1.5),
             horizon(60, pending_windows=8)], retired=True),
+        cohort("minervini", "Minervini", "replay", 0, [horizon(5), horizon(20), horizon(60)]),
     ],
 }
 
@@ -243,6 +244,16 @@ def test_scoreboard_cells_say_too_few_pending_and_none_rather_than_a_number(dist
     assert "Retired" in retired_row and "too few" in retired_row
 
 
+def test_scoreboard_lists_replayed_cohorts_last_under_their_caveat(dist):
+    render(dist)
+    html = page(dist, "scoreboard/us")
+    replayed = ("<h2>Replayed</h2><p class=muted>Reconstructed from stored prices with today&#x27;s screen code, "
+                "for days before recording began. Stocks that delisted before the replay may be missing.</p>")
+
+    assert html.index(replayed) > html.index("<h2>Recovered, pre-Stage fix</h2>")
+    assert "no picks" in scoreboard_row(html, "Replayed", "Minervini")
+
+
 def test_scoreboard_zero_sample_with_nothing_pending_is_not_called_pending(dist):
     render(dist)
     cells = scoreboard_row(page(dist, "scoreboard/us"), "Recorded live", "VCP").split("</td>")
@@ -260,7 +271,7 @@ def test_scoreboard_page_states_its_method_and_ledger(dist):
     assert "Excess is against SPY." in html
     assert "Stocks that later delist can drop out as no price, which can flatter results." in html
     assert "/stock-screener/#/scoreboard?market=US" in html
-    assert "A pick is a stock newly entering the screen. Stocks on the list on the first recorded day, or on a day the screen&#x27;s definition or the Stage calculation changed, are not counted." in html
+    assert "A pick is a stock newly entering the screen. Stocks on the list on the first replayed or recorded day, or on a day the screen&#x27;s definition or the Stage calculation changed, are not counted." in html
     assert "are not counted.</li><li>A stock that returns after its window ends counts again.</li>" in html
     assert "Effective dates count each date by how many picks it holds, so one busy day counts as about one." in html
     assert "Prices are as the provider reports them, so an unadjusted split can appear as a false move. Medians limit the effect." in html

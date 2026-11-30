@@ -214,7 +214,7 @@ _is_scoreboard = _record(
                     "name": _is_text,
                     "retired": _is_flag,
                     "definition": _is_text,
-                    "origin": lambda value: value in ("live", "artifact", "artifact_pre_stage_fix"),
+                    "origin": lambda value: value in ("live", "artifact", "artifact_pre_stage_fix", "replay"),
                     "first_date": _is_text,
                     "last_date": _is_text,
                     "events": _is_count,
