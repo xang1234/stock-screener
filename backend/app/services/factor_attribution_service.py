@@ -146,7 +146,7 @@ def fit_portfolio(
     growth = None
     if len(covered) < MIN_FIT_DAYS:
         status, fits = FactorAttributionStatus.INSUFFICIENT_OVERLAP, []
-    elif (fits := _fit_models(portfolio, factors, models, covered)) is None:
+    elif (fits := _fit_models(covered, models)) is None:
         status, fits = FactorAttributionStatus.DEGENERATE_FIT, []
     else:
         status = FactorAttributionStatus.OK
@@ -174,13 +174,11 @@ def _growth(daily: pd.Series) -> list[float]:
     return np.round((1 + daily).cumprod().to_numpy(), 4).tolist()
 
 
-def _fit_models(
-    portfolio: pd.DataFrame, factors: pd.DataFrame, models: tuple[str, ...], covered: pd.DataFrame
-) -> list[FactorFitSummary] | None:
-    """Each model's fit with its expected growth over the ``covered`` days, or None when one
-    is singular or not finite, as a flat portfolio's is."""
+def _fit_models(covered: pd.DataFrame, models: tuple[str, ...]) -> list[FactorFitSummary] | None:
+    """Each model's fit with its expected growth, all over the ``covered`` days the growth series
+    draws, or None when one is singular or not finite, as a flat portfolio's is."""
     try:
-        fits = [fit_factor_model(portfolio, factors, model) for model in models]
+        fits = [fit_factor_model(covered, covered, model) for model in models]
     except np.linalg.LinAlgError:
         return None
     numbers = [

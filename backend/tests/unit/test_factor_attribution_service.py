@@ -160,6 +160,23 @@ def test_growth_compounds_the_picks_the_market_and_each_models_prediction_over_t
     assert all(value == round(value, 4) for value in growth.picks)
 
 
+def test_every_model_fits_on_exactly_the_days_the_chart_draws(db):
+    # Momentum starts later than the other factors, so CAPM alone could fit more days.
+    db.add_all(
+        FactorReturn(market="US", date=day, **{**FACTORS[day], "mom": None if day < DAYS[20] else FACTORS[day]["mom"]},
+                     source="ken_french", fetched_at=datetime.now(UTC))
+        for day in DAYS[:-10]
+    )
+    db.commit()
+
+    result = _attribution(db)
+
+    assert result.status == FactorAttributionStatus.OK
+    assert result.growth.dates[0] > DAYS[19].isoformat()
+    assert [fit.n_days for fit in result.fits] == [result.fit_days] * len(FACTOR_MODELS)
+    assert result.fit_days == len(result.growth.dates)
+
+
 def test_a_result_is_reused_until_the_factors_reach_a_later_day(db):
     reads = []
 

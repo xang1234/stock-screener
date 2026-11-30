@@ -278,6 +278,11 @@ def asset(**horizons) -> dict:
             id="growth-short-series",
         ),
         pytest.param(
+            json.dumps(asset(**{"20": {"status": "ok", "fits": every_fit(expected=[]), "growth": {"dates": [], "picks": [], "market": []}}})),
+            "is not a",
+            id="growth-no-dates",
+        ),
+        pytest.param(
             json.dumps(asset(**{"20": {"status": "ok", "fits": every_fit(expected=[1.0]), "growth": TWO_DAYS}})),
             "is not a",
             id="expected-short-series",

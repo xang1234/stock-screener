@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 
 class ValidationSourceKind(str, Enum):
@@ -159,7 +159,8 @@ class FactorFitSummary(BaseModel):
 class FactorGrowth(BaseModel):
     """Growth of 1.0 over the fit days, in order: the picks' portfolio and the market (mkt_rf + rf)."""
 
-    dates: list[str]
+    # The card draws from the first day, so a series with none is broken.
+    dates: list[str] = Field(min_length=1)
     picks: list[float]
     market: list[float]
 
