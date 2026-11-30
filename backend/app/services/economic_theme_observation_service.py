@@ -307,20 +307,6 @@ def materialize_assignment_facts(
             },
             key=str,
         )
-        related_ids = sorted(
-            {
-                (
-                    row.target_theme_id
-                    if row.source_theme_id == assignment.economic_theme_id
-                    else row.source_theme_id
-                )
-                for row in relationships
-                if row.discriminator == "related"
-                and assignment.economic_theme_id
-                in {row.source_theme_id, row.target_theme_id}
-            },
-            key=str,
-        )
         for channel in channels:
             _get_or_create_observation(
                 session,
@@ -338,27 +324,23 @@ def materialize_assignment_facts(
                     direct_root=True,
                 ),
             )
-            for observation_kind, targets in (
-                ("derived_parent", parent_ids),
-                ("derived_related", related_ids),
-            ):
-                if targets:
-                    _get_or_create_observation(
-                        session,
+            if parent_ids:
+                _get_or_create_observation(
+                    session,
+                    assignment=assignment,
+                    observation_kind="derived_parent",
+                    evidence_channel=channel,
+                    derivation_policy_version=attempt.derivation_policy_version,
+                    observed_at=packet.observed_at,
+                    available_at=available_at,
+                    payload=_observation_payload(
                         assignment=assignment,
-                        observation_kind=observation_kind,
-                        evidence_channel=channel,
-                        derivation_policy_version=attempt.derivation_policy_version,
-                        observed_at=packet.observed_at,
-                        available_at=available_at,
-                        payload=_observation_payload(
-                            assignment=assignment,
-                            target_theme_ids=targets,
-                            packet=packet,
-                            source_family_id=lineage.source_family_id,
-                            direct_root=False,
-                        ),
-                    )
+                        target_theme_ids=parent_ids,
+                        packet=packet,
+                        source_family_id=lineage.source_family_id,
+                        direct_root=False,
+                    ),
+                )
         _materialize_constituents(
             session,
             assignment=assignment,
