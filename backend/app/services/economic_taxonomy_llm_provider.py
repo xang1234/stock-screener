@@ -70,7 +70,9 @@ For each candidate:
   ("cybersecurity", not "cybersecurity spending"), and a leading "AI" when end_market
   or technology already says AI. What remains is still a verbatim substring.
 - product is a specific good or service the companies sell. A category or market
-  belongs in industry or end_market.
+  belongs in industry or end_market. When the evidence names the good behind a demand,
+  set it as product next to the end market: "AI accelerator demand" is end_market "AI"
+  with product "accelerator".
 - When the evidence sets the theme apart from another named category ("separate from
   cybersecurity"), include that phrase in an evidence span.
 - evidence_spans are verbatim substrings of original_text or translated_text.
