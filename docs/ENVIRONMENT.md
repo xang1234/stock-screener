@@ -37,6 +37,9 @@ The Hermes assistant sidecar (the `hermes` service in `docker-compose.yml`) read
 |----------|---------|---------|
 | Tavily | `TAVILY_API_KEY` | [tavily.com](https://tavily.com) |
 | Serper | `SERPER_API_KEY` | [serper.dev](https://serper.dev) |
+| Firecrawl | `FIRECRAWL_API_KEY` | [firecrawl.dev](https://firecrawl.dev) |
+
+Hermes picks its web backend from whichever of these keys is set; to pin one, set `web.backend` in `data/hermes/config.yaml`.
 
 ## Database
 
