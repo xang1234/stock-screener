@@ -34,16 +34,19 @@
     },
     {
       "name": "refining_split",
+      "producer": "migration",
       "required": {"identities": ["theme:petroleum-refining", "theme:metals-refining"], "relationships": [], "assignments": ["mention:petroleum->theme:petroleum-refining", "mention:metals->theme:metals-refining"], "interpretation_selections": ["legacy:refining->allocation:reviewed"], "retractions": []},
       "forbidden": {"identities": ["theme:refining"], "relationships": [], "assignments": ["mention:metals->theme:petroleum-refining"], "interpretation_selections": [], "retractions": []}
     },
     {
       "name": "social_consolidation",
+      "producer": "migration",
       "required": {"identities": ["theme:ai-memory"], "relationships": [], "assignments": ["social:legacy-a->theme:ai-memory", "social:legacy-b->theme:ai-memory"], "interpretation_selections": ["social:association-a", "social:association-b"], "retractions": []},
       "forbidden": {"identities": ["theme:ai-memory-duplicate"], "relationships": [], "assignments": [], "interpretation_selections": [], "retractions": []}
     },
     {
       "name": "social_decision_conflict",
+      "producer": "migration",
       "required": {"identities": ["theme:ai-memory"], "relationships": [], "assignments": [], "interpretation_selections": ["social:conflict-review-required"], "retractions": []},
       "forbidden": {"identities": [], "relationships": [], "assignments": ["social:conflicted-membership->accepted"], "interpretation_selections": [], "retractions": []}
     },

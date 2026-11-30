@@ -7,7 +7,9 @@ scenario on its own CREATE DATABASE ... TEMPLATE copy of that clone. Provider
 responses come from a cassette, replayed by default. --record replays the
 cassette's hits, calls the configured provider (paid) on each miss, and
 rewrites the cassette with only the entries the run used. Delete the cassette
-to record every call afresh.
+to record every call afresh. Cases tagged "producer": "migration" run their
+reviewed decisions through the migration and Social services instead, each on
+its own copy too, and call no provider.
 
 Writes benchmark-actual.json and benchmark-evidence-map.json to --out-dir.
 """
@@ -200,23 +202,26 @@ def _sha256(path: Path) -> str | None:
 def export_payloads(names, results, *, taxonomy_hash: str, inputs: dict):
     """Build benchmark-actual.json and benchmark-evidence-map.json.
 
-    ``results`` maps a case name to its CaseRun, or to the error that stopped
-    it. A name with no result had no scenario. Only cases that ran are
-    exported, so the evaluator fails the rest as missing; the evidence map
-    records every name with its status.
+    ``results`` maps a case name to its CaseRun or MigrationCaseRun, or to
+    the error that stopped it. A name with no result had no scenario. Only
+    cases that ran are exported, so the evaluator fails the rest as missing;
+    the evidence map records every name with its status.
     """
 
     from app.services.economic_taxonomy_benchmark_export import (
         CaseRun,
         benchmark_actual,
     )
+    from app.services.economic_taxonomy_migration_benchmark import MigrationCaseRun
 
     outcomes, cases = {}, {}
     for name in names:
         result = results.get(name)
+        # A migration case builds its own draft taxonomy and never reads the
+        # anchor, so it has no anchor hash to check.
         if isinstance(result, CaseRun) and result.taxonomy_hash != taxonomy_hash:
             result = f"ran on anchor {result.taxonomy_hash}, not {taxonomy_hash}"
-        if isinstance(result, CaseRun):
+        if isinstance(result, (CaseRun, MigrationCaseRun)):
             outcomes[name], cases[name] = (
                 result.outcome,
                 {"status": "ran", **result.evidence},
@@ -332,6 +337,28 @@ def _run_cases(server, names, scenarios, entries, *, record_to: Path | None):
     return results
 
 
+def _run_migration_cases(server, names, scenarios):
+    """Run each migration case on its own copy of the clone; no provider is called."""
+
+    from app.services.economic_taxonomy_migration_benchmark import run_migration_case
+
+    results = {}
+    for index, name in enumerate(names):
+        if name not in scenarios:
+            continue
+        with case_database(server, f"case_{index:02d}") as session_factory:
+            try:
+                results[name] = run_migration_case(session_factory, scenarios[name])
+            # A refused decision or a driver error fails this case only.
+            except Exception as exc:  # noqa: BLE001
+                traceback.print_exc()
+                results[name] = f"{type(exc).__name__}: {exc}"
+        print(
+            f"{name}: {'ran' if not isinstance(results[name], str) else results[name]}"
+        )
+    return results
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out-dir", type=Path, required=True)
@@ -359,6 +386,7 @@ def main(argv: list[str] | None = None) -> int:
     fixtures = json.loads((FIXTURES / "contract_cases.json").read_text())
     names = [case["name"] for case in fixtures["benchmark_cases"]]
     scenarios_path = FIXTURES / "benchmark_scenarios.json"
+    migration_path = FIXTURES / "migration_benchmark_scenarios.json"
     entries = (
         json.loads(args.cassette.read_text())["entries"]
         if args.cassette.exists()
@@ -379,7 +407,12 @@ def main(argv: list[str] | None = None) -> int:
             load_scenarios,
             point_head_at_anchor,
         )
+        from app.services.economic_taxonomy_migration_benchmark import (
+            load_migration_scenarios,
+        )
 
+        # Parsed before any case runs, so a bad file can't discard a finished run.
+        migration_scenarios = load_migration_scenarios(migration_path)
         engine, session_factory = _sessions(f"{server}/{CLONE_DATABASE}")
         taxonomy_hash = point_head_at_anchor(session_factory)
         engine.dispose()  # TEMPLATE copies need the clone free of connections
@@ -391,6 +424,8 @@ def main(argv: list[str] | None = None) -> int:
             entries,
             record_to=args.cassette if args.record else None,
         )
+        # One benchmark-actual.json, so the gate still requires every case.
+        results |= _run_migration_cases(server, names, migration_scenarios)
     actual, evidence_map = export_payloads(
         names,
         results,
@@ -398,6 +433,7 @@ def main(argv: list[str] | None = None) -> int:
         inputs={
             "fixture_version": fixtures["benchmark_schema_version"],
             "scenarios_sha256": _sha256(scenarios_path),
+            "migration_scenarios_sha256": _sha256(migration_path),
             "cassette_sha256": _sha256(args.cassette),
         },
     )

@@ -6,6 +6,7 @@ import pytest
 
 from app.services.economic_taxonomy_benchmark import evaluate_benchmark
 from app.services.economic_taxonomy_benchmark_export import CaseOutcome, CaseRun
+from app.services.economic_taxonomy_migration_benchmark import MigrationCaseRun
 from scripts import export_economic_taxonomy_benchmark as exporter
 from scripts.export_economic_taxonomy_benchmark import export_payloads
 
@@ -69,6 +70,17 @@ def test_a_case_that_ran_on_another_anchor_is_a_failure():
     assert actual["cases"] == {}
     assert evidence["failed"] == [COPPER]
     assert "other-anchor" in evidence["cases"][COPPER]["error"]
+
+
+def test_a_migration_case_exports_beside_processor_cases_without_an_anchor():
+    refining = MigrationCaseRun(_copper_run().outcome, {"labels": {}})
+
+    _names, (actual, evidence) = _export(
+        {COPPER: _copper_run(), "refining_split": refining}
+    )
+
+    assert list(actual["cases"]) == [COPPER, "refining_split"]
+    assert evidence["cases"]["refining_split"] == {"status": "ran", "labels": {}}
 
 
 def test_a_dump_is_owner_only_and_a_failed_one_leaves_no_file(tmp_path, monkeypatch):
