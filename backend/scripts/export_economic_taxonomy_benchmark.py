@@ -349,7 +349,7 @@ def _run_migration_cases(server, names, scenarios):
         with case_database(server, f"case_{index:02d}") as session_factory:
             try:
                 results[name] = run_migration_case(session_factory, scenarios[name])
-            # A service that refuses a reviewed decision fails this case only.
+            # A refused decision or a driver error fails this case only.
             except Exception as exc:  # noqa: BLE001
                 traceback.print_exc()
                 results[name] = f"{type(exc).__name__}: {exc}"
@@ -411,6 +411,8 @@ def main(argv: list[str] | None = None) -> int:
             load_migration_scenarios,
         )
 
+        # Parsed before any case runs, so a bad file can't discard a finished run.
+        migration_scenarios = load_migration_scenarios(migration_path)
         engine, session_factory = _sessions(f"{server}/{CLONE_DATABASE}")
         taxonomy_hash = point_head_at_anchor(session_factory)
         engine.dispose()  # TEMPLATE copies need the clone free of connections
@@ -423,9 +425,7 @@ def main(argv: list[str] | None = None) -> int:
             record_to=args.cassette if args.record else None,
         )
         # One benchmark-actual.json, so the gate still requires every case.
-        results |= _run_migration_cases(
-            server, names, load_migration_scenarios(migration_path)
-        )
+        results |= _run_migration_cases(server, names, migration_scenarios)
     actual, evidence_map = export_payloads(
         names,
         results,

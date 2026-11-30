@@ -6,7 +6,7 @@ This is the design from the delegate "Design: unblock 7 benchmark cases" (2026-1
 
 1. **Migration benchmark.**
    - The 3 cases stay in `contract_cases.json`, tagged `"producer": "migration"`. Their inputs go in `migration_benchmark_scenarios.json`.
-   - A driver runs those inputs on a fresh database in the exporter's throwaway container, reusing the flows in `test_economic_taxonomy_migration.py:118` and `test_economic_taxonomy_social_adapter.py:92,111`.
+   - A driver runs those inputs on its own TEMPLATE copy of the exporter's throwaway clone, in a draft taxonomy of its own, reusing the flows in `test_economic_taxonomy_migration.py:118` and `test_economic_taxonomy_social_adapter.py:92,111`.
    - The gate still requires all 14 cases.
    - Check: a PostgreSQL test passes the 3 cases through `evaluate_benchmark`.
 2. **Resolver provider, `economic-resolver-v2`.**

@@ -342,7 +342,7 @@ def _assignments(rows: MigrationRows, themes: Mapping[UUID, str]) -> Iterator[_L
 
 def _interpretation_selections(rows: MigrationRows, _themes) -> Iterator[_Label]:
     for identity in rows.reviewed:
-        if identity.allocated >= identity.current_claims:
+        if identity.current_claims and identity.allocated >= identity.current_claims:
             yield f"legacy:{identity.alias}->allocation:reviewed", identity.row_id
     for membership in rows.memberships:
         if membership.live and membership.state == "accepted":
