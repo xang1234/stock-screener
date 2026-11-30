@@ -233,7 +233,7 @@
           "translated_text": null,
           "translation_version": null
         },
-        "policy_version": "economic-extraction-v4",
+        "policy_version": "economic-extraction-v6",
         "provider": {
           "effort": "medium",
           "max_output_tokens": 8000,
@@ -313,7 +313,8 @@
               "review_reasons": [],
               "securities": [],
               "source_membership_keys": [],
-              "unknown_dimensions": []
+              "unknown_dimensions": [],
+              "dropped_facets": []
             }
           ],
           "status": "accepted_candidates"
@@ -571,7 +572,7 @@
           "translated_text": null,
           "translation_version": null
         },
-        "policy_version": "economic-extraction-v4",
+        "policy_version": "economic-extraction-v6",
         "provider": {
           "effort": "medium",
           "max_output_tokens": 8000,
@@ -651,7 +652,8 @@
               "review_reasons": [],
               "securities": [],
               "source_membership_keys": [],
-              "unknown_dimensions": []
+              "unknown_dimensions": [],
+              "dropped_facets": []
             }
           ],
           "status": "accepted_candidates"

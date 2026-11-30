@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
@@ -213,6 +214,20 @@ def record_provider_failure(
 _CANDIDATE_STATUSES = ("accepted_candidates", "review_required")
 # Claim review holds technical setups; every other candidate is an economic exposure.
 _CANDIDATE_KINDS = ("economic_exposure", "technical_setup")
+
+
+def _names(term: str, text: str) -> bool:
+    """Whether text names term as a whole word or phrase, ignoring case.
+
+    Word boundaries are ASCII, so "关注$MU" names "$MU", and a following
+    ".<letter>" continues the word, so "$MU.T" does not. For a cashtag a
+    following "-<letter>" does too, so "$BHP-AU" does not name "$BHP", while
+    "AI-driven" still names "AI".
+    """
+    word = "[A-Za-z0-9_]"
+    joiners = "[.-]" if term.startswith("$") else "[.]"
+    pattern = rf"(?<!{word}){re.escape(term)}(?!{word}|{joiners}[A-Za-z])"
+    return re.search(pattern, text, re.IGNORECASE) is not None
 
 
 def _answer_schema(dimensions: Iterable[str]) -> dict[str, Any]:
@@ -502,6 +517,9 @@ class EconomicExposureExtractor:
         if not isinstance(spans, list):
             raise EvidenceSchemaError("evidence_spans_must_be_list")
         spans = [str(span).strip() for span in spans if str(span).strip()]
+        for quote in self._security_quotes(spans, candidate.get("securities"), evidence):
+            if quote not in spans:
+                spans.append(quote)
         relationship_evidence = candidate.get("relationship_evidence") or []
         if not isinstance(relationship_evidence, list):
             raise EvidenceSchemaError("relationship_evidence_must_be_list")
@@ -519,14 +537,27 @@ class EconomicExposureExtractor:
         elif any(span.casefold() not in evidence_text.casefold() for span in spans):
             reasons.append("evidence_span_not_in_packet")
         facet_count = sum(value is not None for value in raw_facets.values())
+        dropped_facets: list[str] = []
         if facet_count > 1 and not relationship_evidence:
             reasons.append("compound_relationship_evidence_required")
-        elif facet_count > 1 and not self._supports_compound_relationship(
-            relationship_evidence,
-            raw_facets,
-            evidence_text,
-        ):
-            reasons.append("relationship_evidence_not_in_packet")
+        elif facet_count > 1:
+            kept = self._facets_in_best_relationship_quote(
+                relationship_evidence,
+                raw_facets,
+                evidence_text,
+            )
+            if not kept:
+                reasons.append("relationship_evidence_not_in_packet")
+            else:
+                dropped_facets = sorted(
+                    key
+                    for key, value in raw_facets.items()
+                    if value is not None and key not in kept
+                )
+                raw_facets = {
+                    key: value if key in kept else None
+                    for key, value in raw_facets.items()
+                }
         if exposure_support in {
             ExposureSupport.UNSUPPORTED.value,
             ExposureSupport.UNRESOLVED.value,
@@ -571,24 +602,73 @@ class EconomicExposureExtractor:
             "securities": jsonable(candidate.get("securities") or []),
             "source_membership_keys": source_membership_keys,
             "unknown_dimensions": unknown,
+            "dropped_facets": dropped_facets,
             "review_reasons": reasons,
         }
 
     @staticmethod
-    def _supports_compound_relationship(
+    def _security_quotes(
+        spans: list[str],
+        securities: Any,
+        evidence: Mapping[str, Any],
+    ) -> list[str]:
+        """Packet sentences naming each listed security that no span names.
+
+        The claim reviewer sees only the quotes, so a listed security needs one
+        that shows its grounded ticker. The sentence supplements the model's
+        spans and never replaces them, so a candidate without spans gets none.
+        """
+        if not spans or not isinstance(securities, list):
+            return []
+        listed = {
+            str(row.get("security_id"))
+            for row in securities
+            if isinstance(row, Mapping) and row.get("security_id") is not None
+        }
+        resolutions = (evidence.get("grounding_snapshot") or {}).get(
+            "company_resolutions"
+        ) or []
+        # ponytail: splits on . ! ? and newlines, so "Inc. ($X)" yields a partial
+        # sentence (still verbatim). Use a real segmenter if quotes read short.
+        sentences = [
+            sentence.strip()
+            for field in ("original_text", "translated_text")
+            for sentence in re.split(r"(?<=[.!?])\s+|\n+", str(evidence.get(field) or ""))
+            if sentence.strip()
+        ]
+        quotes: list[str] = []
+        for row in resolutions:
+            if not isinstance(row, Mapping) or str(row.get("security_id")) not in listed:
+                continue
+            token = str(row.get("raw_token") or "")
+            if not token or any(_names(token, span) for span in spans):
+                continue
+            quotes.extend(next(([s] for s in sentences if _names(token, s)), []))
+        return quotes
+
+    @staticmethod
+    def _facets_in_best_relationship_quote(
         relationship_evidence: list[str],
         raw_facets: Mapping[str, Any],
         evidence_text: str,
-    ) -> bool:
-        corpus = evidence_text.casefold()
-        facet_values = [
-            str(value).casefold() for value in raw_facets.values() if value is not None
-        ]
-        return any(
-            quote.casefold() in corpus
-            and all(value in quote.casefold() for value in facet_values)
+    ) -> frozenset[str]:
+        """Facets named by the packet quote that covers the most of them.
+
+        Empty when quotes tie on count but name different facets, since no
+        single quote then supports the claim.
+        """
+        candidates = [
+            frozenset(
+                key
+                for key, value in raw_facets.items()
+                if value is not None and _names(str(value), quote)
+            )
             for quote in relationship_evidence
-        )
+            if _names(quote, evidence_text)
+        ]
+        most = max(map(len, candidates), default=0)
+        best = {kept for kept in candidates if len(kept) == most}
+        return best.pop() if len(best) == 1 else frozenset()
 
     @staticmethod
     def _packet_snapshot(packet: EvidencePacket) -> dict[str, Any]:
