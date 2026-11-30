@@ -374,7 +374,7 @@ class ScenarioStep:
     source: str  # alias of the step's source lineage
     family: str  # alias of the step's source family
     admission: EvidenceAdmission | None  # None on a requeue step
-    # Requeue the source's latest packet, as an operator does after a policy change.
+    # Reprocess the source's latest packet, so a later policy writes a second attempt.
     requeue: bool = False
     resolver: bool = True  # False: the deterministic pass alone resolves claims
 
@@ -397,6 +397,8 @@ def _scenario_step(raw: Mapping[str, Any]) -> ScenarioStep:
         set(raw) - _STEP_KEYS
         or not isinstance(requeue, bool)
         or requeue == ("admission" in raw)
+        or (requeue and "family" in raw)
+        or not isinstance(raw.get("resolver", "on"), str)
         or raw.get("resolver", "on") not in _RESOLVER
     ):
         raise ValueError(f"invalid benchmark step: {raw.get('alias')}")
@@ -645,7 +647,7 @@ def _admit_step(session_factory, step: ScenarioStep, trail: _Trail, *, case_star
 
 
 def _requeue_step(session_factory, step: ScenarioStep, trail: _Trail) -> None:
-    """Requeue the request of the source's latest packet, as the operator requeue does."""
+    """Requeue the settled request of the source's latest packet through the work repository."""
 
     latest = next(row for row in reversed(trail.steps) if row["source"] == step.source)
     with session_factory() as session:
@@ -657,6 +659,9 @@ def _requeue_step(session_factory, step: ScenarioStep, trail: _Trail) -> None:
                     ProcessingRequest.policy_bundle_version == POLICY_BUNDLE_VERSION,
                 )
             )
+            status = session.get(ProcessingRequest, request_id).status
+            if status not in {"completed", "terminal_failure"}:
+                raise RuntimeError(f"benchmark step {step.alias} requeues a {status} request")
             EconomicTaxonomyWorkRepository(session).retry(
                 request_id, reason=OPERATOR_REQUEUE_REASON
             )

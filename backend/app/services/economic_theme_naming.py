@@ -58,6 +58,10 @@ def _display(value: str) -> str:
     return labels.get(value, value.replace("_", " ").title())
 
 
+_AI_TOKENS = frozenset({"ai", "artificial", "intelligence"})
+_MEMORY_TOKENS = frozenset({"memory", "hbm", "dram", "nand"})
+
+
 def _deterministic_name(facets: Mapping[str, str]) -> tuple[str, tuple[str, ...]] | None:
     """Return the name and the facets that define it.
 
@@ -75,8 +79,15 @@ def _deterministic_name(facets: Mapping[str, str]) -> tuple[str, tuple[str, ...]
         return "Memory", ("industry",)
     if facets.get("technology") == "artificial_intelligence":
         # AI technology inside an industry, such as AI Security, names the compound.
-        if "industry" in facets:
-            return f"AI {_display(facets['industry'])}", ("technology", "industry")
+        # An industry that only restates AI ("ai_chip" keeps "chip") never doubles
+        # the prefix, and memory words stay with the memory and HBM names.
+        industry = [
+            token
+            for token in facets.get("industry", "").split("_")
+            if token and token not in _AI_TOKENS
+        ]
+        if industry and not _MEMORY_TOKENS & set(industry):
+            return f"AI {_display('_'.join(industry))}", ("technology", "industry")
         return "Artificial Intelligence", ("technology",)
     if facets.get("commodity") and facets.get("industry"):
         # ponytail: commodity plus industry is the only compound name; add pairs as contracts need them.

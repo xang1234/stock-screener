@@ -90,6 +90,19 @@ def test_ai_technology_within_an_industry_names_the_ai_compound():
     assert named({"technology": "AI", "industry": "memory"}).display_name == "Memory"
 
 
+def test_an_industry_that_restates_ai_or_memory_never_doubles_the_name():
+    def named(industry):
+        return name_candidate(
+            facets={"technology": "AI", "industry": industry}, snapshot=_snapshot()
+        ).display_name
+
+    assert named("AI chip") == "AI Chip"
+    assert named("AI") == "Artificial Intelligence"
+    assert named("artificial intelligence") == "Artificial Intelligence"
+    assert named("HBM suppliers") == "Artificial Intelligence"
+    assert named("AI memory") == "Artificial Intelligence"
+
+
 def test_commodity_and_industry_name_the_compound():
     for industry in ("miners", "Copper miners"):
         result = name_candidate(
