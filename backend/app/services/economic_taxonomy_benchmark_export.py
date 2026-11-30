@@ -21,6 +21,10 @@ from sqlalchemy import func, select
 
 from app.domain.economic_taxonomy.contracts import AdminPrincipal
 from app.infra.db.repositories.economic_taxonomy_repo import EconomicTaxonomyRepository
+from app.infra.db.repositories.economic_taxonomy_work_repo import (
+    OPERATOR_REQUEUE_REASON,
+    EconomicTaxonomyWorkRepository,
+)
 from app.models.economic_taxonomy import (
     EconomicTheme,
     EconomicThemeRelationship,
@@ -48,9 +52,11 @@ from app.services.economic_taxonomy_fence import producer_write
 from app.services.economic_taxonomy_interpretations import (
     EconomicTaxonomyInterpretationService,
 )
+from app.services.economic_taxonomy_processor import EconomicTaxonomyProcessor
 from app.tasks.economic_taxonomy_tasks import (
     MAX_BATCH_SIZE,
     POLICY_BUNDLE_VERSION,
+    EconomicExtractionReviewPipeline,
     EconomicTaxonomyTaskService,
     build_default_economic_taxonomy_pipeline,
 )
@@ -367,7 +373,10 @@ class ScenarioStep:
     alias: str
     source: str  # alias of the step's source lineage
     family: str  # alias of the step's source family
-    admission: EvidenceAdmission
+    admission: EvidenceAdmission | None  # None on a requeue step
+    # Reprocess the source's latest packet, so a later policy writes a second attempt.
+    requeue: bool = False
+    resolver: bool = True  # False: the deterministic pass alone resolves claims
 
 
 @dataclass(frozen=True, slots=True)
@@ -378,18 +387,34 @@ class Scenario:
 
 
 _TUPLE_ADMISSION_FIELDS = ("evidence_channels", "attachment_hashes", "extracted_text_hashes")
+_STEP_KEYS = {"alias", "source", "family", "admission", "requeue", "resolver"}
+_RESOLVER = {"on": True, "off": False}
 
 
 def _scenario_step(raw: Mapping[str, Any]) -> ScenarioStep:
-    admission = {
-        key: tuple(value) if key in _TUPLE_ADMISSION_FIELDS else value
-        for key, value in raw["admission"].items()
-    }
+    requeue = raw.get("requeue", False)
+    if (
+        set(raw) - _STEP_KEYS
+        or not isinstance(requeue, bool)
+        or requeue == ("admission" in raw)
+        or (requeue and "family" in raw)
+        or not isinstance(raw.get("resolver", "on"), str)
+        or raw.get("resolver", "on") not in _RESOLVER
+    ):
+        raise ValueError(f"invalid benchmark step: {raw.get('alias')}")
+    admission = None if requeue else EvidenceAdmission(
+        **{
+            key: tuple(value) if key in _TUPLE_ADMISSION_FIELDS else value
+            for key, value in raw["admission"].items()
+        }
+    )
     return ScenarioStep(
         alias=raw["alias"],
         source=raw["source"],
         family=raw.get("family", raw["source"]),
-        admission=EvidenceAdmission(**admission),
+        admission=admission,
+        requeue=requeue,
+        resolver=_RESOLVER[raw.get("resolver", "on")],
     )
 
 
@@ -413,6 +438,11 @@ def load_scenarios(path: Path) -> dict[str, Scenario]:
         steps = tuple(_scenario_step(step) for step in case["steps"])
         if case["name"] in scenarios or len({step.alias for step in steps}) < len(steps):
             raise ValueError(f"duplicate benchmark case or step alias: {case['name']}")
+        admitted: set[str] = set()
+        for step in steps:
+            if step.requeue and step.source not in admitted:
+                raise ValueError(f"invalid benchmark step: {step.alias} requeues no admitted source")
+            admitted.add(step.source)
         scenarios[case["name"]] = Scenario(
             case["name"], dict(case["claim_anchors"]), steps
         )
@@ -501,7 +531,12 @@ def run_case(
     pipeline = build_default_economic_taxonomy_pipeline(
         session_factory, provider=provider, reservations=reservations
     )
-    service = EconomicTaxonomyTaskService(session_factory, pipeline=pipeline)
+    services = {
+        True: EconomicTaxonomyTaskService(session_factory, pipeline=pipeline),
+        False: EconomicTaxonomyTaskService(
+            session_factory, pipeline=_without_resolver(session_factory, pipeline)
+        ),
+    }
     interpretations = EconomicTaxonomyInterpretationService(session_factory)
     with session_factory() as session:
         head_id = session.get(TaxonomyAuthority, 1).processing_taxonomy_version_id
@@ -510,35 +545,11 @@ def run_case(
         case_started = session.scalar(select(func.now()))
     trail = _Trail()
     for step in scenario.steps:
-        with session_factory() as session:
-            admitted = EconomicSourceAdmissionService(session).admit_content(
-                step.admission
-            )
-            session.commit()
-            # Admission can reuse an identical packet, so age is the test.
-            earlier = session.scalar(
-                select(EvidencePacket.id).where(
-                    EvidencePacket.source_lineage_id == admitted.source_lineage_id,
-                    EvidencePacket.created_at < case_started,
-                )
-            )
-        if earlier is not None:
-            # Its earlier packets and their artifacts would be labeled as this case's.
-            raise RuntimeError(
-                f"benchmark step {step.alias} source already has history in the clone"
-            )
-        trail.packets.setdefault(admitted.packet_id, step.alias)
-        trail.sources.setdefault(admitted.source_lineage_id, step.source)
-        trail.families.setdefault(admitted.source_family_id, step.family)
-        trail.steps.append(
-            {
-                "alias": step.alias,
-                "source": step.source,
-                "lineage_id": str(admitted.source_lineage_id),
-                "packet_id": str(admitted.packet_id),
-                "precedence_state": admitted.precedence_state,
-            }
-        )
+        if step.requeue:
+            _requeue_step(session_factory, step, trail)
+        else:
+            _admit_step(session_factory, step, trail, case_started=case_started)
+        service = services[step.resolver]
         scope = tuple(trail.sources)
         with session_factory() as session:
             held_before = _review_held_requests(session, trail.packets)
@@ -585,6 +596,77 @@ def run_case(
         }
         taxonomy_hash = benchmark_anchor_version(session, version_id).semantic_hash
     return CaseRun(label_case(rows), taxonomy_hash, evidence)
+
+
+def _without_resolver(session_factory, pipeline) -> EconomicExtractionReviewPipeline:
+    """The deployed pipeline with no resolver provider, under a resolver policy of its own."""
+
+    deployed = pipeline.processor
+    return EconomicExtractionReviewPipeline(
+        session_factory,
+        extractor=pipeline.extractor,
+        reviewer=pipeline.reviewer,
+        processor=EconomicTaxonomyProcessor(
+            session_factory,
+            resolver_policy_version="economic-resolver-deterministic",
+            naming_policy_version=deployed.naming_policy_version,
+            derivation_policy_version=deployed.derivation_policy_version,
+            lifecycle_policy_version=deployed.lifecycle_policy_version,
+        ),
+    )
+
+
+def _admit_step(session_factory, step: ScenarioStep, trail: _Trail, *, case_started) -> None:
+    with session_factory() as session:
+        admitted = EconomicSourceAdmissionService(session).admit_content(step.admission)
+        session.commit()
+        # Admission can reuse an identical packet, so age is the test.
+        earlier = session.scalar(
+            select(EvidencePacket.id).where(
+                EvidencePacket.source_lineage_id == admitted.source_lineage_id,
+                EvidencePacket.created_at < case_started,
+            )
+        )
+    if earlier is not None:
+        # Its earlier packets and their artifacts would be labeled as this case's.
+        raise RuntimeError(
+            f"benchmark step {step.alias} source already has history in the clone"
+        )
+    trail.packets.setdefault(admitted.packet_id, step.alias)
+    trail.sources.setdefault(admitted.source_lineage_id, step.source)
+    trail.families.setdefault(admitted.source_family_id, step.family)
+    trail.steps.append(
+        {
+            "alias": step.alias,
+            "source": step.source,
+            "lineage_id": str(admitted.source_lineage_id),
+            "packet_id": str(admitted.packet_id),
+            "precedence_state": admitted.precedence_state,
+        }
+    )
+
+
+def _requeue_step(session_factory, step: ScenarioStep, trail: _Trail) -> None:
+    """Requeue the settled request of the source's latest packet through the work repository."""
+
+    latest = next(row for row in reversed(trail.steps) if row["source"] == step.source)
+    with session_factory() as session:
+        epoch = session.get(TaxonomyAuthority, 1).authority_epoch
+        with producer_write(session, expected_epoch=epoch, allowed_modes=_PROCESSING_MODES):
+            request_id = session.scalar(
+                select(ProcessingRequest.id).where(
+                    ProcessingRequest.evidence_packet_id == UUID(latest["packet_id"]),
+                    ProcessingRequest.policy_bundle_version == POLICY_BUNDLE_VERSION,
+                )
+            )
+            status = session.get(ProcessingRequest, request_id).status
+            if status not in {"completed", "terminal_failure"}:
+                raise RuntimeError(f"benchmark step {step.alias} requeues a {status} request")
+            EconomicTaxonomyWorkRepository(session).retry(
+                request_id, reason=OPERATOR_REQUEUE_REASON
+            )
+            session.commit()
+    trail.steps.append({**latest, "alias": step.alias})
 
 
 def _review_held_requests(session, packets: Iterable[UUID]) -> int:

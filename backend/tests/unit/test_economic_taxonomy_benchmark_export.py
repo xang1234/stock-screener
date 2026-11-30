@@ -457,6 +457,60 @@ def test_scenario_loader_rejects_a_file_that_carries_a_theme_label(tmp_path):
         load_scenarios(path)
 
 
+POST_42 = {
+    "alias": "policy-v1",
+    "source": "42",
+    "admission": {
+        "provider": "news",
+        "canonical_item_id": "benchmark-post-42",
+        "capture_route": "benchmark",
+        "original_text": "AI memory demand is rising.",
+        "preparation_version": "benchmark-v1",
+    },
+}
+REQUEUE_42 = {"alias": "policy-v2", "source": "42", "requeue": True}
+
+
+def _scenario_file(tmp_path, steps):
+    case = {"name": "x", "claim_anchors": {}, "steps": steps}
+    path = tmp_path / "scenarios.json"
+    path.write_text(json.dumps({"scenario_version": 1, "cases": [case]}))
+    return path
+
+
+def test_a_requeue_step_admits_nothing_and_resolver_off_is_parsed(tmp_path):
+    steps = [{**POST_42, "resolver": "off"}, REQUEUE_42]
+
+    first, requeue = load_scenarios(_scenario_file(tmp_path, steps))["x"].steps
+
+    assert (first.requeue, first.resolver) == (False, False)
+    assert (requeue.requeue, requeue.resolver, requeue.admission) == (True, True, None)
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [POST_42, {**POST_42, "alias": "policy-v2", "requeue": True}],
+        [{"alias": "policy-v1", "source": "42"}],
+        [REQUEUE_42],
+        [{**POST_42, "requeue": 1}],
+        [{**POST_42, "resolver": "auto"}],
+        [{**POST_42, "reqeue": True}],
+    ],
+    ids=[
+        "requeue_with_admission",
+        "no_admission",
+        "requeue_before_admission",
+        "requeue_not_bool",
+        "unknown_resolver",
+        "unknown_key",
+    ],
+)
+def test_scenario_loader_rejects_an_invalid_step(tmp_path, steps):
+    with pytest.raises(ValueError, match="invalid benchmark step"):
+        load_scenarios(_scenario_file(tmp_path, steps))
+
+
 PRODUCIBLE_CASES = {
     "copper_relationship_direction",
     "pseudo_theme_rejection",
@@ -465,6 +519,10 @@ PRODUCIBLE_CASES = {
     "late_archive_after_corrected_empty_benchmark",
     "less_complete_recapture",
     "duplicate_route_deduplication",
+    "tanker_segmentation",
+    "ai_security_mechanism_contrast",
+    "ai_memory_hbm_specificity",
+    "same_source_reclassification",
 }
 
 
@@ -488,7 +546,11 @@ def test_every_producible_case_has_a_scenario_whose_anchors_quote_its_posts():
 
     assert set(scenarios) == PRODUCIBLE_CASES
     for scenario in scenarios.values():
-        texts = [step.admission.original_text.casefold() for step in scenario.steps]
+        texts = [
+            step.admission.original_text.casefold()
+            for step in scenario.steps
+            if step.admission is not None
+        ]
         for alias, phrase in scenario.claim_anchors.items():
             assert any(phrase.casefold() in text for text in texts), (scenario.name, alias)
 

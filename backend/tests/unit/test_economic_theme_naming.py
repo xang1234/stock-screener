@@ -74,6 +74,48 @@ def test_ai_with_hbm_but_no_memory_industry_is_hbm():
     assert result.display_name == "HBM"
 
 
+def test_ai_technology_within_an_industry_names_the_ai_compound():
+    def named(facets):
+        return name_candidate(facets=facets, snapshot=_snapshot())
+
+    security = named({"technology": "AI", "industry": "security", "product": "model firewalls"})
+
+    assert (security.display_name, security.defining_facets) == (
+        "AI Security",
+        {"technology": "artificial_intelligence", "industry": "security"},
+    )
+    assert named({"technology": "AI", "product": "accelerator"}).display_name == (
+        "Artificial Intelligence"
+    )
+    assert named({"technology": "AI", "industry": "memory"}).display_name == "Memory"
+
+
+def test_an_industry_that_restates_ai_or_memory_never_doubles_the_name():
+    def named(industry):
+        return name_candidate(
+            facets={"technology": "AI", "industry": industry}, snapshot=_snapshot()
+        ).display_name
+
+    assert named("AI chip") == "AI Chip"
+    assert named("AI") == "Artificial Intelligence"
+    assert named("artificial intelligence") == "Artificial Intelligence"
+    assert named("HBM suppliers") == "Artificial Intelligence"
+    assert named("AI memory") == "Artificial Intelligence"
+
+
+def test_ai_industry_spellings_share_one_defining_facet():
+    def named(industry):
+        result = name_candidate(
+            facets={"technology": "AI", "industry": industry}, snapshot=_snapshot()
+        )
+        return result.display_name, result.defining_facets
+
+    assert named("AI chip") == named("chip") == (
+        "AI Chip",
+        {"technology": "artificial_intelligence", "industry": "chip"},
+    )
+
+
 def test_commodity_and_industry_name_the_compound():
     for industry in ("miners", "Copper miners"):
         result = name_candidate(
