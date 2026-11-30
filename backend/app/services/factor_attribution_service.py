@@ -34,6 +34,7 @@ from app.schemas.validation import (
     FactorAttributionResponse,
     FactorAttributionStatus,
     FactorFitSummary,
+    FactorGrowth,
     ValidationSourceKind,
 )
 from app.services import factor_returns_service
@@ -134,19 +135,26 @@ def _cached(key: tuple) -> FactorAttributionResponse | None:
 def fit_portfolio(
     portfolio: pd.DataFrame, factors: pd.DataFrame, models: tuple[str, ...] = tuple(FACTOR_MODELS)
 ) -> FactorAttributionResponse:
-    """The fit of each of ``models``; ``factors`` holds their factors and ``rf``."""
+    """The fit of each of ``models`` and the growth of 1.0 over the fit days; ``factors`` holds
+    their factors and ``rf``."""
     factors_through = factors.index[-1]
     if portfolio.empty:
         return FactorAttributionResponse(
             status=FactorAttributionStatus.NO_PICKS, factors_through=factors_through.date().isoformat()
         )
-    fully_covered_days = len(portfolio[["ret"]].join(factors, how="inner").dropna())
-    if fully_covered_days < MIN_FIT_DAYS:
+    covered = portfolio[["ret"]].join(factors, how="inner").dropna().sort_index()
+    growth = None
+    if len(covered) < MIN_FIT_DAYS:
         status, fits = FactorAttributionStatus.INSUFFICIENT_OVERLAP, []
-    elif (fits := _fit_models(portfolio, factors, models)) is None:
+    elif (fits := _fit_models(portfolio, factors, models, covered)) is None:
         status, fits = FactorAttributionStatus.DEGENERATE_FIT, []
     else:
         status = FactorAttributionStatus.OK
+        growth = FactorGrowth(
+            dates=[day.date().isoformat() for day in covered.index],
+            picks=_growth(covered["ret"]),
+            market=_growth(covered["mkt_rf"] + covered["rf"]),
+        )
     return FactorAttributionResponse(
         status=status,
         factors_through=factors_through.date().isoformat(),
@@ -155,15 +163,22 @@ def fit_portfolio(
         n_days=len(portfolio),
         avg_holdings=round(float(portfolio["n_holdings"].mean()), 1) if len(portfolio) else None,
         days_after_factors=int((portfolio.index > factors_through).sum()),
-        fit_days=fully_covered_days,
+        fit_days=len(covered),
         fits=fits,
+        growth=growth,
     )
 
 
+def _growth(daily: pd.Series) -> list[float]:
+    """Growth of 1.0 compounding ``daily``, to 4 decimals."""
+    return np.round((1 + daily).cumprod().to_numpy(), 4).tolist()
+
+
 def _fit_models(
-    portfolio: pd.DataFrame, factors: pd.DataFrame, models: tuple[str, ...]
+    portfolio: pd.DataFrame, factors: pd.DataFrame, models: tuple[str, ...], covered: pd.DataFrame
 ) -> list[FactorFitSummary] | None:
-    """Each model's fit, or None when one is singular or not finite, as a flat portfolio's is."""
+    """Each model's fit with its expected growth over the ``covered`` days, or None when one
+    is singular or not finite, as a flat portfolio's is."""
     try:
         fits = [fit_factor_model(portfolio, factors, model) for model in models]
     except np.linalg.LinAlgError:
@@ -176,7 +191,13 @@ def _fit_models(
     ]
     if not np.isfinite(numbers).all():
         return None
-    return [FactorFitSummary(**asdict(fit)) for fit in fits]
+    return [
+        FactorFitSummary(
+            **asdict(fit),
+            expected=_growth(covered["rf"] + covered[list(fit.loadings)].dot(pd.Series(fit.loadings))),
+        )
+        for fit in fits
+    ]
 
 
 def collect_portfolio(

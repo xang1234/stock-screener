@@ -133,6 +133,33 @@ def test_every_model_fits_over_the_days_the_factors_cover(db):
     assert five.r_squared > 0.9
 
 
+def test_growth_compounds_the_picks_the_market_and_each_models_prediction_over_the_fit_days(db):
+    _store_factors(db, DAYS[:-10])
+
+    result = _attribution(db)
+
+    growth = result.growth
+    days = [date.fromisoformat(day) for day in growth.dates]
+    assert len(days) == result.fit_days
+    assert (growth.dates[0], growth.dates[-1]) == (result.start, result.factors_through)
+    # Every symbol is held on every fit day, so the portfolio is their equal-weight mean.
+    closes = pd.DataFrame({symbol: history["Close"] for symbol, history in HISTORIES.items()})
+    picks = closes.pct_change().mean(axis=1).loc[pd.DatetimeIndex(days)]
+    assert growth.picks[-1] == pytest.approx(np.prod(1 + picks), abs=1e-4)
+    assert growth.market[-1] == pytest.approx(np.prod([1 + FACTORS[day]["mkt_rf"] + FACTORS[day]["rf"] for day in days]), abs=1e-4)
+    for fit in result.fits:
+        predicted = [
+            1 + FACTORS[day]["rf"] + sum(loading * FACTORS[day][name] for name, loading in fit.loadings.items())
+            for day in days
+        ]
+        assert len(fit.expected) == len(days)
+        assert fit.expected[-1] == pytest.approx(np.prod(predicted), abs=1e-4)
+    # Prices return the market plus half the size factor, so only a model with size tracks them.
+    capm, *_, six = result.fits
+    assert abs(six.expected[-1] - growth.picks[-1]) < abs(capm.expected[-1] - growth.picks[-1])
+    assert all(value == round(value, 4) for value in growth.picks)
+
+
 def test_a_result_is_reused_until_the_factors_reach_a_later_day(db):
     reads = []
 
@@ -328,7 +355,10 @@ def test_picks_that_start_after_the_factor_data_wait_for_it(db):
 def test_fewer_than_thirty_covered_days_do_not_fit(db):
     _store_factors(db, DAYS[:29])
 
-    assert _attribution(db).status == FactorAttributionStatus.INSUFFICIENT_OVERLAP
+    result = _attribution(db)
+
+    assert result.status == FactorAttributionStatus.INSUFFICIENT_OVERLAP
+    assert result.growth is None
 
 
 @pytest.mark.parametrize(
@@ -377,13 +407,15 @@ async def test_the_endpoint_returns_a_status_and_one_fit_per_model(client, db):
     assert body["status"] == "ok"
     assert set(body) == {
         "status", "factors_through", "start", "end", "n_days", "avg_holdings",
-        "days_after_factors", "fit_days", "fits",
+        "days_after_factors", "fit_days", "fits", "growth",
     }
     assert [fit["model"] for fit in body["fits"]] == list(FACTOR_MODELS)
     assert set(body["fits"][-1]) == {
         "model", "alpha_daily", "alpha_annualized_pct", "alpha_t", "loadings", "t_stats", "r_squared",
-        "n_days", "hac_lags",
+        "n_days", "hac_lags", "expected",
     }
+    assert set(body["growth"]) == {"dates", "picks", "market"}
+    assert len(body["growth"]["dates"]) == len(body["fits"][-1]["expected"]) == body["fit_days"]
     assert set(body["fits"][-1]["loadings"]) == set(FACTOR_MODELS["ff5_mom"])
 
 

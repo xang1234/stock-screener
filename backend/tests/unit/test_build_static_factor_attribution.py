@@ -137,6 +137,10 @@ def test_the_asset_fits_adjusted_closes_validates_and_survives_the_combine(
     assert twenty["status"] == "ok"
     # Prices track the market one for one in Adj Close and never move in Close.
     assert twenty["fits"][0]["loadings"]["mkt_rf"] == pytest.approx(1.0, abs=0.1)
+    # The card's chart draws each series over the fit days, and the picks grow with the market.
+    assert len(twenty["growth"]["dates"]) == twenty["fit_days"]
+    assert all(len(fit["expected"]) == twenty["fit_days"] for fit in twenty["fits"])
+    assert twenty["growth"]["picks"][-1] == pytest.approx(twenty["growth"]["market"][-1], abs=0.03)
     # The archive's sessions after the seed are held too.
     assert payload["horizons"]["5"]["end"] > sessions[45].isoformat()
     written = (market_dir / "factor_attribution.json").read_text()
@@ -225,6 +229,9 @@ GOOD_FIT = {
 }
 
 
+TWO_DAYS = {"dates": ["2026-10-29", "2026-10-30"], "picks": [1.01, 1.02], "market": [1.0, 1.01]}
+
+
 def every_fit(**fields) -> list[dict]:
     """One fit per model, each with ``fields`` over a loading and a t-stat for each of its factors."""
     return [
@@ -265,6 +272,16 @@ def asset(**horizons) -> dict:
         pytest.param(json.dumps({**asset(), "factors": JP_FACTORS}), "is not a", id="another-markets-factors"),
         pytest.param(json.dumps({key: value for key, value in asset().items() if key != "factors"}), "is not a", id="no-factors"),
         pytest.param(json.dumps({**asset(), "schema_version": "static-factor-attribution-v1"}), "is not a", id="v1"),
+        pytest.param(
+            json.dumps(asset(**{"20": {"status": "ok", "fits": every_fit(expected=[1.0, 1.0]), "growth": {**TWO_DAYS, "picks": [1.0]}}})),
+            "is not a",
+            id="growth-short-series",
+        ),
+        pytest.param(
+            json.dumps(asset(**{"20": {"status": "ok", "fits": every_fit(expected=[1.0]), "growth": TWO_DAYS}})),
+            "is not a",
+            id="expected-short-series",
+        ),
     ],
 )
 def test_a_broken_asset_loses_its_entry_and_its_file_and_the_market_stays(tmp_path, content, reason) -> None:
@@ -284,11 +301,18 @@ def test_a_broken_asset_loses_its_entry_and_its_file_and_the_market_stays(tmp_pa
     assert not (tmp_path / "combined" / "markets" / "us" / "factor_attribution.json").exists()
 
 
-def test_an_ok_asset_with_each_model_and_each_of_its_factors_is_kept(tmp_path) -> None:
+@pytest.mark.parametrize(
+    "fit",
+    [
+        pytest.param({"fits": every_fit()}, id="written-before-growth"),
+        pytest.param({"fits": every_fit(expected=[1.0, 1.01]), "growth": TWO_DAYS}, id="with-growth"),
+    ],
+)
+def test_an_ok_asset_with_each_model_and_each_of_its_factors_is_kept(tmp_path, fit) -> None:
     artifacts = tmp_path / "artifacts"
     market_dir = write_artifact(artifacts)
     advertise(market_dir, {"path": "markets/us/factor_attribution.json"})
-    (market_dir / "factor_attribution.json").write_text(json.dumps(asset(**{"20": {"status": "ok", "fits": every_fit()}})))
+    (market_dir / "factor_attribution.json").write_text(json.dumps(asset(**{"20": {"status": "ok", **fit}})))
 
     result = combine_one_market(artifacts, tmp_path / "combined")
 
