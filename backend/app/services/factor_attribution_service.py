@@ -44,6 +44,7 @@ from app.services.validation_service import (
     EXTENSION_LOOKBEHIND,
     HORIZONS,
     PRICE_CACHE_PERIOD,
+    CachedPriceSource,
     PriceOutcomeCalculator,
     RawValidationEvent,
     ReplayPickValidationSource,
@@ -252,6 +253,33 @@ def portfolio_returns(
         if (history := _normalize_price_history(frame, through)) is not None
     }
     return calendar_time_returns(holdings, histories, sessions=sessions)
+
+
+MAX_BENCHMARK_DAILY_MOVE = 0.5
+
+
+class MissingBenchmark(RuntimeError):
+    """The local market's benchmark has no adjusted close to regress on."""
+
+
+def local_market_factors(prices: CachedPriceSource, benchmark: str, sessions: list[date]) -> pd.DataFrame:
+    """``benchmark``'s close-to-close return with dividends as ``mkt_rf`` on each session that
+    has its bar and the one before. A non-finite or non-positive close is a missing bar, as on
+    the portfolio side. Sessions with no return are left out, so the last row is the
+    benchmark's last day and fit_portfolio counts the portfolio days after it."""
+    frame = prices.get_many_cached_only([benchmark], period=PRICE_CACHE_PERIOD, minimum_rows=1).get(benchmark)
+    closes = (pd.DataFrame() if frame is None else frame).get("Adj Close", pd.Series(dtype=float)).astype(float)
+    closes = closes.reindex(pd.DatetimeIndex(sessions))
+    market = closes.where(np.isfinite(closes) & (closes > 0)).pct_change(fill_method=None)
+    # A broad-market ETF never moves this far in a session; the worst real index day on record
+    # (HSI, 1987-10-26) was -33%. A bigger move is a provider glitch, such as Yahoo adjusting
+    # 1306.T's 2026-03-30 10:1 split twice (-90%, then +948%), so it is left out.
+    market = market[market.abs() <= MAX_BENCHMARK_DAILY_MOVE]
+    if market.empty:
+        raise MissingBenchmark(f"{benchmark} has no adjusted closes in stock_prices over {len(sessions)} sessions")
+    # ponytail: rf=0 biases alpha by about (1-beta)*rf, measured <=0.5 pt/yr on US against an
+    # alpha SE of 12-21 pt/yr. A per-market risk-free rate is the upgrade.
+    return pd.DataFrame({"mkt_rf": market, "rf": 0.0})
 
 
 def held_picks(events, horizon: int, last_session: date) -> list[Holding]:

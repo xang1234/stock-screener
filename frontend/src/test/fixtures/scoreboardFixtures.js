@@ -35,6 +35,12 @@ const pending = (windows, oldestOpen, fields = {}) => ({
   ...fields,
 });
 
+// Cohorts without a capm stand for files written before the alpha column.
+const capm = (status, fields = {}) => ({
+  capm: { status, fit_days: null, alpha_annualized_pct: null, alpha_t: null, beta: null, ...fields },
+});
+const fitted = (alpha, t) => capm('ok', { fit_days: 84, alpha_annualized_pct: alpha, alpha_t: t, beta: 1.1 });
+
 export const liveAllPendingCohort = {
   preset: 'minervini',
   name: 'Minervini',
@@ -80,6 +86,7 @@ const artifactClosedCohort = {
       skipped_missing_history: 3,
       suppressed_overlapping: 100,
       excess_sample_size: 1250,
+      ...fitted(18.24, 2.5),
     }))),
     horizon(20, pending(1341, 9, { suppressed_overlapping: 100 })),
     horizon(60, pending(1341, 9, { suppressed_overlapping: 100 })),
@@ -97,7 +104,7 @@ const artifactThinCohort = {
   events: 14,
   signal_dates: 2,
   horizons: [
-    horizon(5, closed(12, 2, 1.9, 0.5, 0.25, -0.31, -0.95, pending(2, 4))),
+    horizon(5, closed(12, 2, 1.9, 0.5, 0.25, -0.31, -0.95, pending(2, 4, fitted(-7.36, -0.8)))),
     horizon(20, pending(14, 7)),
     horizon(60, pending(14, 7)),
   ],
@@ -114,7 +121,7 @@ const artifactRetiredCohort = {
   events: 8,
   signal_dates: 2,
   horizons: [
-    horizon(5, closed(8, 2, 2, 0.625, 0.5, 0.2, 0.8)),
+    horizon(5, closed(8, 2, 2, 0.625, 0.5, 0.2, 0.8, capm('insufficient_overlap', { fit_days: 12 }))),
     horizon(20, pending(8, 9)),
     horizon(60, pending(8, 9)),
   ],
@@ -138,7 +145,7 @@ const artifactNoExcessCohort = {
   events: 34,
   signal_dates: 6,
   horizons: [
-    horizon(5, closed(30, 6, 5.5, 0.4, null, -1.4, null, pending(4, 3, { excess_sample_size: 0 }))),
+    horizon(5, closed(30, 6, 5.5, 0.4, null, -1.4, null, pending(4, 3, { excess_sample_size: 0, ...fitted(4.1, 1.1) }))),
     horizon(20, pending(34, 9)),
     horizon(60, pending(34, 9)),
   ],
@@ -155,9 +162,9 @@ const preStageFixCohort = {
   events: 620,
   signal_dates: 13,
   horizons: [
-    horizon(5, closed(540, 13, 9, 0.52, 0.44, 0.46, -0.36, { suppressed_overlapping: 80 })),
-    horizon(20, closed(26, 6, 4.8, 0.46, 0.42, -2.27, -3.05, pending(300, 19, { suppressed_overlapping: 294 }))),
-    horizon(60, pending(326, 22, { suppressed_overlapping: 294 })),
+    horizon(5, closed(540, 13, 9, 0.52, 0.44, 0.46, -0.36, { suppressed_overlapping: 80, ...fitted(-31.5, -2.4) })),
+    horizon(20, closed(26, 6, 4.8, 0.46, 0.42, -2.27, -3.05, pending(300, 19, { suppressed_overlapping: 294, ...capm('no_factor_data') }))),
+    horizon(60, pending(326, 22, { suppressed_overlapping: 294, ...fitted(0.3, 2.2) })),
   ],
 };
 

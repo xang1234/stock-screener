@@ -22,7 +22,6 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import pandas as pd
 from sqlalchemy.orm import Session
 
@@ -33,7 +32,13 @@ from app.scripts.factor_markets import FACTOR_MARKETS, LocalCapm, describe
 from app.scripts.market_history import read_picks, read_seed
 from app.scripts.scoreboard_ledger import format_timestamp
 from app.services import factor_returns_service
-from app.services.factor_attribution_service import ATTRIBUTION_HORIZONS, fit_portfolio, portfolio_returns
+from app.services.factor_attribution_service import (
+    ATTRIBUTION_HORIZONS,
+    MissingBenchmark,
+    fit_portfolio,
+    local_market_factors,
+    portfolio_returns,
+)
 from app.services.market_calendar_service import MarketCalendarService
 from app.services.static_market_artifact_contract import (
     STATIC_FACTOR_ATTRIBUTION_SCHEMA_VERSION,
@@ -47,13 +52,6 @@ from app.services.validation_service import EXTENSION_LOOKBEHIND, CachedPriceSou
 # years. Ceiling: older picks drop out of the fit; a longer one needs a longer bundle.
 PRICE_WINDOW = timedelta(days=730)
 PICK_WINDOW = PRICE_WINDOW - EXTENSION_LOOKBEHIND
-
-
-MAX_BENCHMARK_DAILY_MOVE = 0.5
-
-
-class MissingBenchmark(RuntimeError):
-    """The local market's benchmark has no adjusted close to regress on."""
 
 
 class MissingPicks(RuntimeError):
@@ -70,26 +68,6 @@ def load_picks(market: str, published: Path | None) -> dict[str, dict[str, Any]]
         print(f"::warning::No published {market} factor picks; fitting the committed seed only.", flush=True)
         return seed
     return {**read_picks(published.read_bytes()), **read_seed(market)}
-
-
-def local_market_factors(prices: CachedPriceSource, benchmark: str, sessions: list[date]) -> pd.DataFrame:
-    """``benchmark``'s close-to-close return with dividends as ``mkt_rf`` on each session that
-    has its bar and the one before. A non-finite or non-positive close is a missing bar, as on
-    the portfolio side. Sessions with no return are left out, so the last row is the
-    benchmark's last day and fit_portfolio counts the portfolio days after it."""
-    frame = prices.get_many_cached_only([benchmark]).get(benchmark)
-    closes = (frame["Adj Close"] if frame is not None else pd.Series(dtype=float)).astype(float)
-    closes = closes.reindex(pd.DatetimeIndex(sessions))
-    market = closes.where(np.isfinite(closes) & (closes > 0)).pct_change(fill_method=None)
-    # A broad-market ETF never moves this far in a session; the worst real index day on record
-    # (HSI, 1987-10-26) was -33%. A bigger move is a provider glitch, such as Yahoo adjusting
-    # 1306.T's 2026-03-30 10:1 split twice (-90%, then +948%), so it is left out.
-    market = market[market.abs() <= MAX_BENCHMARK_DAILY_MOVE]
-    if market.empty:
-        raise MissingBenchmark(f"{benchmark} has no adjusted closes in stock_prices through {sessions[-1]}")
-    # ponytail: rf=0 biases alpha by about (1-beta)*rf, measured <=0.5 pt/yr on US against an
-    # alpha SE of 12-21 pt/yr. A per-market risk-free rate is the upgrade.
-    return pd.DataFrame({"mkt_rf": market, "rf": 0.0})
 
 
 def market_factors(
@@ -164,7 +142,7 @@ def write_factor_attribution(
     entry = manifest["entry"]
     as_of_date = date.fromisoformat(entry["as_of_date"])
     picks = load_picks(market, published_picks)
-    prices = StockPriceTable(db, start=as_of_date - PRICE_WINDOW, through=as_of_date, include_adj_close=True)
+    prices = StockPriceTable(db, start=as_of_date - PRICE_WINDOW, through=as_of_date)
     payload = build_factor_attribution(
         picks,
         market=market,

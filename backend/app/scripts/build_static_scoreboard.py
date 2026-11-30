@@ -18,14 +18,16 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 import pandas as pd
 from sqlalchemy.orm import Session
 
+from app.analysis.factor_attribution import calendar_time_returns
 from app.database import SessionLocal
 from app.models.stock import StockPrice
-from app.schemas.validation import ValidationSourceKind
+from app.schemas.validation import FactorAttributionStatus, ValidationSourceKind
 from app.scripts.scoreboard_ledger import (
     LedgerDay,
     Origin,
@@ -33,6 +35,12 @@ from app.scripts.scoreboard_ledger import (
     load_for_build,
 )
 from app.services.benchmark_registry_service import benchmark_registry
+from app.services.factor_attribution_service import (
+    MissingBenchmark,
+    fit_portfolio,
+    held_picks,
+    local_market_factors,
+)
 from app.services.market_calendar_service import MarketCalendarService
 from app.services.price_row_normalization import (
     STOCK_PRICE_ROW_COLUMNS,
@@ -46,10 +54,12 @@ from app.services.static_market_artifact_contract import (
     read_static_market_manifest,
 )
 from app.services.validation_service import (
+    PRICE_CACHE_PERIOD,
     CachedPriceSource,
     EvaluatedValidationEvent,
     PriceOutcomeCalculator,
     RawValidationEvent,
+    _normalize_price_history,
     mark_overlapping_windows,
     summarize_horizon,
 )
@@ -64,14 +74,14 @@ PRICE_QUERY_CHUNK = 250
 class StockPriceTable:
     """``stock_prices`` between two dates, for the calculator's price source.
 
-    No provider, and the date bounds replace ``period``.
+    No provider, and the date bounds replace ``period``. Frames carry ``Adj Close`` for the
+    factor fits; the calculator reads only Open and Close.
     """
 
-    def __init__(self, db: Session, *, start: date, through: date, include_adj_close: bool = False) -> None:
+    def __init__(self, db: Session, *, start: date, through: date) -> None:
         self._db = db
         self._start = start
         self._through = through
-        self._include_adj_close = include_adj_close
 
     def get_many_cached_only(
         self, symbols: list[str], period: str = "", *, minimum_rows: int = 1
@@ -89,7 +99,7 @@ class StockPriceTable:
                 .order_by(StockPrice.symbol, StockPrice.date)
                 .all()
             )
-            by_symbol = stock_price_frames_by_symbol(rows, include_adj_close=self._include_adj_close)
+            by_symbol = stock_price_frames_by_symbol(rows, include_adj_close=True)
             frames.update((symbol, normalize_price_frame(by_symbol.get(symbol))) for symbol in chunk)
         return frames
 
@@ -118,7 +128,37 @@ class CohortEvent:
     evaluated: EvaluatedValidationEvent
 
 
-def _horizon_block(events: list[CohortEvent], horizon: int, sessions: list[date]) -> dict[str, Any]:
+def _capm(
+    events: list[CohortEvent],
+    horizon: int,
+    sessions: list[date],
+    histories: dict[str, pd.DataFrame],
+    factors: pd.DataFrame | None,
+) -> dict[str, Any]:
+    """The factor card's CAPM fit of the picks the row counts, held as a calendar-time portfolio.
+    ``factors`` is None when the benchmark has no adjusted closes."""
+    if factors is None:
+        return {"status": FactorAttributionStatus.NO_FACTOR_DATA.value, "fit_days": None,
+                "alpha_annualized_pct": None, "alpha_t": None, "beta": None}
+    holdings = held_picks([event.evaluated for event in events], horizon, sessions[-1])
+    result = fit_portfolio(calendar_time_returns(holdings, histories, sessions=sessions), factors, ("capm",))
+    fit = result.fits[0] if result.fits else None
+    return {
+        "status": result.status.value,
+        "fit_days": result.fit_days,
+        "alpha_annualized_pct": round(fit.alpha_annualized_pct, 4) if fit else None,
+        "alpha_t": round(fit.alpha_t, 4) if fit else None,
+        "beta": round(fit.loadings["mkt_rf"], 4) if fit else None,
+    }
+
+
+def _horizon_block(
+    events: list[CohortEvent],
+    horizon: int,
+    sessions: list[date],
+    histories: dict[str, pd.DataFrame],
+    factors: pd.DataFrame | None,
+) -> dict[str, Any]:
     summary = summarize_horizon([event.evaluated for event in events], horizon_sessions=horizon)
     counted = [event for event in events if horizon not in event.evaluated.suppressed]
     closed = [event for event in counted if horizon in event.evaluated.outcomes]
@@ -149,6 +189,7 @@ def _horizon_block(events: list[CohortEvent], horizon: int, sessions: list[date]
         "excess_sample_size": summary.excess_sample_size,
         "skipped_missing_history": summary.skipped_missing_history,
         "suppressed_overlapping": summary.suppressed_overlapping,
+        "capm": _capm(events, horizon, sessions, histories, factors),
     }
 
 
@@ -208,15 +249,33 @@ def build_scoreboard(
 
     # A symbol's outcome depends only on its entry, so presets share one evaluation.
     unique = sorted({(symbol, anchor) for rows in history.values() for _, _, anchor, symbol in rows})
-    evaluations, benchmark = PriceOutcomeCalculator(prices).evaluate_many(
+    candidates = benchmark_registry.get_candidate_symbols(market)
+    # One read serves the evaluation and the CAPM fits, so both see the same bars.
+    frames = prices.get_many_cached_only(
+        sorted({symbol for symbol, _ in unique} | set(candidates)), period=PRICE_CACHE_PERIOD, minimum_rows=1
+    )
+    histories = {
+        symbol: normalized
+        for symbol, frame in frames.items()
+        if (normalized := _normalize_price_history(frame, as_of_date)) is not None
+    }
+    cached = SimpleNamespace(get_many_cached_only=lambda *_args, **_kwargs: histories)
+    evaluations, benchmark = PriceOutcomeCalculator(cached).evaluate_many(
         [
             RawValidationEvent(symbol, ValidationSourceKind.SCAN_PICK, "", anchor, {})
             for symbol, anchor in unique
         ],
         sessions=sessions,
-        benchmark_candidates=benchmark_registry.get_candidate_symbols(market),
+        benchmark_candidates=candidates,
     )
     evaluated = dict(zip(unique, evaluations))
+    # Alpha is against the benchmark beat_benchmark_rate uses. A benchmark with no adjusted close
+    # leaves only the alpha column unavailable.
+    factors = None
+    try:
+        factors = local_market_factors(cached, benchmark, sessions) if benchmark else None
+    except MissingBenchmark as exc:
+        print(f"::warning::{exc}; {market} scores without alpha.", flush=True)
 
     current = {preset["id"]: preset for preset in preset_screens}
     recorded = {key.preset for key in cohort_dates}
@@ -248,7 +307,10 @@ def build_scoreboard(
                     "last_date": cohort_dates[key][-1].isoformat(),
                     "events": len(events[key]),
                     "signal_dates": len({event.as_of_date for event in events[key]}),
-                    "horizons": [_horizon_block(events[key], horizon, sessions) for horizon in STATIC_SCOREBOARD_HORIZONS],
+                    "horizons": [
+                        _horizon_block(events[key], horizon, sessions, histories, factors)
+                        for horizon in STATIC_SCOREBOARD_HORIZONS
+                    ],
                 }
             )
 

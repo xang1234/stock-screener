@@ -24,6 +24,7 @@ import {
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 
 import { FactorAttributionPanel } from '../../components/Validation/FactorAttributionCard';
+import { SIGNIFICANT_T, formatPct } from '../../components/Validation/factorCopy';
 import { formatPercent } from '../../utils/formatUtils';
 import { useStaticMarket } from '../StaticMarketContext';
 import {
@@ -71,25 +72,71 @@ const rateColumn = (label, short, field) => ({
   toned: false,
 });
 
+// Phones have room for four stat columns, so wider-only columns repeat their gist under the screen name.
+const WIDE_ONLY_SX = { display: { xs: 'none', sm: 'table-cell' } };
+
+// Why a horizon has no alpha. A file written before the column has no capm, so its dash has no reason.
+const ALPHA_UNAVAILABLE = {
+  no_picks: 'No picks held yet',
+  insufficient_overlap: 'Under 30 days of data',
+  no_factor_data: 'No benchmark prices to fit against',
+  degenerate_fit: 'No stable fit',
+};
+const alphaOf = (horizon) => (horizon.capm?.status === 'ok' ? horizon.capm.alpha_annualized_pct ?? null : null);
+
+function Unavailable({ reason }) {
+  if (!reason) return '—';
+  return (
+    // Relative, so the hidden reason stays inside the table's scroll area instead of widening the page.
+    <Box component="span" title={reason} sx={{ position: 'relative' }}>
+      —<Box component="span" sx={VISUALLY_HIDDEN}>{` ${reason}`}</Box>
+    </Box>
+  );
+}
+
+const alphaColumn = {
+  label: 'Alpha',
+  short: 'α',
+  help: "Yearly return beyond what the market's moves explain (CAPM against the benchmark). Bold when significant.",
+  value: (horizon) => {
+    const alpha = alphaOf(horizon);
+    return alpha == null ? <Unavailable reason={ALPHA_UNAVAILABLE[horizon.capm?.status]} /> : formatPct(alpha);
+  },
+  sortValue: alphaOf,
+  toned: true,
+  sx: WIDE_ONLY_SX,
+  // Alpha carries its own noise test, which stands in for the row's thin flag and the flat band.
+  solid: (horizon) => alphaOf(horizon) != null && Math.abs(horizon.capm.alpha_t) >= SIGNIFICANT_T,
+  flatBand: 0,
+};
+
 const STAT_COLUMNS = [
   percentColumn('Median', 'Median', 'median_return_pct'),
   rateColumn('Positive', 'Pos.', 'positive_rate'),
   rateColumn('Beat benchmark', 'Beat', 'beat_benchmark_rate'),
   percentColumn('Median excess', 'Excess', 'median_excess_return_pct'),
+  alphaColumn,
 ];
 
 const DEFAULT_SORT = { label: 'Median excess', direction: 'desc' };
 const FLAT_BAND_PCT = 0.5;
 
-const toneOf = (value) => {
-  if (value == null || Math.abs(Number(value.toFixed(1))) < FLAT_BAND_PCT) return 'text.secondary';
+const toneOf = (value, flatBand = FLAT_BAND_PCT) => {
+  if (value == null || Math.abs(Number(value.toFixed(1))) < flatBand) return 'text.secondary';
   return value > 0 ? 'success.main' : 'error.main';
 };
 
+const isSolid = (column, horizon) => (column.solid ? column.solid(horizon) : !horizon.thin);
+
 const cellColor = (column, horizon) => {
-  if (horizon.thin) return 'text.secondary';
-  return column.toned ? toneOf(column.sortValue(horizon)) : 'text.primary';
+  if (!isSolid(column, horizon)) return 'text.secondary';
+  return column.toned ? toneOf(column.sortValue(horizon), column.flatBand) : 'text.primary';
 };
+
+const statSx = (column, horizon) => ({
+  color: cellColor(column, horizon),
+  fontWeight: column.solid?.(horizon) ? 600 : undefined,
+});
 
 const STICKY_SCREEN_SX = { position: 'sticky', left: 0, zIndex: 1, bgcolor: 'background.paper' };
 
@@ -124,10 +171,10 @@ const sampleLines = (cohort, horizon) => {
   };
 };
 
-const sortRank = (cohort, horizon, value) => {
+const sortRank = (cohort, horizon, column, value) => {
   if (cohort.events === 0) return 3;
   if (value == null) return 2;
-  return horizon.thin ? 1 : 0;
+  return isSolid(column, horizon) ? 0 : 1;
 };
 
 const sortCohorts = (cohorts, sessions, sort) => {
@@ -137,7 +184,7 @@ const sortCohorts = (cohorts, sessions, sort) => {
     .map((cohort) => {
       const horizon = horizonOf(cohort, sessions);
       const value = column.sortValue(horizon);
-      return { cohort, value, rank: sortRank(cohort, horizon, value) };
+      return { cohort, value, rank: sortRank(cohort, horizon, column, value) };
     })
     .sort((a, b) => a.rank - b.rank || (a.rank < 2 ? sign * (a.value - b.value) : 0))
     .map(({ cohort }) => cohort);
@@ -162,7 +209,6 @@ const VISUALLY_HIDDEN = {
   clip: 'rect(0 0 0 0)',
   whiteSpace: 'nowrap',
 };
-const SAMPLE_COLUMN_SX = { display: { xs: 'none', sm: 'table-cell' } };
 const CAPTION_SX = { display: 'block', color: 'text.secondary' };
 
 const hasClosedWindow = (cohort) => cohort.horizons.some((horizon) => horizon.sample_size > 0);
@@ -210,6 +256,7 @@ function CohortRow({ cohort, sessions, showRange }) {
   const horizon = horizonOf(cohort, sessions);
   const toneSx = { color: horizon.thin ? 'text.secondary' : 'text.primary' };
   const sample = sampleLines(cohort, horizon);
+  const alpha = alphaOf(horizon);
   const captions = [
     showRange && `${cohort.first_date} to ${cohort.last_date}`,
     cohort.retired && 'Retired',
@@ -226,13 +273,31 @@ function CohortRow({ cohort, sessions, showRange }) {
         <Typography variant="caption" component="span" sx={{ ...CAPTION_SX, display: { xs: 'block', sm: 'none' } }}>
           {sample.primary}
         </Typography>
+        {alpha != null && (
+          <Typography
+            variant="caption"
+            component="span"
+            sx={{ ...CAPTION_SX, display: { xs: 'block', sm: 'none' }, ...statSx(alphaColumn, horizon) }}
+          >
+            {`α ${formatPct(alpha)} a year`}
+          </Typography>
+        )}
       </TableCell>
-      <TableCell sx={{ ...toneSx, ...SAMPLE_COLUMN_SX, minWidth: 180 }}>
+      <TableCell sx={{ ...toneSx, ...WIDE_ONLY_SX, minWidth: 180 }}>
         {sample.primary}
         {sample.secondary && <Typography variant="caption" component="span" sx={CAPTION_SX}>{sample.secondary}</Typography>}
       </TableCell>
       {STAT_COLUMNS.map((column) => (
-        <TableCell key={column.label} align="right" sx={{ color: cellColor(column, horizon), fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
+        <TableCell
+          key={column.label}
+          align="right"
+          sx={{
+            ...statSx(column, horizon),
+            fontFamily: 'monospace',
+            whiteSpace: 'nowrap',
+            ...column.sx,
+          }}
+        >
           {column.value(horizon)}
         </TableCell>
       ))}
@@ -284,8 +349,8 @@ function AccordionHeading({ title, badge, detail, ...toggleProps }) {
 function SortableHeader({ column, sort, onSort }) {
   const active = column.label === sort.label;
   return (
-    <TableCell align="right" sortDirection={active ? sort.direction : false}>
-      <TableSortLabel active={active} direction={active ? sort.direction : 'desc'} onClick={() => onSort(column.label)}>
+    <TableCell align="right" sortDirection={active ? sort.direction : false} sx={column.sx}>
+      <TableSortLabel active={active} direction={active ? sort.direction : 'desc'} onClick={() => onSort(column.label)} title={column.help}>
         <Box component="span" sx={(theme) => ({ [theme.breakpoints.down('sm')]: VISUALLY_HIDDEN })}>{column.label}</Box>
         <Box component="span" aria-hidden sx={{ display: { sm: 'none' } }}>{column.short}</Box>
       </TableSortLabel>
@@ -303,7 +368,7 @@ function OriginSection({ market, section, cohorts, sessions, sort, onSort, defau
         <TableHead>
           <TableRow>
             <TableCell sx={STICKY_SCREEN_SX}>Screen</TableCell>
-            <TableCell sx={SAMPLE_COLUMN_SX}>Sample</TableCell>
+            <TableCell sx={WIDE_ONLY_SX}>Sample</TableCell>
             {STAT_COLUMNS.map((column) => <SortableHeader key={column.label} column={column} sort={sort} onSort={onSort} />)}
           </TableRow>
         </TableHead>
@@ -427,12 +492,16 @@ export default function StaticScoreboardPage() {
               <li>Entry is the first open after publication. Exit is the close of the Nth session.</li>
               <li>A pick is a stock newly entering the screen. Stocks on the list on the first recorded day, or on a day the screen&apos;s definition or the Stage calculation changed, are not counted.</li>
               <li>A stock that returns after its window ends counts again.</li>
-              <li>{`Returns are price only, in local currency, with no costs.${scoreboard.benchmark ? ` Excess is against ${scoreboard.benchmark}.` : ''}`}</li>
+              <li>{`Except for alpha, returns are price only, in local currency, with no costs.${scoreboard.benchmark ? ` Excess is against ${scoreboard.benchmark}.` : ''}`}</li>
               <li>Prices are as the provider reports them, so an unadjusted split can appear as a false move. Medians limit the effect.</li>
               <li>Funds that match a screen are included.</li>
               <li>A stock counts once per screen until its window ends. A repeat that enters earlier is left out and shown as overlapping.</li>
               <li>Effective dates count each date by how many picks it holds, so one busy day counts as about one.</li>
               <li>Stocks that later delist can drop out as no price, which can flatter results.</li>
+              <li>{`Alpha is the yearly return beyond what the daily moves of ${scoreboard.benchmark ?? 'the market'} explain (CAPM, no risk-free rate),`
+                + ' holding each pick from the close of its entry day, open windows included. Its pick returns include dividends.'
+                + " Most markets' benchmarks are price indices that leave dividends out, which raises alpha there by about beta × the index's dividend yield."
+                + ' Bold values are significant at 95%.'}</li>
             </Box>
           </AccordionDetails>
         </Accordion>
