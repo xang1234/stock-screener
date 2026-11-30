@@ -19,7 +19,10 @@ function growthTicks(rows) {
   const low = Math.min(START, ...values);
   const high = Math.max(START, ...values);
   const count = (step) => Math.ceil(high / step) - Math.floor(low / step) + 1;
-  const step = STEPS.find((candidate) => count(candidate) <= MAX_TICKS) ?? STEPS[STEPS.length - 1];
+  const fits = (candidate) => count(candidate) <= MAX_TICKS;
+  // Past the listed steps the 1/2/5 progression goes on, so any finite range fits in six ticks.
+  let step = STEPS.find(fits);
+  for (let scale = 10_000; step === undefined; scale *= 10) step = [scale, 2 * scale, 5 * scale].find(fits);
   const first = Math.floor(low / step);
   const multiples = Array.from({ length: count(step) }, (_, index) => (first + index) * step);
   // The start is always labelled. A step that skips it, such as 250, gives up the multiples within

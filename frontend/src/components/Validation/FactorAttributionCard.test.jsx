@@ -184,6 +184,7 @@ describe('FactorAttributionCard', () => {
     // A step of 250 or 500 skips 100, so the multiples within a step of it make room for its label.
     ['past 10x, in at most six ticks', [1.2, 4.0, 11.5], ['100', '500', '750', '1000', '1250']],
     ['past 20x, in at most six ticks', [1.0, 5.0, 21.0], ['100', '1000', '1500', '2000', '2500']],
+    ['past the listed steps, in at most six ticks', [1.0, 10.0, 10000.0], ['100', '400000', '600000', '800000', '1000000']],
   ])('labels the growth axis for %s, always with 100', async (_, picks, ticks) => {
     renderCard({ ...REPLAY_20, growth: { ...REPLAY_20.growth, picks, market: [1.0, 1.0, 1.0] }, fits: [{ ...SIX, expected: [1.0, 1.0, 1.0] }] });
     await screen.findByText('−11.6%');
