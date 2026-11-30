@@ -74,6 +74,9 @@ def _deterministic_name(facets: Mapping[str, str]) -> tuple[str, tuple[str, ...]
     if is_memory:
         return "Memory", ("industry",)
     if facets.get("technology") == "artificial_intelligence":
+        # AI technology inside an industry, such as AI Security, names the compound.
+        if "industry" in facets:
+            return f"AI {_display(facets['industry'])}", ("technology", "industry")
         return "Artificial Intelligence", ("technology",)
     if facets.get("commodity") and facets.get("industry"):
         # ponytail: commodity plus industry is the only compound name; add pairs as contracts need them.

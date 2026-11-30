@@ -74,6 +74,22 @@ def test_ai_with_hbm_but_no_memory_industry_is_hbm():
     assert result.display_name == "HBM"
 
 
+def test_ai_technology_within_an_industry_names_the_ai_compound():
+    def named(facets):
+        return name_candidate(facets=facets, snapshot=_snapshot())
+
+    security = named({"technology": "AI", "industry": "security", "product": "model firewalls"})
+
+    assert (security.display_name, security.defining_facets) == (
+        "AI Security",
+        {"technology": "artificial_intelligence", "industry": "security"},
+    )
+    assert named({"technology": "AI", "product": "accelerator"}).display_name == (
+        "Artificial Intelligence"
+    )
+    assert named({"technology": "AI", "industry": "memory"}).display_name == "Memory"
+
+
 def test_commodity_and_industry_name_the_compound():
     for industry in ("miners", "Copper miners"):
         result = name_candidate(
