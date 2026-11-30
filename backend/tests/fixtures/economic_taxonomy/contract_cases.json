@@ -4,7 +4,7 @@
   "benchmark_cases": [
     {
       "name": "pseudo_theme_rejection",
-      "required": {"identities": [], "relationships": [], "assignments": [], "interpretation_selections": [], "retractions": ["claim:pseudo-theme"]},
+      "required": {"identities": [], "relationships": [], "assignments": [], "interpretation_selections": ["source:pseudo->attempt:watchlist-post"], "retractions": []},
       "forbidden": {"identities": ["theme:watchlist"], "relationships": [], "assignments": ["claim:pseudo-theme->theme:watchlist"], "interpretation_selections": [], "retractions": []}
     },
     {
