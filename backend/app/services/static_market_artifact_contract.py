@@ -11,7 +11,8 @@ STATIC_SITE_SCHEMA_VERSION = "static-site-v3"
 STATIC_MARKET_METADATA_FILENAME = "manifest.market.json"
 STATIC_SCOREBOARD_SCHEMA_VERSION = "static-scoreboard-v1"
 STATIC_SCOREBOARD_HORIZONS = (5, 20, 60)
-STATIC_FACTOR_ATTRIBUTION_SCHEMA_VERSION = "static-factor-attribution-v1"
+# v2: a market fits only its own models, named by the file's factors field.
+STATIC_FACTOR_ATTRIBUTION_SCHEMA_VERSION = "static-factor-attribution-v2"
 STATIC_FACTOR_ATTRIBUTION_HORIZONS = (5, 20, 60)
 
 

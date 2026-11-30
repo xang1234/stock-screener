@@ -750,8 +750,9 @@ def test_effective_dates_count_only_closed_events(db, calendar) -> None:
     assert (block["sample_size"], block["pending_windows"], block["effective_dates"]) == (1, 1, 1.0)
 
 
-def write_artifact(root: Path, as_of: str = "2026-10-12") -> Path:
-    market_dir = root / "static-market-US"
+def write_artifact(root: Path, as_of: str = "2026-10-12", market: str = "US") -> Path:
+    market_dir = root / f"static-market-{market}"
+    prefix = f"markets/{market.lower()}"
     (market_dir / "scan" / "chunks").mkdir(parents=True)
     (market_dir / "scan" / "chunks" / "chunk-0001.json").write_text(
         json.dumps({"rs_formula_version": BALANCED_RS_FORMULA_VERSION, "rows": []})
@@ -762,17 +763,17 @@ def write_artifact(root: Path, as_of: str = "2026-10-12") -> Path:
                 "rs_formula_version": BALANCED_RS_FORMULA_VERSION,
                 "as_of_date": as_of,
                 "preset_screens": PRESETS,
-                "chunks": [{"path": "markets/us/scan/chunks/chunk-0001.json"}],
+                "chunks": [{"path": f"{prefix}/scan/chunks/chunk-0001.json"}],
             }
         )
     )
     entry = {
-        "market": "US",
-        "display_name": "United States",
+        "market": market,
+        "display_name": {"US": "United States"}.get(market, market),
         "as_of_date": as_of,
         "rs_formula_version": BALANCED_RS_FORMULA_VERSION,
         "features": {"scan": True, "breadth": False, "groups": False, "charts": False},
-        "pages": {"scan": {"path": "markets/us/scan/manifest.json"}},
+        "pages": {"scan": {"path": f"{prefix}/scan/manifest.json"}},
         "assets": {},
     }
     (market_dir / "manifest.market.json").write_text(
@@ -780,7 +781,7 @@ def write_artifact(root: Path, as_of: str = "2026-10-12") -> Path:
             {
                 "schema_version": STATIC_SITE_SCHEMA_VERSION,
                 "generated_at": "2026-10-13T02:00:00Z",
-                "market": "US",
+                "market": market,
                 "entry": entry,
                 "warnings": [],
             }
@@ -996,12 +997,12 @@ def closed_window_board(db, calendar) -> dict:
     return json.loads(json.dumps(score(db, calendar, as_ledger(DAY_1002, DAY_1005), date(2026, 10, 30)), allow_nan=False))
 
 
-def combine_one_market(artifacts: Path, output: Path, *, as_fallback: bool = False):
+def combine_one_market(artifacts: Path, output: Path, *, as_fallback: bool = False, market: str = "US"):
     empty = output.parent / "no-current-artifacts"
     return StaticArtifactCombiner(
         schema_version=STATIC_SITE_SCHEMA_VERSION,
-        supported_markets=("US",),
-        default_market="US",
+        supported_markets=(market,),
+        default_market=market,
     ).combine(
         artifacts_dir=empty if as_fallback else artifacts,
         fallback_artifacts_dir=artifacts if as_fallback else None,
