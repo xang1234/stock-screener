@@ -16,7 +16,7 @@
             "route_record_id": null
           }
         },
-        "policy_version": "economic-extraction-v2",
+        "policy_version": "economic-extraction-v3",
         "answer_schema": {
           "type": "object",
           "additionalProperties": false,
@@ -263,7 +263,7 @@
             "route_record_id": null
           }
         },
-        "policy_version": "economic-extraction-v2",
+        "policy_version": "economic-extraction-v3",
         "answer_schema": {
           "type": "object",
           "additionalProperties": false,
@@ -611,7 +611,7 @@
             "route_record_id": null
           }
         },
-        "policy_version": "economic-extraction-v2",
+        "policy_version": "economic-extraction-v3",
         "answer_schema": {
           "type": "object",
           "additionalProperties": false,
@@ -1089,7 +1089,7 @@
             "route_record_id": null
           }
         },
-        "policy_version": "economic-extraction-v2",
+        "policy_version": "economic-extraction-v3",
         "answer_schema": {
           "type": "object",
           "additionalProperties": false,
@@ -1519,7 +1519,7 @@
             "route_record_id": null
           }
         },
-        "policy_version": "economic-extraction-v2",
+        "policy_version": "economic-extraction-v3",
         "answer_schema": {
           "type": "object",
           "additionalProperties": false,
@@ -1871,7 +1871,7 @@
             "route_record_id": null
           }
         },
-        "policy_version": "economic-extraction-v2",
+        "policy_version": "economic-extraction-v3",
         "answer_schema": {
           "type": "object",
           "additionalProperties": false,
@@ -2341,7 +2341,7 @@
             "route_record_id": null
           }
         },
-        "policy_version": "economic-extraction-v2",
+        "policy_version": "economic-extraction-v3",
         "answer_schema": {
           "type": "object",
           "additionalProperties": false,
@@ -2689,7 +2689,7 @@
             "route_record_id": null
           }
         },
-        "policy_version": "economic-extraction-v2",
+        "policy_version": "economic-extraction-v3",
         "answer_schema": {
           "type": "object",
           "additionalProperties": false,
@@ -3157,7 +3157,7 @@
             "route_record_id": null
           }
         },
-        "policy_version": "economic-extraction-v2",
+        "policy_version": "economic-extraction-v3",
         "answer_schema": {
           "type": "object",
           "additionalProperties": false,
@@ -3509,7 +3509,7 @@
             "route_record_id": null
           }
         },
-        "policy_version": "economic-extraction-v2",
+        "policy_version": "economic-extraction-v3",
         "answer_schema": {
           "type": "object",
           "additionalProperties": false,
@@ -3861,7 +3861,7 @@
             "route_record_id": null
           }
         },
-        "policy_version": "economic-extraction-v2",
+        "policy_version": "economic-extraction-v3",
         "answer_schema": {
           "type": "object",
           "additionalProperties": false,
@@ -4213,7 +4213,7 @@
             "route_record_id": null
           }
         },
-        "policy_version": "economic-extraction-v2",
+        "policy_version": "economic-extraction-v3",
         "answer_schema": {
           "type": "object",
           "additionalProperties": false,
@@ -4546,7 +4546,7 @@
             "route_record_id": null
           }
         },
-        "policy_version": "economic-extraction-v2",
+        "policy_version": "economic-extraction-v3",
         "answer_schema": {
           "type": "object",
           "additionalProperties": false,
@@ -4774,7 +4774,7 @@
             "route_record_id": null
           }
         },
-        "policy_version": "economic-extraction-v2",
+        "policy_version": "economic-extraction-v3",
         "answer_schema": {
           "type": "object",
           "additionalProperties": false,
@@ -5097,7 +5097,7 @@
             "route_record_id": null
           }
         },
-        "policy_version": "economic-extraction-v2",
+        "policy_version": "economic-extraction-v3",
         "answer_schema": {
           "type": "object",
           "additionalProperties": false,
@@ -5348,7 +5348,7 @@
             "route_record_id": null
           }
         },
-        "policy_version": "economic-extraction-v2",
+        "policy_version": "economic-extraction-v3",
         "answer_schema": {
           "type": "object",
           "additionalProperties": false,
@@ -5698,7 +5698,7 @@
             "route_record_id": null
           }
         },
-        "policy_version": "economic-extraction-v2",
+        "policy_version": "economic-extraction-v3",
         "answer_schema": {
           "type": "object",
           "additionalProperties": false,
