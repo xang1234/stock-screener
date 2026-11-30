@@ -30,6 +30,8 @@ from app.services.economic_taxonomy_benchmark_export import (
     PRINCIPAL,
     CassetteMiss,
     CassetteProvider,
+    Scenario,
+    ScenarioStep,
     benchmark_actual,
     load_scenarios,
     point_head_at_anchor,
@@ -223,6 +225,25 @@ def test_a_step_held_by_claim_review_settles_and_retracts_its_claim(live_stand_i
 
     assert "claim:copper-demand" in run.outcome.retractions
     assert run.evidence["steps"][0]["completion_code"] == "claim_review_not_accepted"
+
+
+class _EmptyExtract(CassetteProvider):
+    def extract(self, **request):
+        return {"status": "successful_empty", "candidates": [], "actual_cost": "0"}
+
+
+def test_a_requeue_step_reclassifies_its_source_under_the_deployed_resolver(live_stand_in):
+    # An empty classification leaves the head where it was, so only the policy
+    # change keeps the requeue from completing from the first attempt.
+    first = replace(_copper().steps[0], alias="policy-v1", resolver=False)
+    requeue = ScenarioStep("policy-v2", first.source, first.family, None, requeue=True)
+
+    run = run_case(
+        SessionLocal, Scenario("reclassify", {}, (first, requeue)), provider=_EmptyExtract()
+    )
+
+    assert "source:copper-demand->attempt:policy-v2" in run.outcome.interpretation_selections
+    assert run.outcome.retractions == ["source:copper-demand->attempt:policy-v1"]
 
 
 @pytest.mark.parametrize(
