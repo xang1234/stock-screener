@@ -387,8 +387,19 @@ def test_securities_that_are_not_a_list_add_no_quote(db_session):
             "$AI",
             "Acme ($AI) is hiring.",
         ),
+        (
+            "Miners rallied.",
+            "Miners rallied. $BHP-AU rose in Sydney. BHP ($BHP) lifted output.",
+            "$BHP",
+            "BHP ($BHP) lifted output.",
+        ),
     ],
-    ids=["cjk_before_token", "exchange_suffix_is_another_token", "bare_symbol"],
+    ids=[
+        "cjk_before_token",
+        "exchange_suffix_is_another_token",
+        "bare_symbol",
+        "hyphen_suffix_is_another_token",
+    ],
 )
 def test_security_quote_matches_only_the_grounded_token(
     db_session, span, text, token, quote
@@ -428,6 +439,44 @@ def test_facet_value_inside_another_word_is_not_quoted(db_session):
 
     assert "relationship_evidence_not_in_packet" in candidate["review_reasons"]
     assert candidate["raw_facets"] == {"end_market": "AI", "product": "chips"}
+
+
+def test_a_quote_clipped_from_inside_a_word_is_not_quoted(db_session):
+    request = _request(db_session, text="Management said margins rose.")
+    provider = FakeProvider(
+        _payload(
+            _candidate(
+                "AI Chips",
+                facets={"end_market": "AI", "product": "chips"},
+                spans=["Management said margins rose."],
+                relationship_evidence=["ai"],
+            )
+        )
+    )
+
+    candidate = _extractor(provider).extract(request).result_payload["candidates"][0]
+
+    assert "relationship_evidence_not_in_packet" in candidate["review_reasons"]
+    assert candidate["raw_facets"] == {"end_market": "AI", "product": "chips"}
+
+
+def test_a_hyphenated_word_still_quotes_its_facet(db_session):
+    request = _request(db_session, text="AI-driven memory demand rose.")
+    provider = FakeProvider(
+        _payload(
+            _candidate(
+                "AI Memory",
+                facets={"end_market": "AI", "industry": "memory"},
+                spans=["AI-driven memory demand rose."],
+                relationship_evidence=["AI-driven memory demand rose."],
+            )
+        )
+    )
+
+    candidate = _extractor(provider).extract(request).result_payload["candidates"][0]
+
+    assert candidate["review_reasons"] == []
+    assert candidate["dropped_facets"] == []
 
 
 def test_quotes_tied_on_different_facets_are_held(db_session):

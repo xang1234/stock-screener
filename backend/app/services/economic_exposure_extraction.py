@@ -220,10 +220,13 @@ def _names(term: str, text: str) -> bool:
     """Whether text names term as a whole word or phrase, ignoring case.
 
     Word boundaries are ASCII, so "关注$MU" names "$MU", and a following
-    ".<letter>" continues the word, so "$MU.T" does not.
+    ".<letter>" continues the word, so "$MU.T" does not. For a cashtag a
+    following "-<letter>" does too, so "$BHP-AU" does not name "$BHP", while
+    "AI-driven" still names "AI".
     """
     word = "[A-Za-z0-9_]"
-    pattern = rf"(?<!{word}){re.escape(term)}(?!{word}|\.[A-Za-z])"
+    joiners = "[.-]" if term.startswith("$") else "[.]"
+    pattern = rf"(?<!{word}){re.escape(term)}(?!{word}|{joiners}[A-Za-z])"
     return re.search(pattern, text, re.IGNORECASE) is not None
 
 
@@ -654,7 +657,6 @@ class EconomicExposureExtractor:
         Empty when quotes tie on count but name different facets, since no
         single quote then supports the claim.
         """
-        corpus = evidence_text.casefold()
         candidates = [
             frozenset(
                 key
@@ -662,7 +664,7 @@ class EconomicExposureExtractor:
                 if value is not None and _names(str(value), quote)
             )
             for quote in relationship_evidence
-            if quote.casefold() in corpus
+            if _names(quote, evidence_text)
         ]
         most = max(map(len, candidates), default=0)
         best = {kept for kept in candidates if len(kept) == most}
