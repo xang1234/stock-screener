@@ -44,6 +44,9 @@ SCOREBOARD_SECTIONS = (
     ("artifact", "Recovered", "Recovered from retained build artifacts, not recorded live."),
     ("artifact_pre_stage_fix", "Recovered, pre-Stage fix",
      "Recovered from retained build artifacts, not recorded live, from before the Stage calculation fix (#671)."),
+    ("replay", "Replayed",
+     "Reconstructed from stored prices with today's screen code, for days before recording began. "
+     "Stocks that delisted before the replay may be missing."),
 )
 CSS = """\
 body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:960px;margin:0 auto;padding:16px;color:#1b1f24;line-height:1.5}
@@ -247,7 +250,7 @@ def render_scoreboard(site: Site, code: str, name: str, scoreboard: dict[str, An
         if (members := [c for c in cohorts if c["origin"] == origin]) or origin == "live")
     benchmark = scoreboard["benchmark"]
     rules = ("Entry is the first open after publication. Exit is the close of the Nth session.",
-             "A pick is a stock newly entering the screen. Stocks on the list on the first recorded day, or on a day the screen's definition or the Stage calculation changed, are not counted.",
+             "A pick is a stock newly entering the screen. Stocks on the list on the first replayed or recorded day, or on a day the screen's definition or the Stage calculation changed, are not counted.",
              "A stock that returns after its window ends counts again.",
              "Returns are price only, in local currency, with no costs." + (f" Excess is against {benchmark}." if benchmark else ""),
              "Prices are as the provider reports them, so an unadjusted split can appear as a false move. Medians limit the effect.",

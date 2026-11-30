@@ -51,6 +51,14 @@ const ORIGIN_SECTIONS = [
     detail: 'Recovered from retained build artifacts, not recorded live, from before the Stage calculation fix (#671).',
     collapsed: true,
   },
+  {
+    origin: 'replay',
+    title: 'Replayed',
+    badge: 'Not live',
+    detail: "Reconstructed from stored prices with today's screen code, for days before recording began."
+      + ' Stocks that delisted before the replay may be missing.',
+    collapsed: true,
+  },
 ];
 
 const MINIMUM_SAMPLE = 20;
@@ -490,7 +498,7 @@ export default function StaticScoreboardPage() {
           <AccordionDetails sx={{ pt: 0 }}>
             <Box component="ul" sx={{ m: 0, pl: 2.5, typography: 'body2', color: 'text.secondary' }}>
               <li>Entry is the first open after publication. Exit is the close of the Nth session.</li>
-              <li>A pick is a stock newly entering the screen. Stocks on the list on the first recorded day, or on a day the screen&apos;s definition or the Stage calculation changed, are not counted.</li>
+              <li>A pick is a stock newly entering the screen. Stocks on the list on the first replayed or recorded day, or on a day the screen&apos;s definition or the Stage calculation changed, are not counted.</li>
               <li>A stock that returns after its window ends counts again.</li>
               <li>{`Except for alpha, returns are price only, in local currency, with no costs.${scoreboard.benchmark ? ` Excess is against ${scoreboard.benchmark}.` : ''}`}</li>
               <li>Prices are as the provider reports them, so an unadjusted split can appear as a false move. Medians limit the effect.</li>

@@ -24,6 +24,10 @@ const ARTIFACT_TITLE = 'Recovered';
 const PRE_FIX_TITLE = 'Recovered, pre-Stage fix';
 const ARTIFACT_TOGGLE = `${ARTIFACT_TITLE} Not live`;
 const PRE_FIX_TOGGLE = `${PRE_FIX_TITLE} Not live`;
+const REPLAY_TITLE = 'Replayed';
+const REPLAY_TOGGLE = `${REPLAY_TITLE} Not live`;
+const REPLAY_DETAIL = "Reconstructed from stored prices with today's screen code, for days before recording began."
+  + ' Stocks that delisted before the replay may be missing.';
 const ALL_PENDING = 'No window has closed yet. Nothing here is a result.';
 const ALPHA_HELP = "Yearly return beyond what the market's moves explain (CAPM against the benchmark). Bold when significant.";
 const ALPHA_RULE = 'Alpha is the yearly return beyond what the daily moves of SPY explain (CAPM, no risk-free rate),'
@@ -339,6 +343,18 @@ describe('StaticScoreboardPage', () => {
     expect(within(sectionFor('Recorded live')).queryByText('Not live')).not.toBeInTheDocument();
   });
 
+  it('lists replayed cohorts last, collapsed, under a Not live badge that says how their days were made', async () => {
+    renderRoute('/scoreboard');
+    await screen.findByText('Recorded live');
+
+    const toggle = sectionToggle(REPLAY_TOGGLE);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(toggle).toHaveAccessibleDescription(REPLAY_DETAIL);
+    expect(screen.getAllByRole('heading', { level: 2 }).at(-1)).toBe(toggle.closest('h2'));
+    openSection(REPLAY_TOGGLE);
+    expect(namesIn(sectionFor(REPLAY_TITLE))).toEqual(['Minervini']);
+  });
+
   it('keeps a picked horizon across a market change', async () => {
     renderRoute('/scoreboard');
     await screen.findByText('Recorded live');
@@ -624,10 +640,10 @@ describe('StaticScoreboardPage', () => {
     expect(screen.getByText('Funds that match a screen are included.')).toBeInTheDocument();
     expect(screen.getByText('Stocks that later delist can drop out as no price, which can flatter results.')).toBeInTheDocument();
     expect(screen.getByText(/A stock counts once per screen until its window ends/)).toBeInTheDocument();
-    expect(screen.getByText("A pick is a stock newly entering the screen. Stocks on the list on the first recorded day, or on a day the screen's definition or the Stage calculation changed, are not counted.")).toBeInTheDocument();
+    expect(screen.getByText("A pick is a stock newly entering the screen. Stocks on the list on the first replayed or recorded day, or on a day the screen's definition or the Stage calculation changed, are not counted.")).toBeInTheDocument();
     expect(screen.getByText('Effective dates count each date by how many picks it holds, so one busy day counts as about one.')).toBeInTheDocument();
     const rules = screen.getAllByRole('listitem').map((item) => item.textContent);
-    expect(rules[rules.indexOf("A pick is a stock newly entering the screen. Stocks on the list on the first recorded day, or on a day the screen's definition or the Stage calculation changed, are not counted.") + 1])
+    expect(rules[rules.indexOf("A pick is a stock newly entering the screen. Stocks on the list on the first replayed or recorded day, or on a day the screen's definition or the Stage calculation changed, are not counted.") + 1])
       .toBe('A stock that returns after its window ends counts again.');
     expect(screen.getByText('Prices are as the provider reports them, so an unadjusted split can appear as a false move. Medians limit the effect.')).toBeInTheDocument();
     expect(screen.getByText(ALPHA_RULE)).toBeInTheDocument();
