@@ -105,8 +105,9 @@ const alphaColumn = {
   sortValue: alphaOf,
   toned: true,
   sx: WIDE_ONLY_SX,
-  // Alpha carries its own noise test, which stands in for the row's thin flag.
+  // Alpha carries its own noise test, which stands in for the row's thin flag and the flat band.
   solid: (horizon) => alphaOf(horizon) != null && Math.abs(horizon.capm.alpha_t) >= SIGNIFICANT_T,
+  flatBand: 0,
 };
 
 const STAT_COLUMNS = [
@@ -120,8 +121,8 @@ const STAT_COLUMNS = [
 const DEFAULT_SORT = { label: 'Median excess', direction: 'desc' };
 const FLAT_BAND_PCT = 0.5;
 
-const toneOf = (value) => {
-  if (value == null || Math.abs(Number(value.toFixed(1))) < FLAT_BAND_PCT) return 'text.secondary';
+const toneOf = (value, flatBand = FLAT_BAND_PCT) => {
+  if (value == null || Math.abs(Number(value.toFixed(1))) < flatBand) return 'text.secondary';
   return value > 0 ? 'success.main' : 'error.main';
 };
 
@@ -129,8 +130,13 @@ const isSolid = (column, horizon) => (column.solid ? column.solid(horizon) : !ho
 
 const cellColor = (column, horizon) => {
   if (!isSolid(column, horizon)) return 'text.secondary';
-  return column.toned ? toneOf(column.sortValue(horizon)) : 'text.primary';
+  return column.toned ? toneOf(column.sortValue(horizon), column.flatBand) : 'text.primary';
 };
+
+const statSx = (column, horizon) => ({
+  color: cellColor(column, horizon),
+  fontWeight: column.solid?.(horizon) ? 600 : undefined,
+});
 
 const STICKY_SCREEN_SX = { position: 'sticky', left: 0, zIndex: 1, bgcolor: 'background.paper' };
 
@@ -268,7 +274,11 @@ function CohortRow({ cohort, sessions, showRange }) {
           {sample.primary}
         </Typography>
         {alpha != null && (
-          <Typography variant="caption" component="span" sx={{ ...CAPTION_SX, display: { xs: 'block', sm: 'none' } }}>
+          <Typography
+            variant="caption"
+            component="span"
+            sx={{ ...CAPTION_SX, display: { xs: 'block', sm: 'none' }, ...statSx(alphaColumn, horizon) }}
+          >
             {`α ${formatPct(alpha)} a year`}
           </Typography>
         )}
@@ -282,8 +292,7 @@ function CohortRow({ cohort, sessions, showRange }) {
           key={column.label}
           align="right"
           sx={{
-            color: cellColor(column, horizon),
-            fontWeight: column.solid?.(horizon) ? 600 : undefined,
+            ...statSx(column, horizon),
             fontFamily: 'monospace',
             whiteSpace: 'nowrap',
             ...column.sx,
