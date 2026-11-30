@@ -218,14 +218,14 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "84998e97d08a765a7de17c29b8e813727ceb688e37bd198478ff892e7eba66c5"
+          "system_sha256": "50176767709e8dc7de745e9798a55c44ac2bded8684528fa4c4780c01ad0e11b"
         }
       },
       "response": {
         "status": "successful_empty",
         "candidates": [],
-        "provider_request_id": "msg_011ChYfQpHc2un3rRRukGXcj",
-        "actual_cost": "0.000383500000"
+        "provider_request_id": "msg_011ChYhMaABx1ZmLWM4hmbxq",
+        "actual_cost": "0.000366100000"
       }
     },
     {
@@ -465,7 +465,7 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "84998e97d08a765a7de17c29b8e813727ceb688e37bd198478ff892e7eba66c5"
+          "system_sha256": "50176767709e8dc7de745e9798a55c44ac2bded8684528fa4c4780c01ad0e11b"
         }
       },
       "response": {
@@ -488,7 +488,7 @@
               "supply_chain": null,
               "technology": null
             },
-            "mechanism": "Crude tanker day rates are rising as crude voyages lengthen, and Frontline runs one of the largest crude tanker fleets.",
+            "mechanism": "Crude tanker day rates rise as crude voyages lengthen, and Frontline runs one of the largest crude tanker fleets.",
             "evidence_spans": [
               "Crude tankers are earning their best day rates in years as crude voyages lengthen",
               "Frontline ($FRO) runs one of the largest crude tanker fleets."
@@ -505,8 +505,8 @@
             "source_membership_keys": []
           }
         ],
-        "provider_request_id": "msg_011ChYfRDdY9PdMJgQkK43CX",
-        "actual_cost": "0.000706700000"
+        "provider_request_id": "msg_011ChYhN5nQRJebTNh8suULZ",
+        "actual_cost": "0.000705500000"
       }
     },
     {
@@ -532,7 +532,7 @@
                 "supply_chain": null,
                 "technology": null
               },
-              "mechanism": "Crude tanker day rates are rising as crude voyages lengthen, and Frontline runs one of the largest crude tanker fleets.",
+              "mechanism": "Crude tanker day rates rise as crude voyages lengthen, and Frontline runs one of the largest crude tanker fleets.",
               "evidence_spans": [
                 "Crude tankers are earning their best day rates in years as crude voyages lengthen",
                 "Frontline ($FRO) runs one of the largest crude tanker fleets."
@@ -569,11 +569,11 @@
           {
             "candidate_key": "crude_tankers",
             "decision": "accepted",
-            "reason": "The theme (crude tankers) matches the mechanism: the first evidence span says crude tanker day rates are at multi-year highs as voyages lengthen. The second span says Frontline runs one of the largest crude tanker fleets, which supports the linked security (6226) and gives direct exposure. Development support is marked present and the industry facet matches the theme. Most other facets are null, which is acceptable because the claim does not require them."
+            "reason": "The theme is supported by the first evidence span, which says crude tanker day rates are at their best in years as voyages lengthen. The mechanism matches that span. The second span names Frontline ($FRO) as a large crude tanker operator, which supports the linked security (6226) and makes the exposure direct. The facets are sparse, but the industry facet (crude tankers) matches the theme, so no other facet needs to be supported."
           }
         ],
-        "provider_request_id": "msg_011ChYfRbhaxkUS2VVfApjyy",
-        "actual_cost": "0.000309300000"
+        "provider_request_id": "msg_011ChYhNQoPseV65kt9krskj",
+        "actual_cost": "0.000300200000"
       }
     },
     {
@@ -813,7 +813,7 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "84998e97d08a765a7de17c29b8e813727ceb688e37bd198478ff892e7eba66c5"
+          "system_sha256": "50176767709e8dc7de745e9798a55c44ac2bded8684528fa4c4780c01ad0e11b"
         }
       },
       "response": {
@@ -836,7 +836,7 @@
               "supply_chain": null,
               "technology": null
             },
-            "mechanism": "Scorpio Tankers runs one of the largest product tanker fleets and earns higher product tanker rates as voyages lengthen.",
+            "mechanism": "Scorpio Tankers runs one of the largest product tanker fleets and earns higher product tanker rates as voyages lengthen, a market separate from crude tankers.",
             "evidence_spans": [
               "Product tankers are a different market from crude tankers",
               "runs one of the largest product tanker fleets, earning higher product tanker rates as voyages lengthen"
@@ -853,8 +853,8 @@
             "source_membership_keys": []
           }
         ],
-        "provider_request_id": "msg_011ChYfRsReTF6CkC68CXyJZ",
-        "actual_cost": "0.000720400000"
+        "provider_request_id": "msg_011ChYhNp8be31mpT1vCdjYo",
+        "actual_cost": "0.000753500000"
       }
     },
     {
@@ -880,7 +880,7 @@
                 "supply_chain": null,
                 "technology": null
               },
-              "mechanism": "Scorpio Tankers runs one of the largest product tanker fleets and earns higher product tanker rates as voyages lengthen.",
+              "mechanism": "Scorpio Tankers runs one of the largest product tanker fleets and earns higher product tanker rates as voyages lengthen, a market separate from crude tankers.",
               "evidence_spans": [
                 "Product tankers are a different market from crude tankers",
                 "runs one of the largest product tanker fleets, earning higher product tanker rates as voyages lengthen"
@@ -917,11 +917,11 @@
           {
             "candidate_key": "product_tankers",
             "decision": "accepted",
-            "reason": "The theme is product tankers, and the mechanism (a large product tanker fleet earning higher rates as voyages lengthen) is directly supported by the quoted evidence. The industry facet matches the theme, the exposure is direct, and the single linked security is consistent with a company that operates the fleet described."
+            "reason": "The theme is supported by the quoted evidence: Scorpio Tankers runs one of the largest product tanker fleets and earns higher product tanker rates as voyages lengthen, and the source distinguishes product tankers from crude tankers. The direct exposure, the industry facet (product tankers), and the security (11216) are consistent with that mechanism. No required dimensions are unknown, and the other facets are null without contradicting the claim."
           }
         ],
-        "provider_request_id": "msg_011ChYfSBuddeMXtnsGwsDag",
-        "actual_cost": "0.000308000000"
+        "provider_request_id": "msg_011ChYhP9aeRrN3bkM7Hj6n3",
+        "actual_cost": "0.000269100000"
       }
     },
     {
@@ -935,7 +935,7 @@
             "normalized_facets": {
               "industry": "product_tankers"
             },
-            "mechanism": "Scorpio Tankers runs one of the largest product tanker fleets and earns higher product tanker rates as voyages lengthen.",
+            "mechanism": "Scorpio Tankers runs one of the largest product tanker fleets and earns higher product tanker rates as voyages lengthen, a market separate from crude tankers.",
             "evidence_spans": [
               "Product tankers are a different market from crude tankers",
               "runs one of the largest product tanker fleets, earning higher product tanker rates as voyages lengthen"
@@ -945,7 +945,7 @@
                 "ref": "c1",
                 "display_name": "Crude Tankers",
                 "definition": "Economic exposure to Crude Tankers.",
-                "mechanism": "Crude tanker day rates are rising as crude voyages lengthen, and Frontline runs one of the largest crude tanker fleets.",
+                "mechanism": "Crude tanker day rates rise as crude voyages lengthen, and Frontline runs one of the largest crude tanker fleets.",
                 "normalized_facets": {
                   "industry": "crude_tankers"
                 },
@@ -1031,11 +1031,11 @@
             "evidence_spans": [
               "Product tankers are a different market from crude tankers"
             ],
-            "rationale": "Product tankers are a separate exposure from crude tankers. The evidence explicitly contrasts the two markets, and the product tanker mechanism (higher product rates as voyages lengthen) differs from the crude tanker mechanism."
+            "rationale": "Product tankers are a separate exposure from crude tankers, with their own rate drivers; the evidence explicitly contrasts product tankers with crude tankers, so c1 is the contrasted candidate."
           }
         ],
-        "provider_request_id": "msg_011ChYfSQonBTJWV539rHaxS",
-        "actual_cost": "0.000275700000"
+        "provider_request_id": "msg_011ChYhPM7S8yEMsfn4DWzqw",
+        "actual_cost": "0.000212700000"
       }
     },
     {
@@ -1291,36 +1291,36 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "84998e97d08a765a7de17c29b8e813727ceb688e37bd198478ff892e7eba66c5"
+          "system_sha256": "50176767709e8dc7de745e9798a55c44ac2bded8684528fa4c4780c01ad0e11b"
         }
       },
       "response": {
         "status": "accepted_candidates",
         "candidates": [
           {
-            "candidate_key": "ai-accelerator-demand",
-            "display_name": "AI accelerator demand",
+            "candidate_key": "ai-accelerator-demand-hyperscalers",
+            "display_name": "AI accelerator demand at hyperscalers",
             "raw_facets": {
               "commodity": null,
               "customer": "hyperscalers",
-              "end_market": "AI",
+              "end_market": null,
               "geography": null,
               "industry": null,
               "infrastructure": null,
               "macro": null,
               "policy": null,
-              "product": "accelerator",
+              "product": "accelerators",
               "regulation": null,
               "supply_chain": null,
-              "technology": null
+              "technology": "AI"
             },
-            "mechanism": "Rising AI accelerator demand at hyperscalers benefits Nvidia, which sells the accelerators.",
+            "mechanism": "Rising AI accelerator demand from hyperscalers flows to Nvidia, which sells the accelerators.",
             "evidence_spans": [
               "AI accelerator demand keeps climbing at the hyperscalers",
               "Nvidia ($NVDA) sells the accelerators"
             ],
             "relationship_evidence": [
-              "AI accelerator demand keeps climbing at the hyperscalers"
+              "AI accelerator demand keeps climbing at the hyperscalers, while memory pricing is firming as DRAM inventories normalize. Nvidia ($NVDA) sells the accelerators and Micron ($MU) sells the DRAM."
             ],
             "exposure_support": "direct",
             "development_support": "present",
@@ -1333,8 +1333,8 @@
             "source_membership_keys": []
           },
           {
-            "candidate_key": "memory-pricing",
-            "display_name": "Memory pricing",
+            "candidate_key": "memory-pricing-dram-micron",
+            "display_name": "Memory pricing and DRAM",
             "raw_facets": {
               "commodity": null,
               "customer": null,
@@ -1346,7 +1346,7 @@
               "policy": null,
               "product": "DRAM",
               "regulation": null,
-              "supply_chain": "inventories",
+              "supply_chain": null,
               "technology": null
             },
             "mechanism": "Firming memory pricing as DRAM inventories normalize benefits Micron, which sells DRAM.",
@@ -1368,8 +1368,8 @@
             "source_membership_keys": []
           }
         ],
-        "provider_request_id": "msg_011ChYfStuxZHZEphK16HGd2",
-        "actual_cost": "0.000996000000"
+        "provider_request_id": "msg_011ChYhPjVKd8F72BRd5n1BM",
+        "actual_cost": "0.001130800000"
       }
     },
     {
@@ -1379,29 +1379,29 @@
           "status": "accepted_candidates",
           "candidates": [
             {
-              "candidate_key": "ai-accelerator-demand",
-              "display_name": "AI accelerator demand",
+              "candidate_key": "ai-accelerator-demand-hyperscalers",
+              "display_name": "AI accelerator demand at hyperscalers",
               "raw_facets": {
                 "commodity": null,
                 "customer": "hyperscalers",
-                "end_market": "AI",
+                "end_market": null,
                 "geography": null,
                 "industry": null,
                 "infrastructure": null,
                 "macro": null,
                 "policy": null,
-                "product": "accelerator",
+                "product": "accelerators",
                 "regulation": null,
                 "supply_chain": null,
-                "technology": null
+                "technology": "AI"
               },
-              "mechanism": "Rising AI accelerator demand at hyperscalers benefits Nvidia, which sells the accelerators.",
+              "mechanism": "Rising AI accelerator demand from hyperscalers flows to Nvidia, which sells the accelerators.",
               "evidence_spans": [
                 "AI accelerator demand keeps climbing at the hyperscalers",
                 "Nvidia ($NVDA) sells the accelerators"
               ],
               "relationship_evidence": [
-                "AI accelerator demand keeps climbing at the hyperscalers"
+                "AI accelerator demand keeps climbing at the hyperscalers, while memory pricing is firming as DRAM inventories normalize. Nvidia ($NVDA) sells the accelerators and Micron ($MU) sells the DRAM."
               ],
               "exposure_support": "direct",
               "development_support": "present",
@@ -1416,8 +1416,8 @@
               "review_reasons": []
             },
             {
-              "candidate_key": "memory-pricing",
-              "display_name": "Memory pricing",
+              "candidate_key": "memory-pricing-dram-micron",
+              "display_name": "Memory pricing and DRAM",
               "raw_facets": {
                 "commodity": null,
                 "customer": null,
@@ -1429,7 +1429,7 @@
                 "policy": null,
                 "product": "DRAM",
                 "regulation": null,
-                "supply_chain": "inventories",
+                "supply_chain": null,
                 "technology": null
               },
               "mechanism": "Firming memory pricing as DRAM inventories normalize benefits Micron, which sells DRAM.",
@@ -1454,8 +1454,8 @@
             }
           ],
           "accepted_names": [
-            "AI accelerator demand",
-            "Memory pricing"
+            "AI accelerator demand at hyperscalers",
+            "Memory pricing and DRAM"
           ]
         },
         "policy_version": "economic-claim-review-v1",
@@ -1470,18 +1470,18 @@
       "response": {
         "decisions": [
           {
-            "candidate_key": "ai-accelerator-demand",
+            "candidate_key": "ai-accelerator-demand-hyperscalers",
             "decision": "accepted",
-            "reason": "The quoted evidence states that AI accelerator demand is rising at hyperscalers and that Nvidia sells the accelerators. The mechanism, theme, product facet, and linked security (Nvidia) are mutually consistent, and the exposure is direct."
+            "reason": "The evidence states that AI accelerator demand keeps climbing at the hyperscalers and that Nvidia sells the accelerators. The mechanism, facets (AI, accelerators, hyperscaler customers), and direct exposure to the Nvidia security are mutually supported."
           },
           {
-            "candidate_key": "memory-pricing",
+            "candidate_key": "memory-pricing-dram-micron",
             "decision": "accepted",
-            "reason": "The quoted evidence states that memory pricing is firming as DRAM inventories normalize and that Micron sells DRAM. The mechanism, industry and product facets, and linked security (Micron) are mutually consistent, and the exposure is direct."
+            "reason": "The evidence states that memory pricing is firming as DRAM inventories normalize and that Micron sells DRAM. The mechanism (firming DRAM pricing benefiting the DRAM seller), the memory/DRAM facets, and the direct exposure to the Micron security are mutually supported."
           }
         ],
-        "provider_request_id": "msg_011ChYfTJG9hpiR1jXixpWrs",
-        "actual_cost": "0.000339000000"
+        "provider_request_id": "msg_011ChYhQEgFTgEobmXVocQ73",
+        "actual_cost": "0.000377200000"
       }
     },
     {
@@ -1721,7 +1721,7 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "84998e97d08a765a7de17c29b8e813727ceb688e37bd198478ff892e7eba66c5"
+          "system_sha256": "50176767709e8dc7de745e9798a55c44ac2bded8684528fa4c4780c01ad0e11b"
         }
       },
       "response": {
@@ -1742,15 +1742,15 @@
               "product": null,
               "regulation": null,
               "supply_chain": null,
-              "technology": null
+              "technology": "AI"
             },
-            "mechanism": "Hyperscalers building AI clusters drive demand for memory that is outrunning supply, and Micron sells the memory those clusters need.",
+            "mechanism": "Hyperscalers building AI clusters are driving memory demand above supply, and Micron sells the memory those clusters need.",
             "evidence_spans": [
-              "AI memory demand is outrunning supply as hyperscalers build AI clusters",
-              "Micron ($MU) sells the memory those clusters need"
+              "AI memory demand is outrunning supply",
+              "Micron ($MU) sells the memory those clusters need."
             ],
             "relationship_evidence": [
-              "AI memory demand is outrunning supply as hyperscalers build AI clusters"
+              "AI memory demand is outrunning supply as hyperscalers build AI clusters, and Micron ($MU) sells the memory those clusters need."
             ],
             "exposure_support": "direct",
             "development_support": "present",
@@ -1763,8 +1763,8 @@
             "source_membership_keys": []
           }
         ],
-        "provider_request_id": "msg_011ChYfTkbvWBWeaC2GLRBM3",
-        "actual_cost": "0.000747600000"
+        "provider_request_id": "msg_011ChYhQgJNVpWRk2P6HojoF",
+        "actual_cost": "0.000810200000"
       }
     },
     {
@@ -1788,15 +1788,15 @@
                 "product": null,
                 "regulation": null,
                 "supply_chain": null,
-                "technology": null
+                "technology": "AI"
               },
-              "mechanism": "Hyperscalers building AI clusters drive demand for memory that is outrunning supply, and Micron sells the memory those clusters need.",
+              "mechanism": "Hyperscalers building AI clusters are driving memory demand above supply, and Micron sells the memory those clusters need.",
               "evidence_spans": [
-                "AI memory demand is outrunning supply as hyperscalers build AI clusters",
-                "Micron ($MU) sells the memory those clusters need"
+                "AI memory demand is outrunning supply",
+                "Micron ($MU) sells the memory those clusters need."
               ],
               "relationship_evidence": [
-                "AI memory demand is outrunning supply as hyperscalers build AI clusters"
+                "AI memory demand is outrunning supply as hyperscalers build AI clusters, and Micron ($MU) sells the memory those clusters need."
               ],
               "exposure_support": "direct",
               "development_support": "present",
@@ -1829,11 +1829,11 @@
           {
             "candidate_key": "ai-memory-demand",
             "decision": "accepted",
-            "reason": "The mechanism is supported by the quoted evidence: hyperscalers building AI clusters are driving memory demand that is outrunning supply, and Micron ($MU) sells the memory those clusters need. The facets (AI end market, hyperscaler customer, memory industry) match the evidence, development support and direct exposure are both marked present, and the single security is the company named in the evidence."
+            "reason": "The theme, mechanism, and facets are mutually supported. The quoted evidence states that AI memory demand is outrunning supply because hyperscalers are building AI clusters, and that Micron ($MU) sells the memory those clusters need. The facets (AI end market, memory industry, hyperscaler customer) match this, and the direct exposure is tied to the linked security."
           }
         ],
-        "provider_request_id": "msg_011ChYfU4c9P95EgCQQcjXsf",
-        "actual_cost": "0.000217100000"
+        "provider_request_id": "msg_011ChYhR3YYwASUfbDYuHXbN",
+        "actual_cost": "0.000222600000"
       }
     },
     {
@@ -2073,19 +2073,19 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "84998e97d08a765a7de17c29b8e813727ceb688e37bd198478ff892e7eba66c5"
+          "system_sha256": "50176767709e8dc7de745e9798a55c44ac2bded8684528fa4c4780c01ad0e11b"
         }
       },
       "response": {
         "status": "accepted_candidates",
         "candidates": [
           {
-            "candidate_key": "hbm-memory-ai",
-            "display_name": "HBM memory for AI",
+            "candidate_key": "hbm_ai_memory_demand",
+            "display_name": "HBM demand in AI memory",
             "raw_facets": {
               "commodity": null,
               "customer": null,
-              "end_market": "AI",
+              "end_market": null,
               "geography": null,
               "industry": "memory",
               "infrastructure": null,
@@ -2094,15 +2094,15 @@
               "product": "HBM",
               "regulation": null,
               "supply_chain": null,
-              "technology": null
+              "technology": "AI"
             },
-            "mechanism": "Demand for HBM, a fast-growing part of AI memory, supports Micron's HBM output, which is reported as sold out through 2027.",
+            "mechanism": "Demand for HBM, the fastest-growing part of AI memory, drives Micron's HBM revenue, which is sold out through 2027.",
             "evidence_spans": [
               "HBM demand is the fastest-growing part of AI memory",
-              "Micron ($MU) says its HBM output is sold out through 2027."
+              "Micron ($MU) says its HBM output is sold out through 2027"
             ],
             "relationship_evidence": [
-              "HBM demand is the fastest-growing part of AI memory"
+              "HBM demand is the fastest-growing part of AI memory, and Micron ($MU) says its HBM output is sold out through 2027."
             ],
             "exposure_support": "direct",
             "development_support": "present",
@@ -2115,8 +2115,8 @@
             "source_membership_keys": []
           }
         ],
-        "provider_request_id": "msg_011ChYfUGMqCsLPAq56kkPD3",
-        "actual_cost": "0.000794200000"
+        "provider_request_id": "msg_011ChYhRH9cJSBk5dPdXX453",
+        "actual_cost": "0.000724600000"
       }
     },
     {
@@ -2126,12 +2126,12 @@
           "status": "accepted_candidates",
           "candidates": [
             {
-              "candidate_key": "hbm-memory-ai",
-              "display_name": "HBM memory for AI",
+              "candidate_key": "hbm_ai_memory_demand",
+              "display_name": "HBM demand in AI memory",
               "raw_facets": {
                 "commodity": null,
                 "customer": null,
-                "end_market": "AI",
+                "end_market": null,
                 "geography": null,
                 "industry": "memory",
                 "infrastructure": null,
@@ -2140,15 +2140,15 @@
                 "product": "HBM",
                 "regulation": null,
                 "supply_chain": null,
-                "technology": null
+                "technology": "AI"
               },
-              "mechanism": "Demand for HBM, a fast-growing part of AI memory, supports Micron's HBM output, which is reported as sold out through 2027.",
+              "mechanism": "Demand for HBM, the fastest-growing part of AI memory, drives Micron's HBM revenue, which is sold out through 2027.",
               "evidence_spans": [
                 "HBM demand is the fastest-growing part of AI memory",
-                "Micron ($MU) says its HBM output is sold out through 2027."
+                "Micron ($MU) says its HBM output is sold out through 2027"
               ],
               "relationship_evidence": [
-                "HBM demand is the fastest-growing part of AI memory"
+                "HBM demand is the fastest-growing part of AI memory, and Micron ($MU) says its HBM output is sold out through 2027."
               ],
               "exposure_support": "direct",
               "development_support": "present",
@@ -2164,7 +2164,7 @@
             }
           ],
           "accepted_names": [
-            "HBM memory for AI"
+            "HBM demand in AI memory"
           ]
         },
         "policy_version": "economic-claim-review-v1",
@@ -2179,13 +2179,13 @@
       "response": {
         "decisions": [
           {
-            "candidate_key": "hbm-memory-ai",
+            "candidate_key": "hbm_ai_memory_demand",
             "decision": "accepted",
-            "reason": "The theme, mechanism, facets, and security are consistent. The evidence supports HBM demand growth in AI memory and Micron's reported HBM output being sold out through 2027, which directly ties the exposure to security 8743. The relationship_evidence list cites only the first span, but the second span supports the Micron link, so the claim holds."
+            "reason": "The quoted evidence directly supports the theme: HBM is described as the fastest-growing part of AI memory, and Micron states its HBM output is sold out through 2027. The facets (memory industry, HBM product, AI technology) match the evidence, and the security is the directly exposed memory producer. The mechanism is a reasonable reading of the sold-out statement, and the exposure is direct."
           }
         ],
-        "provider_request_id": "msg_011ChYfUdKfCFa5K31ms1N68",
-        "actual_cost": "0.000230900000"
+        "provider_request_id": "msg_011ChYhRc1BNanBHZFydinef",
+        "actual_cost": "0.000233100000"
       }
     },
     {
@@ -2199,21 +2199,22 @@
             "normalized_facets": {
               "product": "hbm"
             },
-            "mechanism": "Demand for HBM, a fast-growing part of AI memory, supports Micron's HBM output, which is reported as sold out through 2027.",
+            "mechanism": "Demand for HBM, the fastest-growing part of AI memory, drives Micron's HBM revenue, which is sold out through 2027.",
             "evidence_spans": [
               "HBM demand is the fastest-growing part of AI memory",
-              "Micron ($MU) says its HBM output is sold out through 2027."
+              "Micron ($MU) says its HBM output is sold out through 2027"
             ],
             "candidates": [
               {
                 "ref": "c1",
                 "display_name": "AI Memory",
                 "definition": "Economic exposure to AI Memory.",
-                "mechanism": "Hyperscalers building AI clusters drive demand for memory that is outrunning supply, and Micron sells the memory those clusters need.",
+                "mechanism": "Hyperscalers building AI clusters are driving memory demand above supply, and Micron sells the memory those clusters need.",
                 "normalized_facets": {
                   "customer": "hyperscalers",
                   "end_market": "artificial_intelligence",
-                  "industry": "memory_semiconductors"
+                  "industry": "memory_semiconductors",
+                  "technology": "artificial_intelligence"
                 },
                 "aliases": []
               }
@@ -2296,13 +2297,13 @@
             "target_ref": "c1",
             "evidence_spans": [
               "HBM demand is the fastest-growing part of AI memory",
-              "Micron ($MU) says its HBM output is sold out through 2027."
+              "Micron ($MU) says its HBM output is sold out through 2027"
             ],
-            "rationale": "The claim is HBM, a specific high-bandwidth memory product that is one part of the broader AI Memory exposure in c1. Its evidence describes HBM as a fast-growing part of AI memory, so the claim is a narrower exposure within c1."
+            "rationale": "The claim is about HBM, a specific product within the broader AI memory exposure described by c1, so it is a narrower exposure contained in c1."
           }
         ],
-        "provider_request_id": "msg_011ChYfUnvrdryt8wcveMvMD",
-        "actual_cost": "0.000284600000"
+        "provider_request_id": "msg_011ChYhRmBLMQvovCaW4A9a6",
+        "actual_cost": "0.000217500000"
       }
     },
     {
@@ -2542,21 +2543,21 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "84998e97d08a765a7de17c29b8e813727ceb688e37bd198478ff892e7eba66c5"
+          "system_sha256": "50176767709e8dc7de745e9798a55c44ac2bded8684528fa4c4780c01ad0e11b"
         }
       },
       "response": {
         "status": "accepted_candidates",
         "candidates": [
           {
-            "candidate_key": "cybersecurity",
+            "candidate_key": "end_market:cybersecurity",
             "display_name": "Cybersecurity",
             "raw_facets": {
               "commodity": null,
               "customer": null,
-              "end_market": null,
+              "end_market": "cybersecurity",
               "geography": null,
-              "industry": "cybersecurity",
+              "industry": null,
               "infrastructure": null,
               "macro": null,
               "policy": null,
@@ -2565,10 +2566,10 @@
               "supply_chain": null,
               "technology": null
             },
-            "mechanism": "Rising cybersecurity spending as ransomware attacks multiply benefits CrowdStrike, a cybersecurity company gaining share of that spending.",
+            "mechanism": "Rising cybersecurity spending driven by ransomware attacks benefits CrowdStrike, a cybersecurity company gaining a growing share of that spending.",
             "evidence_spans": [
               "Cybersecurity spending keeps climbing as ransomware attacks multiply",
-              "CrowdStrike ($CRWD) is a cybersecurity company winning a growing share of that spending."
+              "CrowdStrike ($CRWD) is a cybersecurity company winning a growing share of that spending"
             ],
             "relationship_evidence": [],
             "exposure_support": "direct",
@@ -2582,8 +2583,8 @@
             "source_membership_keys": []
           }
         ],
-        "provider_request_id": "msg_011ChYfV9uRHVmwhNeV5DZpd",
-        "actual_cost": "0.000701600000"
+        "provider_request_id": "msg_011ChYhS7jqXgh67Lc8FsMA2",
+        "actual_cost": "0.000760500000"
       }
     },
     {
@@ -2593,14 +2594,14 @@
           "status": "accepted_candidates",
           "candidates": [
             {
-              "candidate_key": "cybersecurity",
+              "candidate_key": "end_market:cybersecurity",
               "display_name": "Cybersecurity",
               "raw_facets": {
                 "commodity": null,
                 "customer": null,
-                "end_market": null,
+                "end_market": "cybersecurity",
                 "geography": null,
-                "industry": "cybersecurity",
+                "industry": null,
                 "infrastructure": null,
                 "macro": null,
                 "policy": null,
@@ -2609,10 +2610,10 @@
                 "supply_chain": null,
                 "technology": null
               },
-              "mechanism": "Rising cybersecurity spending as ransomware attacks multiply benefits CrowdStrike, a cybersecurity company gaining share of that spending.",
+              "mechanism": "Rising cybersecurity spending driven by ransomware attacks benefits CrowdStrike, a cybersecurity company gaining a growing share of that spending.",
               "evidence_spans": [
                 "Cybersecurity spending keeps climbing as ransomware attacks multiply",
-                "CrowdStrike ($CRWD) is a cybersecurity company winning a growing share of that spending."
+                "CrowdStrike ($CRWD) is a cybersecurity company winning a growing share of that spending"
               ],
               "relationship_evidence": [],
               "exposure_support": "direct",
@@ -2644,13 +2645,13 @@
       "response": {
         "decisions": [
           {
-            "candidate_key": "cybersecurity",
+            "candidate_key": "end_market:cybersecurity",
             "decision": "accepted",
-            "reason": "The theme, mechanism, industry facet, and security are consistent. The quoted spans support rising cybersecurity spending from ransomware and CrowdStrike gaining share of that spending. Development and exposure support are both marked present and direct."
+            "reason": "The mechanism is coherent: rising cybersecurity spending driven by ransomware attacks benefits CrowdStrike, which the quoted evidence says is winning a growing share of that spending. The end_market facet matches the theme, exposure is direct, development support is present, and the security (4826) matches the named company. Relationship evidence and source memberships are empty, but the quoted spans support the claim on their own."
           }
         ],
-        "provider_request_id": "msg_011ChYfVU83GRV3dH9qAZUDS",
-        "actual_cost": "0.000204000000"
+        "provider_request_id": "msg_011ChYhST3CLxmfyNypt5tQX",
+        "actual_cost": "0.000225100000"
       }
     },
     {
@@ -2890,7 +2891,7 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "84998e97d08a765a7de17c29b8e813727ceb688e37bd198478ff892e7eba66c5"
+          "system_sha256": "50176767709e8dc7de745e9798a55c44ac2bded8684528fa4c4780c01ad0e11b"
         }
       },
       "response": {
@@ -2904,19 +2905,19 @@
               "customer": null,
               "end_market": null,
               "geography": null,
-              "industry": "security",
+              "industry": "model safety",
               "infrastructure": null,
               "macro": null,
               "policy": null,
-              "product": null,
+              "product": "security",
               "regulation": null,
               "supply_chain": null,
               "technology": "AI"
             },
-            "mechanism": "Palo Alto Networks sells security for AI technology itself, guarding AI models against prompt injection and model theft, which the evidence presents as a security market separate from cybersecurity.",
+            "mechanism": "Palo Alto Networks sells security for AI technology itself, guarding AI models against prompt injection and model theft, which the evidence frames as a separate security market from cybersecurity.",
             "evidence_spans": [
-              "AI model safety is a security market of its own, separate from cybersecurity",
-              "sells security for the AI technology itself, guarding AI models against prompt injection and model theft"
+              "AI model safety is a security market of its own, separate from cybersecurity: Palo Alto Networks ($PANW) sells security for the AI technology itself, guarding AI models against prompt injection and model theft.",
+              "separate from cybersecurity"
             ],
             "relationship_evidence": [
               "AI model safety is a security market of its own, separate from cybersecurity"
@@ -2932,8 +2933,8 @@
             "source_membership_keys": []
           }
         ],
-        "provider_request_id": "msg_011ChYfVgD4qHeFiz4LHtdUn",
-        "actual_cost": "0.000831400000"
+        "provider_request_id": "msg_011ChYhSebyEvi71Q3AcJaiH",
+        "actual_cost": "0.000962400000"
       }
     },
     {
@@ -2950,19 +2951,19 @@
                 "customer": null,
                 "end_market": null,
                 "geography": null,
-                "industry": "security",
+                "industry": "model safety",
                 "infrastructure": null,
                 "macro": null,
                 "policy": null,
-                "product": null,
+                "product": "security",
                 "regulation": null,
                 "supply_chain": null,
                 "technology": "AI"
               },
-              "mechanism": "Palo Alto Networks sells security for AI technology itself, guarding AI models against prompt injection and model theft, which the evidence presents as a security market separate from cybersecurity.",
+              "mechanism": "Palo Alto Networks sells security for AI technology itself, guarding AI models against prompt injection and model theft, which the evidence frames as a separate security market from cybersecurity.",
               "evidence_spans": [
-                "AI model safety is a security market of its own, separate from cybersecurity",
-                "sells security for the AI technology itself, guarding AI models against prompt injection and model theft"
+                "AI model safety is a security market of its own, separate from cybersecurity: Palo Alto Networks ($PANW) sells security for the AI technology itself, guarding AI models against prompt injection and model theft.",
+                "separate from cybersecurity"
               ],
               "relationship_evidence": [
                 "AI model safety is a security market of its own, separate from cybersecurity"
@@ -2998,11 +2999,11 @@
           {
             "candidate_key": "ai-model-safety",
             "decision": "accepted",
-            "reason": "The theme, mechanism, facets, and security are mutually supported. The evidence says AI model safety is a distinct security market, and that Palo Alto Networks sells protection for AI models against prompt injection and model theft. The facets (security industry, AI technology) match that mechanism, and the exposure is direct because the security is the company's own offering."
+            "reason": "The quoted evidence directly states that Palo Alto Networks ($PANW, security_id 9493) sells security for AI models, guarding against prompt injection and model theft. The mechanism, the AI technology and security product facets, and the security linkage are all supported by the cited span, and the exposure is direct."
           }
         ],
-        "provider_request_id": "msg_011ChYfW52zx1ZsUCP1GUQ7m",
-        "actual_cost": "0.000219800000"
+        "provider_request_id": "msg_011ChYhT5UCjRcBUjm2Uymyt",
+        "actual_cost": "0.000198700000"
       }
     },
     {
@@ -3012,24 +3013,24 @@
         "claims": [
           {
             "claim_ref": "k1",
-            "display_name": "AI Security",
+            "display_name": "AI Model Safety",
             "normalized_facets": {
               "technology": "artificial_intelligence",
-              "industry": "security"
+              "industry": "model_safety"
             },
-            "mechanism": "Palo Alto Networks sells security for AI technology itself, guarding AI models against prompt injection and model theft, which the evidence presents as a security market separate from cybersecurity.",
+            "mechanism": "Palo Alto Networks sells security for AI technology itself, guarding AI models against prompt injection and model theft, which the evidence frames as a separate security market from cybersecurity.",
             "evidence_spans": [
-              "AI model safety is a security market of its own, separate from cybersecurity",
-              "sells security for the AI technology itself, guarding AI models against prompt injection and model theft"
+              "AI model safety is a security market of its own, separate from cybersecurity: Palo Alto Networks ($PANW) sells security for the AI technology itself, guarding AI models against prompt injection and model theft.",
+              "separate from cybersecurity"
             ],
             "candidates": [
               {
                 "ref": "c1",
                 "display_name": "Cybersecurity",
                 "definition": "Economic exposure to Cybersecurity.",
-                "mechanism": "Rising cybersecurity spending as ransomware attacks multiply benefits CrowdStrike, a cybersecurity company gaining share of that spending.",
+                "mechanism": "Rising cybersecurity spending driven by ransomware attacks benefits CrowdStrike, a cybersecurity company gaining a growing share of that spending.",
                 "normalized_facets": {
-                  "industry": "cybersecurity"
+                  "end_market": "cybersecurity"
                 },
                 "aliases": []
               }
@@ -3111,13 +3112,14 @@
             "outcome": "distinct",
             "target_ref": "c1",
             "evidence_spans": [
-              "AI model safety is a security market of its own, separate from cybersecurity"
+              "AI model safety is a security market of its own, separate from cybersecurity",
+              "separate from cybersecurity"
             ],
-            "rationale": "The claim is AI security, a separate exposure guarding AI models against prompt injection and model theft. Its evidence explicitly presents it as a market separate from cybersecurity, so the candidate Cybersecurity (c1) is the contrasted candidate and the relationship is distinct rather than a specialization."
+            "rationale": "The claim is a security market for guarding AI models against prompt injection and model theft, which the evidence explicitly frames as separate from cybersecurity; the candidate c1 is general cybersecurity exposure driven by ransomware spending, so the claim is distinct from it."
           }
         ],
-        "provider_request_id": "msg_011ChYfWK953Q5i96fuj8CY9",
-        "actual_cost": "0.000306300000"
+        "provider_request_id": "msg_011ChYhTCpiM85db3ecHc456",
+        "actual_cost": "0.000237300000"
       }
     },
     {
@@ -3357,14 +3359,14 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "84998e97d08a765a7de17c29b8e813727ceb688e37bd198478ff892e7eba66c5"
+          "system_sha256": "50176767709e8dc7de745e9798a55c44ac2bded8684528fa4c4780c01ad0e11b"
         }
       },
       "response": {
         "status": "accepted_candidates",
         "candidates": [
           {
-            "candidate_key": "copper-grid-buildout-demand",
+            "candidate_key": "copper-grid-buildouts",
             "display_name": "Copper demand from grid buildouts",
             "raw_facets": {
               "commodity": "Copper",
@@ -3380,15 +3382,15 @@
               "supply_chain": null,
               "technology": null
             },
-            "mechanism": "Rising grid buildouts increase copper demand, and Freeport-McMoRan is raising copper output to meet it.",
+            "mechanism": "Rising grid buildouts increase copper demand, and Freeport-McMoRan is lifting copper output to meet it.",
             "evidence_spans": [
               "Copper demand is rising as grid buildouts accelerate",
-              "Freeport-McMoRan ($FCX) is lifting copper output to meet it"
+              "Freeport-McMoRan ($FCX) is lifting copper output to meet it."
             ],
             "relationship_evidence": [
               "Copper demand is rising as grid buildouts accelerate"
             ],
-            "exposure_support": "inferred",
+            "exposure_support": "direct",
             "development_support": "present",
             "candidate_kind": "economic_exposure",
             "securities": [
@@ -3399,8 +3401,8 @@
             "source_membership_keys": []
           }
         ],
-        "provider_request_id": "msg_011ChYfWe7qB9haZVLNHQSPG",
-        "actual_cost": "0.000850600000"
+        "provider_request_id": "msg_011ChYhTV3XWFaQxqmeRP37V",
+        "actual_cost": "0.000814500000"
       }
     },
     {
@@ -3410,7 +3412,7 @@
           "status": "accepted_candidates",
           "candidates": [
             {
-              "candidate_key": "copper-grid-buildout-demand",
+              "candidate_key": "copper-grid-buildouts",
               "display_name": "Copper demand from grid buildouts",
               "raw_facets": {
                 "commodity": "Copper",
@@ -3426,15 +3428,15 @@
                 "supply_chain": null,
                 "technology": null
               },
-              "mechanism": "Rising grid buildouts increase copper demand, and Freeport-McMoRan is raising copper output to meet it.",
+              "mechanism": "Rising grid buildouts increase copper demand, and Freeport-McMoRan is lifting copper output to meet it.",
               "evidence_spans": [
                 "Copper demand is rising as grid buildouts accelerate",
-                "Freeport-McMoRan ($FCX) is lifting copper output to meet it"
+                "Freeport-McMoRan ($FCX) is lifting copper output to meet it."
               ],
               "relationship_evidence": [
                 "Copper demand is rising as grid buildouts accelerate"
               ],
-              "exposure_support": "inferred",
+              "exposure_support": "direct",
               "development_support": "present",
               "candidate_kind": "economic_exposure",
               "securities": [
@@ -3463,13 +3465,13 @@
       "response": {
         "decisions": [
           {
-            "candidate_key": "copper-grid-buildout-demand",
+            "candidate_key": "copper-grid-buildouts",
             "decision": "accepted",
-            "reason": "The quoted spans directly support the mechanism: rising grid buildouts increase copper demand, and Freeport-McMoRan is raising output to meet it. The commodity and infrastructure facets match the evidence, and the single security (FCX) is the company named in the evidence. The exposure is labeled inferred, but the second span states FCX's response to the demand, which is adequate support."
+            "reason": "The theme, mechanism, and facets agree: the evidence states that copper demand is rising as grid buildouts accelerate, which matches the commodity (copper) and infrastructure (grid buildouts) facets. The second span says Freeport-McMoRan ($FCX) is lifting copper output to meet that demand, which supports the linked security. Development support and exposure are both marked direct and are backed by the quoted text. The security_id 5904 is not independently verified here, but the ticker in the evidence supports the link."
           }
         ],
-        "provider_request_id": "msg_011ChYfWzjaBkwZjM3SPzgF8",
-        "actual_cost": "0.000334600000"
+        "provider_request_id": "msg_011ChYhTvH5M8zorTaeaYYfs",
+        "actual_cost": "0.000288900000"
       }
     },
     {
@@ -3709,21 +3711,21 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "84998e97d08a765a7de17c29b8e813727ceb688e37bd198478ff892e7eba66c5"
+          "system_sha256": "50176767709e8dc7de745e9798a55c44ac2bded8684528fa4c4780c01ad0e11b"
         }
       },
       "response": {
         "status": "accepted_candidates",
         "candidates": [
           {
-            "candidate_key": "copper_miners_output_expansion",
-            "display_name": "Copper mining output expansion",
+            "candidate_key": "copper-miners-output-expansion",
+            "display_name": "Copper miners",
             "raw_facets": {
-              "commodity": "copper",
+              "commodity": "Copper",
               "customer": null,
               "end_market": null,
               "geography": null,
-              "industry": "copper miners",
+              "industry": "Copper miners",
               "infrastructure": null,
               "macro": null,
               "policy": null,
@@ -3735,7 +3737,7 @@
             "mechanism": "Rising copper prices lead copper miners to expand output, with Southern Copper adding mine capacity.",
             "evidence_spans": [
               "Copper miners are expanding output as prices climb",
-              "led by Southern Copper ($SCCO) adding mine capacity"
+              "Southern Copper ($SCCO) adding mine capacity"
             ],
             "relationship_evidence": [
               "Copper miners are expanding output as prices climb"
@@ -3751,8 +3753,8 @@
             "source_membership_keys": []
           }
         ],
-        "provider_request_id": "msg_011ChYfXJVQcAWzkUZkBEX1f",
-        "actual_cost": "0.000488600000"
+        "provider_request_id": "msg_011ChYhUB5KsnoLJv7MPzzSK",
+        "actual_cost": "0.000721400000"
       }
     },
     {
@@ -3762,14 +3764,14 @@
           "status": "accepted_candidates",
           "candidates": [
             {
-              "candidate_key": "copper_miners_output_expansion",
-              "display_name": "Copper mining output expansion",
+              "candidate_key": "copper-miners-output-expansion",
+              "display_name": "Copper miners",
               "raw_facets": {
-                "commodity": "copper",
+                "commodity": "Copper",
                 "customer": null,
                 "end_market": null,
                 "geography": null,
-                "industry": "copper miners",
+                "industry": "Copper miners",
                 "infrastructure": null,
                 "macro": null,
                 "policy": null,
@@ -3781,7 +3783,7 @@
               "mechanism": "Rising copper prices lead copper miners to expand output, with Southern Copper adding mine capacity.",
               "evidence_spans": [
                 "Copper miners are expanding output as prices climb",
-                "led by Southern Copper ($SCCO) adding mine capacity"
+                "Southern Copper ($SCCO) adding mine capacity"
               ],
               "relationship_evidence": [
                 "Copper miners are expanding output as prices climb"
@@ -3800,7 +3802,7 @@
             }
           ],
           "accepted_names": [
-            "Copper mining output expansion"
+            "Copper miners"
           ]
         },
         "policy_version": "economic-claim-review-v1",
@@ -3815,13 +3817,13 @@
       "response": {
         "decisions": [
           {
-            "candidate_key": "copper_miners_output_expansion",
+            "candidate_key": "copper-miners-output-expansion",
             "decision": "accepted",
-            "reason": "The mechanism (rising copper prices leading miners to expand output) is directly stated in the first evidence span. The second span names Southern Copper ($SCCO) adding mine capacity, which supports the attached security. The commodity and industry facets (copper, copper miners) match the claim, and exposure is marked direct."
+            "reason": "The theme (rising copper prices leading copper miners to expand output) is directly stated in the first evidence span. The commodity and industry facets (Copper, Copper miners) match that theme. Southern Copper ($SCCO), the attached security, is named in the second span as adding mine capacity, so the security is supported. Exposure is direct and development is present."
           }
         ],
-        "provider_request_id": "msg_011ChYfXTcLJTdHLcjqWQuk8",
-        "actual_cost": "0.000245200000"
+        "provider_request_id": "msg_011ChYhUUQcQ29sHBoQtiYQu",
+        "actual_cost": "0.000281900000"
       }
     },
     {
@@ -4061,7 +4063,7 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "84998e97d08a765a7de17c29b8e813727ceb688e37bd198478ff892e7eba66c5"
+          "system_sha256": "50176767709e8dc7de745e9798a55c44ac2bded8684528fa4c4780c01ad0e11b"
         }
       },
       "response": {
@@ -4072,8 +4074,8 @@
             "display_name": "AI memory demand",
             "raw_facets": {
               "commodity": null,
-              "customer": "Data center operators",
-              "end_market": "AI",
+              "customer": null,
+              "end_market": "data center",
               "geography": null,
               "industry": "memory",
               "infrastructure": null,
@@ -4082,12 +4084,12 @@
               "product": null,
               "regulation": null,
               "supply_chain": null,
-              "technology": null
+              "technology": "AI"
             },
-            "mechanism": "Data center operators are raising demand for AI memory, and Micron is adding memory capacity to supply it.",
+            "mechanism": "Data center operators are raising AI memory demand, and Micron is adding memory capacity to supply it.",
             "evidence_spans": [
-              "Data center operators are lifting AI memory demand again",
-              "Micron ($MU) is adding memory capacity to supply it"
+              "AI memory demand",
+              "adding memory capacity"
             ],
             "relationship_evidence": [
               "Data center operators are lifting AI memory demand again"
@@ -4103,8 +4105,8 @@
             "source_membership_keys": []
           }
         ],
-        "provider_request_id": "msg_011ChYfXpgcJMr6MAUVkPy4m",
-        "actual_cost": "0.000784000000"
+        "provider_request_id": "msg_011ChYhUp7XP7dD39MXTwnso",
+        "actual_cost": "0.000677000000"
       }
     },
     {
@@ -4118,8 +4120,8 @@
               "display_name": "AI memory demand",
               "raw_facets": {
                 "commodity": null,
-                "customer": "Data center operators",
-                "end_market": "AI",
+                "customer": null,
+                "end_market": "data center",
                 "geography": null,
                 "industry": "memory",
                 "infrastructure": null,
@@ -4128,12 +4130,12 @@
                 "product": null,
                 "regulation": null,
                 "supply_chain": null,
-                "technology": null
+                "technology": "AI"
               },
-              "mechanism": "Data center operators are raising demand for AI memory, and Micron is adding memory capacity to supply it.",
+              "mechanism": "Data center operators are raising AI memory demand, and Micron is adding memory capacity to supply it.",
               "evidence_spans": [
-                "Data center operators are lifting AI memory demand again",
-                "Micron ($MU) is adding memory capacity to supply it"
+                "AI memory demand",
+                "adding memory capacity"
               ],
               "relationship_evidence": [
                 "Data center operators are lifting AI memory demand again"
@@ -4168,12 +4170,12 @@
         "decisions": [
           {
             "candidate_key": "ai-memory-demand",
-            "decision": "accepted",
-            "reason": "The quoted evidence directly supports the stated mechanism: data center operators are increasing AI memory demand, and Micron is adding capacity to supply it. The facets (customer: data center operators, end market: AI, industry: memory) match the evidence. The development and exposure support are both marked present and direct, and the linked security is consistent with the memory-supplier exposure."
+            "decision": "held",
+            "reason": "The theme and mechanism are supported by the quoted evidence: data center operators lifting AI memory demand, and memory capacity being added. However, the evidence spans do not name Micron or show a link to security 8743, so the securities mapping is not supported by the quoted evidence. Hold until the security link is confirmed in the source text."
           }
         ],
-        "provider_request_id": "msg_011ChYfY9fcHnhswArGVhXog",
-        "actual_cost": "0.000206100000"
+        "provider_request_id": "msg_011ChYhV6rrNhPmJLANR4x1B",
+        "actual_cost": "0.000400000000"
       }
     },
     {
@@ -4413,7 +4415,7 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "84998e97d08a765a7de17c29b8e813727ceb688e37bd198478ff892e7eba66c5"
+          "system_sha256": "50176767709e8dc7de745e9798a55c44ac2bded8684528fa4c4780c01ad0e11b"
         }
       },
       "response": {
@@ -4436,7 +4438,7 @@
               "supply_chain": null,
               "technology": null
             },
-            "mechanism": "AI servers drive memory demand, and Micron reports its high-bandwidth memory supply is sold out through next year.",
+            "mechanism": "AI servers drive demand for memory, and Micron reports its high-bandwidth memory supply is sold out through next year.",
             "evidence_spans": [
               "AI servers are driving memory demand",
               "its high-bandwidth memory supply is sold out through next year"
@@ -4455,8 +4457,8 @@
             "source_membership_keys": []
           }
         ],
-        "provider_request_id": "msg_011ChYfYW5CzsqixPRhUGX4T",
-        "actual_cost": "0.000758300000"
+        "provider_request_id": "msg_011ChYhVVWNjsVewAGSHwY1F",
+        "actual_cost": "0.000737900000"
       }
     },
     {
@@ -4482,7 +4484,7 @@
                 "supply_chain": null,
                 "technology": null
               },
-              "mechanism": "AI servers drive memory demand, and Micron reports its high-bandwidth memory supply is sold out through next year.",
+              "mechanism": "AI servers drive demand for memory, and Micron reports its high-bandwidth memory supply is sold out through next year.",
               "evidence_spans": [
                 "AI servers are driving memory demand",
                 "its high-bandwidth memory supply is sold out through next year"
@@ -4521,11 +4523,11 @@
           {
             "candidate_key": "ai-memory-demand",
             "decision": "accepted",
-            "reason": "The mechanism is coherent: AI servers drive memory demand, and the quoted evidence that Micron's high-bandwidth memory is sold out through next year directly supports that exposure. The facets (AI end market, memory industry, high-bandwidth memory product) match the claim, and the linked security is Micron, which the quoted text names as $MU. Development support and direct exposure are both marked present in the extraction."
+            "reason": "The mechanism is supported by the quoted evidence: AI servers are driving memory demand, and Micron reports its high-bandwidth memory supply is sold out through next year. The AI end-market, memory industry, and HBM product facets match the evidence, the exposure is direct, and the development support is present. The linked security (8743) is the company the evidence describes."
           }
         ],
-        "provider_request_id": "msg_011ChYfYq5wW31c9mpWfHami",
-        "actual_cost": "0.000227300000"
+        "provider_request_id": "msg_011ChYhVtfeTkHXJtDyds9sn",
+        "actual_cost": "0.000230400000"
       }
     },
     {
@@ -4746,14 +4748,14 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "84998e97d08a765a7de17c29b8e813727ceb688e37bd198478ff892e7eba66c5"
+          "system_sha256": "50176767709e8dc7de745e9798a55c44ac2bded8684528fa4c4780c01ad0e11b"
         }
       },
       "response": {
         "status": "successful_empty",
         "candidates": [],
-        "provider_request_id": "msg_011ChYfZ1prn3EeZvuzNnnK8",
-        "actual_cost": "0.000322100000"
+        "provider_request_id": "msg_011ChYhW5fvundU3N2KTpT8Y",
+        "actual_cost": "0.000324400000"
       }
     },
     {
@@ -4974,7 +4976,7 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "84998e97d08a765a7de17c29b8e813727ceb688e37bd198478ff892e7eba66c5"
+          "system_sha256": "50176767709e8dc7de745e9798a55c44ac2bded8684528fa4c4780c01ad0e11b"
         }
       },
       "response": {
@@ -4982,7 +4984,7 @@
         "candidates": [
           {
             "candidate_key": "copper-smelter-capacity-chile",
-            "display_name": "Copper smelter capacity in Chile",
+            "display_name": "Copper smelting in Chile",
             "raw_facets": {
               "commodity": "copper",
               "customer": null,
@@ -4997,10 +4999,9 @@
               "supply_chain": null,
               "technology": null
             },
-            "mechanism": "Treatment charges collapsing reduces the economics of smelting, so Chilean copper smelter capacity is being cut.",
+            "mechanism": "Cuts to Chilean copper smelter capacity as treatment charges collapse reduce copper smelting supply.",
             "evidence_spans": [
-              "Copper smelter capacity in Chile is being cut",
-              "treatment charges collapse"
+              "Copper smelter capacity in Chile is being cut as treatment charges collapse."
             ],
             "relationship_evidence": [
               "Copper smelter capacity in Chile"
@@ -5012,8 +5013,8 @@
             "source_membership_keys": []
           }
         ],
-        "provider_request_id": "msg_011ChYfZGLzJ7rBEroJgdpkn",
-        "actual_cost": "0.000793200000"
+        "provider_request_id": "msg_011ChYhWJVcnUhSgyVZLkGpz",
+        "actual_cost": "0.000663900000"
       }
     },
     {
@@ -5024,7 +5025,7 @@
           "candidates": [
             {
               "candidate_key": "copper-smelter-capacity-chile",
-              "display_name": "Copper smelter capacity in Chile",
+              "display_name": "Copper smelting in Chile",
               "raw_facets": {
                 "commodity": "copper",
                 "customer": null,
@@ -5039,10 +5040,9 @@
                 "supply_chain": null,
                 "technology": null
               },
-              "mechanism": "Treatment charges collapsing reduces the economics of smelting, so Chilean copper smelter capacity is being cut.",
+              "mechanism": "Cuts to Chilean copper smelter capacity as treatment charges collapse reduce copper smelting supply.",
               "evidence_spans": [
-                "Copper smelter capacity in Chile is being cut",
-                "treatment charges collapse"
+                "Copper smelter capacity in Chile is being cut as treatment charges collapse."
               ],
               "relationship_evidence": [
                 "Copper smelter capacity in Chile"
@@ -5057,7 +5057,7 @@
             }
           ],
           "accepted_names": [
-            "Copper smelter capacity in Chile"
+            "Copper smelting in Chile"
           ]
         },
         "policy_version": "economic-claim-review-v1",
@@ -5074,11 +5074,11 @@
           {
             "candidate_key": "copper-smelter-capacity-chile",
             "decision": "accepted",
-            "reason": "The quoted evidence states that Chilean copper smelter capacity is being cut and that treatment charges are collapsing. The stated mechanism, that falling treatment charges weaken smelting economics, follows from that evidence. The facets (copper commodity, Chile geography, smelter industry) match the claim. Securities are empty, which is acceptable for an economic exposure. The second evidence span is a short fragment, but it still supports the mechanism."
+            "reason": "The quoted evidence directly states that Chilean copper smelter capacity is being cut as treatment charges collapse. The stated mechanism (lower smelter capacity reduces copper smelting supply) follows from that evidence. The commodity, geography, and industry facets (copper, Chile, smelter) match the evidence and the accepted name. No securities are listed, but the candidate is a theme-level exposure, so that does not undermine it."
           }
         ],
-        "provider_request_id": "msg_011ChYfZcVSdUqnH5ePgEpii",
-        "actual_cost": "0.000316600000"
+        "provider_request_id": "msg_011ChYhWcogtoXKvcFUf9dPQ",
+        "actual_cost": "0.000279700000"
       }
     },
     {
@@ -5299,14 +5299,14 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "84998e97d08a765a7de17c29b8e813727ceb688e37bd198478ff892e7eba66c5"
+          "system_sha256": "50176767709e8dc7de745e9798a55c44ac2bded8684528fa4c4780c01ad0e11b"
         }
       },
       "response": {
         "status": "successful_empty",
         "candidates": [],
-        "provider_request_id": "msg_011ChYfZsngqkTSTc8AFqpkA",
-        "actual_cost": "0.000321500000"
+        "provider_request_id": "msg_011ChYhWsy1FH34Mj9r1NPBx",
+        "actual_cost": "0.000323200000"
       }
     },
     {
@@ -5550,14 +5550,14 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "84998e97d08a765a7de17c29b8e813727ceb688e37bd198478ff892e7eba66c5"
+          "system_sha256": "50176767709e8dc7de745e9798a55c44ac2bded8684528fa4c4780c01ad0e11b"
         }
       },
       "response": {
         "status": "accepted_candidates",
         "candidates": [
           {
-            "candidate_key": "ai-memory-demand-micron-capacity",
+            "candidate_key": "ai-memory-demand",
             "display_name": "AI memory demand",
             "raw_facets": {
               "commodity": null,
@@ -5570,15 +5570,15 @@
               "policy": null,
               "product": null,
               "regulation": null,
-              "supply_chain": "memory capacity",
+              "supply_chain": null,
               "technology": null
             },
-            "mechanism": "AI memory demand is outrunning Micron's memory capacity through 2027, so Micron's memory capacity is the constraint on its sales.",
+            "mechanism": "AI memory demand is outrunning Micron's memory capacity through 2027, per the attached supplier deck.",
             "evidence_spans": [
-              "AI memory demand outrunning Micron's ($MU) memory capacity through 2027."
+              "AI memory demand outrunning Micron's ($MU) memory capacity through 2027"
             ],
             "relationship_evidence": [
-              "AI memory demand outrunning Micron's ($MU) memory capacity"
+              "AI memory demand outrunning Micron's ($MU) memory capacity through 2027"
             ],
             "exposure_support": "direct",
             "development_support": "present",
@@ -5591,8 +5591,8 @@
             "source_membership_keys": []
           }
         ],
-        "provider_request_id": "msg_011ChYfa9qqEKYMRWKpHZXC9",
-        "actual_cost": "0.000708600000"
+        "provider_request_id": "msg_011ChYhXBzTsF9TCJLYf1QaD",
+        "actual_cost": "0.000719100000"
       }
     },
     {
@@ -5602,7 +5602,7 @@
           "status": "accepted_candidates",
           "candidates": [
             {
-              "candidate_key": "ai-memory-demand-micron-capacity",
+              "candidate_key": "ai-memory-demand",
               "display_name": "AI memory demand",
               "raw_facets": {
                 "commodity": null,
@@ -5615,15 +5615,15 @@
                 "policy": null,
                 "product": null,
                 "regulation": null,
-                "supply_chain": "memory capacity",
+                "supply_chain": null,
                 "technology": null
               },
-              "mechanism": "AI memory demand is outrunning Micron's memory capacity through 2027, so Micron's memory capacity is the constraint on its sales.",
+              "mechanism": "AI memory demand is outrunning Micron's memory capacity through 2027, per the attached supplier deck.",
               "evidence_spans": [
-                "AI memory demand outrunning Micron's ($MU) memory capacity through 2027."
+                "AI memory demand outrunning Micron's ($MU) memory capacity through 2027"
               ],
               "relationship_evidence": [
-                "AI memory demand outrunning Micron's ($MU) memory capacity"
+                "AI memory demand outrunning Micron's ($MU) memory capacity through 2027"
               ],
               "exposure_support": "direct",
               "development_support": "present",
@@ -5654,13 +5654,13 @@
       "response": {
         "decisions": [
           {
-            "candidate_key": "ai-memory-demand-micron-capacity",
+            "candidate_key": "ai-memory-demand",
             "decision": "accepted",
-            "reason": "The quoted evidence directly states that AI memory demand is outrunning Micron's memory capacity through 2027. The facets (AI end market, memory industry, memory capacity supply chain) match that evidence, the exposure is direct, and the security (MU) is the company the evidence names. The mechanism's claim that capacity constrains Micron's sales is a reasonable reading of demand exceeding capacity, though it goes slightly beyond the literal wording."
+            "reason": "The quoted evidence directly states that AI memory demand is outrunning Micron's memory capacity through 2027, which supports the stated mechanism. The facets (end_market AI, industry memory) fit the theme, and the linked security (Micron, 8743) is the company the evidence describes. The exposure is direct and development support is present."
           }
         ],
-        "provider_request_id": "msg_011ChYfaWs8AYCifr2p4TPMm",
-        "actual_cost": "0.000263800000"
+        "provider_request_id": "msg_011ChYhXVQxk8H92cjaFVnhR",
+        "actual_cost": "0.000254500000"
       }
     },
     {
@@ -5900,7 +5900,7 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "84998e97d08a765a7de17c29b8e813727ceb688e37bd198478ff892e7eba66c5"
+          "system_sha256": "50176767709e8dc7de745e9798a55c44ac2bded8684528fa4c4780c01ad0e11b"
         }
       },
       "response": {
@@ -5923,13 +5923,13 @@
               "supply_chain": null,
               "technology": null
             },
-            "mechanism": "Hyperscaler capex guidance points to sustained AI memory demand as memory content per accelerator rises, and Micron supplies that memory.",
+            "mechanism": "Hyperscaler capex guidance supports sustained AI memory demand as memory content per accelerator rises, benefiting Micron as a memory supplier.",
             "evidence_spans": [
               "sustained AI memory demand as memory content per accelerator rises",
               "Micron ($MU) supplies that memory"
             ],
             "relationship_evidence": [
-              "Hyperscaler capex guidance points to sustained AI memory demand"
+              "sustained AI memory demand as memory content per accelerator rises"
             ],
             "exposure_support": "direct",
             "development_support": "present",
@@ -5942,8 +5942,8 @@
             "source_membership_keys": []
           }
         ],
-        "provider_request_id": "msg_011ChYfasf3DoViFrPdHH6sP",
-        "actual_cost": "0.000729700000"
+        "provider_request_id": "msg_011ChYhXrtJBAJ7qATdSAAth",
+        "actual_cost": "0.000728900000"
       }
     },
     {
@@ -5969,13 +5969,13 @@
                 "supply_chain": null,
                 "technology": null
               },
-              "mechanism": "Hyperscaler capex guidance points to sustained AI memory demand as memory content per accelerator rises, and Micron supplies that memory.",
+              "mechanism": "Hyperscaler capex guidance supports sustained AI memory demand as memory content per accelerator rises, benefiting Micron as a memory supplier.",
               "evidence_spans": [
                 "sustained AI memory demand as memory content per accelerator rises",
                 "Micron ($MU) supplies that memory"
               ],
               "relationship_evidence": [
-                "Hyperscaler capex guidance points to sustained AI memory demand"
+                "sustained AI memory demand as memory content per accelerator rises"
               ],
               "exposure_support": "direct",
               "development_support": "present",
@@ -6008,11 +6008,11 @@
           {
             "candidate_key": "ai-memory-demand",
             "decision": "accepted",
-            "reason": "The theme, mechanism, facets (end_market AI, industry memory), and security (8743, Micron) are mutually consistent. The quoted evidence supports the mechanism: hyperscaler capex guidance points to sustained AI memory demand as memory content per accelerator rises, and Micron supplies that memory. Development support and direct exposure are both marked present/direct."
+            "reason": "The theme, mechanism, facets, and security are consistent. The mechanism (hyperscaler capex supporting AI memory demand as memory content per accelerator rises) matches the end_market (AI) and industry (memory) facets. The quoted evidence supports both the demand mechanism and Micron as a memory supplier, and the exposure is direct."
           }
         ],
-        "provider_request_id": "msg_011ChYfbEfpzzJskoBwQQmQh",
-        "actual_cost": "0.000237400000"
+        "provider_request_id": "msg_011ChYhYBeQwgZKADkjkMWnJ",
+        "actual_cost": "0.000231500000"
       }
     }
   ]
