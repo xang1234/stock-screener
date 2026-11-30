@@ -6,6 +6,7 @@ from threading import Event
 from uuid import UUID, uuid4
 
 import pytest
+from app.domain.economic_taxonomy.policy import DEPLOYED_POLICY_VERSIONS
 from app.database import SessionLocal, engine
 from app.domain.economic_taxonomy.contracts import AdminPrincipal
 from app.infra.db.repositories.economic_taxonomy_publication_repo import (
@@ -90,6 +91,7 @@ def seeded():
                 "fixture_version": 1,
                 "taxonomy_hash": taxonomy.semantic_hash,
                 "policy_bundle": "economic-taxonomy-v1",
+                "policy_versions": DEPLOYED_POLICY_VERSIONS,
                 "errors": [],
                 "cases": [],
             },

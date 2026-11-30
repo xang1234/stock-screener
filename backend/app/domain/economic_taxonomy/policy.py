@@ -12,6 +12,17 @@ from .contracts import (
     SocialDecisionResult,
 )
 
+# The policies the deployed pipeline runs under. A benchmark report records
+# them, and publication refuses a report recorded under any other set.
+DEPLOYED_POLICY_VERSIONS = {
+    "extraction": "economic-extraction-v3",
+    "claim_review": "economic-claim-review-v1",
+    "resolver": "economic-resolver-v2",
+    "naming": "economic-naming-v4",
+    "derivation": "economic-derivation-v1",
+    "lifecycle": "economic-lifecycle-v1",
+}
+
 
 def decide_evidence_precedence(
     accepted: EvidencePacketDescriptor | None,

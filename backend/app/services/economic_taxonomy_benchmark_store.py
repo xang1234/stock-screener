@@ -9,6 +9,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session, aliased
 
+from app.domain.economic_taxonomy.policy import DEPLOYED_POLICY_VERSIONS
 from app.models.economic_taxonomy import TaxonomyVersion
 from app.models.economic_taxonomy_runtime import TaxonomyBenchmarkResult
 from app.services.economic_taxonomy_processor import SYSTEM_ACTOR
@@ -153,6 +154,8 @@ def verify_benchmark_reference(
         or result.report.get("passed") is not True
     ):
         raise ValueError("benchmark_result_contract_mismatch")
+    if result.report.get("policy_versions") != DEPLOYED_POLICY_VERSIONS:
+        raise ValueError("benchmark_policy_versions_mismatch")
     return {
         **dict(result.report),
         "benchmark_result_id": str(result.id),

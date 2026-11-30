@@ -109,6 +109,7 @@ def evaluate_benchmark(
         "fixture_version": fixtures.get("benchmark_schema_version"),
         "taxonomy_hash": taxonomy_hash,
         "policy_bundle": policy_bundle,
+        "policy_versions": actual.get("policy_versions"),
         "passed": not errors and all(row["passed"] for row in outcomes),
         "errors": errors,
         "cases": outcomes,

@@ -20,6 +20,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 
 from app.domain.economic_taxonomy.contracts import AdminPrincipal
+from app.domain.economic_taxonomy.policy import DEPLOYED_POLICY_VERSIONS
 from app.infra.db.repositories.economic_taxonomy_repo import EconomicTaxonomyRepository
 from app.infra.db.repositories.economic_taxonomy_work_repo import (
     OPERATOR_REQUEUE_REASON,
@@ -833,5 +834,6 @@ def benchmark_actual(taxonomy_hash: str, outcomes: Mapping[str, CaseOutcome]) ->
     return {
         "taxonomy_hash": taxonomy_hash,
         "policy_bundle": POLICY_BUNDLE_VERSION,
+        "policy_versions": DEPLOYED_POLICY_VERSIONS,
         "cases": {name: asdict(outcome) for name, outcome in outcomes.items()},
     }
