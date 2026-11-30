@@ -717,6 +717,16 @@ describe('StaticScoreboardPage factor attribution', () => {
     expect(screen.queryByText(/a year/)).not.toBeInTheDocument();
   });
 
+  it('sits after the live table and before the recovered sections', async () => {
+    serveFactor(factorFile());
+    renderRoute('/scoreboard');
+
+    const card = await screen.findByRole('heading', { name: FACTOR_HEADING });
+    const before = (earlier, later) => Boolean(earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(before(screen.getByText('Recorded live'), card)).toBe(true);
+    expect(before(card, screen.getByText('Recovered'))).toBe(true);
+  });
+
   it('draws growth of $1 when the file has it, and leaves the chart out of a file written before it', async () => {
     const growth = { dates: ['2026-10-01', '2026-10-02'], picks: [1.01, 1.08], market: [1.0, 1.12] };
     const fits = FACTOR_OK.fits.map((fit) => ({ ...fit, expected: [1.0, 1.15] }));
@@ -794,6 +804,29 @@ describe('StaticScoreboardPage factor attribution', () => {
     expect(screen.getByText('Waiting for factor data')).toBeInTheDocument();
     expect(screen.getByText('25 of 40 portfolio days have 1306.T data through 2026-11-20; the fit needs 30.')).toBeInTheDocument();
     expect(screen.queryByText(/Ken French/)).not.toBeInTheDocument();
+  });
+
+  it('keeps its picked holding period when the market changes back to one already loaded', async () => {
+    const withFactor = (market) => ({ ...manifest.markets[market], assets: { ...manifest.markets[market].assets, factor_attribution: { path: `markets/${market.toLowerCase()}/factor_attribution.json` } } });
+    fetch.mockImplementation(async (url) => respondWith({
+      ...STATIC_FILES,
+      '/static-data/manifest.json': { ...manifest, markets: { ...manifest.markets, US: withFactor('US'), HK: withFactor('HK') } },
+      [FACTOR_URL]: factorFile({ 60: FACTOR_OK }),
+      '/static-data/g/g1/markets/hk/factor_attribution.json': {
+        ...factorFile({ 60: capm() }), market: 'HK', factors: { kind: 'local_market', benchmark: '2800.HK' },
+      },
+    }[url]));
+    renderRoute('/scoreboard');
+    await screen.findByText('\u221211.6%');
+    await switchMarket('Hong Kong');
+    await screen.findByText('\u221211.6%');
+
+    fireEvent.click(factorHorizon('60 sessions'));
+    expect(screen.getByText('+3.2%')).toBeInTheDocument();
+    await switchMarket('United States');
+
+    expect(await screen.findByText('\u221211.6%')).toBeInTheDocument();
+    expect(factorHorizon('60 sessions')).toHaveAttribute('aria-pressed', 'true');
   });
 
   it('still shows when the scoreboard cannot be read', async () => {

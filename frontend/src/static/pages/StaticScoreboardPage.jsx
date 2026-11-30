@@ -446,7 +446,7 @@ export default function StaticScoreboardPage() {
       >
         {HORIZONS.map((horizon) => <ToggleButton key={horizon} value={horizon}>{horizon} sessions</ToggleButton>)}
       </ToggleButtonGroup>
-      {ORIGIN_SECTIONS.map((section) => (
+      {ORIGIN_SECTIONS.flatMap((section) => [
         <OriginSection
           // A market already loaded skips the spinner, and an Accordion reads defaultExpanded only on mount.
           key={`${marketEntry.market}-${section.origin}`}
@@ -457,9 +457,10 @@ export default function StaticScoreboardPage() {
           sort={sort}
           onSort={toggleSort}
           defaultExpanded={section.origin === openOrigin}
-        />
-      ))}
-      <FactorAttributionSection marketEntry={marketEntry} />
+        />,
+        // After the live table, ahead of the recovered ones; one key keeps its picks across markets.
+        ...(section.origin === 'live' ? [<FactorAttributionSection key="factor" marketEntry={marketEntry} />] : []),
+      ])}
     </Stack>
   );
 }
