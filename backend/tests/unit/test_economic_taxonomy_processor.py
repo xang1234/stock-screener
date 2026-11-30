@@ -449,6 +449,21 @@ def test_an_enriched_theme_still_takes_a_claim_with_another_incidental_facet(db_
         assert session.scalar(select(func.count()).select_from(EconomicTheme)) == 1
 
 
+def test_both_copper_miner_spellings_reuse_one_persisted_theme(db_session):
+    _seed_head(db_session, with_memory=False)
+    for item, industry in (("miners-long", "Copper miners"), ("miners-short", "miners")):
+        request = _leased_request(db_session, item=item)
+        _reviewed(
+            db_session,
+            request,
+            _candidate("Copper miners", {"commodity": "Copper", "industry": industry}),
+        )
+        _processor().process(request.id, request.lease_token)
+
+    with SessionLocal() as session:
+        assert len(session.scalars(select(EconomicTheme.id)).all()) == 1
+
+
 def test_multiple_new_themes_from_one_source_publish_one_version(db_session):
     _seed_head(db_session, with_memory=False)
     request = _leased_request(db_session, item="multi-post")
