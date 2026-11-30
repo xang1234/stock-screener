@@ -27,7 +27,9 @@ const PRE_FIX_TOGGLE = `${PRE_FIX_TITLE} Not live`;
 const ALL_PENDING = 'No window has closed yet. Nothing here is a result.';
 const ALPHA_HELP = "Yearly return beyond what the market's moves explain (CAPM against the benchmark). Bold when significant.";
 const ALPHA_RULE = 'Alpha is the yearly return beyond what the daily moves of SPY explain (CAPM, no risk-free rate),'
-  + ' holding each pick from the close of its entry day, open windows included. Bold values are significant at 95%.';
+  + ' holding each pick from the close of its entry day, open windows included. Its pick returns include dividends.'
+  + " Most markets' benchmarks are price indices that leave dividends out, which raises alpha there by about beta × the index's dividend yield."
+  + ' Bold values are significant at 95%.';
 const DARK = getDesignTokens('dark').palette;
 const DARK_TEXT = DARK.text;
 
@@ -618,7 +620,7 @@ describe('StaticScoreboardPage', () => {
     expect(screen.getByText('Recording since 2026-10-05 · Ledger through 2026-11-04 · 2 missing sessions')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'How this is scored' }));
     expect(screen.getByText('Entry is the first open after publication. Exit is the close of the Nth session.')).toBeInTheDocument();
-    expect(screen.getByText('Returns are price only, in local currency, with no costs. Excess is against SPY.')).toBeInTheDocument();
+    expect(screen.getByText('Except for alpha, returns are price only, in local currency, with no costs. Excess is against SPY.')).toBeInTheDocument();
     expect(screen.getByText('Funds that match a screen are included.')).toBeInTheDocument();
     expect(screen.getByText('Stocks that later delist can drop out as no price, which can flatter results.')).toBeInTheDocument();
     expect(screen.getByText(/A stock counts once per screen until its window ends/)).toBeInTheDocument();
@@ -657,7 +659,7 @@ describe('StaticScoreboardPage', () => {
     renderRoute('/scoreboard?market=AU');
     const live = (await screen.findByText('Recorded live')).closest('section');
 
-    expect(screen.getByText('Returns are price only, in local currency, with no costs.')).toBeInTheDocument();
+    expect(screen.getByText('Except for alpha, returns are price only, in local currency, with no costs.')).toBeInTheDocument();
     const row = rowFor(live, 'CANSLIM');
     expect(sampleOf(row)).toEqual(['64 closed · 11 dates', 'effective 7.3 · 0 pending · excess on 0']);
     expect(within(row).getAllByRole('cell').slice(2).map((cell) => cell.textContent))
@@ -669,7 +671,7 @@ describe('StaticScoreboardPage', () => {
     renderRoute('/scoreboard?market=HK');
 
     expect(await screen.findByText(ALL_PENDING)).toBeInTheDocument();
-    expect(screen.getByText('Returns are price only, in local currency, with no costs. Excess is against 2800.HK.')).toBeInTheDocument();
+    expect(screen.getByText('Except for alpha, returns are price only, in local currency, with no costs. Excess is against 2800.HK.')).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: 'Static market selector' })).toHaveTextContent('Hong Kong');
     expect(scoreboardFetches()).toEqual(['/static-data/g/g1/markets/hk/scoreboard.json']);
     expect(screen.queryByRole('button', { name: ARTIFACT_TOGGLE })).not.toBeInTheDocument();
