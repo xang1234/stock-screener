@@ -101,16 +101,16 @@ The file holds:
 - `schema_version` (`static-factor-attribution-v2`), `market`, `as_of_date` and `generated_at`.
 - `factors`, which names what the fit is regressed on: `{"kind":"ken_french"}` or `{"kind":"local_market","benchmark":"1306.T"}`. The card's copy reads it.
 - `picks_since` and `picks_through`, the first and last session fitted. The page shows them, so a picks list that stopped growing is visible.
-- `replayed_through`, the last seed session, or null for a market with no seed.
+- `replayed_through`, the last counted pick that was replayed, or null when none is counted, as for a market with no seed.
 - `horizons`, which maps `"5"`, `"20"` and `"60"` to the API's `FactorAttributionResponse`.
 
 An `ok` result holds one fit per model of the market's source, and the card offers only those models. Like the scoreboard, a market never depends on the file. The combiner drops a broken file and its entry with a warning, and that includes a file whose `factors` or models differ from what `FACTOR_MARKETS` names for its market.
 
-In `static-site.yml`, `Download factor picks` first asks `python -m app.scripts.factor_markets <m>` whether the market is fitted. Every other market skips both factor steps. A fitted market reads `factor-picks-v1.jsonl.gz` from `market-history-<m>-v1`, and `Build factor attribution` then runs `backend/app/scripts/build_static_factor_attribution.py --market <m>` with `continue-on-error` and a 15 minute cap. A Release without the file fits the seed alone, with a warning. If the file is not `uploaded`, or the listing or download fails, the fit is skipped and the market publishes without the asset. The script refuses a list that is empty or cut short.
+In `static-site.yml`, `Download factor picks` first asks `python -m app.scripts.factor_markets <m>` whether the market is fitted. Every other market skips both factor steps. A fitted market reads `factor-picks-v1.jsonl.gz` from `market-history-<m>-v1`, and `Build factor attribution` then runs `backend/app/scripts/build_static_factor_attribution.py --market <m>` with `continue-on-error` and a 15 minute cap. A Release without the file fits the seed alone, with a warning, and a market with no seed then fails the step and writes nothing. If the file is not `uploaded`, or the listing or download fails, the fit is skipped and the market publishes without the asset. The script refuses a list that is empty or cut short.
 
 The picks are `data/factor_picks_seed_<m>.jsonl` where it exists, then each archived session's top 10 (see [Factor picks](runbooks/market-history.md#factor-picks)). The US seed holds the live replay's picks through 2026-10-29. JP and HK have no seed yet. Prices come from the build's `stock_prices` with adjusted closes. Picks start late enough that their 50 sessions before entry fit in the 730-day price bundle, so older picks drop out.
 
-US factors are downloaded from Ken French on each run, and a failed download fails the step. A local market's benchmark comes from the same `stock_prices`. The static daily refresh fetches it as one of `critical_price_symbols`, with two years of history when the build database has none. A benchmark with no adjusted close fails the step with a warning. Either way, the market publishes without the asset.
+US factors are downloaded from Ken French on each run, and a failed download fails the step. A local market's benchmark comes from the same `stock_prices`, where a close that is not finite and positive is a missing bar, and a benchmark that ends before the picks leaves the later portfolio days out of the fit, which the card counts. The static daily refresh fetches it as one of `critical_price_symbols`, with two years of history when the build database has none. A benchmark with no adjusted close fails the step with a warning. Either way, the market publishes without the asset.
 
 ## Market History Archive
 

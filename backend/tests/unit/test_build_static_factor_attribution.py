@@ -427,3 +427,70 @@ def test_the_build_job_asks_the_registry_without_site_packages(market, answer) -
         check=True,
     )
     assert result.stdout == f"{answer}\n"
+
+
+def set_close(db, symbol: str, day: date, value: float | None) -> None:
+    db.query(StockPrice).filter_by(symbol=symbol, date=day).update({"adj_close": value})
+    db.flush()
+
+
+@pytest.mark.parametrize("bad", [0.0, -5.0, float("inf")], ids=["zero", "negative", "infinite"])
+def test_a_bad_benchmark_close_is_a_missing_bar_and_cannot_skew_the_fit(
+    tmp_path, db, calendar, jp_sessions, bad
+) -> None:
+    add_local_market(db, jp_sessions, "1306.T")
+    set_close(db, "1306.T", jp_sessions[50], bad)
+    market_dir = write_artifact(tmp_path / "artifacts", as_of=jp_sessions[-1].isoformat(), market="JP")
+
+    twenty = write(market_dir, published(tmp_path, jp_sessions[:60]), db, calendar, market="JP")["horizons"]["20"]
+
+    assert twenty["status"] == "ok"
+    assert twenty["fits"][0]["loadings"]["mkt_rf"] == pytest.approx(1.0, abs=0.1)
+    # The bad bar's return and the next one's are left out of the fit.
+    assert twenty["fit_days"] == twenty["n_days"] - 2
+
+
+def test_a_lagging_benchmark_reports_its_last_day_and_the_portfolio_days_after_it(
+    tmp_path, db, calendar, jp_sessions
+) -> None:
+    add_local_market(db, jp_sessions, "1306.T")
+    for day in jp_sessions[-5:]:
+        db.query(StockPrice).filter_by(symbol="1306.T", date=day).delete()
+    market_dir = write_artifact(tmp_path / "artifacts", as_of=jp_sessions[-1].isoformat(), market="JP")
+
+    # Held 60 sessions from the first, then re-entered, so every one of the last five is held.
+    sixty = write(market_dir, published(tmp_path, jp_sessions), db, calendar, market="JP")["horizons"]["60"]
+
+    assert sixty["end"] == jp_sessions[-1].isoformat()
+    assert (sixty["factors_through"], sixty["days_after_factors"]) == (jp_sessions[-6].isoformat(), 5)
+
+
+def test_a_market_with_no_seed_and_no_published_list_writes_and_advertises_nothing(
+    tmp_path, db, calendar, jp_sessions, monkeypatch, capsys
+) -> None:
+    add_local_market(db, jp_sessions, "1306.T")
+    market_dir = write_artifact(tmp_path / "artifacts", as_of=jp_sessions[-1].isoformat(), market="JP")
+    manifest = (market_dir / "manifest.market.json").read_text()
+    monkeypatch.setattr(build_static_factor_attribution, "SessionLocal", lambda: contextlib.nullcontext(db))
+
+    code = build_static_factor_attribution.main(["--market", "JP", "--market-dir", str(market_dir)])
+
+    assert code == 1
+    assert "::warning::JP has no published factor picks and no committed seed" in capsys.readouterr().out
+    assert (market_dir / "manifest.market.json").read_text() == manifest
+    assert not (market_dir / "factor_attribution.json").exists()
+
+
+def test_replayed_picks_too_old_to_count_are_not_named(tmp_path, db, calendar, sessions, factors, seed_dir) -> None:
+    add_prices(db, sessions, factors)
+    (seed_dir / "factor_picks_seed_us.jsonl").write_text(
+        "".join(
+            f'{market_history.picks_line({"as_of_date": day.isoformat(), "definition": "minervini-top10-v1", "origin": "replay", "symbols": list(SYMBOLS)})}\n'
+            for day in calendar.trading_days("US", date(2024, 6, 3), date(2024, 6, 28))
+        )
+    )
+    market_dir = write_artifact(tmp_path / "artifacts", as_of=AS_OF.isoformat())
+
+    payload = write(market_dir, published(tmp_path, sessions[40:50]), db, calendar)
+
+    assert (payload["picks_since"], payload["replayed_through"]) == (sessions[40].isoformat(), None)

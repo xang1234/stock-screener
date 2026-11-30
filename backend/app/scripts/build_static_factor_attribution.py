@@ -11,7 +11,7 @@ which advertises nothing.
 
 Mid-session: reads stock_prices only and never past the export's as_of_date, so it cannot
 see a partial bar and cannot reach a price provider. Ken French is downloaded each run; a
-local market's benchmark comes from the same stock_prices, so it has no lag.
+local market's benchmark comes from the same stock_prices and can end before the picks do.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from sqlalchemy.orm import Session
 
@@ -52,28 +53,36 @@ class MissingBenchmark(RuntimeError):
     """The local market's benchmark has no adjusted close to regress on."""
 
 
+class MissingPicks(RuntimeError):
+    """The Release has no picks list and the market has no committed seed."""
+
+
 def load_picks(market: str, published: Path | None) -> dict[str, dict[str, Any]]:
     """The seed plus the published list; the seed wins on its dates. None means the Release
     has no list. A list that is missing, empty or cut short raises, so a failed download can
     never fit the seed alone."""
     if published is None:
+        if not (seed := read_seed(market)):
+            raise MissingPicks(f"{market} has no published factor picks and no committed seed")
         print(f"::warning::No published {market} factor picks; fitting the committed seed only.", flush=True)
-        return read_seed(market)
+        return seed
     return {**read_picks(published.read_bytes()), **read_seed(market)}
 
 
 def local_market_factors(prices: CachedPriceSource, benchmark: str, sessions: list[date]) -> pd.DataFrame:
-    """``benchmark``'s close-to-close return with dividends as ``mkt_rf`` on each session; a
-    session without its bar or the one before has none."""
-    days = pd.DatetimeIndex(sessions)
+    """``benchmark``'s close-to-close return with dividends as ``mkt_rf`` on each session that
+    has its bar and the one before. A non-finite or non-positive close is a missing bar, as on
+    the portfolio side. Sessions with no return are left out, so the last row is the
+    benchmark's last day and fit_portfolio counts the portfolio days after it."""
     frame = prices.get_many_cached_only([benchmark]).get(benchmark)
-    closes = (frame["Adj Close"] if frame is not None else pd.Series(dtype=float)).astype(float).reindex(days)
-    market = closes.pct_change(fill_method=None)
-    if not market.notna().any():
+    closes = (frame["Adj Close"] if frame is not None else pd.Series(dtype=float)).astype(float)
+    closes = closes.reindex(pd.DatetimeIndex(sessions))
+    market = closes.where(np.isfinite(closes) & (closes > 0)).pct_change(fill_method=None).dropna()
+    if market.empty:
         raise MissingBenchmark(f"{benchmark} has no adjusted closes in stock_prices through {sessions[-1]}")
     # ponytail: rf=0 biases alpha by about (1-beta)*rf, measured <=0.5 pt/yr on US against an
     # alpha SE of 12-21 pt/yr. A per-market risk-free rate is the upgrade.
-    return pd.DataFrame({"mkt_rf": market, "rf": 0.0}, index=days)
+    return pd.DataFrame({"mkt_rf": market, "rf": 0.0})
 
 
 def market_factors(
@@ -127,8 +136,8 @@ def build_factor_attribution(
         "picks_since": min(counted, default=None),
         # Shown on the page, so a list that stopped growing is visible.
         "picks_through": max(counted, default=None),
-        # The page says which picks were replayed rather than recorded by the site.
-        "replayed_through": max((day for day, record in picks.items() if record["origin"] == "replay"), default=None),
+        # The page says which counted picks were replayed rather than recorded by the site.
+        "replayed_through": max((day for day in counted if picks[day]["origin"] == "replay"), default=None),
         "horizons": horizons,
     }
 
@@ -184,7 +193,7 @@ def main(argv: list[str] | None = None) -> int:
                 calendar=MarketCalendarService(),
                 now=datetime.now(timezone.utc),
             )
-        except MissingBenchmark as exc:
+        except (MissingBenchmark, MissingPicks) as exc:
             print(f"::warning::{exc}; {args.market} publishes without factor attribution.", flush=True)
             return 1
     return 0

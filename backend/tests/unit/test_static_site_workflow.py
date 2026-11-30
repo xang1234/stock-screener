@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import json
 import os
 import shlex
@@ -1187,10 +1188,20 @@ def test_history_extraction_reads_the_built_site_and_never_blocks_the_deploy() -
     ]
 
 
-def test_publisher_rehearses_a_history_script_change() -> None:
+def test_publisher_rehearses_a_change_to_the_history_script_or_any_module_it_imports() -> None:
+    # record-history runs market_history on the stdlib alone, so its app imports are all it runs.
+    modules, pending = set(), ["app.scripts.market_history"]
+    while pending:
+        module = pending.pop()
+        if module not in modules:
+            modules.add(module)
+            tree = ast.parse((ROOT / "backend" / f"{module.replace('.', '/')}.py").read_text(encoding="utf-8"))
+            pending += [
+                node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("app.")
+            ]
     # PyYAML reads the bare ``on`` key as True.
     paths = _publish_workflow()[True]["pull_request"]["paths"]
-    assert "backend/app/scripts/market_history.py" in paths
+    assert {f"backend/{module.replace('.', '/')}.py" for module in modules} - set(paths) == set()
 
 
 def _backfill_workflow() -> dict:

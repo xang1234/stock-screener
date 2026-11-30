@@ -785,8 +785,9 @@ jobs:
       # Only the markets in backend/app/scripts/factor_markets.py are fitted; the others
       # skip both steps. Download only, as for the ledger: record-history in
       # static-site-publish.yml writes the picks list. A Release without one fits the
-      # committed seed, with a warning. A failed listing or download, or a list that is
-      # not uploaded, fails this step, so the fit is skipped and nothing is advertised.
+      # committed seed, with a warning, or fits nothing for a market with no seed. A
+      # failed listing or download, or a list that is not uploaded, fails this step, so
+      # the fit is skipped and nothing is advertised.
       - name: Download factor picks
         id: download-factor-picks
         if: ${{ steps.export-market.outputs.has_artifact == 'true' }}
