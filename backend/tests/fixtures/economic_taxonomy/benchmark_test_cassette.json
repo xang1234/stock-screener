@@ -313,7 +313,8 @@
               "review_reasons": [],
               "securities": [],
               "source_membership_keys": [],
-              "unknown_dimensions": []
+              "unknown_dimensions": [],
+              "dropped_facets": []
             }
           ],
           "status": "accepted_candidates"
@@ -651,7 +652,8 @@
               "review_reasons": [],
               "securities": [],
               "source_membership_keys": [],
-              "unknown_dimensions": []
+              "unknown_dimensions": [],
+              "dropped_facets": []
             }
           ],
           "status": "accepted_candidates"
