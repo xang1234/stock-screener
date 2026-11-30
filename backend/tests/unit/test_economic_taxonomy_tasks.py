@@ -6,6 +6,7 @@ from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
+from app.domain.economic_taxonomy.policy import DEPLOYED_POLICY_VERSIONS
 from app.database import SessionLocal
 from app.domain.economic_taxonomy.contracts import AdminPrincipal
 from app.infra.db.repositories.economic_taxonomy_publication_repo import (
@@ -118,6 +119,7 @@ def _published_generation(db_session, *, with_projection: bool):
             "fixture_version": 1,
             "taxonomy_hash": taxonomy.semantic_hash,
             "policy_bundle": "economic-taxonomy-v1",
+            "policy_versions": DEPLOYED_POLICY_VERSIONS,
             "errors": [],
             "cases": [],
         },

@@ -16,6 +16,7 @@ from sqlalchemy.orm import aliased
 from app.celery_app import celery_app
 from app.database import SessionLocal
 from app.domain.economic_taxonomy.contracts import AdminPrincipal
+from app.domain.economic_taxonomy.policy import DEPLOYED_POLICY_VERSIONS
 from app.infra.db.repositories.economic_taxonomy_publication_repo import (
     EconomicTaxonomyPublicationRepository,
 )
@@ -896,23 +897,23 @@ def build_default_economic_taxonomy_pipeline(
     extractor = EconomicExposureExtractor(
         session_factory,
         provider=provider,
-        extraction_policy_version="economic-extraction-v3",
+        extraction_policy_version=DEPLOYED_POLICY_VERSIONS["extraction"],
         approved_dimensions=approved_dimensions,
         reservations=reservations,
     )
     reviewer = EconomicExposureClaimReviewer(
         session_factory,
         provider=provider,
-        claim_review_policy_version="economic-claim-review-v1",
+        claim_review_policy_version=DEPLOYED_POLICY_VERSIONS["claim_review"],
         approved_dimensions=approved_dimensions,
         reservations=reservations,
     )
     processor = EconomicTaxonomyProcessor(
         session_factory,
-        resolver_policy_version="economic-resolver-v2",
-        naming_policy_version="economic-naming-v4",
-        derivation_policy_version="economic-derivation-v1",
-        lifecycle_policy_version="economic-lifecycle-v1",
+        resolver_policy_version=DEPLOYED_POLICY_VERSIONS["resolver"],
+        naming_policy_version=DEPLOYED_POLICY_VERSIONS["naming"],
+        derivation_policy_version=DEPLOYED_POLICY_VERSIONS["derivation"],
+        lifecycle_policy_version=DEPLOYED_POLICY_VERSIONS["lifecycle"],
         provider=provider,
         reservations=reservations,
     )

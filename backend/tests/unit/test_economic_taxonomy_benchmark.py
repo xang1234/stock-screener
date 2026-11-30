@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+from app.domain.economic_taxonomy.policy import DEPLOYED_POLICY_VERSIONS
 from app.models.economic_taxonomy_runtime import (
     ECONOMIC_TAXONOMY_RUNTIME_TABLES,
     ImmutableRuntimePayload,
@@ -31,6 +32,7 @@ def _matching_actual(payload):
     return {
         "taxonomy_hash": "taxonomy-sha256",
         "policy_bundle": "policy-bundle-v1",
+        "policy_versions": DEPLOYED_POLICY_VERSIONS,
         "cases": {
             case["name"]: {
                 category: sorted(values)
@@ -167,6 +169,29 @@ def test_passed_benchmark_can_be_registered_and_loaded_for_publication(db_sessio
     assert loaded["passed"] is True
     assert loaded["benchmark_result_id"] == str(registered.id)
     assert loaded["report_hash"] == registered.report_hash
+
+
+def test_a_report_from_older_policies_is_refused(db_session):
+    from app.services.economic_taxonomy_benchmark_store import (
+        find_verified_benchmark,
+        register_verified_benchmark,
+    )
+
+    fixtures = _fixture()
+    actual = _matching_actual(fixtures)
+    actual["policy_versions"] = {**DEPLOYED_POLICY_VERSIONS, "naming": "economic-naming-v3"}
+    report = evaluate_benchmark(
+        fixtures, actual, taxonomy_hash="taxonomy-sha256", policy_bundle="policy-bundle-v1"
+    )
+    register_verified_benchmark(db_session, report=report, verified_by="admin:benchmark-reviewer")
+    db_session.commit()
+
+    with pytest.raises(ValueError, match="benchmark_policy_versions_mismatch"):
+        find_verified_benchmark(
+            db_session,
+            taxonomy_semantic_hash="taxonomy-sha256",
+            policy_bundle="policy-bundle-v1",
+        )
 
 
 def test_failed_benchmark_cannot_be_registered(db_session):

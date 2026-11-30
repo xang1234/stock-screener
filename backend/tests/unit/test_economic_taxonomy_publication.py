@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
+from app.domain.economic_taxonomy.policy import DEPLOYED_POLICY_VERSIONS
 from app.domain.economic_taxonomy.contracts import AdminPrincipal
 from app.infra.db.repositories.economic_taxonomy_publication_repo import (
     EconomicTaxonomyPublicationRepository,
@@ -91,6 +92,7 @@ def _register_benchmark(db_session, taxonomy_hash):
             "fixture_version": 1,
             "taxonomy_hash": taxonomy_hash,
             "policy_bundle": "economic-taxonomy-v1",
+            "policy_versions": DEPLOYED_POLICY_VERSIONS,
             "errors": [],
             "cases": [],
         },
