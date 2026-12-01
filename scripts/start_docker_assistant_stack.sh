@@ -296,7 +296,13 @@ fi
 mkdir -p "$HERMES_DATA_DIR"
 EXISTING_WEB_BACKEND=""
 if [[ -f "$HERMES_DATA_DIR/config.yaml" ]]; then
-  EXISTING_WEB_BACKEND="$(awk '/^web:/ { in_web = 1; next } /^[^[:space:]]/ { in_web = 0 } in_web && $1 == "backend:" { print $2; exit }' "$HERMES_DATA_DIR/config.yaml")"
+  EXISTING_WEB_BACKEND="$(awk '
+    /^[[:space:]]*(#|$)/ { next }
+    { sub(/[[:space:]]+#.*/, "") }
+    /^web:/ { if (match($0, /backend:[[:space:]]*[^,}[:space:]]+/)) { v = substr($0, RSTART, RLENGTH); sub(/backend:[[:space:]]*/, "", v); print v; exit } in_web = 1; next }
+    /^[^[:space:]]/ { in_web = 0 }
+    in_web && $1 == "backend:" { print $2; exit }
+  ' "$HERMES_DATA_DIR/config.yaml")"
 fi
 render_hermes_config > "$HERMES_DATA_DIR/config.yaml"
 render_hermes_env > "$HERMES_DATA_DIR/.env"
