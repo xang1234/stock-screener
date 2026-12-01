@@ -422,10 +422,17 @@ class EconomicTaxonomyPublicationCoordinator:
             capability_id = reader_capability_manifest_id or (
                 current.reader_capability_manifest_id
             )
+            from_shadow = any(
+                event.event_type == "prepared"
+                and event.details.get("target_mode") == "shadow"
+                for event in self._generation_events(session, current_id)
+            )
             healthy = EconomicTaxonomyRuntimeService(session).generation_acknowledged(
                 current_id
             )
 
+        if from_shadow:
+            return self._leave_shadow(current_id)
         if not healthy:
             self.rollback_recovery.begin(
                 generation_id=current_id,
@@ -457,6 +464,23 @@ class EconomicTaxonomyPublicationCoordinator:
                 taxonomy_version_id=prepared.taxonomy_version_id,
             ),
         )
+
+    def _leave_shadow(self, generation_id: UUID) -> PublishedGeneration:
+        """Legacy stayed authoritative through shadow and never received its
+        projections, so rollback publishes nothing and only returns authority."""
+        with self.session_factory() as session:  # noqa: SIM117
+            with exclusive_publication(session) as authority:
+                require_serving(authority, generation_id)
+                authority.mode = "legacy"
+                authority.authority_epoch += 1
+                result = PublishedGeneration(
+                    id=generation_id,
+                    authority_epoch=authority.authority_epoch,
+                    mode=authority.mode,
+                    rollback_state=authority.rollback_state,
+                )
+                session.commit()
+        return result
 
     def refresh_rollback_availability(self) -> str:
         """Promote rollback readiness after asynchronous mirrors catch up."""

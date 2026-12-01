@@ -230,7 +230,10 @@ them to the legacy tables. Every other generation needs a benchmark, rollback
 included. Rollback rebuilds legacy from the taxonomy the serving generation
 published, not the current processing taxonomy. A change sealed after that
 publication does not reach legacy readers through rollback and does not block
-it, and rollback leaves the processing head where it is.
+it, and rollback leaves the processing head where it is. Rollback from shadow
+publishes no generation. Legacy stayed authoritative and never received the
+shadow projections, so rollback only returns authority to legacy and needs no
+benchmark. The shadow generation stays the serving generation.
 
 The shadow generation is still a readable preview. The Themes page economic
 catalog and the review routes serve it, unbenchmarked, and the benchmark export
