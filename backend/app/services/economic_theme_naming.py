@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
@@ -59,20 +59,25 @@ def _display(value: str) -> str:
     return labels.get(value, value.replace("_", " ").title())
 
 
-# An uppercase word as written, such as "BTM", "FC-BGA" or "TPUs".
-_ACRONYM = re.compile(r"(?<![A-Za-z0-9])[A-Z0-9]+(?:-[A-Z0-9]+)*s?(?![A-Za-z0-9])")
+# A short uppercase word as written, such as "BTM", "FC-BGA" or "TPUs". Five
+# characters a part is the longest cap that still reads "COPPER", "MEMORY" and
+# "CENTERS" as shouted words; a shouted short word ("GOLD") passes as an acronym.
+_ACRONYM = re.compile(r"[A-Z0-9]{1,5}(?:-[A-Z0-9]{1,5})*s?")
 
 
-def _with_acronyms(name: str, raw_facets: Mapping[str, str | None]) -> str:
+def _with_acronyms(name: str, raw_texts: Iterable[str]) -> str:
     """Restore the casing the claim wrote: "Fc Bga Substrates" becomes "FC-BGA Substrates"."""
 
-    for raw in raw_facets.values():
-        text = str(raw or "")
-        if " " in text.strip() and not any(char.islower() for char in text):
-            continue  # an all-caps phrase ("DATA CENTERS") is not a run of acronyms
-        for acronym in _ACRONYM.findall(text):
-            if sum(char.isupper() for char in acronym) < 2:
-                continue
+    for text in raw_texts:
+        words = re.findall(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*", text)
+        acronyms = [
+            word
+            for word in words
+            if _ACRONYM.fullmatch(word) and sum(char.isupper() for char in word) >= 2
+        ]
+        if text.isupper() and len(acronyms) < len(words):
+            continue  # "DATA CENTERS" is shouted; "AI GPU" is two acronyms
+        for acronym in acronyms:
             titled = " ".join(re.findall(r"[a-z0-9]+", acronym.casefold())).title()
             name = re.sub(
                 rf"(?<![A-Za-z0-9]){re.escape(titled)}(?![A-Za-z0-9])", acronym, name
@@ -186,6 +191,7 @@ def name_candidate(
     validated_mechanism = mechanism.strip() if mechanism and mechanism.strip() else None
     approved_dimensions = _approved_dimensions(snapshot)
     normalized: dict[str, str] = {}
+    raw_text: dict[str, str] = {}
     for raw_key, raw_value in raw_facets.items():
         if raw_value is None:
             continue
@@ -202,6 +208,7 @@ def name_candidate(
                 proposal=DimensionProposal(key, str(raw_value)),
             )
         normalized[key] = normalize_facet(key, str(raw_value))
+        raw_text[key] = str(raw_value)
 
     if "commodity" in normalized and "industry" in normalized:
         normalized["industry"] = _without_tokens(
@@ -214,7 +221,11 @@ def name_candidate(
     if provider_namer is None:
         named = _deterministic_name(normalized)
         return NamingResult(
-            display_name=_with_acronyms(named[0], raw_facets) if named else None,
+            display_name=(
+                _with_acronyms(named[0], (raw_text[key] for key in named[1]))
+                if named
+                else None
+            ),
             normalized_facets=normalized,
             candidate=candidate,
             defining_facets={key: normalized[key] for key in named[1]} if named else None,

@@ -66,6 +66,7 @@ from app.services.economic_theme_resolution import (
     ResolverDecision,
     parse_resolver_decisions,
     resolve_candidate,
+    same_facet,
 )
 
 SYSTEM_ACTOR = "system:economic-taxonomy-refresh"
@@ -491,7 +492,8 @@ class EconomicTaxonomyProcessor:
             sorted(
                 (key, value)
                 for key, value in named.normalized_facets.items()
-                if target is None or target.normalized_facets.get(key) != value
+                if target is None
+                or not same_facet(target.normalized_facets.get(key), value)
             )
         )
         identity_payload = {

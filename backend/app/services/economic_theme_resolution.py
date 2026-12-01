@@ -91,24 +91,45 @@ class ResolverDecision:
         return self.target_theme_id if quoted else None
 
 
+# Words whose final "s" is their own: "news", "its" (not "IT"), "arms" (not "Arm").
+_NOT_PLURAL = frozenset({"news", "its", "arms"})
+
+
 def _singular(word: str) -> str:
-    # ponytail: trims a plural "s" only, so "batteries" and "battery" still differ, and
-    # "arms" joins "arm". Both sides trim alike, so "status" -> "statu" is harmless.
-    # "glass" and three-letter words with a vowel before the "s" (gas, bus) keep it.
+    # ponytail: trims a plural "s" only, so "batteries" and "battery" still differ.
+    # Both sides trim alike, so a stem like "status" -> "statu" is harmless; a stem
+    # that is another word is not. So the "s" stays on "glass", on "CMOS", "BIOS"
+    # and "RTOS" (not "CMO", "BIO", "RTO"), on a word with a digit ("H2S"), and on
+    # a three-letter word after a vowel ("gas", "bus") or an "m" ("EMS", "CMS").
     if (
         len(word) > 2
         and word.endswith("s")
-        and not word.endswith("ss")
-        and (len(word) > 3 or word[1] not in "aeiouy")
+        and not word.endswith(("ss", "os"))
+        and not any(char.isdigit() for char in word)
+        and (len(word) > 3 or word[1] not in "aeiouym")
+        and word not in _NOT_PLURAL
     ):
         return word[:-1]
     return word
 
 
-def name_tokens(value: str) -> frozenset[str]:
-    """The words a name or facet value compares by, with plural and singular alike."""
+def _words(value: str) -> tuple[str, ...]:
+    return tuple(_singular(word) for word in re.findall(r"[a-z0-9]+", value.casefold()))
 
-    return frozenset(_singular(word) for word in re.findall(r"[a-z0-9]+", value.casefold()))
+
+def name_tokens(value: str) -> frozenset[str]:
+    """The words a name compares by, in any order, with plural and singular alike."""
+
+    return frozenset(_words(value))
+
+
+def same_facet(left: str | None, right: str | None) -> bool:
+    """Facet values match word by word, plural and singular alike.
+
+    "data_centers" is "data_center"; "chip_memory" is not "memory_chip".
+    """
+
+    return left is not None and right is not None and _words(left) == _words(right)
 
 
 def _coerce_candidate(value) -> ResolutionCandidate:
@@ -130,7 +151,7 @@ def _deterministic_pair(proposed: Mapping, existing: ResolutionCandidate):
     proposed_facets = dict(proposed.get("normalized_facets") or {})
     facet_conflict = any(
         key in existing.normalized_facets
-        and name_tokens(existing.normalized_facets[key]) != name_tokens(value)
+        and not same_facet(existing.normalized_facets[key], value)
         for key, value in proposed_facets.items()
     )
     exact_name_or_alias = any(

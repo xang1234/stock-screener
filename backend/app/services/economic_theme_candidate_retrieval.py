@@ -21,7 +21,11 @@ from app.models.economic_taxonomy_runtime import (
     ClaimAssignment,
     ThemeConstituentExposure,
 )
-from app.services.economic_theme_resolution import SHORTLIST_SIZE, name_tokens
+from app.services.economic_theme_resolution import (
+    SHORTLIST_SIZE,
+    name_tokens,
+    same_facet,
+)
 
 RETRIEVAL_LIMIT = 20
 
@@ -114,7 +118,7 @@ def retrieve_candidates(
             if proposed_tokens and proposed_tokens == words:
                 score += 4.0
         facet_matches = sum(
-            facets[revision.theme_id].get(key) == value
+            same_facet(facets[revision.theme_id].get(key), value)
             for key, value in proposed_facets.items()
         )
         if facet_matches:
