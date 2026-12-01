@@ -11,7 +11,7 @@ from app.infra.db.repositories.economic_taxonomy_publication_repo import (
     PublicationInvariantError,
 )
 from app.infra.db.repositories.economic_taxonomy_repo import EconomicTaxonomyRepository
-from app.models.economic_taxonomy import TaxonomyVersion
+from app.models.economic_taxonomy import EconomicThemeRevision, TaxonomyVersion
 from app.models.economic_taxonomy_runtime import (
     GenerationInputManifest,
     InterpretationSet,
@@ -19,6 +19,7 @@ from app.models.economic_taxonomy_runtime import (
     ReaderCapabilityManifest,
     ReaderSnapshotBundle,
     ReaderSnapshotPointer,
+    ServingGeneration,
     ServingGenerationEvent,
     TaxonomyAuthority,
     TaxonomyProjectionEvent,
@@ -568,15 +569,15 @@ def test_shadow_publication_needs_no_benchmark(db_session):
     assert _prepare_and_publish(db_session, capability, "shadow") is None
 
 
-def test_rollback_after_unbenchmarked_reviewed_operation_is_rejected(db_session):
+def test_unbenchmarked_reviewed_operation_does_not_block_rollback(db_session):
+    # Rollback serves the published taxonomy, whose benchmark already passed.
     taxonomy, capability = _seed(db_session)
     _prepare_and_publish(db_session, capability, "economic")
     _advance_processing_head(
         db_session, taxonomy, actor=ADMIN.subject, theme_name="HBM Memory"
     )
 
-    with pytest.raises(BenchmarkRejected, match="benchmark_result_missing"):
-        _coordinator(db_session).rollback(principal=ADMIN)
+    assert _coordinator(db_session).rollback(principal=ADMIN).mode == "legacy"
 
 
 def _legacy_theme_compatibility(theme_id):
@@ -687,6 +688,85 @@ def test_dual_after_shadow_retracts_lineages_the_live_ancestor_delivered(db_sess
     clusters = _legacy_clusters(db_session, theme_id)
     assert clusters
     assert not any(c.is_active for c in clusters)
+
+
+def _catalog_compatibility(session, context):
+    # Names legacy themes from the prepared taxonomy, as the default builder does.
+    revisions = session.scalars(
+        select(EconomicThemeRevision).where(
+            EconomicThemeRevision.taxonomy_version_id == context.taxonomy_version_id
+        )
+    ).all()
+    return [
+        CompatibilityProjection(
+            source_lineage="post:catalog",
+            projection_kind="legacy_theme",
+            projection_version=1,
+            target="legacy",
+            payload={
+                "themes": [str(row.theme_id) for row in revisions],
+                "theme_details": [
+                    {
+                        "economic_theme_id": str(row.theme_id),
+                        "display_name": row.display_name,
+                        "definition": row.definition,
+                        "lifecycle": row.lifecycle,
+                        "constituents": ["MU"],
+                    }
+                    for row in revisions
+                ],
+            },
+            origin_representation="economic",
+            selected_interpretation_version=str(context.interpretation_set_id),
+            mapping_version=str(context.taxonomy_version_id),
+        )
+    ]
+
+
+def test_rollback_serves_the_published_taxonomy_not_the_processing_head(db_session):
+    # A rename sealed after the last publication must not reach legacy readers
+    # through rollback, and rollback must not drop it from processing (#775).
+    seed, capability = _seed(db_session)
+    served = _advance_processing_head(
+        db_session, seed, actor=SYSTEM_ACTOR, theme_name="AI Memory"
+    )
+    coordinator = _coordinator(db_session, compatibility_builder=_catalog_compatibility)
+    published = coordinator.prepare_generation(
+        coordinator.capture_cutoff(principal=ADMIN, selections=[]),
+        principal=ADMIN,
+        reader_capability_manifest_id=capability.id,
+        target_mode="economic",
+    )
+    coordinator.publish_generation(published.id, principal=ADMIN)
+    _deliver_all(db_session)
+
+    repository = EconomicTaxonomyRepository(db_session)
+    draft = repository.clone_draft(served.id, actor=ADMIN.subject, reason="rename")
+    revision = db_session.scalars(
+        select(EconomicThemeRevision).where(
+            EconomicThemeRevision.taxonomy_version_id == draft.id,
+            EconomicThemeRevision.display_name == "AI Memory",
+        )
+    ).one()
+    theme_id = revision.theme_id
+    revision.display_name = "High Bandwidth Memory"
+    renamed = repository.seal_draft(draft.id)
+    db_session.get(TaxonomyAuthority, 1).processing_taxonomy_version_id = renamed.id
+    _register_benchmark(db_session, renamed.semantic_hash)
+    db_session.commit()
+
+    rolled_back = coordinator.rollback(principal=ADMIN)
+    _deliver_all(db_session)
+
+    assert {c.display_name for c in _legacy_clusters(db_session, theme_id)} == {
+        "AI Memory"
+    }
+    with db_session.__class__(bind=db_session.get_bind()) as check:
+        generation = check.get(ServingGeneration, rolled_back.id)
+        assert generation.taxonomy_version_id == served.id
+        authority = check.get(TaxonomyAuthority, 1)
+        assert authority.mode == "legacy"
+        assert authority.processing_taxonomy_version_id == renamed.id
 
 
 def test_processor_lineage_without_a_reviewed_anchor_fails_closed(db_session):
