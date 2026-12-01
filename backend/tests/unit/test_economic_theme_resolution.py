@@ -95,8 +95,17 @@ def test_plural_spelling_resolves_to_the_singular_theme():
     assert result.target_theme_id == existing.theme_id
 
 
-def test_acronym_plurals_resolve_to_the_singular_theme():
-    for plural, singular in (("TPUs", "TPU"), ("EVs", "EV")):
+def test_plurals_resolve_to_the_singular_theme():
+    for plural, singular in (
+        ("TPUs", "TPU"),
+        ("GPUs", "GPU"),
+        ("EVs", "EV"),
+        ("PCs", "PC"),
+        ("LLMs", "LLM"),
+        ("Chips", "Chip"),
+        ("Modules", "Module"),
+        ("Substrates", "Substrate"),
+    ):
         result = resolve_candidate(
             proposed={"display_name": plural, "normalized_facets": {}},
             existing=_existing(singular),
@@ -107,10 +116,37 @@ def test_acronym_plurals_resolve_to_the_singular_theme():
 
 def test_words_ending_in_s_that_are_not_plurals_stay_distinct():
     # "Gas" is not the plural of gallium's symbol, and "Glass" keeps its "ss".
-    for proposed, existing in (("Gas", "Ga"), ("Glass", "Glas"), ("Bus", "Bu")):
+    for proposed, existing in (
+        ("Gas", "Ga"),
+        ("Glass", "Glas"),
+        ("Bus", "Bu"),
+        ("EMS", "EM"),
+        ("CMOS", "CMO"),
+        ("BIOS", "BIO"),
+        ("RTOS", "RTO"),
+        ("ITS", "IT"),
+        ("H2S", "H2"),
+        ("Arms", "Arm"),
+        ("News", "New"),
+    ):
         result = resolve_candidate(
             proposed={"display_name": proposed, "normalized_facets": {}},
             existing=_existing(existing),
         )
 
         assert result.outcome == "distinct", proposed
+
+
+def test_reordered_or_missing_facet_words_are_a_conflict():
+    existing = _faceted("Memory Chip", "memory_chip")
+
+    for value in ("chip_memory", None):
+        result = resolve_candidate(
+            proposed={
+                "display_name": "Memory Chip",
+                "normalized_facets": {"infrastructure": value},
+            },
+            existing=existing,
+        )
+
+        assert result.outcome == "distinct", value
