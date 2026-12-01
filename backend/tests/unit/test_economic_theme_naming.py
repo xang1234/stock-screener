@@ -311,3 +311,26 @@ def test_different_commodities_stay_distinct():
     result = _resolve({"commodity": "gold", "industry": "miners"}, existing)
 
     assert result.outcome == "distinct"
+
+
+def test_name_keeps_the_acronym_casing_the_claim_wrote():
+    for raw, expected in (
+        ("BTM", "BTM"),
+        ("FC-BGA substrates", "FC-BGA Substrates"),
+        ("AEC cables", "AEC Cables"),
+        ("TPUs", "TPUs"),
+    ):
+        result = name_candidate(facets={"product": raw}, snapshot=_snapshot())
+
+        assert result.display_name == expected
+        assert result.normalized_facets["product"] == raw.casefold().replace(
+            "-", "_"
+        ).replace(" ", "_")
+
+
+def test_an_all_caps_phrase_is_not_read_as_acronyms():
+    result = name_candidate(
+        facets={"infrastructure": "DATA CENTERS"}, snapshot=_snapshot()
+    )
+
+    assert result.display_name == "Data Centers"

@@ -68,3 +68,49 @@ def test_exact_alias_with_compatible_new_facet_reuses_identity():
 
     assert result.outcome == "equivalent"
     assert result.target_theme_id == existing.theme_id
+
+
+def _faceted(name: str, infrastructure: str) -> ResolutionCandidate:
+    return ResolutionCandidate(
+        theme_id=uuid4(),
+        display_name=name,
+        definition=f"{name} exposure.",
+        mechanism=f"{name} economics.",
+        normalized_facets={"infrastructure": infrastructure},
+    )
+
+
+def test_plural_spelling_resolves_to_the_singular_theme():
+    existing = _faceted("Data Center", "data_center")
+
+    result = resolve_candidate(
+        proposed={
+            "display_name": "Data Centers",
+            "normalized_facets": {"infrastructure": "data_centers"},
+        },
+        existing=existing,
+    )
+
+    assert result.outcome == "equivalent"
+    assert result.target_theme_id == existing.theme_id
+
+
+def test_acronym_plurals_resolve_to_the_singular_theme():
+    for plural, singular in (("TPUs", "TPU"), ("EVs", "EV")):
+        result = resolve_candidate(
+            proposed={"display_name": plural, "normalized_facets": {}},
+            existing=_existing(singular),
+        )
+
+        assert result.outcome == "equivalent", plural
+
+
+def test_words_ending_in_s_that_are_not_plurals_stay_distinct():
+    # "Gas" is not the plural of gallium's symbol, and "Glass" keeps its "ss".
+    for proposed, existing in (("Gas", "Ga"), ("Glass", "Glas"), ("Bus", "Bu")):
+        result = resolve_candidate(
+            proposed={"display_name": proposed, "normalized_facets": {}},
+            existing=_existing(existing),
+        )
+
+        assert result.outcome == "distinct", proposed
