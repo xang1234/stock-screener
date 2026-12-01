@@ -43,6 +43,7 @@ class InjectedPublicationCrash(RuntimeError):
 class PublicationCutoff:
     manifest_id: UUID
     manifest_semantic_hash: str
+    taxonomy_version_id: UUID
     processing_taxonomy_version_id: UUID
     processing_head_revision: int
     expected_parent_generation_id: UUID | None

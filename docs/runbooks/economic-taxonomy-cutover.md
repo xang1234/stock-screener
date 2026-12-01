@@ -227,7 +227,10 @@ the read and write authority; comparison projections are not live state.
 Shadow publication needs no benchmark. Its generation records `benchmark: null`.
 Its compatibility projections stay in shadow scope, so delivery never writes
 them to the legacy tables. Every other generation needs a benchmark, rollback
-included, because rollback publishes the current processing taxonomy.
+included. Rollback rebuilds legacy from the taxonomy the serving generation
+published, not the current processing taxonomy. A change sealed after that
+publication does not reach legacy readers through rollback and does not block
+it, and rollback leaves the processing head where it is.
 
 The shadow generation is still a readable preview. The Themes page economic
 catalog and the review routes serve it, unbenchmarked, and the benchmark export

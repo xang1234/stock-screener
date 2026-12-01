@@ -147,6 +147,7 @@ class EconomicTaxonomyPublicationCoordinator:
         *,
         principal: AdminPrincipal,
         selections: Sequence[Mapping[str, Any]] | None = None,
+        taxonomy_version_id: UUID | None = None,
     ) -> PublicationCutoff:
         self._require_admin(principal)
         with self.session_factory() as session:
@@ -156,7 +157,8 @@ class EconomicTaxonomyPublicationCoordinator:
                         "processing_taxonomy_version_required"
                     )
                 taxonomy = session.get(
-                    TaxonomyVersion, authority.processing_taxonomy_version_id
+                    TaxonomyVersion,
+                    taxonomy_version_id or authority.processing_taxonomy_version_id,
                 )
                 if taxonomy is None or taxonomy.status != "sealed":
                     raise PublicationInvariantError(
@@ -178,7 +180,10 @@ class EconomicTaxonomyPublicationCoordinator:
                 cutoff = PublicationCutoff(
                     manifest_id=manifest.id,
                     manifest_semantic_hash=str(manifest.semantic_hash),
-                    processing_taxonomy_version_id=taxonomy.id,
+                    taxonomy_version_id=taxonomy.id,
+                    processing_taxonomy_version_id=(
+                        authority.processing_taxonomy_version_id
+                    ),
                     processing_head_revision=authority.processing_head_revision,
                     expected_parent_generation_id=authority.serving_generation_id,
                     semantic_invalidation_revision=(
@@ -293,9 +298,6 @@ class EconomicTaxonomyPublicationCoordinator:
                             reader_keys=self.READER_KEYS,
                         )
                         authority.serving_generation_id = generation.id
-                        authority.processing_taxonomy_version_id = (
-                            generation.taxonomy_version_id
-                        )
                         authority.mode = target_mode
                         authority.authority_epoch = next_epoch
                         authority.cutover_catch_up_cursor = list(
@@ -409,6 +411,8 @@ class EconomicTaxonomyPublicationCoordinator:
             capability_id = reader_capability_manifest_id or (
                 current.reader_capability_manifest_id
             )
+            # Legacy readers get what was served, never the unpublished head (#775).
+            served_taxonomy_id = current.taxonomy_version_id
             selections = list(
                 session.get(
                     GenerationInputManifest,
@@ -433,7 +437,11 @@ class EconomicTaxonomyPublicationCoordinator:
                 self.rollback_recovery.mark_failed(str(exc))
                 raise
 
-        cutoff = self.capture_cutoff(principal=principal, selections=selections)
+        cutoff = self.capture_cutoff(
+            principal=principal,
+            selections=selections,
+            taxonomy_version_id=served_taxonomy_id,
+        )
         prepared = self.prepare_generation(
             cutoff,
             principal=principal,

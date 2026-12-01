@@ -93,9 +93,7 @@ class PublicationPreparer:
 
         with self.session_factory() as session:
             manifest = session.get(GenerationInputManifest, cutoff.manifest_id)
-            taxonomy = session.get(
-                TaxonomyVersion, cutoff.processing_taxonomy_version_id
-            )
+            taxonomy = session.get(TaxonomyVersion, cutoff.taxonomy_version_id)
             capability = session.get(
                 ReaderCapabilityManifest, reader_capability_manifest_id
             )
@@ -187,7 +185,9 @@ class PublicationPreparer:
             }
             details = {
                 "target_mode": target_mode,
-                "processing_taxonomy_version_id": str(taxonomy.id),
+                "processing_taxonomy_version_id": str(
+                    cutoff.processing_taxonomy_version_id
+                ),
                 "processing_head_revision": cutoff.processing_head_revision,
                 "expected_parent_generation_id": (
                     str(cutoff.expected_parent_generation_id)
