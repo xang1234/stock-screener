@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import unicodedata
 
 from app.database import SessionLocal
 from app.domain.economic_taxonomy.policy import DEPLOYED_POLICY_VERSIONS
@@ -290,18 +291,29 @@ def test_ungrounded_security_is_held(db_session):
 
 
 @pytest.mark.parametrize(
-    ("facets", "reason"),
+    ("facets", "reason", "status"),
     [
-        # Chinese and Korean posts carry no translation, so a copied term has no ASCII slug.
-        ({"industry": "半导体"}, "facet_value_not_normalizable"),
-        ({"industry": "   "}, "facet_value_not_normalizable"),
-        # A slug drops accented letters, so "avancées" would become "avanc_es".
-        ({"product": "puces les plus avancées"}, "facet_value_not_normalizable"),
-        # Naming needs at least one facet.
-        ({"industry": None}, "facet_required"),
+        # A value with no ASCII slug names no theme, so the claim is dropped. Chinese
+        # and Korean posts carry no translation, so a copied term has no ASCII slug.
+        ({"industry": "半导体"}, "facet_value_not_normalizable", "successful_empty"),
+        ({"industry": "   "}, "facet_value_not_normalizable", "successful_empty"),
+        # A slug drops accented letters, so "avancées" would become "avanc_es", or
+        # "avance_es" when é is spelled e plus a combining accent (NFD).
+        *(
+            (
+                {"product": unicodedata.normalize(form, "puces les plus avancées")},
+                "facet_value_not_normalizable",
+                "successful_empty",
+            )
+            for form in ("NFC", "NFD")
+        ),
+        # Naming needs at least one facet, and an extraction without one is held.
+        ({"industry": None}, "facet_required", "review_required"),
     ],
 )
-def test_candidate_whose_facets_cannot_name_a_theme_is_held(db_session, facets, reason):
+def test_candidate_whose_facets_cannot_name_a_theme_is_not_accepted(
+    db_session, facets, reason, status
+):
     provider = Provider(
         _provider_payload(_candidate(key="chips", name="Chips", facets=facets))
     )
@@ -309,8 +321,31 @@ def test_candidate_whose_facets_cannot_name_a_theme_is_held(db_session, facets, 
 
     result = _reviewer(provider).review(extraction, facet_hash="catalog-v1")
 
-    assert result.result_status == "review_required"
+    assert result.result_status == status
+    assert result.result_payload["accepted"] == []
     assert result.result_payload["held"][0]["reason"] == reason
+    assert provider.review_count == 0
+
+
+def test_claim_that_names_no_theme_does_not_hold_the_other_claims(db_session):
+    provider = Provider(
+        {
+            "status": "accepted_candidates",
+            "candidates": [
+                _candidate(key="chips", name="Chips", facets={"industry": "半导体"}),
+                _candidate(),
+            ],
+        }
+    )
+    _request, extraction = _extraction(db_session, provider)
+
+    result = _reviewer(provider).review(extraction, facet_hash="catalog-v1")
+
+    assert result.result_status == "accepted_candidates"
+    assert [row["candidate_key"] for row in result.result_payload["accepted"]] == ["memory"]
+    assert result.result_payload["held"] == [
+        {"candidate_key": "chips", "reason": "facet_value_not_normalizable"}
+    ]
 
 
 def test_claim_review_rejects_facet_values_that_are_not_economic_themes(db_session):
@@ -369,6 +404,8 @@ def test_claim_review_rejects_facet_values_that_are_not_economic_themes(db_sessi
         extraction, facet_hash="catalog-v1"
     )
 
+    # A claim that names no theme is dropped; the post's other claims proceed.
+    assert result.result_status == "accepted_candidates"
     assert {row["candidate_key"] for row in result.result_payload["accepted"]} == {
         "hbm",
         "optics",
