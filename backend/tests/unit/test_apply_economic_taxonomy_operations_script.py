@@ -18,8 +18,7 @@ from scripts.apply_economic_taxonomy_operations import main
 KEY = "test-admin-key"
 
 
-@pytest.fixture
-def themes(db_session, monkeypatch):
+def _seed(db_session, monkeypatch, *, half_merged=False):
     monkeypatch.setattr(settings, "admin_api_key", KEY)
     monkeypatch.setenv("TAXONOMY_ADMIN_KEY", KEY)
     repo = EconomicTaxonomyRepository(db_session)
@@ -35,6 +34,14 @@ def themes(db_session, monkeypatch):
         ).id
         for name in ("AI", "AI Compute", "Shipping")
     ]
+    if half_merged:
+        repo.add_theme_redirect(
+            draft.id,
+            source_theme_id=created[1],
+            target_theme_id=created[0],
+            actor="test:seed",
+            reason="redirect without the retire",
+        )
     sealed = repo.seal_draft(draft.id)
     db_session.add(
         TaxonomyAuthority(
@@ -50,6 +57,11 @@ def themes(db_session, monkeypatch):
     )
     db_session.commit()
     return created
+
+
+@pytest.fixture
+def themes(db_session, monkeypatch):
+    return _seed(db_session, monkeypatch)
 
 
 def _plan(tmp_path, ops):
@@ -157,7 +169,13 @@ def test_dry_run_failure_after_a_simulated_op_writes_nothing(
 
 @pytest.mark.parametrize(
     ("actor", "key"),
-    [("system:economic-taxonomy-refresh", KEY), ("admin:alice", "wrong")],
+    [
+        ("system:economic-taxonomy-refresh", KEY),
+        (" system:economic-taxonomy-refresh", KEY),
+        ("System:Refresh", KEY),
+        ("   ", KEY),
+        ("admin:alice", "wrong"),
+    ],
 )
 def test_refuses_system_actor_and_bad_admin_key(
     db_session, themes, tmp_path, monkeypatch, actor, key
@@ -166,4 +184,101 @@ def test_refuses_system_actor_and_bad_admin_key(
     plan = _plan(tmp_path, _merge_and_retire(themes))
 
     assert main(["--plan", plan, "--actor", actor, "--apply"]) == 2
+    assert _head(db_session)[0] == 4
+
+
+def test_invalid_plan_lists_every_problem_and_touches_nothing(
+    db_session, themes, tmp_path, capsys
+):
+    ai, compute, shipping = themes
+    ops = [
+        {"kind": "retire", "theme_id": str(shipping), "reason": "Valid first op."},
+        {
+            "kind": "retire",
+            "theme_id": str(compute),
+            "lifecycle_policy_version": "v9",
+            "reason": "Unknown field.",
+        },
+        {"kind": "facet_correction", "theme_id": str(ai), "reason": "Unsupported."},
+        {"kind": "rename", "theme_id": str(ai), "display_name": "   ", "reason": "Blank."},
+        {"kind": "rename", "theme_id": str(ai), "display_name": "x" * 241, "reason": "Long."},
+        {"kind": "merge", "source_theme_id": 7, "target_theme_id": "nope", "reason": "Types."},
+        {"kind": ["merge"], "reason": "Unhashable kind."},
+        "merge",
+    ]
+
+    assert main(["--plan", _plan(tmp_path, ops), "--actor", "admin:alice", "--apply"]) == 2
+
+    err = capsys.readouterr().err
+    assert "op 2: unknown field(s) ['lifecycle_policy_version']" in err
+    assert "op 3: kind must be one of ['merge', 'rename', 'retire']" in err
+    assert "op 4: display_name must be a non-empty string" in err
+    assert "op 5: display_name is longer than 240 characters" in err
+    assert "op 6: source_theme_id must be a non-empty string" in err
+    assert "op 6: target_theme_id is not a UUID" in err
+    assert "op 7: kind must be one of" in err
+    assert "op 8: must be a JSON object" in err
+    assert "op 1" not in err
+    assert _head(db_session)[0] == 4
+    assert db_session.scalar(select(func.count(TaxonomyOperationRequest.id))) == 0
+
+
+@pytest.mark.parametrize("contents", [None, "{not json", "[]"])
+def test_unreadable_plan_exits_2_without_traceback(
+    db_session, themes, tmp_path, capsys, contents
+):
+    path = tmp_path / "plan.json"
+    if contents is not None:
+        path.write_text(contents)
+
+    assert main(["--plan", str(path), "--actor", "admin:alice"]) == 2
+    assert capsys.readouterr().err.startswith("STOP:")
+
+
+def test_first_op_failure_says_no_ops_committed(db_session, themes, tmp_path, capsys):
+    broken = {"kind": "retire", "theme_id": str(uuid4()), "reason": "Typo."}
+
+    assert main(["--plan", _plan(tmp_path, [broken]), "--actor", "admin:alice", "--apply"]) == 1
+    assert "STOP at op 1: no ops committed" in capsys.readouterr().out
+
+
+def test_dry_run_reports_the_rolled_back_head(db_session, themes, tmp_path, capsys):
+    assert main(["--plan", _plan(tmp_path, _merge_and_retire(themes)), "--actor", "admin:alice"]) == 0
+    assert "processing_head_revision=4 (would be 6)" in capsys.readouterr().out
+
+
+def test_rename_rerun_skips_when_only_whitespace_differs(
+    db_session, themes, tmp_path, capsys
+):
+    rename = {"kind": "rename", "theme_id": str(themes[0]), "display_name": " AI Infra ", "reason": "Name."}
+    plan = _plan(tmp_path, [rename])
+
+    assert main(["--plan", plan, "--actor", "admin:alice", "--apply"]) == 0
+    capsys.readouterr()
+    assert main(["--plan", plan, "--actor", "admin:alice", "--apply"]) == 0
+    assert "applied=0 skipped=1" in capsys.readouterr().out
+    assert _head(db_session)[0] == 5
+
+
+def test_merge_runs_when_source_is_only_retired(db_session, themes, tmp_path, capsys):
+    ai, compute, _shipping = themes
+    retire = {"kind": "retire", "theme_id": str(compute), "reason": "Retired first."}
+    merge = _merge_and_retire(themes)[0]
+
+    assert main(["--plan", _plan(tmp_path, [retire, merge]), "--actor", "admin:alice", "--apply"]) == 0
+
+    assert "applied=2 skipped=0" in capsys.readouterr().out
+    _revision, head_id = _head(db_session)
+    assert db_session.get(EconomicThemeRedirect, (head_id, compute)).target_theme_id == ai
+
+
+def test_merge_with_redirect_but_active_source_fails_clearly(
+    db_session, monkeypatch, tmp_path, capsys
+):
+    themes = _seed(db_session, monkeypatch, half_merged=True)
+
+    assert main(["--plan", _plan(tmp_path, _merge_and_retire(themes)[:1]), "--actor", "admin:alice", "--apply"]) == 1
+
+    out = capsys.readouterr().out
+    assert "[1/1] merge: FAILED OperationFailed: merge_partially_applied" in out
     assert _head(db_session)[0] == 4

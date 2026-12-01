@@ -1,12 +1,13 @@
 """Apply a reviewed plan of Economic Taxonomy operations.
 
-The plan is a JSON list. Each entry has ``kind`` (merge, retire, rename or
-facet_correction), a non-empty ``reason``, and the payload fields
-``preview_operation`` reads for that kind. Both modes run the same sequence
-and stop at the first failure. Without ``--apply`` the whole sequence runs in
-one transaction that is rolled back, so each op sees the ops before it. With
-``--apply`` each op commits on its own. An op whose effect the processing head
-already has is skipped, so a rerun after a partial failure converges.
+The plan is a JSON list. Each entry has ``kind`` (merge, retire or rename), a
+non-empty ``reason``, and exactly the payload fields ``preview_operation``
+reads for that kind. The whole plan is validated before any database work.
+Both modes run the same sequence and stop at the first failure. Without
+``--apply`` the whole sequence runs in one transaction that is rolled back, so
+each op sees the ops before it. With ``--apply`` each op commits on its own.
+An op whose effect the processing head already has is skipped, so a rerun
+after a partial failure converges.
 """
 
 from __future__ import annotations
@@ -22,7 +23,11 @@ from uuid import UUID
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-KINDS = frozenset({"merge", "retire", "rename", "facet_correction"})
+FIELDS = {
+    "merge": ("source_theme_id", "target_theme_id"),
+    "retire": ("theme_id",),
+    "rename": ("theme_id", "display_name"),
+}
 WRITABLE_MODES = {"shadow", "dual", "economic"}
 
 
@@ -30,33 +35,63 @@ class OperationFailed(Exception):
     pass
 
 
+def _op_problems(op: Any, max_name: int) -> list[str]:
+    if not isinstance(op, dict):
+        return [f"must be a JSON object; got {op!r}"]
+    kind = op.get("kind")
+    if not isinstance(kind, str) or kind not in FIELDS:
+        return [f"kind must be one of {sorted(FIELDS)}; got {kind!r}"]
+    fields = ("kind", "reason", *FIELDS[kind])
+    problems = []
+    if unknown := sorted(set(op) - set(fields)):
+        problems.append(f"unknown field(s) {unknown}")
+    for name in fields[1:]:
+        value = op.get(name)
+        if not isinstance(value, str) or not value.strip():
+            problems.append(f"{name} must be a non-empty string")
+        elif name.endswith("theme_id"):
+            try:
+                UUID(value)
+            except ValueError:
+                problems.append(f"{name} is not a UUID")
+        elif name == "display_name" and len(value.strip()) > max_name:
+            problems.append(f"display_name is longer than {max_name} characters")
+    return problems
+
+
 def load_plan(path: Path) -> list[dict[str, Any]]:
+    from app.models.economic_taxonomy import EconomicThemeRevision
+
     ops = json.loads(path.read_text())
     if not isinstance(ops, list) or not ops:
         raise ValueError("plan must be a non-empty JSON list")
-    for index, op in enumerate(ops, 1):
-        if not isinstance(op, dict) or op.get("kind") not in KINDS:
-            raise ValueError(f"op {index}: kind must be one of {sorted(KINDS)}")
-        if not isinstance(op.get("reason"), str) or not op["reason"].strip():
-            raise ValueError(f"op {index}: reason is required")
+    max_name = EconomicThemeRevision.__table__.c.display_name.type.length
+    problems = [
+        f"op {index}: {problem}"
+        for index, op in enumerate(ops, 1)
+        for problem in _op_problems(op, max_name)
+    ]
+    if problems:
+        raise ValueError("invalid plan, nothing was run:\n  " + "\n  ".join(problems))
     return ops
 
 
 def reviewer_principal(config, actor: str | None, credential: str | None):
     from app.domain.economic_taxonomy.contracts import AdminPrincipal
 
-    if not actor or not actor.strip():
+    actor = (actor or "").strip()
+    if not actor:
         raise ValueError("--actor or TAXONOMY_ACTOR is required")
     # Versions made by system: subjects inherit the benchmark anchor; a
     # reviewed operation must create a new one.
-    if actor.startswith("system:"):
+    if actor.lower().startswith("system:"):
         raise ValueError("--actor must not use the reserved 'system:' prefix")
     if not config.admin_api_key:
         raise RuntimeError("admin_identity_not_configured")
     if not credential or not hmac.compare_digest(credential, config.admin_api_key):
         raise PermissionError("admin_authentication_failed")
     return AdminPrincipal(
-        subject=actor.strip(),
+        subject=actor,
         auth_method="admin_api_key",
         roles=frozenset({"taxonomy:review"}),
     )
@@ -64,38 +99,35 @@ def reviewer_principal(config, actor: str | None, credential: str | None):
 
 def _effect_present(session, head_id: UUID, payload: dict[str, Any]) -> bool:
     from app.models.economic_taxonomy import (
-        EconomicThemeFacet,
         EconomicThemeRedirect,
         EconomicThemeRevision,
     )
 
     kind = payload["operation_kind"]
     if kind == "merge":
-        redirect = session.get(
-            EconomicThemeRedirect, (head_id, UUID(str(payload["source_theme_id"])))
+        source = UUID(payload["source_theme_id"])
+        redirect = session.get(EconomicThemeRedirect, (head_id, source))
+        if redirect is None:
+            return False
+        revision = session.get(EconomicThemeRevision, (head_id, source))
+        if (
+            redirect.target_theme_id == UUID(payload["target_theme_id"])
+            and revision is not None
+            and revision.lifecycle == "retired"
+        ):
+            return True
+        # Apply would add a second redirect for the source, which it cannot.
+        raise OperationFailed(
+            f"merge_partially_applied: the head already redirects {source} to "
+            f"{redirect.target_theme_id} with source lifecycle "
+            f"{revision.lifecycle if revision else None!r}; resolve it by hand"
         )
-        return redirect is not None and redirect.target_theme_id == UUID(
-            str(payload["target_theme_id"])
-        )
-    if kind == "facet_correction":
-        row = session.get(
-            EconomicThemeFacet,
-            (
-                head_id,
-                UUID(str(payload["theme_id"])),
-                payload["dimension_key"],
-                payload["normalized_value"],
-            ),
-        )
-        return (row is None) == (payload.get("action") == "remove")
-    revision = session.get(
-        EconomicThemeRevision, (head_id, UUID(str(payload["theme_id"])))
-    )
+    revision = session.get(EconomicThemeRevision, (head_id, UUID(payload["theme_id"])))
     if revision is None:
         return False
     if kind == "retire":
         return revision.lifecycle == "retired"
-    return revision.display_name == payload["display_name"]
+    return revision.display_name == payload["display_name"].strip()
 
 
 def run_op(session, op, *, principal, epoch: int) -> tuple[str, str]:
@@ -155,19 +187,26 @@ def run_plan(session_factory, ops, *, principal, apply: bool, out=print) -> int:
                 counts["failed"] += 1
                 out(f"{label}: FAILED {type(exc).__name__}: {exc}")
                 session.rollback()
-                done = f"ops 1..{index - 1} are committed" if apply else "nothing was written"
+                if not apply:
+                    done = "nothing was written"
+                elif index == 1:
+                    done = "no ops committed"
+                else:
+                    done = f"ops 1..{index - 1} are committed"
                 out(f"STOP at op {index}: {done}; fix it and rerun")
                 break
             counts[status] += 1
             out(f"{label}: {status} {detail}")
             if apply:
                 session.commit()
-        head = session.get(TaxonomyAuthority, 1).processing_head_revision
+        would_be = session.get(TaxonomyAuthority, 1).processing_head_revision
         session.rollback()  # discards the dry run; a no-op after --apply commits
+        head = session.get(TaxonomyAuthority, 1).processing_head_revision
     mode = "apply" if apply else "dry-run (rolled back)"
+    suffix = f" (would be {would_be})" if would_be != head else ""
     out(
         f"{mode}: applied={counts['applied']} skipped={counts['skipped']} "
-        f"failed={counts['failed']} processing_head_revision={head}"
+        f"failed={counts['failed']} processing_head_revision={head}{suffix}"
     )
     return 1 if counts["failed"] else 0
 
@@ -189,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
         principal = reviewer_principal(
             settings, args.actor, os.environ.get("TAXONOMY_ADMIN_KEY")
         )
-    except (ValueError, PermissionError, RuntimeError) as exc:
+    except (OSError, ValueError, PermissionError, RuntimeError) as exc:
         print(f"STOP: {exc}", file=sys.stderr)
         return 2
     return run_plan(SessionLocal, ops, principal=principal, apply=args.apply)

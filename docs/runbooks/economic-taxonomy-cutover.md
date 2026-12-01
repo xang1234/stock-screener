@@ -373,9 +373,11 @@ does too. Processor catch-up does not.
 
 `scripts/apply_economic_taxonomy_operations.py` applies a reviewed list of
 operations to the processing head. The plan is a JSON list. Each entry has a
-`kind` (`merge`, `retire`, `rename` or `facet_correction`), a `reason`, and
-the payload fields `EconomicTaxonomyOperationService.preview_operation` reads
-for that kind:
+`kind` (`merge`, `retire` or `rename`), a `reason`, and exactly the string
+fields shown below for that kind. The command checks the whole plan before it
+opens a transaction. An unknown kind or field, a value that is not a non-empty
+string, a malformed theme id, or a `display_name` over 240 characters stops it
+with exit code 2, every problem listed and nothing run:
 
 ```json
 [
@@ -383,14 +385,13 @@ for that kind:
    "reason": "AI Compute duplicates AI."},
   {"kind": "retire", "theme_id": "<uuid>", "reason": "No evidence since V1."},
   {"kind": "rename", "theme_id": "<uuid>", "display_name": "AI Infrastructure",
-   "reason": "Governed short name."},
-  {"kind": "facet_correction", "theme_id": "<uuid>", "dimension_key": "<key>",
-   "normalized_value": "<value>", "action": "remove", "reason": "Wrong segment."}
+   "reason": "Governed short name."}
 ]
 ```
 
 The command authenticates with `TAXONOMY_ADMIN_KEY` and records `--actor` as
-the reviewer. It refuses a `system:` actor, because only a reviewed operation
+the reviewer. It refuses an empty actor and any actor that starts with `system:` in any
+case, after trimming whitespace, because only a reviewed operation
 may create a new anchor. Without `--apply` it runs the whole plan in one
 transaction and rolls it back. Each op sees the ops before it, and nothing is
 written:
@@ -400,12 +401,20 @@ written:
   --plan "$RELEASE_DIR/operations.json" --actor "$TAXONOMY_ACTOR"
 ```
 
+The dry run holds the authority row lock for the whole plan, so the processor
+and other producers wait until it finishes. Run it at a quiet time. Its summary
+prints the head revision after the rollback and, when the plan would change
+it, the revision it would reach.
+
 Read one line per op and the final summary. Then rerun with `--apply`. Each op
 previews and applies in its own transaction, holding the authority row lock,
 so the processor cannot move the head in between. Both modes stop at the
 first failure. After `--apply`, earlier ops stay committed. An op whose effect
-the head already has (theme retired, redirect present, name or facet already
-set) is skipped. So after fixing the failed entry, rerun the same plan.
+the head already has is skipped: a retired theme, a name equal to the trimmed
+`display_name`, or a merge whose redirect exists and whose source is retired.
+A merge whose source already redirects elsewhere, or redirects without being
+retired, fails with `merge_partially_applied` and needs a manual fix. So after
+fixing the failed entry, rerun the same plan.
 
 The applied operations create a new anchor. Before the next publication that
 is not shadow, rerun the benchmark export, the benchmark and its registration
