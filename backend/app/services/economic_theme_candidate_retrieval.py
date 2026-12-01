@@ -11,6 +11,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.infra.db.repositories.economic_taxonomy_repo import EconomicTaxonomyRepository
 from app.models.economic_taxonomy import (
     EconomicThemeAlias,
     EconomicThemeFacet,
@@ -60,6 +61,8 @@ def retrieve_candidates(
     """Retrieve candidates without making an identity decision."""
 
     bounded_limit = max(1, min(int(limit), RETRIEVAL_LIMIT))
+    # A retired theme is never a candidate; a merged one's matches go to its target.
+    live = EconomicTaxonomyRepository(session).live_theme_targets(taxonomy_version_id)
     revisions = session.scalars(
         select(EconomicThemeRevision).where(
             EconomicThemeRevision.taxonomy_version_id == taxonomy_version_id
@@ -127,8 +130,10 @@ def retrieve_candidates(
         if revision.theme_id in constituent_theme_ids:
             score += 1.5
             reasons.add("constituent")
-        if reasons:
-            scored[revision.theme_id] = (score, reasons)
+        target = live.get(revision.theme_id)
+        if reasons and target is not None:
+            old_score, old_reasons = scored.get(target, (0.0, set()))
+            scored[target] = (max(old_score, score), old_reasons | reasons)
 
     direct_ids = set(scored)
     if direct_ids:
@@ -137,13 +142,15 @@ def retrieve_candidates(
                 EconomicThemeRelationship.taxonomy_version_id == taxonomy_version_id
             )
         ):
-            if relationship.source_theme_id in direct_ids:
-                neighbor = relationship.target_theme_id
-            elif relationship.target_theme_id in direct_ids:
-                neighbor = relationship.source_theme_id
+            source = live.get(relationship.source_theme_id)
+            target = live.get(relationship.target_theme_id)
+            if source in direct_ids:
+                neighbor = target
+            elif target in direct_ids:
+                neighbor = source
             else:
                 continue
-            if neighbor in revision_by_id:
+            if neighbor is not None and source != target:
                 old_score, old_reasons = scored.get(neighbor, (0.0, set()))
                 scored[neighbor] = (max(old_score, 0.25), old_reasons | {"graph"})
 
@@ -154,9 +161,10 @@ def retrieve_candidates(
         str(span) for span in proposed.get("evidence_spans") or []
     ).casefold()
     for revision in revisions:
-        if evidence and _names(evidence, revision.display_name):
-            score, reasons = scored.get(revision.theme_id, (0.0, set()))
-            scored[revision.theme_id] = (score, reasons | {"evidence"})
+        target = live.get(revision.theme_id)
+        if evidence and target is not None and _names(evidence, revision.display_name):
+            score, reasons = scored.get(target, (0.0, set()))
+            scored[target] = (score, reasons | {"evidence"})
 
     ordered = sorted(
         scored.items(),

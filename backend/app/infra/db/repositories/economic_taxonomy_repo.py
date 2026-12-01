@@ -524,6 +524,30 @@ class EconomicTaxonomyRepository:
         self._session.flush()
         return row
 
+    def live_theme_targets(self, taxonomy_version_id: UUID) -> dict[UUID, UUID]:
+        """Map each theme to the live theme its claims count toward.
+
+        A live theme maps to itself and a merged one to the end of its redirect
+        chain, which sealing keeps acyclic. A theme that ends retired has no entry.
+        """
+
+        lifecycle = {
+            row.theme_id: row.lifecycle
+            for row in self._rows(EconomicThemeRevision, taxonomy_version_id)
+        }
+        redirect = {
+            row.source_theme_id: row.target_theme_id
+            for row in self._rows(EconomicThemeRedirect, taxonomy_version_id)
+        }
+        targets = {}
+        for theme_id in lifecycle:
+            target = theme_id
+            while target in redirect:
+                target = redirect[target]
+            if lifecycle[target] != "retired":
+                targets[theme_id] = target
+        return targets
+
     def clone_draft(
         self, source_version_id: UUID, *, actor: str, reason: str
     ) -> TaxonomyVersion:

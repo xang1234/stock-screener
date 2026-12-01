@@ -54,14 +54,14 @@ def get_economic_theme(
 ):
     try:
         payload = EconomicThemeReader(db).read_catalog(generation_id)
+        # A merged theme's detail is its target's.
+        wanted = EconomicThemeReader.canonical_theme_id(
+            payload, str(economic_theme_id)
+        )
     except EconomicThemeReadError as exc:
         raise _read_error(exc) from exc
     selected = next(
-        (
-            row
-            for row in payload["themes"]
-            if row["economic_theme_id"] == str(economic_theme_id)
-        ),
+        (row for row in payload["themes"] if row["economic_theme_id"] == wanted),
         None,
     )
     if selected is None:
