@@ -21,7 +21,7 @@ from app.models.economic_taxonomy_runtime import (
     ClaimAssignment,
     ThemeConstituentExposure,
 )
-from app.services.economic_theme_resolution import SHORTLIST_SIZE
+from app.services.economic_theme_resolution import SHORTLIST_SIZE, name_tokens
 
 RETRIEVAL_LIMIT = 20
 
@@ -37,10 +37,6 @@ class RetrievedThemeCandidate:
     aliases: tuple[str, ...]
     score: float
     retrieval_reasons: tuple[str, ...]
-
-
-def _tokens(value: str) -> set[str]:
-    return set(re.findall(r"[a-z0-9]+", value.casefold()))
 
 
 def _names(text: str, name: str) -> bool:
@@ -80,7 +76,7 @@ def retrieve_candidates(
     ):
         facets[row.theme_id][row.dimension_key] = row.normalized_value
 
-    proposed_tokens = _tokens(str(proposed.get("display_name") or ""))
+    proposed_tokens = name_tokens(str(proposed.get("display_name") or ""))
     proposed_facets = {
         str(key): str(value)
         for key, value in (proposed.get("normalized_facets") or {}).items()
@@ -110,12 +106,12 @@ def retrieve_candidates(
         score = 0.0
         names = [revision.display_name, *aliases[revision.theme_id]]
         for index, name in enumerate(names):
-            name_tokens = _tokens(name)
-            overlap = len(proposed_tokens & name_tokens)
+            words = name_tokens(name)
+            overlap = len(proposed_tokens & words)
             if overlap:
-                score += overlap / max(len(proposed_tokens | name_tokens), 1)
+                score += overlap / max(len(proposed_tokens | words), 1)
                 reasons.add("name" if index == 0 else "alias")
-            if proposed_tokens and proposed_tokens == name_tokens:
+            if proposed_tokens and proposed_tokens == words:
                 score += 4.0
         facet_matches = sum(
             facets[revision.theme_id].get(key) == value

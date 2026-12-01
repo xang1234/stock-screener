@@ -91,8 +91,24 @@ class ResolverDecision:
         return self.target_theme_id if quoted else None
 
 
-def _tokens(value: str) -> frozenset[str]:
-    return frozenset(re.findall(r"[a-z0-9]+", value.casefold()))
+def _singular(word: str) -> str:
+    # ponytail: trims a plural "s" only, so "batteries" and "battery" still differ, and
+    # "arms" joins "arm". Both sides trim alike, so "status" -> "statu" is harmless.
+    # "glass" and three-letter words with a vowel before the "s" (gas, bus) keep it.
+    if (
+        len(word) > 2
+        and word.endswith("s")
+        and not word.endswith("ss")
+        and (len(word) > 3 or word[1] not in "aeiouy")
+    ):
+        return word[:-1]
+    return word
+
+
+def name_tokens(value: str) -> frozenset[str]:
+    """The words a name or facet value compares by, with plural and singular alike."""
+
+    return frozenset(_singular(word) for word in re.findall(r"[a-z0-9]+", value.casefold()))
 
 
 def _coerce_candidate(value) -> ResolutionCandidate:
@@ -109,15 +125,16 @@ def _coerce_candidate(value) -> ResolutionCandidate:
 
 
 def _deterministic_pair(proposed: Mapping, existing: ResolutionCandidate):
-    proposed_tokens = _tokens(str(proposed.get("display_name") or ""))
-    existing_tokens = _tokens(existing.display_name)
+    proposed_tokens = name_tokens(str(proposed.get("display_name") or ""))
+    existing_tokens = name_tokens(existing.display_name)
     proposed_facets = dict(proposed.get("normalized_facets") or {})
     facet_conflict = any(
-        key in existing.normalized_facets and existing.normalized_facets[key] != value
+        key in existing.normalized_facets
+        and name_tokens(existing.normalized_facets[key]) != name_tokens(value)
         for key, value in proposed_facets.items()
     )
     exact_name_or_alias = any(
-        proposed_tokens == _tokens(name)
+        proposed_tokens == name_tokens(name)
         for name in (existing.display_name, *existing.aliases)
     )
     if proposed_tokens and exact_name_or_alias and not facet_conflict:

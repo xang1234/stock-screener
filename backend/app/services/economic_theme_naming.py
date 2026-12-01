@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -56,6 +57,27 @@ def _display(value: str) -> str:
         "hbm": "HBM",
     }
     return labels.get(value, value.replace("_", " ").title())
+
+
+# An uppercase word as written, such as "BTM", "FC-BGA" or "TPUs".
+_ACRONYM = re.compile(r"(?<![A-Za-z0-9])[A-Z0-9]+(?:-[A-Z0-9]+)*s?(?![A-Za-z0-9])")
+
+
+def _with_acronyms(name: str, raw_facets: Mapping[str, str | None]) -> str:
+    """Restore the casing the claim wrote: "Fc Bga Substrates" becomes "FC-BGA Substrates"."""
+
+    for raw in raw_facets.values():
+        text = str(raw or "")
+        if " " in text.strip() and not any(char.islower() for char in text):
+            continue  # an all-caps phrase ("DATA CENTERS") is not a run of acronyms
+        for acronym in _ACRONYM.findall(text):
+            if sum(char.isupper() for char in acronym) < 2:
+                continue
+            titled = " ".join(re.findall(r"[a-z0-9]+", acronym.casefold())).title()
+            name = re.sub(
+                rf"(?<![A-Za-z0-9]){re.escape(titled)}(?![A-Za-z0-9])", acronym, name
+            )
+    return name
 
 
 _AI_TOKENS = frozenset({"ai", "artificial", "intelligence"})
@@ -192,7 +214,7 @@ def name_candidate(
     if provider_namer is None:
         named = _deterministic_name(normalized)
         return NamingResult(
-            display_name=named[0] if named else None,
+            display_name=_with_acronyms(named[0], raw_facets) if named else None,
             normalized_facets=normalized,
             candidate=candidate,
             defining_facets={key: normalized[key] for key in named[1]} if named else None,
