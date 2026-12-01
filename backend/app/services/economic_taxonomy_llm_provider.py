@@ -372,9 +372,9 @@ class RoutedEconomicReservationManager:
                 operation_kind=operation_kind,
             )
         except AttemptOpen as open_attempt:
-            # A provider call times out in a quarter of the lease, so an attempt
-            # still dispatched when its request is claimed again was cut off with
-            # its worker.
+            # An attempt still dispatched when its request is claimed again was
+            # almost always cut off with its worker. A live call that outlived the
+            # lease only costs an operator requeue: a late answer still reconciles.
             if open_attempt.state == "dispatched":
                 self.budget.mark_uncertain(open_attempt.attempt_id)
             raise ProviderOutcomeUncertain("provider_attempt_open") from open_attempt
