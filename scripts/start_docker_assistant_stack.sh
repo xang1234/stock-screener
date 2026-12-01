@@ -239,6 +239,9 @@ skills:
   external_dirs:
     - /opt/external-skills
 EOF
+  if [[ -n "${EXISTING_WEB_BACKEND:-}" ]]; then
+    printf '\nweb:\n  backend: %s\n' "$EXISTING_WEB_BACKEND"
+  fi
 }
 
 render_hermes_env() {
@@ -260,7 +263,6 @@ MINIMAX_API_KEY=${MINIMAX_API_KEY:-}
 MINIMAX_BASE_URL=${MINIMAX_BASE_URL_VALUE}
 TAVILY_API_KEY=${TAVILY_API_KEY:-}
 SERPER_API_KEY=${SERPER_API_KEY:-}
-FIRECRAWL_API_KEY=${FIRECRAWL_API_KEY:-}
 EOF
 }
 
@@ -292,6 +294,10 @@ if [[ "$DRY_RUN" == "true" ]]; then
 fi
 
 mkdir -p "$HERMES_DATA_DIR"
+EXISTING_WEB_BACKEND=""
+if [[ -f "$HERMES_DATA_DIR/config.yaml" ]]; then
+  EXISTING_WEB_BACKEND="$(awk '/^web:/ { in_web = 1; next } /^[^[:space:]]/ { in_web = 0 } in_web && $1 == "backend:" { print $2; exit }' "$HERMES_DATA_DIR/config.yaml")"
+fi
 render_hermes_config > "$HERMES_DATA_DIR/config.yaml"
 render_hermes_env > "$HERMES_DATA_DIR/.env"
 chmod 600 "$HERMES_DATA_DIR/config.yaml" "$HERMES_DATA_DIR/.env"
