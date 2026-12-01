@@ -22,7 +22,7 @@ DEPLOYED_POLICY_VERSIONS = {
     "resolver": "economic-resolver-v2",
     "naming": "economic-naming-v6",
     "derivation": "economic-derivation-v1",
-    "lifecycle": "economic-lifecycle-v1",
+    "lifecycle": "economic-lifecycle-v2",
 }
 
 
