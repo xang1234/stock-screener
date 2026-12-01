@@ -25,6 +25,7 @@ from app.models.economic_taxonomy_runtime import (
 )
 from app.services.economic_exposure_extraction import (
     CAPACITY_UNAVAILABLE,
+    ProviderOutcomeUncertain,
     RetryableProviderError,
     TerminalProviderError,
     UncertainProviderError,
@@ -44,6 +45,7 @@ from app.services.llm.llm_service import (
 )
 from app.services.social_anthropic_llm import AnthropicMeteredLLM
 from app.services.social_llm_budget_service import (
+    AttemptOpen,
     SocialEconomicReservationManager,
     SocialLLMBudgetService,
 )
@@ -353,21 +355,29 @@ class RoutedEconomicReservationManager:
         price = self.budget.price(self.model)
         if price is None:
             return None
-        return SocialEconomicReservationManager(
-            self.budget,
-            work_ids=(social_work_id,),
-            maximum_usd=price.cost(self.INPUT_TOKEN_LIMIT, self.OUTPUT_TOKEN_LIMIT),
-            now=datetime.now(timezone.utc),
-            pricing_version=price.version,
-            input_token_limit=self.INPUT_TOKEN_LIMIT,
-            output_token_limit=self.OUTPUT_TOKEN_LIMIT,
-        ).reserve(
-            attempt_key=attempt_key,
-            logical_request_id=(
-                f"{logical_request_id}:requeue-{requeues}" if requeues else logical_request_id
-            ),
-            operation_kind=operation_kind,
-        )
+        try:
+            return SocialEconomicReservationManager(
+                self.budget,
+                work_ids=(social_work_id,),
+                maximum_usd=price.cost(self.INPUT_TOKEN_LIMIT, self.OUTPUT_TOKEN_LIMIT),
+                now=datetime.now(timezone.utc),
+                pricing_version=price.version,
+                input_token_limit=self.INPUT_TOKEN_LIMIT,
+                output_token_limit=self.OUTPUT_TOKEN_LIMIT,
+            ).reserve(
+                attempt_key=attempt_key,
+                logical_request_id=(
+                    f"{logical_request_id}:requeue-{requeues}" if requeues else logical_request_id
+                ),
+                operation_kind=operation_kind,
+            )
+        except AttemptOpen as open_attempt:
+            # A provider call times out in a quarter of the lease, so an attempt
+            # still dispatched when its request is claimed again was cut off with
+            # its worker.
+            if open_attempt.state == "dispatched":
+                self.budget.mark_uncertain(open_attempt.attempt_id)
+            raise ProviderOutcomeUncertain("provider_attempt_open") from open_attempt
 
 
 def build_economic_taxonomy_provider(session_factory):

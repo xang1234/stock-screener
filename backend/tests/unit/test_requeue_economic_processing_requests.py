@@ -16,6 +16,7 @@ from app.models.economic_taxonomy_runtime import (
     TaxonomyAuthority,
     TaxonomySourceRevisionLog,
 )
+from app.services.economic_exposure_extraction import ProviderOutcomeUncertain
 from app.services.economic_source_admission import (
     EconomicSourceAdmissionService,
     EvidenceAdmission,
@@ -77,13 +78,13 @@ def test_a_stale_worker_cannot_take_the_budget_operation_a_requeue_opens(monkeyp
     service.process(limit=1, worker_id="worker:test")
     _provider, reservations = build_economic_taxonomy_provider(SessionLocal)
 
-    stale = reservations.reserve(
-        attempt_key="stale-dispatch", logical_request_id=request_id, operation_kind="extract"
-    )
+    with pytest.raises(ProviderOutcomeUncertain):
+        reservations.reserve(
+            attempt_key="stale-dispatch", logical_request_id=request_id, operation_kind="extract"
+        )
     requeue(SessionLocal, NOW, apply=True)
     result = service.process(limit=1, worker_id="worker:test")
 
-    assert stale is None
     assert (result["processed"], outcomes(request_id)[0]) == (1, ("completed", "completed"))
 
 
