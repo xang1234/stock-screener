@@ -3,7 +3,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from sqlalchemy import select
+import pytest
+from sqlalchemy import event, select
 
 from app.domain.economic_taxonomy.contracts import AdminPrincipal
 from app.infra.db.repositories.economic_taxonomy_repo import EconomicTaxonomyRepository
@@ -12,6 +13,7 @@ from app.models.economic_taxonomy_runtime import (
     GenerationInputManifest,
     InterpretationSet,
     TaxonomyAuthority,
+    TaxonomyOperationEvent,
     TaxonomySourceRevisionLog,
 )
 from app.services.economic_taxonomy_operations import EconomicTaxonomyOperationService
@@ -123,6 +125,24 @@ def test_reactivated_theme_can_become_dormant_again_without_losing_timestamp():
         "dormant",
     ]
     assert dormant_again.reactivated_at == reactivated.reactivated_at
+
+
+def test_a_root_exactly_thirty_days_old_still_counts_as_support():
+    boundary = (_root(days=30),)
+    just_past = (
+        LifecycleRoot(uuid4(), NOW - timedelta(days=30, seconds=1)),
+    )
+
+    def state(lifecycle, roots, **extra):
+        theme = LifecycleTheme(
+            theme_id=uuid4(), state=lifecycle, roots=roots, **extra
+        )
+        return EconomicThemeLifecycleService.evaluate(theme, as_of=NOW).state
+
+    assert state("provisional", boundary) == "provisional"
+    assert state("provisional", just_past) == "retired"
+    assert state("retired", boundary, retired_by_policy=True) == "provisional"
+    assert state("retired", just_past, retired_by_policy=True) == "retired"
 
 
 def test_established_themes_never_retire_and_operator_retirement_sticks():
@@ -284,6 +304,26 @@ def _run_lifecycle(db_session, interpretation_id, *, as_of):
     return result
 
 
+def _operator_apply(db_session, request):
+    operator = AdminPrincipal(
+        subject="admin:alice",
+        auth_method="admin_api_key",
+        roles=frozenset({"taxonomy:review"}),
+    )
+    operations = EconomicTaxonomyOperationService(db_session)
+    preview = operations.preview_operation(
+        request, principal=operator, expected_epoch=4
+    )
+    applied = operations.apply_operation(
+        preview.preview_id,
+        principal=operator,
+        reason="Operator decision.",
+        expected_epoch=4,
+    )
+    db_session.commit()
+    return applied
+
+
 def _lifecycles(db_session, ids):
     head = db_session.get(TaxonomyAuthority, 1).processing_taxonomy_version_id
     return {
@@ -362,24 +402,9 @@ def test_new_root_revives_an_automatically_retired_theme_but_not_an_operator_ret
     )
     _run_lifecycle(db_session, interpretation_id, as_of=NOW)
     # The operator confirms one automatic retirement.
-    operator = AdminPrincipal(
-        subject="admin:alice",
-        auth_method="admin_api_key",
-        roles=frozenset({"taxonomy:review"}),
+    _operator_apply(
+        db_session, {"operation_kind": "retire", "theme_id": str(ids["Operator"])}
     )
-    operations = EconomicTaxonomyOperationService(db_session)
-    preview = operations.preview_operation(
-        {"operation_kind": "retire", "theme_id": str(ids["Operator"])},
-        principal=operator,
-        expected_epoch=4,
-    )
-    operations.apply_operation(
-        preview.preview_id,
-        principal=operator,
-        reason="Not an economic theme.",
-        expected_epoch=4,
-    )
-    db_session.commit()
     retired = _lifecycles(db_session, ids)
 
     later = NOW + timedelta(days=10)
@@ -391,6 +416,10 @@ def test_new_root_revives_an_automatically_retired_theme_but_not_an_operator_ret
         ],
     )
     revival = _run_lifecycle(db_session, interpretation_id, as_of=later)
+    head_after_revival = db_session.get(
+        TaxonomyAuthority, 1
+    ).processing_taxonomy_version_id
+    rerun = _run_lifecycle(db_session, interpretation_id, as_of=later)
 
     assert retired == {"Automatic": "retired", "Operator": "retired"}
     assert revival.transition_count == 1
@@ -398,3 +427,126 @@ def test_new_root_revives_an_automatically_retired_theme_but_not_an_operator_ret
         "Automatic": "provisional",
         "Operator": "retired",
     }
+    assert rerun.transition_count == 0
+    assert (
+        db_session.get(TaxonomyAuthority, 1).processing_taxonomy_version_id
+        == head_after_revival
+    )
+
+
+def test_operator_change_applied_after_a_policy_retirement_wins_over_timestamps(
+    db_session, monkeypatch, request
+):
+    def transaction_start(_mapper, _connection, event_row):
+        # PostgreSQL stamps the transaction start: an operator transaction that
+        # began first, waited on the fence, and applied second sorts earlier.
+        event_row.created_at = (
+            NOW if event_row.actor_subject == SYSTEM.subject else NOW - timedelta(seconds=1)
+        )
+
+    event.listen(TaxonomyOperationEvent, "before_insert", transaction_start)
+    request.addfinalizer(
+        lambda: event.remove(TaxonomyOperationEvent, "before_insert", transaction_start)
+    )
+    ids, interpretation_id = _seed(
+        db_session,
+        ("Merged", "provisional"),
+        ("Overridden", "provisional"),
+        ("Target", "established"),
+    )
+    _published_roots(
+        monkeypatch,
+        [
+            (ids["Merged"], NOW - timedelta(days=31)),
+            (ids["Overridden"], NOW - timedelta(days=31)),
+            (ids["Target"], NOW - timedelta(days=1)),
+        ],
+    )
+    _run_lifecycle(db_session, interpretation_id, as_of=NOW)
+    _operator_apply(
+        db_session,
+        {
+            "operation_kind": "merge",
+            "source_theme_id": str(ids["Merged"]),
+            "target_theme_id": str(ids["Target"]),
+        },
+    )
+    _operator_apply(
+        db_session,
+        {
+            "operation_kind": "lifecycle_override",
+            "theme_id": str(ids["Overridden"]),
+            "lifecycle": "retired",
+        },
+    )
+
+    later = NOW + timedelta(days=10)
+    _published_roots(
+        monkeypatch, [(theme_id, later - timedelta(days=1)) for theme_id in ids.values()]
+    )
+    revival = _run_lifecycle(db_session, interpretation_id, as_of=later)
+
+    assert revival.transition_count == 0
+    assert _lifecycles(db_session, ids) == {
+        "Merged": "retired",
+        "Overridden": "retired",
+        "Target": "established",
+    }
+
+
+def test_operator_retirement_between_planning_and_apply_is_not_undone(
+    db_session, monkeypatch
+):
+    ids, interpretation_id = _seed(db_session, ("Automatic", "provisional"))
+    _published_roots(monkeypatch, [(ids["Automatic"], NOW - timedelta(days=31))])
+    _run_lifecycle(db_session, interpretation_id, as_of=NOW)
+    later = NOW + timedelta(days=10)
+    _published_roots(monkeypatch, [(ids["Automatic"], later - timedelta(days=1))])
+    plan = EconomicThemeLifecycleService._load_themes
+
+    def operator_retires_after_planning(self, **kwargs):
+        themes = plan(self, **kwargs)
+        _operator_apply(
+            db_session,
+            {"operation_kind": "retire", "theme_id": str(ids["Automatic"])},
+        )
+        return themes
+
+    monkeypatch.setattr(
+        EconomicThemeLifecycleService, "_load_themes", operator_retires_after_planning
+    )
+    revival = _run_lifecycle(db_session, interpretation_id, as_of=later)
+
+    assert revival.transition_count == 0
+    assert _lifecycles(db_session, ids) == {"Automatic": "retired"}
+
+
+def test_each_transition_commits_so_a_crash_keeps_earlier_progress(
+    db_session, monkeypatch
+):
+    ids, interpretation_id = _seed(
+        db_session, ("First", "provisional"), ("Second", "provisional")
+    )
+    _published_roots(monkeypatch, [])
+    apply = EconomicTaxonomyOperationService.apply_operation
+    calls = []
+
+    def crash_on_second_apply(self, *args, **kwargs):
+        calls.append(kwargs)
+        if len(calls) == 2:
+            raise RuntimeError("worker lost")
+        return apply(self, *args, **kwargs)
+
+    monkeypatch.setattr(
+        EconomicTaxonomyOperationService, "apply_operation", crash_on_second_apply
+    )
+    with pytest.raises(RuntimeError, match="worker lost"):
+        _run_lifecycle(db_session, interpretation_id, as_of=NOW)
+    db_session.rollback()
+    after_crash = sorted(_lifecycles(db_session, ids).values())
+    monkeypatch.setattr(EconomicTaxonomyOperationService, "apply_operation", apply)
+    rerun = _run_lifecycle(db_session, interpretation_id, as_of=NOW)
+
+    assert after_crash == ["provisional", "retired"]
+    assert rerun.transition_count == 1
+    assert _lifecycles(db_session, ids) == {"First": "retired", "Second": "retired"}
