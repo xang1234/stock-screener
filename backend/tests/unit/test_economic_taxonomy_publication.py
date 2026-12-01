@@ -434,6 +434,10 @@ def test_healthy_rollback_projects_economic_developments(db_session, monkeypatch
         target_mode="economic",
     )
     coordinator.publish_generation(first.id, principal=ADMIN)
+    # Links map through the served taxonomy, never the unpublished head (#775).
+    _advance_processing_head(
+        db_session, taxonomy, actor=SYSTEM_ACTOR, theme_name="Tanker Shipping"
+    )
     projected = []
     monkeypatch.setattr(
         publication_module,
@@ -767,6 +771,85 @@ def test_rollback_serves_the_published_taxonomy_not_the_processing_head(db_sessi
         authority = check.get(TaxonomyAuthority, 1)
         assert authority.mode == "legacy"
         assert authority.processing_taxonomy_version_id == renamed.id
+
+
+def test_rollback_refuses_a_generation_superseded_before_capture(db_session):
+    # A refresh published between rollback's read and its capture: rollback
+    # must not supersede it with a legacy generation built from older inputs.
+    taxonomy, capability = _seed(db_session)
+    _prepare_and_publish(db_session, capability, "economic")
+    coordinator = _coordinator(db_session)
+    capture = coordinator.capture_cutoff
+
+    def refresh_then_capture(**kwargs):
+        _advance_processing_head(
+            db_session, taxonomy, actor=SYSTEM_ACTOR, theme_name="Tanker Shipping"
+        )
+        _prepare_and_publish(db_session, capability, "economic")
+        return capture(**kwargs)
+
+    coordinator.capture_cutoff = refresh_then_capture
+
+    with pytest.raises(ManifestChanged, match="serving_generation_changed"):
+        coordinator.rollback(principal=ADMIN)
+    with db_session.__class__(bind=db_session.get_bind()) as check:
+        assert check.get(TaxonomyAuthority, 1).mode == "economic"
+
+
+def test_rollback_recovery_refuses_a_generation_no_longer_serving(db_session):
+    _taxonomy, capability = _seed(db_session)
+    coordinator = _coordinator(
+        db_session, compatibility_builder=_legacy_theme_compatibility(uuid4())
+    )
+    first = coordinator.prepare_generation(
+        coordinator.capture_cutoff(principal=ADMIN, selections=[]),
+        principal=ADMIN,
+        reader_capability_manifest_id=capability.id,
+        target_mode="economic",
+    )
+    coordinator.publish_generation(first.id, principal=ADMIN)
+    begin = coordinator.rollback_recovery.begin
+
+    def refresh_then_begin(**kwargs):
+        _deliver_all(db_session)
+        _prepare_and_publish(db_session, capability, "economic")
+        return begin(**kwargs)
+
+    coordinator.rollback_recovery.begin = refresh_then_begin
+
+    with pytest.raises(ManifestChanged, match="serving_generation_changed"):
+        coordinator.rollback(principal=ADMIN)
+    with db_session.__class__(bind=db_session.get_bind()) as check:
+        authority = check.get(TaxonomyAuthority, 1)
+        assert (authority.mode, authority.writes_fenced) == ("economic", False)
+
+
+@pytest.mark.parametrize("benchmarked", [False, True])
+def test_rollback_from_shadow_leaves_legacy_as_it_served(db_session, benchmarked):
+    # Legacy stayed authoritative through shadow and never received its
+    # projections, so rollback delivers none and needs no benchmark.
+    _taxonomy, capability = _seed(
+        db_session, include_benchmark=benchmarked, mode="legacy"
+    )
+    theme_id = uuid4()
+    coordinator = _coordinator(
+        db_session, compatibility_builder=_legacy_theme_compatibility(theme_id)
+    )
+    shadow = coordinator.prepare_generation(
+        coordinator.capture_cutoff(principal=ADMIN, selections=[]),
+        principal=ADMIN,
+        reader_capability_manifest_id=capability.id,
+        target_mode="shadow",
+    )
+    coordinator.publish_generation(shadow.id, principal=ADMIN)
+
+    for _ in range(2):  # a repeated rollback must not deliver it either
+        coordinator.rollback(principal=ADMIN)
+        _deliver_all(db_session)
+
+    assert _legacy_clusters(db_session, theme_id) == []
+    with db_session.__class__(bind=db_session.get_bind()) as check:
+        assert check.get(TaxonomyAuthority, 1).mode == "legacy"
 
 
 def test_processor_lineage_without_a_reviewed_anchor_fails_closed(db_session):
