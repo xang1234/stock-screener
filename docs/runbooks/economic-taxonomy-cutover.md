@@ -369,6 +369,49 @@ operation creates a new anchor. It needs a new report and registration before
 the next generation that is not shadow, a rollback included. A policy change
 does too. Processor catch-up does not.
 
+### Applying reviewed operations
+
+`scripts/apply_economic_taxonomy_operations.py` applies a reviewed list of
+operations to the processing head. The plan is a JSON list. Each entry has a
+`kind` (`merge`, `retire`, `rename` or `facet_correction`), a `reason`, and
+the payload fields `EconomicTaxonomyOperationService.preview_operation` reads
+for that kind:
+
+```json
+[
+  {"kind": "merge", "source_theme_id": "<uuid>", "target_theme_id": "<uuid>",
+   "reason": "AI Compute duplicates AI."},
+  {"kind": "retire", "theme_id": "<uuid>", "reason": "No evidence since V1."},
+  {"kind": "rename", "theme_id": "<uuid>", "display_name": "AI Infrastructure",
+   "reason": "Governed short name."},
+  {"kind": "facet_correction", "theme_id": "<uuid>", "dimension_key": "<key>",
+   "normalized_value": "<value>", "action": "remove", "reason": "Wrong segment."}
+]
+```
+
+The command authenticates with `TAXONOMY_ADMIN_KEY` and records `--actor` as
+the reviewer. It refuses a `system:` actor, because only a reviewed operation
+may create a new anchor. Without `--apply` it runs the whole plan in one
+transaction and rolls it back. Each op sees the ops before it, and nothing is
+written:
+
+```bash
+./venv/bin/python scripts/apply_economic_taxonomy_operations.py \
+  --plan "$RELEASE_DIR/operations.json" --actor "$TAXONOMY_ACTOR"
+```
+
+Read one line per op and the final summary. Then rerun with `--apply`. Each op
+previews and applies in its own transaction, holding the authority row lock,
+so the processor cannot move the head in between. Both modes stop at the
+first failure. After `--apply`, earlier ops stay committed. An op whose effect
+the head already has (theme retired, redirect present, name or facet already
+set) is skipped. So after fixing the failed entry, rerun the same plan.
+
+The applied operations create a new anchor. Before the next publication that
+is not shadow, rerun the benchmark export, the benchmark and its registration
+above against the new anchor's semantic hash. Then publish manually with
+`publish_economic_taxonomy.py`. The tool never publishes.
+
 ## 5. Enter dual and drain required compatibility work
 
 After reviewed mappings, split allocations, Social conflicts, development
