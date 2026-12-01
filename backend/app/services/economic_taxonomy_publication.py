@@ -77,7 +77,10 @@ from app.services.economic_taxonomy_publication_validation import (
     verified_benchmark,
     verify_generation,
 )
-from app.services.economic_taxonomy_rollback_recovery import RollbackRecovery
+from app.services.economic_taxonomy_rollback_recovery import (
+    RollbackRecovery,
+    require_serving,
+)
 from app.services.economic_taxonomy_runtime import EconomicTaxonomyRuntimeService
 
 __all__ = (
@@ -147,7 +150,7 @@ class EconomicTaxonomyPublicationCoordinator:
         *,
         principal: AdminPrincipal,
         selections: Sequence[Mapping[str, Any]] | None = None,
-        taxonomy_version_id: UUID | None = None,
+        rollback_from_generation_id: UUID | None = None,
     ) -> PublicationCutoff:
         self._require_admin(principal)
         with self.session_factory() as session:
@@ -156,10 +159,17 @@ class EconomicTaxonomyPublicationCoordinator:
                     raise PublicationInvariantError(
                         "processing_taxonomy_version_required"
                     )
-                taxonomy = session.get(
-                    TaxonomyVersion,
-                    taxonomy_version_id or authority.processing_taxonomy_version_id,
-                )
+                taxonomy_id = authority.processing_taxonomy_version_id
+                if rollback_from_generation_id is not None:
+                    # Legacy gets what this generation served, never the
+                    # unpublished head, and only while it still serves (#775).
+                    require_serving(authority, rollback_from_generation_id)
+                    served = session.get(ServingGeneration, rollback_from_generation_id)
+                    taxonomy_id = served.taxonomy_version_id
+                    selections = session.get(
+                        GenerationInputManifest, served.generation_input_manifest_id
+                    ).selections
+                taxonomy = session.get(TaxonomyVersion, taxonomy_id)
                 if taxonomy is None or taxonomy.status != "sealed":
                     raise PublicationInvariantError(
                         "sealed_processing_taxonomy_required"
@@ -411,14 +421,6 @@ class EconomicTaxonomyPublicationCoordinator:
             capability_id = reader_capability_manifest_id or (
                 current.reader_capability_manifest_id
             )
-            # Legacy readers get what was served, never the unpublished head (#775).
-            served_taxonomy_id = current.taxonomy_version_id
-            selections = list(
-                session.get(
-                    GenerationInputManifest,
-                    current.generation_input_manifest_id,
-                ).selections
-            )
             healthy = EconomicTaxonomyRuntimeService(session).generation_acknowledged(
                 current_id
             )
@@ -438,9 +440,7 @@ class EconomicTaxonomyPublicationCoordinator:
                 raise
 
         cutoff = self.capture_cutoff(
-            principal=principal,
-            selections=selections,
-            taxonomy_version_id=served_taxonomy_id,
+            principal=principal, rollback_from_generation_id=current_id
         )
         prepared = self.prepare_generation(
             cutoff,

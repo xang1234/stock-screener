@@ -21,9 +21,16 @@ from app.models.economic_taxonomy_runtime import (
 from app.services.economic_taxonomy_fence import exclusive_publication
 from app.services.economic_taxonomy_publication_contracts import (
     CompatibilityNotAcknowledged,
+    ManifestChanged,
 )
 from app.services.economic_taxonomy_runtime import EconomicTaxonomyRuntimeService
 from app.utils.file_hashing import canonical_json_sha256 as _hash
+
+
+def require_serving(authority: TaxonomyAuthority, generation_id: UUID) -> None:
+    """Rollback read this generation before the lock; act only while it serves."""
+    if authority.serving_generation_id != generation_id:
+        raise ManifestChanged("serving_generation_changed")
 
 
 class RollbackRecovery:
@@ -40,6 +47,7 @@ class RollbackRecovery:
     ) -> None:
         with self.session_factory() as session:  # noqa: SIM117
             with exclusive_publication(session) as authority:
+                require_serving(authority, generation_id)
                 authority.writes_fenced = True
                 authority.rollback_state = "rollback_recovery"
                 authority.rollback_reason = reason
