@@ -91,7 +91,15 @@ JSON schema:"""
 _REVIEW_SYSTEM = """You review extracted economic-theme candidates against their evidence.
 Return one JSON object only with decisions, one per candidate. Each decision has
 candidate_key, decision (accepted, held, or rejected), and reason. Accept only claims
-whose theme, mechanism, facets, securities, and quoted evidence are mutually supported."""
+whose theme, mechanism, facets, securities, and quoted evidence are mutually supported.
+Every facet value must name an investable economic category, such as an industry,
+product, technology, commodity, or class of customer. Otherwise reject the candidate
+with reason not_economic_theme, even when the evidence supports it. Reject:
+- a generic business or financial term: customers, biggest customer, sales, revenue,
+  free cash flow, capex, acquisition, selloff, sector, investment year;
+- a count of customers, people, or employees;
+- a region or country that is the candidate's only facet;
+- a value not written in English."""
 
 _RESOLVE_SYSTEM = """You decide how each proposed economic theme relates to the existing themes
 shortlisted for it. Return one JSON object that matches the JSON schema at the end of this

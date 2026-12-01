@@ -242,6 +242,14 @@ class EconomicExposureClaimReviewer:
         ):
             return "technical_setup_not_theme"
         facets = candidate.get("raw_facets") or {}
+        if any(
+            not char.isascii() and char.isalnum()
+            for value in facets.values()
+            if value is not None
+            for char in str(value)
+        ):
+            # The slug drops non-ASCII letters: "avancées" would become "avanc_es".
+            return "facet_value_not_normalizable"
         try:
             normalized_facets = {
                 str(key): normalize_facet(str(key), str(value))
@@ -249,7 +257,7 @@ class EconomicExposureClaimReviewer:
                 if key in self.approved_dimensions and value is not None
             }
         except ValueError:
-            # A value with no ASCII slug, such as a term copied from a Chinese post.
+            # A value with no letter or digit.
             return "facet_value_not_normalizable"
         if not normalized_facets:
             return "facet_required"
