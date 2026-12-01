@@ -101,15 +101,16 @@ __all__ = (
 
 
 def _project_economic_developments(
-    session: Session, authority: TaxonomyAuthority
+    session: Session, authority: TaxonomyAuthority, *, taxonomy_version_id: UUID
 ) -> None:
     """Rollback: legacy links for developments recorded under economic authority (#513).
 
     Runs in the switch's transaction under the exclusive fence, which has
     drained producers, so none commits between the links and legacy mode.
+    Links map through the rollback generation's taxonomy, not the head (#775).
     """
-    if authority.mode != "legacy" and authority.processing_taxonomy_version_id:
-        project_economic_developments(session, authority.processing_taxonomy_version_id)
+    if authority.mode != "legacy":
+        project_economic_developments(session, taxonomy_version_id)
 
 
 def _utcnow() -> datetime:
@@ -451,7 +452,10 @@ class EconomicTaxonomyPublicationCoordinator:
         return self.publish_generation(
             prepared.id,
             principal=principal,
-            before_switch=_project_economic_developments,
+            before_switch=partial(
+                _project_economic_developments,
+                taxonomy_version_id=prepared.taxonomy_version_id,
+            ),
         )
 
     def refresh_rollback_availability(self) -> str:
