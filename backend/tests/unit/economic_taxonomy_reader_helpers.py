@@ -40,7 +40,34 @@ from sqlalchemy import select
 NOW = datetime(2026, 9, 21, 12, 0, tzinfo=timezone.utc)
 
 
-def seed_generation(db, *, display_name="AI Memory", set_serving=True):
+def successor_version(db, version_id, retired_theme_id, *, redirect_to=None):
+    """Seal a child version that retires one theme, merging it when redirected,
+    the same rows a reviewed retire or merge operation writes."""
+
+    repo = EconomicTaxonomyRepository(db)
+    draft = repo.clone_draft(version_id, actor="test:reader", reason="lifecycle")
+    db.get(EconomicThemeRevision, (draft.id, retired_theme_id)).lifecycle = "retired"
+    if redirect_to is not None:
+        repo.add_theme_redirect(
+            draft.id,
+            source_theme_id=retired_theme_id,
+            target_theme_id=redirect_to,
+            actor="test:reader",
+            reason="duplicate theme",
+        )
+    sealed = repo.seal_draft(draft.id)
+    db.commit()
+    return sealed
+
+
+def seed_generation(
+    db,
+    *,
+    display_name="AI Memory",
+    set_serving=True,
+    retire_semiconductors=False,
+    merge_memory_into_semiconductors=False,
+):
     taxonomy = TaxonomyVersion(
         status="draft",
         created_by="test:reader",
@@ -58,7 +85,9 @@ def seed_generation(db, *, display_name="AI Memory", set_serving=True):
                 display_name=display_name,
                 definition="Memory demand serving AI workloads.",
                 mechanism="AI infrastructure increases memory intensity.",
-                lifecycle="established",
+                lifecycle=(
+                    "retired" if merge_memory_into_semiconductors else "established"
+                ),
                 lifecycle_policy_version="lifecycle-v1",
                 created_by="test:reader",
             ),
@@ -68,7 +97,7 @@ def seed_generation(db, *, display_name="AI Memory", set_serving=True):
                 display_name="Semiconductors",
                 definition="Semiconductor economic exposure.",
                 mechanism="Chip demand and supply economics.",
-                lifecycle="established",
+                lifecycle="retired" if retire_semiconductors else "established",
                 lifecycle_policy_version="lifecycle-v1",
                 created_by="test:reader",
             ),
@@ -142,6 +171,14 @@ def seed_generation(db, *, display_name="AI Memory", set_serving=True):
         )
     )
     db.flush()
+    if merge_memory_into_semiconductors:
+        EconomicTaxonomyRepository(db).add_theme_redirect(
+            taxonomy.id,
+            source_theme_id=memory.id,
+            target_theme_id=semiconductors.id,
+            actor="test:reader",
+            reason="duplicate theme",
+        )
     EconomicTaxonomyRepository(db).seal_draft(taxonomy.id)
     development_identity = uuid4()
     db.add(

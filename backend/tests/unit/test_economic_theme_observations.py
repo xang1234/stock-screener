@@ -25,6 +25,7 @@ from app.models.economic_taxonomy_runtime import (
     ReaderSnapshotEntry,
     ServingGeneration,
     TaxonomyAuthority,
+    ThemeMetric,
     ThemeObservation,
     ThemeSignalObservation,
 )
@@ -43,6 +44,8 @@ from app.services.economic_theme_observation_service import (
     EconomicThemeObservationService,
     materialize_assignment_facts,
 )
+
+from .economic_taxonomy_reader_helpers import successor_version
 
 NOW = datetime(2026, 9, 21, 8, 0, tzinfo=timezone.utc)
 
@@ -428,3 +431,81 @@ def test_snapshot_filters_observations_by_pinned_lens_eligibility(db_session):
     assert by_id[str(child.id)]["signals"] == []
 
 
+
+
+def _catalog_and_metrics(db_session, taxonomy, generation):
+    """Build a successor version's catalog and metrics over the same claims."""
+
+    bundle = build_snapshot_bundle(
+        db_session,
+        GenerationSnapshotInputs(
+            taxonomy_version_id=taxonomy.id,
+            interpretation_set_id=generation.interpretation_set_id,
+            generation_input_manifest_id=generation.generation_input_manifest_id,
+            metrics_revision_id=generation.metrics_revision_id,
+            created_by="test:publisher",
+        ),
+    )
+    catalog = db_session.scalar(
+        select(ReaderSnapshotEntry).where(
+            ReaderSnapshotEntry.reader_snapshot_bundle_id == bundle.id,
+            ReaderSnapshotEntry.snapshot_kind == "economic_themes",
+        )
+    ).payload
+    metrics = EconomicThemeMetricsService(db_session).calculate_metrics(
+        taxonomy_version_id=taxonomy.id,
+        interpretation_set_id=generation.interpretation_set_id,
+        generation_input_manifest_id=generation.generation_input_manifest_id,
+        as_of=NOW,
+        actor="test:publisher",
+    )
+    metric_rows = db_session.scalars(
+        select(ThemeMetric).where(ThemeMetric.metrics_revision_id == metrics.id)
+    ).all()
+    return (
+        {row["economic_theme_id"]: row for row in catalog["themes"]},
+        {(row.economic_theme_id, row.ranking_view): row for row in metric_rows},
+    )
+
+
+def _materialized(db_session):
+    taxonomy, parent, child, admitted, attempt, _assignment, eligibility = _setup(
+        db_session
+    )
+    materialize_assignment_facts(
+        db_session,
+        classification_attempt_id=attempt.id,
+        evidence_channels=eligibility.evidence_channels,
+        taxonomy_version_id=taxonomy.id,
+        detector_policy_version="signals-v1",
+    )
+    generation = _generation(db_session, taxonomy, admitted, attempt, eligibility)
+    return taxonomy, parent, child, generation
+
+
+def test_merged_theme_claims_count_toward_its_target(db_session):
+    taxonomy, parent, child, generation = _materialized(db_session)
+    merged = successor_version(db_session, taxonomy.id, child.id, redirect_to=parent.id)
+
+    themes, metrics = _catalog_and_metrics(db_session, merged, generation)
+
+    target = themes[str(parent.id)]
+    assert set(themes) == {str(parent.id)}
+    assert [row["canonical_symbol"] for row in target["constituents"]] == ["FCX"]
+    assert target["direct_observation_count"] == 2
+    assert target["deduplicated_source_family_count"] == 1
+    assert {theme_id for theme_id, _view in metrics} == {parent.id}
+    assert metrics[(parent.id, "narrative_attention")].available
+
+
+def test_retired_theme_leaves_catalog_and_metrics_without_moving_claims(db_session):
+    taxonomy, parent, child, generation = _materialized(db_session)
+    retired = successor_version(db_session, taxonomy.id, child.id)
+
+    themes, metrics = _catalog_and_metrics(db_session, retired, generation)
+
+    assert set(themes) == {str(parent.id)}
+    assert themes[str(parent.id)]["constituents"] == []
+    assert themes[str(parent.id)]["direct_observation_count"] == 0
+    assert {theme_id for theme_id, _view in metrics} == {parent.id}
+    assert not metrics[(parent.id, "narrative_attention")].available
