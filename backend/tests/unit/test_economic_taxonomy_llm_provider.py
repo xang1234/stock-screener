@@ -433,7 +433,7 @@ def social_request(monkeypatch, *effects, posts=1, sent=None):
         if sent is not None:
             sent.append(kwargs)
         effect = effects.pop(0)
-        if isinstance(effect, Exception):
+        if isinstance(effect, BaseException):
             raise effect
         truncated = isinstance(effect, str)
         return SimpleNamespace(

@@ -5,8 +5,9 @@ import pytest
 from sqlalchemy import select
 
 from app.database import SessionLocal
-from app.infra.db.models.social_analysis import SocialLLMAttempt
+from app.infra.db.models.social_analysis import SocialLLMAttempt, SocialLLMBudgetDay
 from app.infra.db.repositories.economic_taxonomy_work_repo import (
+    LEASE_DURATION,
     EconomicTaxonomyWorkRepository,
 )
 from app.models.economic_taxonomy_runtime import (
@@ -84,6 +85,40 @@ def test_a_stale_worker_cannot_take_the_budget_operation_a_requeue_opens(monkeyp
 
     assert stale is None
     assert (result["processed"], outcomes(request_id)[0]) == (1, ("completed", "completed"))
+
+
+class WorkerDied(BaseException):
+    """The worker process ends while its provider call is in flight."""
+
+
+def test_a_request_whose_worker_died_mid_call_is_held_until_requeued(monkeypatch):
+    sent = []
+    request_id, service = social_request(monkeypatch, WorkerDied(), EMPTY, sent=sent)
+    with pytest.raises(WorkerDied):
+        service.process(limit=1, worker_id="worker:dead")
+    later = NOW + LEASE_DURATION
+    service.clock = lambda: later
+
+    result = service.process(limit=1, worker_id="worker:test")
+
+    assert (result["held"], result.get("reason")) == (1, None)
+    assert outcomes(request_id) == (
+        ("terminal_failure", "provider_outcome_uncertain"),
+        [None],
+        [("uncertain", None)],
+    )
+    assert len(sent) == 1
+
+    assert requeue(SessionLocal, later, apply=True) == Counter(
+        {"provider_outcome_uncertain": 1}
+    )
+    assert service.process(limit=1, worker_id="worker:test")["processed"] == 1
+    assert outcomes(request_id)[0] == ("completed", "completed")
+    assert len(sent) == 2
+    with SessionLocal() as db:
+        cut_off = db.scalar(select(SocialLLMAttempt).order_by(SocialLLMAttempt.id))
+        reserved = sum(day.reserved_usd for day in db.scalars(select(SocialLLMBudgetDay)))
+    assert reserved == cut_off.estimated_usd
 
 
 def test_requeued_request_that_fails_again_records_a_second_terminal_revision(
