@@ -1,0 +1,210 @@
+{
+  "entries": [
+    {
+      "operation": "review",
+      "request": {
+        "extraction": {
+          "status": "accepted_candidates",
+          "candidates": [
+            {
+              "candidate_key": "customer",
+              "display_name": "Biggest Customer",
+              "raw_facets": {
+                "customer": "biggest customer"
+              },
+              "mechanism": "Its biggest customer ordered more from Micron.",
+              "evidence_spans": [
+                "its biggest customer raised orders"
+              ],
+              "relationship_evidence": [],
+              "exposure_support": "direct",
+              "development_support": "present",
+              "candidate_kind": "economic_exposure",
+              "securities": [
+                {
+                  "security_id": 42
+                }
+              ],
+              "source_membership_keys": [],
+              "unknown_dimensions": [],
+              "dropped_facets": [],
+              "review_reasons": []
+            },
+            {
+              "candidate_key": "cash",
+              "display_name": "Free Cash Flow",
+              "raw_facets": {
+                "macro": "free cash flow"
+              },
+              "mechanism": "Record free cash flow strengthens Micron.",
+              "evidence_spans": [
+                "free cash flow hit a record"
+              ],
+              "relationship_evidence": [],
+              "exposure_support": "direct",
+              "development_support": "present",
+              "candidate_kind": "economic_exposure",
+              "securities": [
+                {
+                  "security_id": 42
+                }
+              ],
+              "source_membership_keys": [],
+              "unknown_dimensions": [],
+              "dropped_facets": [],
+              "review_reasons": []
+            },
+            {
+              "candidate_key": "regions",
+              "display_name": "All Regions",
+              "raw_facets": {
+                "geography": "all regions"
+              },
+              "mechanism": "Demand in every region lifts Micron's sales.",
+              "evidence_spans": [
+                "Demand rose across all regions"
+              ],
+              "relationship_evidence": [],
+              "exposure_support": "direct",
+              "development_support": "present",
+              "candidate_kind": "economic_exposure",
+              "securities": [
+                {
+                  "security_id": 42
+                }
+              ],
+              "source_membership_keys": [],
+              "unknown_dimensions": [],
+              "dropped_facets": [],
+              "review_reasons": []
+            },
+            {
+              "candidate_key": "chine",
+              "display_name": "Chine",
+              "raw_facets": {
+                "geography": "chine"
+              },
+              "mechanism": "Sales in China doubled for Micron.",
+              "evidence_spans": [
+                "Les ventes en Chine ont doubl\u00e9"
+              ],
+              "relationship_evidence": [],
+              "exposure_support": "direct",
+              "development_support": "present",
+              "candidate_kind": "economic_exposure",
+              "securities": [
+                {
+                  "security_id": 42
+                }
+              ],
+              "source_membership_keys": [],
+              "unknown_dimensions": [],
+              "dropped_facets": [],
+              "review_reasons": []
+            },
+            {
+              "candidate_key": "hbm",
+              "display_name": "HBM",
+              "raw_facets": {
+                "product": "HBM"
+              },
+              "mechanism": "Doubling HBM sales lift Micron's revenue.",
+              "evidence_spans": [
+                "Micron says HBM sales doubled"
+              ],
+              "relationship_evidence": [],
+              "exposure_support": "direct",
+              "development_support": "present",
+              "candidate_kind": "economic_exposure",
+              "securities": [
+                {
+                  "security_id": 42
+                }
+              ],
+              "source_membership_keys": [],
+              "unknown_dimensions": [],
+              "dropped_facets": [],
+              "review_reasons": []
+            },
+            {
+              "candidate_key": "optics",
+              "display_name": "800G Optical Modules",
+              "raw_facets": {
+                "product": "800G optical modules"
+              },
+              "mechanism": "Doubling 800G optical module shipments lift Innolight's revenue.",
+              "evidence_spans": [
+                "Innolight shipped twice as many 800G optical modules"
+              ],
+              "relationship_evidence": [],
+              "exposure_support": "direct",
+              "development_support": "present",
+              "candidate_kind": "economic_exposure",
+              "securities": [
+                {
+                  "security_id": 43
+                }
+              ],
+              "source_membership_keys": [],
+              "unknown_dimensions": [],
+              "dropped_facets": [],
+              "review_reasons": []
+            }
+          ],
+          "accepted_names": [
+            "Biggest Customer",
+            "Free Cash Flow",
+            "All Regions",
+            "Chine",
+            "HBM",
+            "800G Optical Modules"
+          ]
+        },
+        "policy_version": "economic-claim-review-v2",
+        "facet_catalog_semantic_hash": "catalog-v1",
+        "provider": {
+          "model": "anthropic/claude-haiku-5-5",
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "system_sha256": "f0d6e2b5cd516f0ce80b48a3ea93221e4b02f99db7d0e268ed0b01d90aa52bf2"
+        }
+      },
+      "response": {
+        "decisions": [
+          {
+            "candidate_key": "customer",
+            "decision": "rejected",
+            "reason": "not_economic_theme: 'biggest customer' is a generic business term, not an investable economic category."
+          },
+          {
+            "candidate_key": "cash",
+            "decision": "rejected",
+            "reason": "not_economic_theme: 'free cash flow' is a generic financial term, not an investable economic category."
+          },
+          {
+            "candidate_key": "regions",
+            "decision": "rejected",
+            "reason": "not_economic_theme: 'all regions' is a geography-only facet with no product, industry, or customer category."
+          },
+          {
+            "candidate_key": "chine",
+            "decision": "rejected",
+            "reason": "not_economic_theme: the evidence is in French, and 'Chine' is a country-only facet with no product, industry, or customer category."
+          },
+          {
+            "candidate_key": "hbm",
+            "decision": "accepted",
+            "reason": "HBM (high-bandwidth memory) is a product category. The English evidence 'Micron says HBM sales doubled' supports the mechanism that higher HBM sales lift Micron's revenue, and the security is linked."
+          },
+          {
+            "candidate_key": "optics",
+            "decision": "accepted",
+            "reason": "800G optical modules are a product category. The English evidence that Innolight shipped twice as many 800G optical modules supports the mechanism that higher shipments lift its revenue, and the security is linked."
+          }
+        ],
+        "provider_request_id": "msg_011ChbrL4DAWZ9M2KWYfJPTK",
+        "actual_cost": "0"
+      }
+    }
+  ]
+}

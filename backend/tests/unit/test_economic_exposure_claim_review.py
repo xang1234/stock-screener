@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
+from pathlib import Path
 
 from app.database import SessionLocal
+from app.domain.economic_taxonomy.policy import DEPLOYED_POLICY_VERSIONS
 from app.infra.db.repositories.economic_taxonomy_work_repo import (
     EconomicTaxonomyWorkRepository,
 )
@@ -13,11 +16,15 @@ from app.services.economic_source_admission import (
     EconomicSourceAdmissionService,
     EvidenceAdmission,
 )
+from app.services.economic_taxonomy_benchmark_export import CassetteProvider
 from app.services.economic_taxonomy_seed import INITIAL_DIMENSIONS
 import pytest
 from sqlalchemy import select
 
 NOW = datetime(2026, 9, 21, 8, 0, tzinfo=timezone.utc)
+CASSETTE = (
+    Path(__file__).parents[1] / "fixtures" / "economic_taxonomy" / "claim_review_cassette.json"
+)
 
 
 class Provider:
@@ -80,7 +87,18 @@ def _provider_payload(candidate):
     }
 
 
-def _extraction(db_session, provider, grounding=None):
+class RecordedReview(Provider):
+    """Scripted extraction; claim review answers come from Haiku's recorded responses."""
+
+    def __init__(self, extraction):
+        super().__init__(extraction)
+        self.recorded = CassetteProvider(json.loads(CASSETTE.read_text())["entries"])
+
+    def review(self, **request):
+        return self.recorded.review(**request)
+
+
+def _extraction(db_session, provider, grounding=None, text="Memory pricing rose."):
     db_session.add(
         TaxonomyAuthority(
             id=1,
@@ -97,7 +115,7 @@ def _extraction(db_session, provider, grounding=None):
             provider="x",
             canonical_item_id="review-post",
             capture_route="legacy",
-            original_text="Memory pricing rose.",
+            original_text=text,
             preparation_version="prep-v1",
             grounding_snapshot=grounding
             or {"companies": [{"security_id": 42, "symbol": "MU"}]},
@@ -121,11 +139,11 @@ def _extraction(db_session, provider, grounding=None):
     return request, extraction
 
 
-def _reviewer(provider):
+def _reviewer(provider, policy="review-v1"):
     return EconomicExposureClaimReviewer(
         SessionLocal,
         provider=provider,
-        claim_review_policy_version="review-v1",
+        claim_review_policy_version=policy,
         approved_dimensions=INITIAL_DIMENSIONS,
     )
 
@@ -277,6 +295,8 @@ def test_ungrounded_security_is_held(db_session):
         # Chinese and Korean posts carry no translation, so a copied term has no ASCII slug.
         ({"industry": "半导体"}, "facet_value_not_normalizable"),
         ({"industry": "   "}, "facet_value_not_normalizable"),
+        # A slug drops accented letters, so "avancées" would become "avanc_es".
+        ({"product": "puces les plus avancées"}, "facet_value_not_normalizable"),
         # Naming needs at least one facet.
         ({"industry": None}, "facet_required"),
     ],
@@ -291,6 +311,73 @@ def test_candidate_whose_facets_cannot_name_a_theme_is_held(db_session, facets, 
 
     assert result.result_status == "review_required"
     assert result.result_payload["held"][0]["reason"] == reason
+
+
+def test_claim_review_rejects_facet_values_that_are_not_economic_themes(db_session):
+    # Every claim is supported by its quote. Under review v1, Haiku accepted
+    # "biggest customer", "all regions" and "chine" as themes. The cassette holds
+    # Haiku's answer under the deployed review prompt and policy; changing either
+    # misses it, so the answer must be re-recorded.
+    post = (
+        "Micron says HBM sales doubled as its biggest customer raised orders, "
+        "and free cash flow hit a record. Demand rose across all regions. "
+        "Les ventes en Chine ont doublé. "
+        "Innolight shipped twice as many 800G optical modules."
+    )
+    claims = [
+        ("customer", "Biggest Customer", {"customer": "biggest customer"},
+         "its biggest customer raised orders", "Its biggest customer ordered more from Micron.", 42),
+        ("cash", "Free Cash Flow", {"macro": "free cash flow"},
+         "free cash flow hit a record", "Record free cash flow strengthens Micron.", 42),
+        ("regions", "All Regions", {"geography": "all regions"},
+         "Demand rose across all regions", "Demand in every region lifts Micron's sales.", 42),
+        ("chine", "Chine", {"geography": "chine"},
+         "Les ventes en Chine ont doublé", "Sales in China doubled for Micron.", 42),
+        ("hbm", "HBM", {"product": "HBM"},
+         "Micron says HBM sales doubled", "Doubling HBM sales lift Micron's revenue.", 42),
+        ("optics", "800G Optical Modules", {"product": "800G optical modules"},
+         "Innolight shipped twice as many 800G optical modules",
+         "Doubling 800G optical module shipments lift Innolight's revenue.", 43),
+    ]
+    provider = RecordedReview(
+        {
+            "status": "accepted_candidates",
+            "candidates": [
+                {
+                    **_candidate(key=key, name=name, facets=facets),
+                    "evidence_spans": [span],
+                    "mechanism": mechanism,
+                    "securities": [{"security_id": security_id}],
+                }
+                for key, name, facets, span, mechanism, security_id in claims
+            ],
+        }
+    )
+    _request, extraction = _extraction(
+        db_session,
+        provider,
+        grounding={
+            "companies": [
+                {"security_id": 42, "symbol": "MU"},
+                {"security_id": 43, "symbol": "300308"},
+            ]
+        },
+        text=post,
+    )
+
+    result = _reviewer(provider, DEPLOYED_POLICY_VERSIONS["claim_review"]).review(
+        extraction, facet_hash="catalog-v1"
+    )
+
+    assert {row["candidate_key"] for row in result.result_payload["accepted"]} == {
+        "hbm",
+        "optics",
+    }
+    # Haiku follows the reason code with its explanation.
+    assert {
+        row["candidate_key"]: row["reason"].split(":")[0]
+        for row in result.result_payload["held"]
+    } == dict.fromkeys(("customer", "cash", "regions", "chine"), "not_economic_theme")
 
 
 def test_security_grounded_by_social_ticker_resolution_is_accepted(db_session):
