@@ -379,6 +379,23 @@ def _build_economic_snapshot_payloads(
             developments_by_target.setdefault(live[theme_id], {}).setdefault(
                 row.id, row
             )
+    # A primary row supports its claim's theme. A derived row supports only the
+    # parents it names, never the theme that holds its claim, which a merge can
+    # make one of them. A retired claim's rows support no theme.
+    observation_targets = {}
+    for row in observation_rows:
+        own = assignment_target.get(row.claim_assignment_id)
+        if own is None:
+            continue
+        observation_targets[row.id] = (
+            {own}
+            if row.observation_kind == "primary"
+            else {
+                live.get(UUID(value))
+                for value in row.payload.get("economic_theme_ids", [])
+            }
+            - {own, None}
+        )
 
     themes = []
     for revision in revisions:
@@ -432,20 +449,10 @@ def _build_economic_snapshot_payloads(
                     "components": {"reason": "not_computed"},
                 }
             )
-        # A retired claim's observations, its derived ones included, support
-        # no theme.
         theme_observations = [
             row
             for row in observation_rows
-            if assignment_target.get(row.claim_assignment_id) is not None
-            and (
-                revision.theme_id
-                in {
-                    live.get(UUID(value))
-                    for value in row.payload.get("economic_theme_ids", [])
-                }
-                or assignment_target[row.claim_assignment_id] == revision.theme_id
-            )
+            if revision.theme_id in observation_targets.get(row.id, ())
         ]
         source_family_ids = {
             assignment_family.get(row.claim_assignment_id)
