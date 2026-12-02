@@ -350,7 +350,9 @@ def test_processing_pipeline_runs_extract_review_then_fenced_processor(monkeypat
         processor=processor,
     )
     monkeypatch.setattr(
-        pipeline, "_facet_hash_for_request", lambda _request_id: "facet-hash-v1"
+        pipeline,
+        "_facet_hash_for_request",
+        lambda _request_id, _lease_token: "facet-hash-v1",
     )
 
     result = pipeline.process(request_id, lease_token)

@@ -23,6 +23,7 @@ from app.infra.db.repositories.economic_taxonomy_publication_repo import (
 from app.infra.db.repositories.economic_taxonomy_repo import EconomicTaxonomyRepository
 from app.infra.db.repositories.economic_taxonomy_work_repo import (
     EconomicTaxonomyWorkRepository,
+    WorkLeaseError,
 )
 from app.models.economic_taxonomy import FacetDimension
 from app.models.economic_taxonomy_runtime import (
@@ -134,7 +135,7 @@ class EconomicExtractionReviewPipeline:
     def process(self, request_id: UUID, lease_token: UUID):
         extraction = self.extractor.extract(request_id)
         for _stale_review_retry in range(5):
-            facet_hash = self._facet_hash_for_request(request_id)
+            facet_hash = self._facet_hash_for_request(request_id, lease_token)
             self.reviewer.review(
                 extraction,
                 request_id=request_id,
@@ -150,11 +151,14 @@ class EconomicExtractionReviewPipeline:
                     raise
         raise RuntimeError("claim_review_head_changed_repeatedly")
 
-    def _facet_hash_for_request(self, request_id: UUID) -> str:
+    def _facet_hash_for_request(self, request_id: UUID, lease_token: UUID) -> str:
         with self.session_factory() as session:
-            request = session.get(ProcessingRequest, request_id)
-            if request is None:
-                raise KeyError(f"processing request {request_id} not found")
+            # Renew before the review stage, so a worker whose request was
+            # claimed again stops instead of paying for a second review.
+            request = EconomicTaxonomyWorkRepository(session).renew_lease(
+                request_id, lease_token=lease_token
+            )
+            session.commit()
             authority = session.get(TaxonomyAuthority, 1)
             if authority is None or authority.processing_taxonomy_version_id is None:
                 raise RuntimeError("processing_taxonomy_head_missing")
@@ -364,6 +368,7 @@ class EconomicTaxonomyTaskService:
             "retryable": 0,
             "held": 0,
             "terminal_failures": 0,
+            "lease_lost": 0,
         }
         for _index in range(limit):
             with self.session_factory() as session:
@@ -382,6 +387,9 @@ class EconomicTaxonomyTaskService:
             try:
                 self.pipeline.process(request_id, lease_token)
                 result["processed"] += 1
+            except WorkLeaseError:
+                # The request belongs to the worker that claimed it again.
+                result["lease_lost"] += 1
             except BudgetExhausted:
                 self._retry_request(
                     request_id,

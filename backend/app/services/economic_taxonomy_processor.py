@@ -197,11 +197,12 @@ class EconomicTaxonomyProcessor:
 
     def _prepare(self, request_id: UUID, lease_token: UUID) -> _PreparedPlan:
         with self.session_factory() as session:
-            request = session.get(ProcessingRequest, request_id)
-            if request is None:
-                raise KeyError(f"processing request {request_id} not found")
-            if request.status != "leased" or request.lease_token != lease_token:
-                raise WorkLeaseError("lease token does not own request")
+            # Renew first, so a worker whose request was claimed again makes
+            # no resolver call.
+            request = EconomicTaxonomyWorkRepository(session).renew_lease(
+                request_id, lease_token=lease_token
+            )
+            session.commit()
             authority = session.get(TaxonomyAuthority, 1)
             if authority is None or authority.processing_taxonomy_version_id is None:
                 raise RuntimeError("processing_taxonomy_head_missing")
