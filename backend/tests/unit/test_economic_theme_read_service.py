@@ -13,6 +13,7 @@ from app.models.economic_taxonomy_runtime import (
 from app.services.economic_theme_read_service import (
     EconomicThemeReader,
     GenerationNotFound,
+    distinct_constituents,
 )
 
 from .economic_taxonomy_reader_helpers import seed_generation
@@ -186,3 +187,86 @@ def test_legacy_rankings_follow_reviewed_redirects_without_name_inference(db_ses
     assert rows[0]["theme_cluster_id"] == 42
     assert rows[0]["economic_theme_id"] == target_id
     assert rows[0]["theme"] == "Renamed Memory Infrastructure"
+
+
+def _catalog_with_two_claims_on_nvda():
+    def row(exposure_id, security_id, symbol, strength):
+        return {
+            "exposure_id": exposure_id,
+            "security_id": security_id,
+            "canonical_symbol": symbol,
+            "exposure_strength": strength,
+        }
+
+    return {
+        "generation_id": "generation-1",
+        "mappings": [
+            {
+                "legacy_theme_cluster_id": 7,
+                "destination_theme_id": "00000000-0000-0000-0000-000000000007",
+            }
+        ],
+        "themes": [
+            {
+                "economic_theme_id": "00000000-0000-0000-0000-000000000007",
+                "display_name": "AI Accelerators",
+                "lifecycle": "emerging",
+                "deduplicated_source_family_count": 5,
+                "metrics": {
+                    view: {"availability": "available", "percentile": 90, "raw_value": 3}
+                    for view in ("technical_attention", "emerging")
+                },
+                "constituents": [
+                    row("e1", 1, "NVDA", 0.4),
+                    row("e2", 2, "AMD", 0.7),
+                    row("e3", 1, "NVDA", 0.9),
+                ],
+            }
+        ],
+    }
+
+
+def test_a_stock_named_by_two_claims_counts_once_in_rankings(db_session):
+    reader = EconomicThemeReader(db_session)
+    reader.read_current_catalog = _catalog_with_two_claims_on_nvda
+
+    rows, _ = reader.legacy_rankings(pipeline="technical", limit=20)
+
+    assert rows[0]["num_constituents"] == 2
+    assert rows[0]["top_tickers"] == ["NVDA", "AMD"]
+
+
+def test_a_stock_named_by_two_claims_is_listed_once_in_emerging(db_session, monkeypatch):
+    from app.api.v1 import themes_queries
+
+    reader = EconomicThemeReader(db_session)
+    reader.read_current_catalog = _catalog_with_two_claims_on_nvda
+    monkeypatch.setattr(themes_queries, "_economic_reader", lambda db: reader)
+
+    response = themes_queries.get_emerging_themes(
+        min_velocity=1, min_mentions=1, lifecycle_states=None,
+        pipeline="technical", db=db_session,
+    )
+
+    assert response.themes[0].tickers == ["NVDA", "AMD"]
+
+
+def test_a_stock_named_by_two_claims_reports_its_strongest_exposure(db_session):
+    reader = EconomicThemeReader(db_session)
+    reader.read_current_catalog = _catalog_with_two_claims_on_nvda
+
+    rows = reader.theme_summaries_for_symbol("nvda")
+
+    assert rows[0]["confidence"] == 0.9
+
+
+@pytest.mark.parametrize("order", (("e9", "e2"), ("e2", "e9")))
+def test_equally_strong_exposures_pick_the_same_row_in_any_order(order):
+    theme = {
+        "constituents": [
+            {"exposure_id": exposure_id, "security_id": 1, "exposure_strength": 0.5}
+            for exposure_id in order
+        ]
+    }
+
+    assert [row["exposure_id"] for row in distinct_constituents(theme)] == ["e2"]

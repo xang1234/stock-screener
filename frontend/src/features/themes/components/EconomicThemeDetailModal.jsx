@@ -143,7 +143,15 @@ export default function EconomicThemeDetailModal({
 
         <Section title="Constituents">
           <EmptyAwareList
-            rows={theme.constituents}
+            rows={theme.constituents?.filter(
+              // Two claims can name one stock with one exposure kind.
+              (row, index, rows) =>
+                rows.findIndex(
+                  (other) =>
+                    other.security_id === row.security_id &&
+                    other.exposure_kind === row.exposure_kind,
+                ) === index,
+            )}
             renderRow={(row, index) => (
               <Typography key={row.exposure_id || index}>
                 {row.canonical_symbol || `Security ${row.security_id}`} · {row.market || 'market unavailable'} · {row.exposure_kind}

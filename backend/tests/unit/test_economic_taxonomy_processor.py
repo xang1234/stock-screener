@@ -562,6 +562,144 @@ def test_plural_and_singular_claims_converge_on_one_theme(db_session):
     assert facets == ["data_center"]
 
 
+def test_both_spellings_of_a_new_theme_in_one_request_make_one_theme(db_session):
+    _seed_head(db_session, with_memory=False)
+    request = _leased_request(db_session, item="data-center-pair")
+    _reviewed(
+        db_session,
+        request,
+        candidates=[
+            _candidate(name, {"infrastructure": name})
+            for name in ("Data Center", "Data Centers")
+        ],
+    )
+
+    result = _processor().process(request.id, request.lease_token)
+
+    with SessionLocal() as session:
+        assert session.scalar(select(func.count()).select_from(EconomicTheme)) == 1
+        assigned = session.scalars(select(ClaimAssignment.economic_theme_id)).all()
+    assert len(assigned) == 2 and len(set(assigned)) == 1
+    assert result.created_identity_count == 1
+    with SessionLocal() as session:
+        head = session.get(TaxonomyAuthority, 1).processing_taxonomy_version_id
+        aliases = session.scalars(
+            select(EconomicThemeAlias.alias).where(
+                EconomicThemeAlias.taxonomy_version_id == head
+            )
+        ).all()
+    assert "Data Centers" in aliases
+
+
+@pytest.mark.parametrize(
+    ("existing", "names", "kind"),
+    (
+        ("Data Center", ("AI Data Center", "AI Data Centers"), "specialization"),
+        ("AI Data Center", ("Data Center", "Data Centers"), "broader"),
+    ),
+)
+def test_both_spellings_under_one_existing_theme_link_to_it_once(
+    db_session, existing, names, kind
+):
+    _seed_head(db_session, with_memory=False, extra_themes=(existing,))
+    existing_id = db_session.scalar(select(EconomicTheme.id))
+    request = _leased_request(db_session, item=f"{kind}-pair")
+    _reviewed(
+        db_session,
+        request,
+        candidates=[_candidate(name, {"infrastructure": name}) for name in names],
+    )
+
+    result = _processor().process(request.id, request.lease_token)
+
+    with SessionLocal() as session:
+        new_id = session.scalar(select(ClaimAssignment.economic_theme_id))
+        edges = [
+            (row.source_theme_id, row.target_theme_id, row.kind)
+            for row in _head_relationships(session)
+        ]
+    pair = (new_id, existing_id) if kind == "specialization" else (existing_id, new_id)
+    assert edges == [(*pair, "specialization")]
+    assert result.created_identity_count == 1
+
+
+def _new_theme_facets():
+    with SessionLocal() as session:
+        version_id = session.get(TaxonomyAuthority, 1).processing_taxonomy_version_id
+        storage_id = session.scalar(
+            select(EconomicThemeRevision.theme_id).where(
+                EconomicThemeRevision.display_name == "Storage"
+            )
+        )
+        rows = session.execute(
+            select(EconomicThemeFacet.theme_id, EconomicThemeFacet.normalized_value).where(
+                EconomicThemeFacet.taxonomy_version_id == version_id,
+                EconomicThemeFacet.theme_id != storage_id,
+            )
+        ).all()
+    by_theme: dict = {}
+    for theme_id, value in rows:
+        by_theme.setdefault(theme_id, set()).add(value)
+    return sorted(sorted(values) for values in by_theme.values())
+
+
+def test_reordered_words_under_one_existing_theme_stay_two_themes(db_session):
+    _seed_head(db_session, with_memory=False, extra_themes=("Storage",))
+    request = _leased_request(db_session, item="storage-reordered")
+    _reviewed(
+        db_session,
+        request,
+        candidates=[
+            _candidate(name, {"product": name})
+            for name in ("Storage Array", "Array Storage")
+        ],
+    )
+
+    result = _processor().process(request.id, request.lease_token)
+
+    assert result.created_identity_count == 2
+    assert _new_theme_facets() == [["array_storage"], ["storage_array"]]
+
+
+def test_both_spellings_under_one_existing_theme_keep_each_claims_facets(db_session):
+    _seed_head(db_session, with_memory=False, extra_themes=("Storage",))
+    request = _leased_request(db_session, item="storage-spellings")
+    _reviewed(
+        db_session,
+        request,
+        candidates=[
+            _candidate("Storage Array", {"product": "Storage Array", "geography": "Japan"}),
+            _candidate("Storage Arrays", {"product": "Storage Arrays", "geography": "Korea"}),
+        ],
+    )
+
+    result = _processor().process(request.id, request.lease_token)
+
+    assert result.created_identity_count == 1
+    assert _new_theme_facets() == [["japan", "korea", "storage_array"]]
+
+
+def test_one_name_from_two_facets_under_one_existing_theme_makes_one_theme(db_session):
+    _seed_head(db_session, with_memory=False, extra_themes=("Copper Miners",))
+    request = _leased_request(db_session, item="copper-two-facets")
+    _reviewed(
+        db_session,
+        request,
+        candidates=[
+            {**_candidate("Copper", {"commodity": "Copper"}), "candidate_key": "c1"},
+            {**_candidate("Copper", {"industry": "Copper"}), "candidate_key": "c2"},
+        ],
+    )
+
+    result = _processor().process(request.id, request.lease_token)
+
+    with SessionLocal() as session:
+        assert session.scalar(select(func.count()).select_from(EconomicTheme)) == 2
+        assigned = session.scalars(select(ClaimAssignment.economic_theme_id)).all()
+    assert len(assigned) == 2 and len(set(assigned)) == 1
+    assert result.created_identity_count == 1
+
+
 def test_multiple_new_themes_from_one_source_publish_one_version(db_session):
     _seed_head(db_session, with_memory=False)
     request = _leased_request(db_session, item="multi-post")

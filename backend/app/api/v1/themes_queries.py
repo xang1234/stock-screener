@@ -46,7 +46,10 @@ from ...schemas.theme import (
     ThemeValidationResponse,
 )
 from ...schemas.ui_view_snapshot import UISnapshotEnvelope
-from ...services.economic_theme_read_service import EconomicThemeReader
+from ...services.economic_theme_read_service import (
+    EconomicThemeReader,
+    distinct_constituents,
+)
 from ...services.legacy_theme_write_guard import (
     legacy_theme_writes_blocked,
     mark_legacy_theme_writer,
@@ -212,7 +215,7 @@ def get_emerging_themes(
                     lifecycle_state=theme["lifecycle"],
                     tickers=[
                         row["canonical_symbol"]
-                        for row in theme.get("constituents", [])
+                        for row in distinct_constituents(theme)
                         if row.get("canonical_symbol")
                     ],
                 )

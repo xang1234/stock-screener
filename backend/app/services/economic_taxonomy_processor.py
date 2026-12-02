@@ -65,6 +65,8 @@ from app.services.economic_theme_resolution import (
     ResolutionCandidate,
     ResolutionResult,
     ResolverDecision,
+    facet_words,
+    name_tokens,
     parse_resolver_decisions,
     resolve_candidate,
     same_facet,
@@ -104,6 +106,10 @@ class _PreparedCandidate:
     outcome: str
     target_theme_id: UUID | None
     identity_key: str
+    # Name words and defining facets, plural and singular alike, as resolution
+    # compares an existing theme whatever the target, so both spellings of one
+    # new theme in a request create it once (#824).
+    new_theme_key: tuple
     alias_to_add: bool
     alias_value: str | None
     facets_to_add: tuple[tuple[str, str], ...]
@@ -511,6 +517,17 @@ class EconomicTaxonomyProcessor:
         identity_key = sha256(
             json.dumps(identity_payload, sort_keys=True).encode("utf-8")
         ).hexdigest()
+        new_theme_key = (
+            name_tokens(named.display_name),
+            tuple(
+                sorted(
+                    (key, facet_words(value))
+                    for key, value in (
+                        named.defining_facets or named.normalized_facets
+                    ).items()
+                )
+            ),
+        )
         mechanism = str(candidate.get("mechanism") or "").strip()
         return _PreparedCandidate(
             candidate_key=str(candidate.get("candidate_key") or identity_key),
@@ -523,6 +540,7 @@ class EconomicTaxonomyProcessor:
             outcome=result.outcome,
             target_theme_id=result.target_theme_id,
             identity_key=identity_key,
+            new_theme_key=new_theme_key,
             alias_to_add=alias_to_add,
             alias_value=observed_name if alias_to_add else None,
             facets_to_add=facets_to_add,
@@ -701,6 +719,8 @@ class EconomicTaxonomyProcessor:
             reason=f"classification request {plan.request_id}",
         )
         theme_ids: dict[str, UUID] = {}
+        new_theme_ids: dict[tuple, UUID] = {}
+        new_theme_names: dict[UUID, str] = {}
         created = 0
         for candidate in plan.candidates:
             if candidate.outcome == "equivalent":
@@ -719,7 +739,9 @@ class EconomicTaxonomyProcessor:
                     )
                 self._apply_facets(session, repo, draft.id, theme_id, candidate)
                 continue
-            theme_id = theme_ids.get(candidate.identity_key)
+            theme_id = theme_ids.get(candidate.identity_key) or new_theme_ids.get(
+                candidate.new_theme_key
+            )
             if theme_id is None:
                 theme = repo.create_theme(
                     draft.id,
@@ -731,18 +753,34 @@ class EconomicTaxonomyProcessor:
                     actor=SYSTEM_ACTOR,
                 )
                 theme_id = theme.id
-                theme_ids[candidate.identity_key] = theme_id
+                new_theme_names[theme_id] = candidate.display_name
                 created += 1
-                self._apply_facets(session, repo, draft.id, theme_id, candidate)
+            elif (
+                theme_id in new_theme_names
+                and candidate.display_name.casefold()
+                != new_theme_names[theme_id].casefold()
+                and not self._alias_exists(
+                    session, draft.id, theme_id, candidate.display_name
+                )
+            ):
+                # Another spelling merged into a theme this request created
+                # stays findable by its own name.
+                repo.add_alias(
+                    draft.id, theme_id, candidate.display_name, actor=SYSTEM_ACTOR
+                )
+            theme_ids[candidate.identity_key] = theme_id
+            new_theme_ids.setdefault(candidate.new_theme_key, theme_id)
+            self._apply_facets(session, repo, draft.id, theme_id, candidate)
 
-        contrasted: set[UUID] = set()
+        contrasted: set[tuple[UUID, UUID]] = set()
+        specialized: set[tuple[UUID, UUID]] = set()
         for candidate in plan.candidates:
             new_theme_id = theme_ids[candidate.identity_key]
             if (
                 candidate.contrast_theme_id not in (None, new_theme_id)
-                and new_theme_id not in contrasted
+                and (new_theme_id, candidate.contrast_theme_id) not in contrasted
             ):
-                contrasted.add(new_theme_id)
+                contrasted.add((new_theme_id, candidate.contrast_theme_id))
                 repo.add_relationship(
                     draft.id,
                     source_theme_id=new_theme_id,
@@ -758,19 +796,16 @@ class EconomicTaxonomyProcessor:
             target = candidate.target_theme_id
             if target is None:
                 raise RuntimeError("semantic relationship target missing")
-            if candidate.outcome == "specialization":
+            narrower, broader = (
+                (new_theme_id, target)
+                if candidate.outcome == "specialization"
+                else (target, new_theme_id)
+            )
+            # Both spellings of one new theme can name the same target.
+            if (narrower, broader) not in specialized:
+                specialized.add((narrower, broader))
                 repo.add_specialization(
-                    draft.id,
-                    narrower=new_theme_id,
-                    broader=target,
-                    actor=SYSTEM_ACTOR,
-                )
-            elif candidate.outcome == "broader":
-                repo.add_specialization(
-                    draft.id,
-                    narrower=target,
-                    broader=new_theme_id,
-                    actor=SYSTEM_ACTOR,
+                    draft.id, narrower=narrower, broader=broader, actor=SYSTEM_ACTOR
                 )
         sealed = repo.seal_draft(draft.id)
         return sealed.id, theme_ids, created
@@ -778,6 +813,15 @@ class EconomicTaxonomyProcessor:
     @staticmethod
     def _apply_facets(session, repo, version_id, theme_id, candidate):
         for dimension, normalized_value in candidate.facets_to_add:
+            held = session.scalars(
+                select(EconomicThemeFacet.normalized_value).where(
+                    EconomicThemeFacet.taxonomy_version_id == version_id,
+                    EconomicThemeFacet.theme_id == theme_id,
+                    EconomicThemeFacet.dimension_key == dimension,
+                )
+            )
+            if any(same_facet(value, normalized_value) for value in held):
+                continue
             if (
                 session.get(FacetValue, (version_id, dimension, normalized_value))
                 is None
@@ -790,20 +834,9 @@ class EconomicTaxonomyProcessor:
                     str(raw_value),
                     actor=SYSTEM_ACTOR,
                 )
-            if (
-                session.get(
-                    EconomicThemeFacet,
-                    (version_id, theme_id, dimension, normalized_value),
-                )
-                is None
-            ):
-                repo.assign_facet(
-                    version_id,
-                    theme_id,
-                    dimension,
-                    normalized_value,
-                    actor=SYSTEM_ACTOR,
-                )
+            repo.assign_facet(
+                version_id, theme_id, dimension, normalized_value, actor=SYSTEM_ACTOR
+            )
 
     @staticmethod
     def _alias_exists(session, version_id, theme_id, alias):
