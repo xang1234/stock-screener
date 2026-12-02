@@ -488,6 +488,21 @@ def _materialized(db_session):
     return taxonomy, parent, child, generation
 
 
+def test_derived_rows_count_only_toward_the_parent_they_name(db_session):
+    # #828: a claim's derived_parent rows also counted toward its own theme.
+    taxonomy, parent, child, generation = _materialized(db_session)
+
+    themes, _metrics = _catalog_and_metrics(db_session, taxonomy, generation)
+
+    assert {
+        row["display_name"]: (
+            row["direct_observation_count"],
+            row["derived_observation_count"],
+        )
+        for row in themes.values()
+    } == {"Copper Miners": (2, 0), "Copper": (0, 2)}
+
+
 def test_merged_theme_claims_count_toward_its_target(db_session):
     taxonomy, parent, child, generation = _materialized(db_session)
     merged = successor_version(db_session, taxonomy.id, child.id, redirect_to=parent.id)
@@ -681,9 +696,10 @@ def test_merge_over_overlapping_source_and_target_evidence_counts_each_row_once(
     assert [row["observation_id"] for row in target["developments"]] == [
         development.id
     ]
-    # Two claims, two channels each: four primary rows, and the merged claim's
-    # two derived rows once each.
+    # Two claims, two channels each: four primary rows. The merged claim's
+    # derived rows name the target, which already holds that claim, so they
+    # add nothing.
     assert target["direct_observation_count"] == 4
-    assert target["derived_observation_count"] == 2
+    assert target["derived_observation_count"] == 0
     assert target["deduplicated_source_family_count"] == 1
     assert [row["canonical_symbol"] for row in target["constituents"]] == ["FCX"]
