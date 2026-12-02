@@ -195,6 +195,25 @@ def test_a_case_theme_named_like_an_anchor_theme_is_its_duplicate():
     ]
 
 
+def test_a_retired_theme_never_takes_a_live_theme_label():
+    # A merge retires same-name themes, and they were created first.
+    retired = ThemeRow(uuid4(), "Artificial Intelligence", in_anchor=True, retired=True)
+    live = ThemeRow(uuid4(), "Artificial Intelligence", in_anchor=True)
+    created = ThemeRow(uuid4(), "Accelerator")
+    rows = replace(
+        EMPTY,
+        themes=(retired, live, created),
+        relationships=(
+            RelationshipRow(created.theme_id, live.theme_id, "specialization"),
+        ),
+    )
+
+    assert label_case(rows).identities == [
+        "theme:accelerator",
+        "theme:artificial-intelligence",
+    ]
+
+
 def test_label_evidence_maps_labels_to_rows_and_lists_claims_no_anchor_quotes():
     attempt, quoted, unquoted, review = uuid4(), uuid4(), uuid4(), uuid4()
     rows = replace(
