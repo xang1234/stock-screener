@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from hashlib import sha256
 from typing import Any
 from uuid import UUID, uuid4
@@ -160,6 +161,7 @@ class EconomicTaxonomyProcessor:
         provider=None,
         reservations=None,
         fault_injector=None,
+        clock: Callable[[], datetime] | None = None,
     ):
         versions = (
             resolver_policy_version,
@@ -178,6 +180,7 @@ class EconomicTaxonomyProcessor:
         self.provider = provider
         self.reservations = reservations
         self.fault_injector = fault_injector
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
 
     def process(self, request_id: UUID, lease_token: UUID) -> ProcessResult:
         for _stale_retry in range(5):
@@ -200,7 +203,7 @@ class EconomicTaxonomyProcessor:
             # Renew first, so a worker whose request was claimed again makes
             # no resolver call.
             request = EconomicTaxonomyWorkRepository(session).renew_lease(
-                request_id, lease_token=lease_token
+                request_id, lease_token=lease_token, now=self.clock()
             )
             session.commit()
             authority = session.get(TaxonomyAuthority, 1)

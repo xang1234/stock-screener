@@ -126,11 +126,13 @@ class EconomicExtractionReviewPipeline:
         extractor: EconomicExposureExtractor,
         reviewer: EconomicExposureClaimReviewer,
         processor: EconomicTaxonomyProcessor,
+        clock: Callable[[], datetime] | None = None,
     ):
         self.session_factory = session_factory
         self.extractor = extractor
         self.reviewer = reviewer
         self.processor = processor
+        self.clock = clock or _utcnow
 
     def process(self, request_id: UUID, lease_token: UUID):
         extraction = self.extractor.extract(request_id)
@@ -156,7 +158,7 @@ class EconomicExtractionReviewPipeline:
             # Renew before the review stage, so a worker whose request was
             # claimed again stops instead of paying for a second review.
             request = EconomicTaxonomyWorkRepository(session).renew_lease(
-                request_id, lease_token=lease_token
+                request_id, lease_token=lease_token, now=self.clock()
             )
             session.commit()
             authority = session.get(TaxonomyAuthority, 1)
@@ -874,7 +876,7 @@ def configure_economic_taxonomy_pipeline(
 
 
 def build_default_economic_taxonomy_pipeline(
-    session_factory, *, provider=None, reservations=None
+    session_factory, *, provider=None, reservations=None, clock=_utcnow
 ):
     """Construct the deployed pipeline when sanctioned provider credentials exist.
 
@@ -924,12 +926,14 @@ def build_default_economic_taxonomy_pipeline(
         lifecycle_policy_version=DEPLOYED_POLICY_VERSIONS["lifecycle"],
         provider=provider,
         reservations=reservations,
+        clock=clock,
     )
     return EconomicExtractionReviewPipeline(
         session_factory,
         extractor=extractor,
         reviewer=reviewer,
         processor=processor,
+        clock=clock,
     )
 
 
