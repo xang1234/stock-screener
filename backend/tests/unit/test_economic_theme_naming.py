@@ -137,6 +137,29 @@ def test_an_ai_product_names_the_product_whichever_facet_holds_ai():
         )
 
 
+def test_a_memory_product_names_the_theme_over_the_memory_industry():
+    # Owner decision on #833: the most specific facet names the theme.
+    for facets in (
+        {"industry": "memory", "product": "DRAM", "supply_chain": "inventories"},
+        {"end_market": "AI", "industry": "memory", "product": "DRAM"},
+        {"technology": "AI", "industry": "memory", "product": "DRAM"},
+    ):
+        named = name_candidate(facets=facets, snapshot=_snapshot())
+
+        assert (named.display_name, named.defining_facets) == (
+            "DRAM",
+            {"product": "dram"},
+        )
+
+
+def test_a_product_that_only_restates_memory_keeps_the_memory_name():
+    def named(facets):
+        return name_candidate(facets=facets, snapshot=_snapshot()).display_name
+
+    assert named({"end_market": "AI", "industry": "memory", "product": "memory"}) == "AI Memory"
+    assert named({"industry": "memory", "product": "memory semiconductors"}) == "Memory"
+
+
 def test_commodity_and_industry_name_the_compound():
     for industry in ("miners", "Copper miners"):
         result = name_candidate(
@@ -270,15 +293,15 @@ def test_an_hbm_claim_in_another_end_market_joins_the_hbm_theme():
     assert (result.outcome, result.target_theme_id) == ("equivalent", existing.theme_id)
 
 
-def test_an_ai_memory_claim_naming_another_product_joins_the_ai_memory_theme():
-    existing = _existing(
-        "AI Memory",
-        {"end_market": "artificial_intelligence", "industry": "memory_semiconductors", "product": "nand"},
+def test_a_dram_claim_joins_the_dram_theme_instead_of_becoming_its_parent():
+    # #833: named "Memory" from the industry, this claim made Memory Dram's parent.
+    dram = _existing("Dram", {"product": "dram"})
+
+    result = _resolve(
+        {"industry": "memory", "product": "DRAM", "supply_chain": "inventories"}, dram
     )
 
-    result = _resolve({"end_market": "AI", "industry": "memory", "product": "DRAM"}, existing)
-
-    assert result.outcome == "equivalent"
+    assert (result.outcome, result.target_theme_id) == ("equivalent", dram.theme_id)
 
 
 def test_ai_technology_memory_joins_an_ai_memory_theme_from_ai_demand():
