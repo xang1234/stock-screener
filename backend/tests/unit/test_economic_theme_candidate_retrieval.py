@@ -109,3 +109,22 @@ def test_retrieval_resolves_a_merged_theme_to_its_target(db_session):
     # The target inherits the exact-name match the merged source had.
     assert [row.theme_id for row in rows] == [themes[1].id]
     assert rows[0].score >= 4.0
+
+
+def test_a_name_merged_down_a_chain_resolves_to_the_last_target(db_session):
+    from app.services.economic_theme_resolution import resolve_candidate
+
+    version, themes = _snapshot(db_session, theme_count=3)
+    first = successor_version(
+        db_session, version.id, themes[0].id, redirect_to=themes[1].id
+    )
+    second = successor_version(
+        db_session, first.id, themes[1].id, redirect_to=themes[2].id
+    )
+
+    rows = _retrieve(db_session, second, "Memory")
+    result = resolve_candidate(proposed={"display_name": "Memory"}, candidates=rows)
+
+    assert [row.theme_id for row in rows] == [themes[2].id]
+    assert {"Memory", "Memory Theme 01"} <= set(rows[0].aliases)
+    assert (result.outcome, result.target_theme_id) == ("equivalent", themes[2].id)

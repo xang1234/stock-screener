@@ -189,7 +189,7 @@ def _setup(db_session):
     return taxonomy, parent, child, admitted, attempt, assignment, eligibility
 
 
-def _generation(db_session, taxonomy, admitted, attempt, eligibility):
+def _generation(db_session, taxonomy, admitted, attempt, eligibility, **selection):
     manifest = GenerationInputManifest(
         status="unsealed",
         semantic_invalidation_revision=0,
@@ -199,6 +199,7 @@ def _generation(db_session, taxonomy, admitted, attempt, eligibility):
                 "lineage": str(admitted.source_lineage_id),
                 "evidence_packet_id": str(admitted.packet_id),
                 "eligibility_revision": eligibility.revision_number,
+                **selection,
             }
         ],
         created_by="test:publisher",
@@ -468,10 +469,7 @@ def _catalog_and_metrics(db_session, taxonomy, generation):
     )
 
 
-def _materialized(db_session):
-    taxonomy, parent, child, admitted, attempt, _assignment, eligibility = _setup(
-        db_session
-    )
+def _materialize(db_session, taxonomy, attempt, eligibility):
     materialize_assignment_facts(
         db_session,
         classification_attempt_id=attempt.id,
@@ -479,6 +477,13 @@ def _materialized(db_session):
         taxonomy_version_id=taxonomy.id,
         detector_policy_version="signals-v1",
     )
+
+
+def _materialized(db_session):
+    taxonomy, parent, child, admitted, attempt, _assignment, eligibility = _setup(
+        db_session
+    )
+    _materialize(db_session, taxonomy, attempt, eligibility)
     generation = _generation(db_session, taxonomy, admitted, attempt, eligibility)
     return taxonomy, parent, child, generation
 
@@ -504,8 +509,181 @@ def test_retired_theme_leaves_catalog_and_metrics_without_moving_claims(db_sessi
 
     themes, metrics = _catalog_and_metrics(db_session, retired, generation)
 
+    parent_row = themes[str(parent.id)]
     assert set(themes) == {str(parent.id)}
-    assert themes[str(parent.id)]["constituents"] == []
-    assert themes[str(parent.id)]["direct_observation_count"] == 0
+    assert parent_row["constituents"] == []
+    assert parent_row["direct_observation_count"] == 0
+    # The retired child's claim no longer supports its parent either.
+    assert parent_row["derived_observation_count"] == 0
+    assert parent_row["deduplicated_source_family_count"] == 0
     assert {theme_id for theme_id, _view in metrics} == {parent.id}
     assert not metrics[(parent.id, "narrative_attention")].available
+
+
+def test_claims_merged_into_a_retired_theme_count_nowhere(db_session):
+    taxonomy, parent, child, generation = _materialized(db_session)
+    merged = successor_version(db_session, taxonomy.id, child.id, redirect_to=parent.id)
+    retired = successor_version(db_session, merged.id, parent.id)
+
+    themes, metrics = _catalog_and_metrics(db_session, retired, generation)
+
+    assert themes == {}
+    assert metrics == {}
+
+
+def test_merge_keeps_social_memberships_on_the_theme_they_name(db_session):
+    from uuid import UUID
+
+    from app.services.economic_social_taxonomy_adapter import (
+        EconomicSocialTaxonomyAdapter,
+    )
+    from app.services.social_theme_market_service import EconomicAcceptedBasketReader
+
+    taxonomy, parent, child, admitted, attempt, _assignment, eligibility = _setup(
+        db_session
+    )
+    _materialize(db_session, taxonomy, attempt, eligibility)
+    db_session.add(
+        StockUniverse(id=43, symbol="SCCO", name="Southern Copper", market="US")
+    )
+    db_session.flush()
+    adapter = EconomicSocialTaxonomyAdapter(db_session)
+    pins = []
+    for theme, security_id in ((child, 42), (parent, 43)):
+        association = adapter.get_or_create_association(theme.id, security_id)
+        revision = adapter.revise(
+            association.id,
+            state="accepted",
+            idempotency_key=f"accepted:{security_id}",
+            actor="admin:test",
+            reason="reviewed membership",
+            mirror_acknowledged=True,
+        )
+        adapter.pin_revision(revision.id)
+        pins.append(
+            {
+                "association_id": str(association.id),
+                "revision_number": revision.revision_number,
+            }
+        )
+    db_session.commit()
+    generation = _generation(
+        db_session,
+        taxonomy,
+        admitted,
+        attempt,
+        eligibility,
+        social_association_revisions=pins,
+    )
+    merged = successor_version(db_session, taxonomy.id, child.id, redirect_to=parent.id)
+
+    themes, _metrics = _catalog_and_metrics(db_session, merged, generation)
+
+    memberships = themes[str(parent.id)]["social_memberships"]
+    assert [row["canonical_symbol"] for row in memberships] == ["SCCO"]
+    # Social confirmation reads each theme's pinned basket; a membership naming
+    # another theme would fail it with basket_identity_mismatch.
+    for theme_id, theme in themes.items():
+        EconomicAcceptedBasketReader(
+            db_session,
+            economic_theme_id=UUID(theme_id),
+            association_revision_ref_ids=tuple(
+                UUID(row["association_revision_ref_id"])
+                for row in theme["social_memberships"]
+            ),
+        ).read_markets("copper", ("US",))
+
+
+def test_merge_over_overlapping_source_and_target_evidence_counts_each_row_once(
+    db_session,
+):
+    from app.models.economic_taxonomy_runtime import DevelopmentSelectionRevision
+    from app.models.theme import ContentItem
+    from app.services.theme_development_service import record_developments
+
+    taxonomy, parent, child, admitted, attempt, _assignment, eligibility = _setup(
+        db_session
+    )
+    # The same source also makes a claim on the target itself.
+    db_session.add(
+        ClaimAssignment(
+            classification_attempt_id=attempt.id,
+            claim_fingerprint="copper-parent-claim",
+            economic_theme_id=parent.id,
+            exposure_support="direct",
+            claim_payload={"securities": [], "signals": []},
+            provenance={},
+        )
+    )
+    db_session.commit()
+    _materialize(db_session, taxonomy, attempt, eligibility)
+    item = ContentItem(
+        source_type="twitter",
+        external_id="copper-development",
+        url="https://x.com/example/status/copper-development",
+        content="Freeport confirmed a Grasberg expansion 2026-09.",
+        published_at=NOW,
+    )
+    db_session.add(item)
+    db_session.flush()
+    # One development linked to both the source and the target.
+    [development] = record_developments(
+        db_session,
+        item=item,
+        pipeline="narrative",
+        analysis_channel="narrative",
+        revision="c" * 64,
+        theme_ids=[],
+        economic_theme_ids=[child.id, parent.id],
+        source_family_id=admitted.source_family_id,
+        sources={"primary": item.content},
+        observations=[
+            {
+                "theme_ids": [],
+                "actor": "Freeport",
+                "action": "expansion",
+                "object": "Grasberg expansion",
+                "event_time": "2026-09",
+                "reference": None,
+                "status": "confirmed",
+                "summary": "Freeport confirmed a Grasberg expansion.",
+                "quantities": [],
+                "citations": [
+                    {
+                        "source_id": "primary",
+                        "quote": "Freeport confirmed a Grasberg expansion 2026-09",
+                    }
+                ],
+            }
+        ],
+        available_at=NOW,
+    )
+    selection = db_session.scalar(select(DevelopmentSelectionRevision))
+    db_session.commit()
+    generation = _generation(
+        db_session,
+        taxonomy,
+        admitted,
+        attempt,
+        eligibility,
+        development_selections=[
+            {
+                "development_identity": str(selection.development_identity),
+                "revision_number": selection.revision_number,
+            }
+        ],
+    )
+    merged = successor_version(db_session, taxonomy.id, child.id, redirect_to=parent.id)
+
+    themes, _metrics = _catalog_and_metrics(db_session, merged, generation)
+
+    target = themes[str(parent.id)]
+    assert [row["observation_id"] for row in target["developments"]] == [
+        development.id
+    ]
+    # Two claims, two channels each: four primary rows, and the merged claim's
+    # two derived rows once each.
+    assert target["direct_observation_count"] == 4
+    assert target["derived_observation_count"] == 2
+    assert target["deduplicated_source_family_count"] == 1
+    assert [row["canonical_symbol"] for row in target["constituents"]] == ["FCX"]

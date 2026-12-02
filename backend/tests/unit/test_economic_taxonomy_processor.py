@@ -478,6 +478,66 @@ def test_both_copper_miner_spellings_reuse_one_persisted_theme(db_session):
         assert len(session.scalars(select(EconomicTheme.id)).all()) == 1
 
 
+def test_a_claim_named_like_a_merged_theme_resolves_to_its_target(db_session):
+    from app.domain.economic_taxonomy.contracts import AdminPrincipal
+    from app.services.economic_taxonomy_operations import (
+        EconomicTaxonomyOperationService,
+    )
+
+    _seed_head(db_session, with_memory=False, extra_themes=("Copper",))
+    copper_id = db_session.scalar(select(EconomicTheme.id))
+    claim = _candidate("Copper miners", {"commodity": "Copper", "industry": "miners"})
+
+    def classify(item):
+        request = _leased_request(db_session, item=item)
+        _reviewed(db_session, request, claim)
+        result = _processor().process(request.id, request.lease_token)
+        with SessionLocal() as session:
+            theme_id = session.scalar(
+                select(ClaimAssignment.economic_theme_id)
+                .join(
+                    ClassificationAttempt,
+                    ClassificationAttempt.id
+                    == ClaimAssignment.classification_attempt_id,
+                )
+                .where(ClassificationAttempt.processing_request_id == request.id)
+            )
+        return result, theme_id
+
+    _created, miners_id = classify("miners-before-merge")
+    assert miners_id != copper_id
+    reviewer = AdminPrincipal(
+        subject="admin:test",
+        auth_method="admin_api_key",
+        roles=frozenset({"taxonomy:review"}),
+    )
+    operations = EconomicTaxonomyOperationService(db_session)
+    epoch = db_session.get(TaxonomyAuthority, 1).authority_epoch
+    preview = operations.preview_operation(
+        {
+            "operation_kind": "merge",
+            "source_theme_id": str(miners_id),
+            "target_theme_id": str(copper_id),
+        },
+        principal=reviewer,
+        expected_epoch=epoch,
+    )
+    operations.apply_operation(
+        preview.preview_id,
+        principal=reviewer,
+        reason="Copper miners duplicates Copper.",
+        expected_epoch=epoch,
+    )
+    db_session.commit()
+
+    result, theme_id = classify("miners-after-merge")
+
+    assert theme_id == copper_id
+    assert result.created_identity_count == 0
+    with SessionLocal() as session:
+        assert session.scalar(select(func.count()).select_from(EconomicTheme)) == 2
+
+
 def test_multiple_new_themes_from_one_source_publish_one_version(db_session):
     _seed_head(db_session, with_memory=False)
     request = _leased_request(db_session, item="multi-post")
