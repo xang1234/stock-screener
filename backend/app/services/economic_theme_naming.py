@@ -101,9 +101,16 @@ def _deterministic_name(facets: Mapping[str, str]) -> tuple[str, tuple[str, ...]
         facets.get("technology"),
     )
     is_memory = facets.get("industry") == "memory_semiconductors"
-    # HBM specializes AI Memory, so a claim that names HBM belongs to HBM.
-    if facets.get("product") == "hbm":
-        return "HBM", ("product",)
+    product = facets.get("product")
+    # The most specific facet names the theme, so a memory product such as HBM
+    # or DRAM outranks the memory industry, AI or not. A product that only
+    # restates memory ("memory semiconductors") is not more specific.
+    if product == "hbm" or (
+        is_memory
+        and product
+        and normalize_facet("industry", product) != "memory_semiconductors"
+    ):
+        return _display(product), ("product",)
     if is_ai and is_memory:
         # Defined by industry alone, so AI demand and AI technology claims, and
         # their incidental facets, never split AI Memory in two.
