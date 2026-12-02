@@ -720,6 +720,7 @@ class EconomicTaxonomyProcessor:
         )
         theme_ids: dict[str, UUID] = {}
         new_theme_ids: dict[tuple, UUID] = {}
+        new_theme_names: dict[UUID, str] = {}
         created = 0
         for candidate in plan.candidates:
             if candidate.outcome == "equivalent":
@@ -752,7 +753,21 @@ class EconomicTaxonomyProcessor:
                     actor=SYSTEM_ACTOR,
                 )
                 theme_id = theme.id
+                new_theme_names[theme_id] = candidate.display_name
                 created += 1
+            elif (
+                theme_id in new_theme_names
+                and candidate.display_name.casefold()
+                != new_theme_names[theme_id].casefold()
+                and not self._alias_exists(
+                    session, draft.id, theme_id, candidate.display_name
+                )
+            ):
+                # Another spelling merged into a theme this request created
+                # stays findable by its own name.
+                repo.add_alias(
+                    draft.id, theme_id, candidate.display_name, actor=SYSTEM_ACTOR
+                )
             theme_ids[candidate.identity_key] = theme_id
             new_theme_ids.setdefault(candidate.new_theme_key, theme_id)
             self._apply_facets(session, repo, draft.id, theme_id, candidate)
