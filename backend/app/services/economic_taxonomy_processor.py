@@ -757,15 +757,15 @@ class EconomicTaxonomyProcessor:
             new_theme_ids.setdefault(candidate.new_theme_key, theme_id)
             self._apply_facets(session, repo, draft.id, theme_id, candidate)
 
-        contrasted: set[UUID] = set()
+        contrasted: set[tuple[UUID, UUID]] = set()
         specialized: set[tuple[UUID, UUID]] = set()
         for candidate in plan.candidates:
             new_theme_id = theme_ids[candidate.identity_key]
             if (
                 candidate.contrast_theme_id not in (None, new_theme_id)
-                and new_theme_id not in contrasted
+                and (new_theme_id, candidate.contrast_theme_id) not in contrasted
             ):
-                contrasted.add(new_theme_id)
+                contrasted.add((new_theme_id, candidate.contrast_theme_id))
                 repo.add_relationship(
                     draft.id,
                     source_theme_id=new_theme_id,
