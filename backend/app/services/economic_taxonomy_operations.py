@@ -426,6 +426,10 @@ class EconomicTaxonomyOperationService:
             target_id = UUID(
                 _required_text(payload.get("target_theme_id"), "target_theme_id")
             )
+            # A retired target is not live, so the source's names would never
+            # reach the theme its claims count toward. Merge into the live one.
+            if self._revision(version_id, target_id).lifecycle == "retired":
+                raise TaxonomyOperationError("merge_target_retired")
             repo.add_theme_redirect(
                 version_id,
                 source_theme_id=source_id,
