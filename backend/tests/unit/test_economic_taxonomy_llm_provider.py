@@ -378,7 +378,8 @@ def status_error(status, message="refused"):
 def social_request(monkeypatch, *effects, posts=1, sent=None):
     """Social-backed processing requests served by a scripted Haiku client; returns the first.
 
-    Each effect is an exception to raise, a JSON answer, or text cut off at max_tokens.
+    Each effect is an exception to raise, a JSON answer, text cut off at max_tokens,
+    or a callable run during the call that returns one of those.
     Each request Haiku receives is appended to ``sent`` when given.
     """
     _credentials(monkeypatch, anthropic="test-key")
@@ -433,6 +434,8 @@ def social_request(monkeypatch, *effects, posts=1, sent=None):
         if sent is not None:
             sent.append(kwargs)
         effect = effects.pop(0)
+        if callable(effect):
+            effect = effect()
         if isinstance(effect, BaseException):
             raise effect
         truncated = isinstance(effect, str)

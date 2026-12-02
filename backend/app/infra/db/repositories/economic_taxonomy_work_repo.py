@@ -138,6 +138,16 @@ class EconomicTaxonomyWorkRepository:
         self.session.flush()
         return request
 
+    def renew_lease(
+        self, request_id: UUID, *, lease_token: UUID, now: datetime | None = None
+    ) -> ProcessingRequest:
+        """Extend the caller's lease, or raise WorkLeaseError once another worker took it."""
+        request = self._lock_request(request_id)
+        self._require_lease(request, lease_token)
+        request.lease_expires_at = (now or _utcnow()) + LEASE_DURATION
+        self.session.flush()
+        return request
+
     def retry(
         self,
         request_id: UUID,
