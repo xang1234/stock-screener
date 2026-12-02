@@ -20,17 +20,19 @@ from app.models.economic_taxonomy_runtime import (
 from app.utils.file_hashing import canonical_json_sha256 as _snapshot_hash
 
 
-def distinct_constituents(theme: dict) -> list[dict]:
-    """One row per security, its strongest exposure, in first-seen order.
+def distinct_constituents(theme: dict, *fields: str) -> list[dict]:
+    """One row per security (and per value of each field), its strongest exposure.
 
     The catalog holds a row per exposure, so a stock two claims name appears twice.
+    Rows keep first-seen order.
     """
 
     best: dict = {}
     for row in theme.get("constituents", []):
-        held = best.get(row.get("security_id"))
+        key = tuple(row.get(field) for field in ("security_id", *fields))
+        held = best.get(key)
         if held is None or _exposure_rank(row) < _exposure_rank(held):
-            best[row.get("security_id")] = row
+            best[key] = row
     return list(best.values())
 
 

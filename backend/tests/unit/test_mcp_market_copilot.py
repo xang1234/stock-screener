@@ -163,6 +163,51 @@ def test_theme_state_for_named_theme_returns_constituents(read_only_service):
     assert payload["alerts"][0]["alert_type"] == "velocity_spike"
 
 
+def test_economic_theme_state_lists_each_exposure_kind_once_and_counts_stocks(
+    session_factory, read_only_service, monkeypatch
+):
+    from app.services.economic_theme_read_service import EconomicThemeReader
+
+    with session_factory() as db:
+        set_economic_authority(db)
+
+    def row(exposure_id, security_id, symbol, kind, strength):
+        return {
+            "exposure_id": exposure_id,
+            "security_id": security_id,
+            "canonical_symbol": symbol,
+            "exposure_kind": kind,
+            "exposure_strength": strength,
+        }
+
+    catalog = {
+        "generation_id": "generation-1",
+        "generation": {"published_at": None},
+        "themes": [
+            {
+                "economic_theme_id": "00000000-0000-0000-0000-000000000007",
+                "display_name": "AI Accelerators",
+                "constituents": [
+                    row("e1", 1, "NVDA", "direct", 0.4),
+                    row("e2", 2, "AMD", "direct", 0.7),
+                    row("e3", 1, "NVDA", "direct", 0.9),
+                    row("e4", 1, "NVDA", "supplier", 0.5),
+                ],
+            }
+        ],
+    }
+    monkeypatch.setattr(EconomicThemeReader, "read_current_catalog", lambda self: catalog)
+
+    payload = _tool_payload(
+        read_only_service.call_tool("theme_state", {"theme_name": "AI Accelerators"})
+    )
+
+    assert [row["exposure_id"] for row in payload["constituents"]] == ["e3", "e2", "e4"]
+    facts = {fact["key"]: fact["value"] for fact in payload["facts"]}
+    assert facts["published_constituents"] == 2
+    assert "has 2 published constituents" in payload["summary"]
+
+
 def test_watchlist_snapshot_does_not_treat_like_wildcards_as_fuzzy_matches(read_only_service):
     payload = _tool_payload(read_only_service.call_tool("watchlist_snapshot", {"watchlist": "%"}))
 

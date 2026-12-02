@@ -63,6 +63,26 @@ describe('EconomicThemeDetailModal', () => {
     expect(screen.getByText(/MU.*US.*direct/i)).toBeInTheDocument();
   });
 
+  it('lists a stock once per exposure kind', () => {
+    const mu = { security_id: 1, canonical_symbol: 'MU', market: 'US' };
+    render(
+      <EconomicThemeDetailModal
+        open
+        theme={{
+          ...theme,
+          constituents: [
+            { ...mu, exposure_id: 'e1', exposure_kind: 'direct' },
+            { ...mu, exposure_id: 'e2', exposure_kind: 'direct' },
+            { ...mu, exposure_id: 'e3', exposure_kind: 'supplier' },
+          ],
+        }}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByText('MU · US · direct')).toHaveLength(1);
+    expect(screen.getByText('MU · US · supplier')).toBeInTheDocument();
+  });
+
   it('closes through the dialog action', () => {
     const onClose = vi.fn();
     render(<EconomicThemeDetailModal open theme={theme} onClose={onClose} />);

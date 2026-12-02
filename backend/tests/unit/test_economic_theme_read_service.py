@@ -13,6 +13,7 @@ from app.models.economic_taxonomy_runtime import (
 from app.services.economic_theme_read_service import (
     EconomicThemeReader,
     GenerationNotFound,
+    distinct_constituents,
 )
 
 from .economic_taxonomy_reader_helpers import seed_generation
@@ -257,3 +258,15 @@ def test_a_stock_named_by_two_claims_reports_its_strongest_exposure(db_session):
     rows = reader.theme_summaries_for_symbol("nvda")
 
     assert rows[0]["confidence"] == 0.9
+
+
+@pytest.mark.parametrize("order", (("e9", "e2"), ("e2", "e9")))
+def test_equally_strong_exposures_pick_the_same_row_in_any_order(order):
+    theme = {
+        "constituents": [
+            {"exposure_id": exposure_id, "security_id": 1, "exposure_strength": 0.5}
+            for exposure_id in order
+        ]
+    }
+
+    assert [row["exposure_id"] for row in distinct_constituents(theme)] == ["e2"]

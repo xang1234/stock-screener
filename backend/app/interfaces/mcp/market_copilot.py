@@ -1286,14 +1286,15 @@ class MarketCopilotService:
                     themes=[],
                 )
             theme_id = str(theme["economic_theme_id"])
-            constituents = distinct_constituents(theme)[: args.limit]
+            constituents = distinct_constituents(theme, "exposure_kind")[: args.limit]
+            stocks = len({row.get("security_id") for row in constituents})
             return self._envelope(
-                f"Economic Theme {theme['display_name']} has {len(constituents)} published constituents.",
+                f"Economic Theme {theme['display_name']} has {stocks} published constituents.",
                 facts=[
                     self._fact("economic_theme_id", theme_id, "economic_themes"),
                     self._fact(
                         "published_constituents",
-                        len(constituents),
+                        stocks,
                         "reader_snapshot_bundles",
                     ),
                 ],
