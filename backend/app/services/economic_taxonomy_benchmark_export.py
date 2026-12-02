@@ -68,6 +68,7 @@ class ThemeRow:
     theme_id: UUID
     display_name: str
     in_anchor: bool = False  # the anchor the case started from already held it
+    retired: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,7 +141,9 @@ def _slug(display_name: str) -> str:
 def _theme_labels(themes: Iterable[ThemeRow]) -> dict[UUID, str]:
     seen: Counter[str] = Counter()
     labels = {}
-    for theme in themes:
+    # No case can reach a retired theme; labeling one would mark a live theme
+    # of the same name, created after it, as a duplicate.
+    for theme in (row for row in themes if not row.retired):
         slug = _slug(theme.display_name)
         labels[theme.theme_id] = f"theme:{slug}" + ("-duplicate" if seen[slug] else "")
         seen[slug] += 1
@@ -760,7 +763,11 @@ def _read_rows(
         )
     }
     themes = session.execute(
-        select(EconomicThemeRevision.theme_id, EconomicThemeRevision.display_name)
+        select(
+            EconomicThemeRevision.theme_id,
+            EconomicThemeRevision.display_name,
+            EconomicThemeRevision.lifecycle,
+        )
         .join(EconomicTheme, EconomicTheme.id == EconomicThemeRevision.theme_id)
         .where(EconomicThemeRevision.taxonomy_version_id == version_id)
         .order_by(EconomicTheme.created_at, EconomicTheme.id)
@@ -805,8 +812,8 @@ def _read_rows(
     rows = CaseRows(
         claim_anchors=scenario.claim_anchors,
         themes=tuple(
-            ThemeRow(theme_id, name, theme_id in anchor_themes)
-            for theme_id, name in themes
+            ThemeRow(theme_id, name, theme_id in anchor_themes, lifecycle == "retired")
+            for theme_id, name, lifecycle in themes
         ),
         relationships=tuple(
             RelationshipRow(
