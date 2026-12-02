@@ -64,6 +64,8 @@ from app.services.economic_theme_resolution import (
     ResolutionCandidate,
     ResolutionResult,
     ResolverDecision,
+    facet_words,
+    name_tokens,
     parse_resolver_decisions,
     resolve_candidate,
     same_facet,
@@ -103,6 +105,9 @@ class _PreparedCandidate:
     outcome: str
     target_theme_id: UUID | None
     identity_key: str
+    # identity_key with plural and singular words alike, so both spellings of
+    # one new theme in a request create it once (#824).
+    new_theme_key: tuple
     alias_to_add: bool
     alias_value: str | None
     facets_to_add: tuple[tuple[str, str], ...]
@@ -507,6 +512,10 @@ class EconomicTaxonomyProcessor:
         identity_key = sha256(
             json.dumps(identity_payload, sort_keys=True).encode("utf-8")
         ).hexdigest()
+        new_theme_key = (
+            name_tokens(named.display_name),
+            tuple((key, facet_words(value)) for key, value in identity_payload["facets"]),
+        )
         mechanism = str(candidate.get("mechanism") or "").strip()
         return _PreparedCandidate(
             candidate_key=str(candidate.get("candidate_key") or identity_key),
@@ -519,6 +528,7 @@ class EconomicTaxonomyProcessor:
             outcome=result.outcome,
             target_theme_id=result.target_theme_id,
             identity_key=identity_key,
+            new_theme_key=new_theme_key,
             alias_to_add=alias_to_add,
             alias_value=observed_name if alias_to_add else None,
             facets_to_add=facets_to_add,
@@ -697,6 +707,7 @@ class EconomicTaxonomyProcessor:
             reason=f"classification request {plan.request_id}",
         )
         theme_ids: dict[str, UUID] = {}
+        new_theme_ids: dict[tuple, UUID] = {}
         created = 0
         for candidate in plan.candidates:
             if candidate.outcome == "equivalent":
@@ -715,8 +726,10 @@ class EconomicTaxonomyProcessor:
                     )
                 self._apply_facets(session, repo, draft.id, theme_id, candidate)
                 continue
-            theme_id = theme_ids.get(candidate.identity_key)
-            if theme_id is None:
+            theme_id = new_theme_ids.get(candidate.new_theme_key)
+            if theme_id is not None:
+                theme_ids[candidate.identity_key] = theme_id
+            else:
                 theme = repo.create_theme(
                     draft.id,
                     display_name=candidate.display_name,
@@ -728,6 +741,7 @@ class EconomicTaxonomyProcessor:
                 )
                 theme_id = theme.id
                 theme_ids[candidate.identity_key] = theme_id
+                new_theme_ids[candidate.new_theme_key] = theme_id
                 created += 1
                 self._apply_facets(session, repo, draft.id, theme_id, candidate)
 

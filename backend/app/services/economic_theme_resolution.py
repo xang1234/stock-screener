@@ -113,14 +113,14 @@ def _singular(word: str) -> str:
     return word
 
 
-def _words(value: str) -> tuple[str, ...]:
+def facet_words(value: str) -> tuple[str, ...]:
     return tuple(_singular(word) for word in re.findall(r"[a-z0-9]+", value.casefold()))
 
 
 def name_tokens(value: str) -> frozenset[str]:
     """The words a name compares by, in any order, with plural and singular alike."""
 
-    return frozenset(_words(value))
+    return frozenset(facet_words(value))
 
 
 def same_facet(left: str | None, right: str | None) -> bool:
@@ -129,7 +129,7 @@ def same_facet(left: str | None, right: str | None) -> bool:
     "data_centers" is "data_center"; "chip_memory" is not "memory_chip".
     """
 
-    return left is not None and right is not None and _words(left) == _words(right)
+    return left is not None and right is not None and facet_words(left) == facet_words(right)
 
 
 def _coerce_candidate(value) -> ResolutionCandidate:
