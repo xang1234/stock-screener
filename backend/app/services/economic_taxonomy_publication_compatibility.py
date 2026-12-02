@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, aliased
 from app.infra.db.repositories.economic_taxonomy_publication_repo import (
     PublicationInvariantError,
 )
+from app.infra.db.repositories.economic_taxonomy_repo import EconomicTaxonomyRepository
 from app.models.economic_taxonomy import EconomicThemeRevision
 from app.models.economic_taxonomy_runtime import (
     ClaimAssignment,
@@ -149,6 +150,11 @@ def build_default_compatibility_projections(
     """Build a complete candidate projection, carrying parent-owned lineages."""
 
     manifest = session.get(GenerationInputManifest, context.manifest_id)
+    # A merged theme's claims project onto its target, which retires the
+    # source's legacy row; any other theme keeps its own.
+    live = EconomicTaxonomyRepository(session).live_theme_targets(
+        context.taxonomy_version_id
+    )
     current: dict[str, dict[str, set[Any]]] = {}
     theme_identity_by_string: dict[str, Any] = {}
     for lineage_id, theme_id, assignment_id in session.execute(
@@ -167,6 +173,7 @@ def build_default_compatibility_projections(
             == context.interpretation_set_id
         )
     ):
+        theme_id = live.get(theme_id, theme_id)
         theme_key = str(theme_id)
         theme_identity_by_string[theme_key] = theme_id
         current.setdefault(str(lineage_id), {}).setdefault(theme_key, set()).add(
@@ -284,7 +291,11 @@ def build_default_compatibility_projections(
                     ),
                     "definition": revision.definition if revision is not None else None,
                     "lifecycle": (
-                        revision.lifecycle if revision is not None else "provisional"
+                        "provisional"
+                        if revision is None
+                        else revision.lifecycle
+                        if revision.theme_id in live
+                        else "retired"
                     ),
                     "constituents": sorted(
                         {

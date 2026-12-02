@@ -366,16 +366,19 @@ def _build_economic_snapshot_payloads(
         raise SnapshotBundleError("snapshot_reference_not_in_taxonomy")
 
     # Readers see live themes only. A merged theme's claims, constituents and
-    # memberships count toward its target; a retired theme's count nowhere.
+    # developments count toward its target; a retired theme's count nowhere.
+    # Social memberships name their theme, so a merged theme's stay behind.
     live = EconomicTaxonomyRepository(db).live_theme_targets(taxonomy.id)
     assignment_target = {
         assignment_id: live.get(row.economic_theme_id)
         for assignment_id, row in assignment_by_id.items()
     }
-    social_by_target: dict[UUID, list] = {}
-    for theme_id, rows in social_by_theme.items():
+    developments_by_target: dict[UUID, dict] = {}
+    for row, theme_id in development_rows:
         if theme_id in live:
-            social_by_target.setdefault(live[theme_id], []).extend(rows)
+            developments_by_target.setdefault(live[theme_id], {}).setdefault(
+                row.id, row
+            )
 
     themes = []
     for revision in revisions:
@@ -429,16 +432,20 @@ def _build_economic_snapshot_payloads(
                     "components": {"reason": "not_computed"},
                 }
             )
+        # A retired claim's observations, its derived ones included, support
+        # no theme.
         theme_observations = [
             row
             for row in observation_rows
-            if revision.theme_id
-            in {
-                live.get(UUID(value))
-                for value in row.payload.get("economic_theme_ids", [])
-            }
-            or assignment_target.get(row.claim_assignment_id)
-            == revision.theme_id
+            if assignment_target.get(row.claim_assignment_id) is not None
+            and (
+                revision.theme_id
+                in {
+                    live.get(UUID(value))
+                    for value in row.payload.get("economic_theme_ids", [])
+                }
+                or assignment_target[row.claim_assignment_id] == revision.theme_id
+            )
         ]
         source_family_ids = {
             assignment_family.get(row.claim_assignment_id)
@@ -515,8 +522,9 @@ def _build_economic_snapshot_payloads(
                         "facts": dict(row.facts),
                         "citations": list(row.citations),
                     }
-                    for row, theme_id in development_rows
-                    if live.get(theme_id) == revision.theme_id
+                    for row in developments_by_target.get(
+                        revision.theme_id, {}
+                    ).values()
                 ],
                 "relationships": [
                     _relationship_payload(row)
@@ -529,15 +537,15 @@ def _build_economic_snapshot_payloads(
                     for row in destinations
                     if live.get(row.destination_theme_id) == revision.theme_id
                 ],
-                "social_memberships": social_by_target.get(revision.theme_id, []),
+                "social_memberships": social_by_theme.get(revision.theme_id, []),
                 "reconciliation_state": (
                     "conflict_review_required"
                     if any(
                         item["state"] == "conflict_review_required"
-                        for item in social_by_target.get(revision.theme_id, [])
+                        for item in social_by_theme.get(revision.theme_id, [])
                     )
                     else "reconciled"
-                    if social_by_target.get(revision.theme_id)
+                    if social_by_theme.get(revision.theme_id)
                     else "not_applicable"
                 ),
             }

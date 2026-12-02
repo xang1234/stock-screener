@@ -508,8 +508,8 @@ class EconomicTaxonomyRepository:
         review_comment: str | None = None,
     ) -> EconomicThemeRedirect:
         self._assert_draft(taxonomy_version_id)
-        self._require_theme_revision(taxonomy_version_id, source_theme_id)
-        self._require_theme_revision(taxonomy_version_id, target_theme_id)
+        source = self._require_theme_revision(taxonomy_version_id, source_theme_id)
+        target = self._require_theme_revision(taxonomy_version_id, target_theme_id)
         self._require_text(actor, "actor")
         self._require_text(reason, "reason")
         row = EconomicThemeRedirect(
@@ -522,13 +522,29 @@ class EconomicTaxonomyRepository:
         )
         self._session.add(row)
         self._session.flush()
+        # The target answers to the source's names, so a claim named like the
+        # source resolves to the target instead of recreating it.
+        aliases = self._rows(EconomicThemeAlias, taxonomy_version_id)
+        taken = {self._normalize(target.display_name)} | {
+            alias.normalized_alias
+            for alias in aliases
+            if alias.theme_id == target_theme_id
+        }
+        source_names = sorted(
+            alias.alias for alias in aliases if alias.theme_id == source_theme_id
+        )
+        for name in (source.display_name, *source_names):
+            if self._normalize(name) not in taken:
+                taken.add(self._normalize(name))
+                self.add_alias(taxonomy_version_id, target_theme_id, name, actor=actor)
         return row
 
     def live_theme_targets(self, taxonomy_version_id: UUID) -> dict[UUID, UUID]:
         """Map each theme to the live theme its claims count toward.
 
         A live theme maps to itself and a merged one to the end of its redirect
-        chain, which sealing keeps acyclic. A theme that ends retired has no entry.
+        chain. A theme that ends retired, or on a cycle (which sealing rejects but
+        a draft can hold), has no entry.
         """
 
         lifecycle = {
@@ -541,10 +557,11 @@ class EconomicTaxonomyRepository:
         }
         targets = {}
         for theme_id in lifecycle:
-            target = theme_id
-            while target in redirect:
+            target, seen = theme_id, {theme_id}
+            while target in redirect and redirect[target] not in seen:
                 target = redirect[target]
-            if lifecycle[target] != "retired":
+                seen.add(target)
+            if target not in redirect and lifecycle[target] != "retired":
                 targets[theme_id] = target
         return targets
 
