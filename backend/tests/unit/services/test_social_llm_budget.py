@@ -148,14 +148,18 @@ def test_uncertain_logical_operation_blocks_immediate_new_dispatch(ledger):
     budget.mark_dispatched(first)
     budget.reconcile(first, None, None)
 
-    assert budget.reserve(
-        "dispatch-2",
-        (1,),
-        Decimal(".20"),
-        NOW,
-        logical_operation_key="request:uncertain",
-        operation_kind="economic_extract",
-    ) is None
+    from app.services.social_llm_budget_service import AttemptOpen
+
+    with pytest.raises(AttemptOpen) as refused:
+        budget.reserve(
+            "dispatch-2",
+            (1,),
+            Decimal(".20"),
+            NOW,
+            logical_operation_key="request:uncertain",
+            operation_kind="economic_extract",
+        )
+    assert (refused.value.attempt_id, refused.value.state) == (first, "uncertain")
     assert budget.reservation_is_open(first) is True
 
 
