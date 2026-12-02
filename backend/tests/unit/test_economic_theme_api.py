@@ -82,3 +82,36 @@ async def test_unknown_generation_is_not_found(db_session):
         params={"generation_id": uuid4()},
     )
     assert response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_retired_theme_is_absent_from_catalog_and_rankings(db_session):
+    from app.services.economic_theme_read_service import EconomicThemeReader
+
+    seeded = seed_generation(db_session, retire_semiconductors=True)
+
+    catalog = (await _get(db_session, "/api/v1/economic-themes")).json()
+    detail = await _get(
+        db_session, f"/api/v1/economic-themes/{seeded['semiconductors'].id}"
+    )
+    ranked = EconomicThemeReader(db_session).ranked_themes()
+
+    assert [row["display_name"] for row in catalog["themes"]] == ["AI Memory"]
+    assert [row["display_name"] for row in ranked] == ["AI Memory"]
+    assert detail.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_merged_theme_detail_resolves_to_its_target(db_session):
+    from app.services.economic_theme_read_service import EconomicThemeReader
+
+    seeded = seed_generation(db_session, merge_memory_into_semiconductors=True)
+    source_id = str(seeded["memory"].id)
+    target_id = str(seeded["semiconductors"].id)
+
+    response = await _get(db_session, f"/api/v1/economic-themes/{source_id}")
+    found = EconomicThemeReader(db_session).find_theme(source_id)
+
+    assert response.status_code == 200
+    assert response.json()["theme"]["economic_theme_id"] == target_id
+    assert found["economic_theme_id"] == target_id

@@ -147,6 +147,65 @@ def test_specialization_cycle_is_rejected(repo):
         repo.seal_draft(draft.id)
 
 
+def _redirect(repo, draft_id, source, target):
+    repo.add_theme_redirect(
+        draft_id,
+        source_theme_id=source.id,
+        target_theme_id=target.id,
+        actor="test:author",
+        reason="duplicate theme",
+    )
+
+
+def test_live_targets_follow_a_redirect_chain_and_drop_a_retired_end(repo, session):
+    draft, copper, miners = _draft_with_two_themes(repo)
+    metals = repo.create_theme(
+        draft.id,
+        display_name="Base Metals",
+        definition="Economic exposure to base metals.",
+        mechanism="Base metal economics",
+        lifecycle="established",
+        lifecycle_policy_version="lifecycle-v1",
+    )
+    _redirect(repo, draft.id, miners, copper)
+    _redirect(repo, draft.id, copper, metals)
+
+    assert repo.live_theme_targets(draft.id) == {
+        miners.id: metals.id,
+        copper.id: metals.id,
+        metals.id: metals.id,
+    }
+
+    session.get(EconomicThemeRevision, (draft.id, metals.id)).lifecycle = "retired"
+
+    assert repo.live_theme_targets(draft.id) == {}
+
+
+def test_live_targets_end_on_a_redirect_cycle_in_a_draft(repo):
+    draft, copper, miners = _draft_with_two_themes(repo)
+    _redirect(repo, draft.id, miners, copper)
+    _redirect(repo, draft.id, copper, miners)
+
+    # Sealing rejects the cycle; an unsealed draft must still not hang.
+    assert repo.live_theme_targets(draft.id) == {}
+
+
+def test_redirect_target_answers_to_the_source_names(repo, session):
+    draft, copper, miners = _draft_with_two_themes(repo)
+    repo.add_alias(draft.id, miners.id, "Copper Producers")
+    repo.add_alias(draft.id, copper.id, "copper producers")
+
+    _redirect(repo, draft.id, miners, copper)
+
+    aliases = session.scalars(
+        select(EconomicThemeAlias.normalized_alias).where(
+            EconomicThemeAlias.taxonomy_version_id == draft.id,
+            EconomicThemeAlias.theme_id == copper.id,
+        )
+    ).all()
+    assert sorted(aliases) == ["copper miners", "copper producers"]
+
+
 def test_distinct_cannot_contradict_specialization(repo):
     draft, copper, miners = _draft_with_two_themes(repo)
     repo.add_specialization(draft.id, narrower=miners.id, broader=copper.id)

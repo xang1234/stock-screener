@@ -12,6 +12,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.infra.db.repositories.economic_taxonomy_repo import EconomicTaxonomyRepository
 from app.models.economic_taxonomy import EconomicThemeRevision, TaxonomyVersion
 from app.models.economic_taxonomy_runtime import (
     ClaimAssignment,
@@ -515,6 +516,10 @@ class EconomicThemeMetricsService:
                 EconomicThemeRevision.taxonomy_version_id == taxonomy_version_id
             )
         ).all()
+        # Retired themes are not ranked; a merged theme's evidence ranks its target.
+        live = EconomicTaxonomyRepository(self.session).live_theme_targets(
+            taxonomy_version_id
+        )
         observation_facts = EconomicThemeObservationService._observations_for_set(
             self.session,
             interpretation_set_id,
@@ -522,7 +527,9 @@ class EconomicThemeMetricsService:
         )
         observations: dict[UUID, list[MetricObservation]] = defaultdict(list)
         for fact in observation_facts:
-            observations[fact.economic_theme_id].append(
+            if fact.economic_theme_id not in live:
+                continue
+            observations[live[fact.economic_theme_id]].append(
                 MetricObservation(
                     source_family_id=fact.source_family_id,
                     evidence_channel=fact.evidence_channel,
@@ -539,7 +546,9 @@ class EconomicThemeMetricsService:
         )
         signals: dict[UUID, list[MetricSignal]] = defaultdict(list)
         for signal, assignment in signal_rows:
-            signals[assignment.economic_theme_id].append(
+            if assignment.economic_theme_id not in live:
+                continue
+            signals[live[assignment.economic_theme_id]].append(
                 MetricSignal(
                     source_family_id=UUID(str(signal.payload["source_family_id"])),
                     signal_kind=signal.signal_kind,
@@ -547,6 +556,10 @@ class EconomicThemeMetricsService:
                     accepted=True,
                 )
             )
+        pinned: dict[UUID, set[str]] = defaultdict(set)
+        for theme_id, values in pinned_eligibility_revisions.items():
+            if theme_id in live:
+                pinned[live[theme_id]].update(str(value) for value in values)
         return [
             ThemeMetricInput(
                 theme_id=revision.theme_id,
@@ -554,15 +567,11 @@ class EconomicThemeMetricsService:
                 observations=tuple(observations.get(revision.theme_id, ())),
                 signals=tuple(signals.get(revision.theme_id, ())),
                 pinned_eligibility_revision_ids=tuple(
-                    sorted(
-                        str(value)
-                        for value in pinned_eligibility_revisions.get(
-                            revision.theme_id, ()
-                        )
-                    )
+                    sorted(pinned.get(revision.theme_id, ()))
                 ),
             )
             for revision in revisions
+            if live.get(revision.theme_id) == revision.theme_id
         ]
 
     def _manifest_eligibility_by_theme(

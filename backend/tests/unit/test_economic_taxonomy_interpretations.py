@@ -830,7 +830,7 @@ def test_same_manifest_is_idempotent(db_session):
         )
 
 
-def test_compatibility_projection_carries_legacy_reader_metadata(db_session):
+def _interpretation_with_constituent(db_session):
     taxonomy, theme = _fixture(db_session)
     packet = _admit(db_session)
     attempt = _attempt(
@@ -860,12 +860,15 @@ def test_compatibility_projection_carries_legacy_reader_metadata(db_session):
     db_session.commit()
     manifest = _manifest(db_session, _entry(db_session, packet, attempt.id))
     interpretation = _service().build_interpretation_set(manifest.id)
+    return taxonomy, theme, manifest, interpretation
 
-    projections = build_default_compatibility_projections(
+
+def _project(db_session, manifest, taxonomy_version_id, interpretation):
+    return build_default_compatibility_projections(
         db_session,
         PreparationContext(
             manifest_id=manifest.id,
-            taxonomy_version_id=taxonomy.id,
+            taxonomy_version_id=taxonomy_version_id,
             interpretation_set_id=interpretation.id,
             metrics_revision_id=uuid4(),
             reader_snapshot_bundle_id=uuid4(),
@@ -874,6 +877,14 @@ def test_compatibility_projection_carries_legacy_reader_metadata(db_session):
             target_mode="economic",
         ),
     )
+
+
+def test_compatibility_projection_carries_legacy_reader_metadata(db_session):
+    taxonomy, theme, manifest, interpretation = _interpretation_with_constituent(
+        db_session
+    )
+
+    projections = _project(db_session, manifest, taxonomy.id, interpretation)
 
     assert len(projections) == 1
     assert projections[0].payload == {
@@ -888,3 +899,38 @@ def test_compatibility_projection_carries_legacy_reader_metadata(db_session):
             }
         ],
     }
+
+
+def test_compatibility_projection_moves_a_merged_theme_onto_its_target(db_session):
+    taxonomy, theme, manifest, interpretation = _interpretation_with_constituent(
+        db_session
+    )
+    repo = EconomicTaxonomyRepository(db_session)
+    draft = repo.clone_draft(taxonomy.id, actor="test:author", reason="merge")
+    target = repo.create_theme(
+        draft.id,
+        display_name="Memory Chips",
+        definition="Memory chip exposure.",
+        mechanism="Memory supply and demand",
+        lifecycle="established",
+        lifecycle_policy_version="lifecycle-v1",
+        actor="test:author",
+    )
+    # The source stays non-retired: the redirect alone must move its claims.
+    repo.add_theme_redirect(
+        draft.id,
+        source_theme_id=theme.id,
+        target_theme_id=target.id,
+        actor="test:author",
+        reason="duplicate theme",
+    )
+    merged = repo.seal_draft(draft.id)
+    db_session.commit()
+
+    [projection] = _project(db_session, manifest, merged.id, interpretation)
+
+    assert projection.payload["themes"] == [str(target.id)]
+    assert [
+        (row["economic_theme_id"], row["display_name"], row["constituents"])
+        for row in projection.payload["theme_details"]
+    ] == [(str(target.id), "Memory Chips", ["MU"])]

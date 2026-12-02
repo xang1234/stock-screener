@@ -4,6 +4,8 @@ from app.infra.db.repositories.economic_taxonomy_repo import EconomicTaxonomyRep
 from app.services.economic_taxonomy_seed import seed_initial_dimensions
 from app.services.economic_theme_candidate_retrieval import retrieve_candidates
 
+from .economic_taxonomy_reader_helpers import successor_version
+
 
 def _snapshot(db_session, *, theme_count: int = 1):
     repo = EconomicTaxonomyRepository(db_session)
@@ -74,6 +76,58 @@ def test_deterministic_candidates_ignore_rows_only_evidence_tagging_added():
 
     assert deterministic_candidates(ranked + appended) == ranked
     assert deterministic_candidates(ranked[:3] + [row(("evidence",))]) == ranked[:3]
+
+
+def _retrieve(db_session, version, display_name):
+    return retrieve_candidates(
+        db_session,
+        taxonomy_version_id=version.id,
+        proposed={"display_name": display_name},
+    )
+
+
+def test_retrieval_skips_retired_themes(db_session):
+    version, themes = _snapshot(db_session, theme_count=2)
+    retired = successor_version(db_session, version.id, themes[0].id)
+
+    assert themes[0].id in {
+        row.theme_id for row in _retrieve(db_session, version, "Memory")
+    }
+    assert themes[0].id not in {
+        row.theme_id for row in _retrieve(db_session, retired, "Memory")
+    }
+
+
+def test_retrieval_resolves_a_merged_theme_to_its_target(db_session):
+    version, themes = _snapshot(db_session, theme_count=2)
+    merged = successor_version(
+        db_session, version.id, themes[0].id, redirect_to=themes[1].id
+    )
+
+    rows = _retrieve(db_session, merged, "Memory")
+
+    # The target inherits the exact-name match the merged source had.
+    assert [row.theme_id for row in rows] == [themes[1].id]
+    assert rows[0].score >= 4.0
+
+
+def test_a_name_merged_down_a_chain_resolves_to_the_last_target(db_session):
+    from app.services.economic_theme_resolution import resolve_candidate
+
+    version, themes = _snapshot(db_session, theme_count=3)
+    first = successor_version(
+        db_session, version.id, themes[0].id, redirect_to=themes[1].id
+    )
+    second = successor_version(
+        db_session, first.id, themes[1].id, redirect_to=themes[2].id
+    )
+
+    rows = _retrieve(db_session, second, "Memory")
+    result = resolve_candidate(proposed={"display_name": "Memory"}, candidates=rows)
+
+    assert [row.theme_id for row in rows] == [themes[2].id]
+    assert {"Memory", "Memory Theme 01"} <= set(rows[0].aliases)
+    assert (result.outcome, result.target_theme_id) == ("equivalent", themes[2].id)
 
 
 def test_a_plural_alias_gets_the_exact_name_score(db_session):

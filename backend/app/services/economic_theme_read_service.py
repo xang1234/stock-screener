@@ -145,7 +145,7 @@ class EconomicThemeReader:
             if int(row["legacy_theme_cluster_id"]) == legacy_theme_cluster_id
         }
         destination_ids = {
-            self._canonical_theme_id(catalog, value) for value in destination_ids
+            self.canonical_theme_id(catalog, value) for value in destination_ids
         }
         return [
             deepcopy(theme)
@@ -239,7 +239,7 @@ class EconomicThemeReader:
         )
         legacy_ids_by_theme: dict[str, list[int]] = {}
         for mapping in catalog.get("mappings", []):
-            theme_id = self._canonical_theme_id(
+            theme_id = self.canonical_theme_id(
                 catalog, str(mapping["destination_theme_id"])
             )
             legacy_ids_by_theme.setdefault(
@@ -305,6 +305,7 @@ class EconomicThemeReader:
         if not normalized:
             return None
         catalog = self.read_current_catalog()
+        normalized = self.canonical_theme_id(catalog, normalized)
         for theme in catalog.get("themes", []):
             if str(theme.get("economic_theme_id", "")).casefold() == normalized:
                 return deepcopy(theme)
@@ -340,7 +341,7 @@ class EconomicThemeReader:
         )
 
     @staticmethod
-    def _canonical_theme_id(catalog: dict, theme_id: str) -> str:
+    def canonical_theme_id(catalog: dict, theme_id: str) -> str:
         redirect_by_source = {
             str(row["source_theme_id"]): str(row["target_theme_id"])
             for row in catalog.get("redirects", [])
