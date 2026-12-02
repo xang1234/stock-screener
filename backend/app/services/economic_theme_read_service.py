@@ -20,6 +20,24 @@ from app.models.economic_taxonomy_runtime import (
 from app.utils.file_hashing import canonical_json_sha256 as _snapshot_hash
 
 
+def distinct_constituents(theme: dict) -> list[dict]:
+    """One row per security, its strongest exposure, in first-seen order.
+
+    The catalog holds a row per exposure, so a stock two claims name appears twice.
+    """
+
+    best: dict = {}
+    for row in theme.get("constituents", []):
+        held = best.get(row.get("security_id"))
+        if held is None or _exposure_rank(row) < _exposure_rank(held):
+            best[row.get("security_id")] = row
+    return list(best.values())
+
+
+def _exposure_rank(row: dict) -> tuple:
+    return (-float(row.get("exposure_strength") or 0), str(row.get("exposure_id") or ""))
+
+
 class EconomicThemeReadError(ValueError):
     pass
 
@@ -162,7 +180,7 @@ class EconomicThemeReader:
         for theme in catalog.get("themes", []):
             matching = [
                 row
-                for row in theme.get("constituents", [])
+                for row in distinct_constituents(theme)
                 if str(row.get("canonical_symbol") or "").casefold() == normalized
             ]
             if not matching:
@@ -254,9 +272,10 @@ class EconomicThemeReader:
                 continue
             metric = theme["selected_metric"]
             components = metric.get("components") or {}
+            constituents = distinct_constituents(theme)
             tickers = [
                 row.get("canonical_symbol")
-                for row in theme.get("constituents", [])
+                for row in constituents
                 if row.get("canonical_symbol")
             ]
             for legacy_id in sorted(
@@ -290,7 +309,7 @@ class EconomicThemeReader:
                         "avg_correlation": float(
                             components.get("avg_correlation") or 0
                         ),
-                        "num_constituents": len(theme.get("constituents", [])),
+                        "num_constituents": len(constituents),
                         "top_tickers": tickers[:5],
                         "first_seen": None,
                         "economic_theme_id": theme["economic_theme_id"],

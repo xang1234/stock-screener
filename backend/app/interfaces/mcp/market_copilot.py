@@ -29,7 +29,10 @@ from app.models.user_watchlist import UserWatchlist, WatchlistItem
 from app.schemas.scanning import ExplainResponse, ScanResultItem
 from app.services import yahoo_earnings_calendar
 from app.services.breadth.query import breadth_query, latest_breadth
-from app.services.economic_theme_read_service import EconomicThemeReader
+from app.services.economic_theme_read_service import (
+    EconomicThemeReader,
+    distinct_constituents,
+)
 from app.services.task_registry_service import SCHEDULED_TASKS
 from app.services.watchlist_capacity import check_watchlist_capacity, lock_watchlist
 from app.tasks.market_queues import SUPPORTED_MARKETS
@@ -1283,7 +1286,7 @@ class MarketCopilotService:
                     themes=[],
                 )
             theme_id = str(theme["economic_theme_id"])
-            constituents = list(theme.get("constituents", []))[: args.limit]
+            constituents = distinct_constituents(theme)[: args.limit]
             return self._envelope(
                 f"Economic Theme {theme['display_name']} has {len(constituents)} published constituents.",
                 facts=[
