@@ -1690,63 +1690,6 @@
               },
               {
                 "ref": "c3",
-                "display_name": "Package Substrate",
-                "definition": "Economic exposure to Package Substrate.",
-                "mechanism": "NVDA-allocated production at SEMCO's package substrate capacity, expanded through capacity deals with substrate makers.",
-                "normalized_facets": {
-                  "product": "package_substrate"
-                },
-                "aliases": []
-              },
-              {
-                "ref": "c4",
-                "display_name": "Rtx Chips",
-                "definition": "Economic exposure to Rtx Chips.",
-                "mechanism": "Chinese clients ordered $70 billion of RTX chips, but NVDA will only deliver about 1% of that order, limiting its near-term chip sales to these customers.",
-                "normalized_facets": {
-                  "customer": "chinese_clients",
-                  "product": "rtx_chips"
-                },
-                "aliases": []
-              },
-              {
-                "ref": "c5",
-                "display_name": "Rtx Pro 5500 Graphics Cards",
-                "definition": "Economic exposure to Rtx Pro 5500 Graphics Cards.",
-                "mechanism": "Chinese tech giants have placed large orders for Nvidia's export-compliant RTX PRO 5500 cards, which Nvidia may be unable to fill, amid US trade restrictions on China.",
-                "normalized_facets": {
-                  "customer": "bytedance_alibaba_and_tencent",
-                  "product": "rtx_pro_5500_graphics_cards",
-                  "policy": "us_restrictions_on_trade_with_china"
-                },
-                "aliases": []
-              },
-              {
-                "ref": "c6",
-                "display_name": "Vera Rubin",
-                "definition": "Economic exposure to Vera Rubin.",
-                "mechanism": "SpaceX management's plan to add 10GW in CY27, mostly Vera Rubin, implies large potential Vera Rubin spend versus pre-call consensus, benefiting NVIDIA as the Vera Rubin supplier.",
-                "normalized_facets": {
-                  "product": "vera_rubin",
-                  "customer": "spacex",
-                  "infrastructure": "10gw"
-                },
-                "aliases": []
-              },
-              {
-                "ref": "c7",
-                "display_name": "Fc Bga Substrate",
-                "definition": "Economic exposure to Fc Bga Substrate.",
-                "mechanism": "Tesla and NVIDIA are funding dedicated FC-BGA substrate production lines at Samsung Electro-Mechanics for AI chips, which supports demand for FC-BGA substrates.",
-                "normalized_facets": {
-                  "customer": "tesla",
-                  "end_market": "artificial_intelligence",
-                  "product": "fc_bga_substrate"
-                },
-                "aliases": []
-              },
-              {
-                "ref": "c8",
                 "display_name": "Inference",
                 "definition": "Economic exposure to Inference.",
                 "mechanism": "NVIDIA's collaboration with Cerebras combines NVIDIA accelerated computing and Dynamo software with Cerebras systems, providing long-context, low-latency inference that expands the opportunity for agentic services.",
@@ -1758,61 +1701,60 @@
                 "aliases": [
                   "Agentic AI inference partnership"
                 ]
-              }
-            ]
-          },
-          {
-            "claim_ref": "k2",
-            "display_name": "Memory",
-            "normalized_facets": {
-              "industry": "memory_semiconductors"
-            },
-            "mechanism": "Firming memory pricing as DRAM inventories normalize benefits Micron, which sells DRAM.",
-            "evidence_spans": [
-              "memory pricing is firming as DRAM inventories normalize",
-              "Micron ($MU) sells the DRAM"
-            ],
-            "candidates": [
-              {
-                "ref": "c1",
-                "display_name": "Dram",
-                "definition": "Economic exposure to Dram.",
-                "mechanism": "Reported DRAM lead times shortened to 19 weeks, down 1 week, which points to easing DRAM supply.",
-                "normalized_facets": {
-                  "supply_chain": "lead_times",
-                  "product": "dram"
-                },
-                "aliases": []
-              },
-              {
-                "ref": "c2",
-                "display_name": "Chips Act",
-                "definition": "Economic exposure to Chips Act.",
-                "mechanism": "MU received CHIPS Act grants that restricted stock buybacks; the restriction expires December 9, 2026, which could allow an expanded capital return program and buybacks of up to about $100 billion.",
-                "normalized_facets": {
-                  "policy": "chips_act"
-                },
-                "aliases": []
-              },
-              {
-                "ref": "c3",
-                "display_name": "HBM",
-                "definition": "Economic exposure to HBM.",
-                "mechanism": "Cloud and TPU shipment growth is said to require HBM, which would lift demand for memory supplier MU.",
-                "normalized_facets": {
-                  "product": "hbm"
-                },
-                "aliases": [
-                  "HBM ASP and market growth forecast"
-                ]
               },
               {
                 "ref": "c4",
-                "display_name": "Taiwan",
-                "definition": "Economic exposure to Taiwan.",
-                "mechanism": "A 24-hour strike by Micron's smaller Taiwan union at the Taoyuan site, after no concrete agreement on bonus or profit-sharing demands, can disrupt Micron's Taiwan operations.",
+                "display_name": "Package Substrate",
+                "definition": "Economic exposure to Package Substrate.",
+                "mechanism": "NVDA-allocated production at SEMCO's package substrate capacity, expanded through capacity deals with substrate makers.",
                 "normalized_facets": {
-                  "geography": "taiwan"
+                  "product": "package_substrate"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c5",
+                "display_name": "Rtx Chips",
+                "definition": "Economic exposure to Rtx Chips.",
+                "mechanism": "Chinese clients ordered $70 billion of RTX chips, but NVDA will only deliver about 1% of that order, limiting its near-term chip sales to these customers.",
+                "normalized_facets": {
+                  "customer": "chinese_clients",
+                  "product": "rtx_chips"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c6",
+                "display_name": "Rtx Pro 5500 Graphics Cards",
+                "definition": "Economic exposure to Rtx Pro 5500 Graphics Cards.",
+                "mechanism": "Chinese tech giants have placed large orders for Nvidia's export-compliant RTX PRO 5500 cards, which Nvidia may be unable to fill, amid US trade restrictions on China.",
+                "normalized_facets": {
+                  "customer": "bytedance_alibaba_and_tencent",
+                  "product": "rtx_pro_5500_graphics_cards",
+                  "policy": "us_restrictions_on_trade_with_china"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c7",
+                "display_name": "Space",
+                "definition": "Economic exposure to Space.",
+                "mechanism": "Nvidia and SpaceX announced a new partnership around data centers in space, tying both companies to that infrastructure build-out.",
+                "normalized_facets": {
+                  "industry": "space",
+                  "infrastructure": "data_centers"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c8",
+                "display_name": "Vera Rubin",
+                "definition": "Economic exposure to Vera Rubin.",
+                "mechanism": "SpaceX management's plan to add 10GW in CY27, mostly Vera Rubin, implies large potential Vera Rubin spend versus pre-call consensus, benefiting NVIDIA as the Vera Rubin supplier.",
+                "normalized_facets": {
+                  "product": "vera_rubin",
+                  "customer": "spacex",
+                  "infrastructure": "10gw"
                 },
                 "aliases": []
               }
@@ -1892,26 +1834,16 @@
           {
             "claim_ref": "k1",
             "outcome": "broader",
-            "target_ref": "c6",
+            "target_ref": "c8",
             "evidence_spans": [
               "AI accelerator demand keeps climbing at the hyperscalers",
               "Nvidia ($NVDA) sells the accelerators"
             ],
-            "rationale": "No candidate names the same exposure as general AI accelerator demand. Vera Rubin is a specific accelerator platform that Nvidia sells, so the claim contains it. Candidate c1 (Artificial Intelligence) contains the claim rather than being contained by it, so the claim-contains-candidate option is preferred and c6 is the closest such candidate in scope."
-          },
-          {
-            "claim_ref": "k2",
-            "outcome": "broader",
-            "target_ref": "c1",
-            "evidence_spans": [
-              "memory pricing is firming as DRAM inventories normalize",
-              "Micron ($MU) sells the DRAM"
-            ],
-            "rationale": "Memory is a broader exposure that contains DRAM, the specific product Micron sells per the evidence. No candidate names the same exposure as general memory. Dram (c1) is the candidate the claim contains and is closest to it in scope; HBM (c3) is a narrower subset, and Chips Act and Taiwan are not product exposures that fit."
+            "rationale": "The claim covers AI accelerators generally, which contains Vera Rubin as one NVIDIA accelerator platform, so the claim is broader than c8. No candidate names the same exposure. Artificial Intelligence (c1) contains accelerators rather than being contained by them, so the rule to prefer a contained candidate selects c8."
           }
         ],
-        "provider_request_id": "msg_011Chc83z4YT2u8oXAjfLsjg",
-        "actual_cost": "0.001281800000"
+        "provider_request_id": "msg_011ChcQq8Apbs819U1ChxgzF",
+        "actual_cost": "0.000851300000"
       }
     },
     {

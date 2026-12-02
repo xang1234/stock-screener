@@ -14,8 +14,8 @@
     },
     {
       "name": "ai_memory_cooccurrence",
-      "required": {"identities": ["theme:accelerator", "theme:memory"], "relationships": [], "assignments": ["claim:ai->theme:accelerator", "claim:memory->theme:memory"], "interpretation_selections": ["source:cooccurrence->attempt:two-claims"], "retractions": []},
-      "forbidden": {"identities": ["theme:ai-memory", "theme:artificial-intelligence"], "relationships": [], "assignments": ["claim:cooccurrence->theme:ai-memory", "claim:ai->theme:artificial-intelligence"], "interpretation_selections": [], "retractions": []}
+      "required": {"identities": ["theme:accelerator", "theme:dram"], "relationships": [], "assignments": ["claim:ai->theme:accelerator", "claim:memory->theme:dram"], "interpretation_selections": ["source:cooccurrence->attempt:two-claims"], "retractions": []},
+      "forbidden": {"identities": ["theme:ai-memory", "theme:artificial-intelligence"], "relationships": ["theme:memory|theme:dram|broader", "theme:dram|theme:memory|specialization"], "assignments": ["claim:cooccurrence->theme:ai-memory", "claim:ai->theme:artificial-intelligence", "claim:memory->theme:memory"], "interpretation_selections": [], "retractions": []}
     },
     {
       "name": "ai_memory_hbm_specificity",

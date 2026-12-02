@@ -87,31 +87,48 @@ def _with_acronyms(name: str, raw_texts: Iterable[str]) -> str:
 
 _AI_TOKENS = frozenset({"ai", "artificial", "intelligence"})
 _MEMORY_TOKENS = frozenset({"memory", "hbm", "dram", "nand"})
+# Words that restate the memory industry or AI, so "AI memory chips" is no more
+# specific than the memory industry, while "DRAM memory" is.
+_GENERIC_MEMORY_TOKENS = _AI_TOKENS | {
+    "memory",
+    "memories",
+    "chip",
+    "chips",
+    "semiconductor",
+    "semiconductors",
+}
 
 
 def _deterministic_name(facets: Mapping[str, str]) -> tuple[str, tuple[str, ...]] | None:
     """Return the name and the facets that define it.
 
-    Resolution compares only the defining facets, so claims that share a name
-    but differ in an incidental facet (end market, product) join one theme.
+    The most specific facet names the theme: a product, then a technology,
+    outranks the industry and the end market. Resolution compares only the
+    defining facets, so claims that share a name but differ in an incidental
+    facet (end market, product) join one theme.
     """
-    # AI demand or AI technology both make memory AI Memory.
-    is_ai = "artificial_intelligence" in (
-        facets.get("end_market"),
-        facets.get("technology"),
-    )
-    is_memory = facets.get("industry") == "memory_semiconductors"
-    # HBM specializes AI Memory, so a claim that names HBM belongs to HBM.
     if facets.get("product") == "hbm":
+        # HBM specializes AI Memory, so a claim that names HBM belongs to HBM.
         return "HBM", ("product",)
-    if is_ai and is_memory:
+    if facets.get("industry") == "memory_semiconductors":
+        words = {
+            key: set(facets[key].split("_"))
+            for key in ("product", "technology")
+            if key in facets
+        }
+        for key, value in words.items():
+            if not value <= _GENERIC_MEMORY_TOKENS:
+                return _display(facets[key]), (key,)
         # Defined by industry alone, so AI demand and AI technology claims, and
         # their incidental facets, never split AI Memory in two.
-        return "AI Memory", ("industry",)
-    if is_memory:
+        if facets.get("end_market") == "artificial_intelligence" or any(
+            _AI_TOKENS & value for value in words.values()
+        ):
+            return "AI Memory", ("industry",)
         return "Memory", ("industry",)
     if facets.get("technology") == "artificial_intelligence":
-        # AI technology inside an industry, such as AI Security, names the compound.
+        # AI is the generic technology tag, not a specific technology, so AI
+        # technology inside an industry, such as AI Security, names the compound.
         # An industry that only restates AI ("ai_chip" keeps "chip") never doubles
         # the prefix, and memory words stay with the memory and HBM names.
         industry = [
@@ -133,11 +150,11 @@ def _deterministic_name(facets: Mapping[str, str]) -> tuple[str, tuple[str, ...]
         )
     for key in (
         "product",
+        "technology",
         "industry",
         "commodity",
         "infrastructure",
         "end_market",
-        "technology",
         "supply_chain",
         "customer",
         "geography",

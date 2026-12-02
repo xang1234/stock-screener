@@ -488,6 +488,96 @@ def _materialized(db_session):
     return taxonomy, parent, child, generation
 
 
+def test_derived_rows_count_only_toward_the_parent_they_name(db_session):
+    # #828: a claim's derived_parent rows also counted toward its own theme.
+    taxonomy, parent, child, generation = _materialized(db_session)
+
+    themes, _metrics = _catalog_and_metrics(db_session, taxonomy, generation)
+
+    assert {
+        row["display_name"]: (
+            row["direct_observation_count"],
+            row["derived_observation_count"],
+        )
+        for row in themes.values()
+    } == {"Copper Miners": (2, 0), "Copper": (0, 2)}
+
+
+def _with_base_metals(db_session, version_id, *, broader_than=None):
+    """Seal a child version that adds a Base Metals theme."""
+
+    repo = EconomicTaxonomyRepository(db_session)
+    draft = repo.clone_draft(version_id, actor="test:author", reason="new theme")
+    base_metals = repo.create_theme(
+        draft.id,
+        display_name="Base Metals",
+        definition="Base metal exposure.",
+        mechanism="Base metal economics",
+        lifecycle="established",
+        lifecycle_policy_version="lifecycle-v1",
+        actor="test:author",
+    )
+    if broader_than is not None:
+        repo.add_specialization(
+            draft.id, narrower=broader_than, broader=base_metals.id, actor="test:author"
+        )
+    sealed = repo.seal_draft(draft.id)
+    db_session.commit()
+    return sealed, base_metals
+
+
+def _counts(themes):
+    return {
+        row["display_name"]: (
+            row["direct_observation_count"],
+            row["derived_observation_count"],
+        )
+        for row in themes.values()
+    }
+
+
+def test_child_merged_into_a_non_parent_keeps_derived_rows_on_its_parent(db_session):
+    taxonomy, _parent, child, generation = _materialized(db_session)
+    widened, base_metals = _with_base_metals(db_session, taxonomy.id)
+    merged = successor_version(db_session, widened.id, child.id, redirect_to=base_metals.id)
+
+    themes, _metrics = _catalog_and_metrics(db_session, merged, generation)
+
+    assert _counts(themes) == {"Copper": (0, 2), "Base Metals": (2, 0)}
+
+
+def test_parent_merged_into_the_claims_theme_drops_the_derived_rows(db_session):
+    # Seal refuses a parent merged straight into its child (specialization_cycle),
+    # so both merge into one theme, the one that then holds the claim.
+    taxonomy, parent, child, generation = _materialized(db_session)
+    widened, base_metals = _with_base_metals(db_session, taxonomy.id)
+    merged = successor_version(db_session, widened.id, child.id, redirect_to=base_metals.id)
+    merged = successor_version(db_session, merged.id, parent.id, redirect_to=base_metals.id)
+
+    themes, _metrics = _catalog_and_metrics(db_session, merged, generation)
+
+    assert _counts(themes) == {"Base Metals": (2, 0)}
+
+
+def test_derived_rows_naming_two_merged_parents_count_once(db_session):
+    taxonomy, parent, child, admitted, attempt, _assignment, eligibility = _setup(
+        db_session
+    )
+    widened, base_metals = _with_base_metals(
+        db_session, taxonomy.id, broader_than=child.id
+    )
+    # Each channel's derived row names both parents.
+    _materialize(db_session, widened, attempt, eligibility)
+    generation = _generation(db_session, widened, admitted, attempt, eligibility)
+    merged = successor_version(
+        db_session, widened.id, base_metals.id, redirect_to=parent.id
+    )
+
+    themes, _metrics = _catalog_and_metrics(db_session, merged, generation)
+
+    assert _counts(themes) == {"Copper": (0, 2), "Copper Miners": (2, 0)}
+
+
 def test_merged_theme_claims_count_toward_its_target(db_session):
     taxonomy, parent, child, generation = _materialized(db_session)
     merged = successor_version(db_session, taxonomy.id, child.id, redirect_to=parent.id)
@@ -681,9 +771,10 @@ def test_merge_over_overlapping_source_and_target_evidence_counts_each_row_once(
     assert [row["observation_id"] for row in target["developments"]] == [
         development.id
     ]
-    # Two claims, two channels each: four primary rows, and the merged claim's
-    # two derived rows once each.
+    # Two claims, two channels each: four primary rows. The merged claim's
+    # derived rows name the target, which already holds that claim, so they
+    # add nothing.
     assert target["direct_observation_count"] == 4
-    assert target["derived_observation_count"] == 2
+    assert target["derived_observation_count"] == 0
     assert target["deduplicated_source_family_count"] == 1
     assert [row["canonical_symbol"] for row in target["constituents"]] == ["FCX"]
