@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from app.database import SessionLocal
 from app.infra.db.models.social_analysis import SocialLLMAttempt, SocialLLMBudgetDay
+from app.infra.db.repositories.economic_taxonomy_repo import EconomicTaxonomyRepository
 from app.infra.db.repositories.economic_taxonomy_work_repo import (
     LEASE_DURATION,
     EconomicTaxonomyWorkRepository,
@@ -23,7 +24,12 @@ from app.services.economic_source_admission import (
 )
 from app.services.economic_taxonomy_fence import AuthorityWritesFenced
 from app.services.economic_taxonomy_llm_provider import build_economic_taxonomy_provider
-from app.tasks.economic_taxonomy_tasks import POLICY_BUNDLE_VERSION
+from app.services.economic_taxonomy_seed import seed_initial_dimensions
+from app.tasks.economic_taxonomy_tasks import (
+    POLICY_BUNDLE_VERSION,
+    EconomicTaxonomyTaskService,
+    build_default_economic_taxonomy_pipeline,
+)
 from scripts.requeue_economic_processing_requests import main, requeue
 from tests.unit.test_economic_taxonomy_llm_provider import (
     NOW,
@@ -120,6 +126,78 @@ def test_a_request_whose_worker_died_mid_call_is_held_until_requeued(monkeypatch
         cut_off = db.scalar(select(SocialLLMAttempt).order_by(SocialLLMAttempt.id))
         reserved = sum(day.reserved_usd for day in db.scalars(select(SocialLLMBudgetDay)))
     assert reserved == cut_off.estimated_usd
+
+
+CANDIDATE = {
+    "status": "accepted_candidates",
+    "candidates": [
+        {
+            "candidate_key": "memory-pricing",
+            "display_name": "Memory pricing",
+            "raw_facets": {"industry": "Memory"},
+            "mechanism": "Higher memory prices lift producer margins.",
+            "evidence_spans": ["Memory pricing rose 0."],
+            "relationship_evidence": [],
+            "exposure_support": "direct",
+            "development_support": "present",
+            "candidate_kind": "economic_exposure",
+            "securities": [],
+            "source_membership_keys": [],
+        }
+    ],
+}
+
+
+@pytest.mark.parametrize("new_claimer_reviewing", [False, True], ids=["idle", "reviewing"])
+def test_a_worker_that_lost_its_lease_stops_before_its_next_provider_call(
+    monkeypatch, new_claimer_reviewing
+):
+    sent, live = [], []
+
+    def reclaimed_during_extract():
+        with SessionLocal() as db:
+            EconomicTaxonomyWorkRepository(db).claim_next(
+                worker_id="worker:new", now=NOW + LEASE_DURATION
+            )
+            db.commit()
+        if new_claimer_reviewing:
+            _provider, reservations = build_economic_taxonomy_provider(SessionLocal)
+            live.append(
+                reservations.reserve(
+                    attempt_key="new-review",
+                    logical_request_id=request_id,
+                    operation_kind="claim_review",
+                )
+            )
+            live[0].mark_dispatched()
+        return CANDIDATE
+
+    request_id, _service = social_request(
+        monkeypatch, reclaimed_during_extract, status_error(529), sent=sent
+    )
+    with SessionLocal.begin() as db:
+        repo = EconomicTaxonomyRepository(db)
+        draft = repo.create_draft(actor="test", reason="processing head")
+        seed_initial_dimensions(repo, draft.id, actor="test")
+        db.get(TaxonomyAuthority, 1).processing_taxonomy_version_id = repo.seal_draft(
+            draft.id
+        ).id
+    service = EconomicTaxonomyTaskService(
+        SessionLocal,
+        pipeline=build_default_economic_taxonomy_pipeline(SessionLocal),
+        clock=lambda: NOW,
+    )
+
+    result = service.process(limit=1, worker_id="worker:slow")
+
+    # The new claimer's call can still fail before dispatch and refund itself.
+    for reservation in live:
+        reservation.release_pre_dispatch()
+    assert len(sent) == 1
+    assert result["lease_lost"] == 1
+    with SessionLocal() as db:
+        request = db.get(ProcessingRequest, request_id)
+        assert (request.status, request.lease_owner) == ("leased", "worker:new")
 
 
 def test_requeued_request_that_fails_again_records_a_second_terminal_revision(
