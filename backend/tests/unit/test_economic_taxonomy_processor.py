@@ -889,8 +889,15 @@ def test_provider_distinct_span_missing_from_evidence_writes_no_row(db_session):
         [_decision(), _decision()],
         [{key: value for key, value in _decision().items() if key != "rationale"}],
         [{**_decision(), "confidence": 0.9}],
+        [_decision(outcome="broader", target_ref="none")],
     ),
-    ids=("unknown-target-ref", "duplicate-claim-ref", "missing-rationale", "extra-field"),
+    ids=(
+        "unknown-target-ref",
+        "duplicate-claim-ref",
+        "missing-rationale",
+        "extra-field",
+        "broader-without-target",
+    ),
 )
 def test_invalid_resolver_refs_are_a_terminal_provider_failure(db_session, decisions):
     _seed_head(db_session, with_memory=True)

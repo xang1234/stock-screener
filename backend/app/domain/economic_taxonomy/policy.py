@@ -19,7 +19,7 @@ from .contracts import (
 DEPLOYED_POLICY_VERSIONS = {
     "extraction": "economic-extraction-v6",
     "claim_review": "economic-claim-review-v2",
-    "resolver": "economic-resolver-v3",
+    "resolver": "economic-resolver-v4",
     "naming": "economic-naming-v7",
     "derivation": "economic-derivation-v1",
     "lifecycle": "economic-lifecycle-v2",
