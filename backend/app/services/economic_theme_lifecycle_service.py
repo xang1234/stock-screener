@@ -11,6 +11,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.domain.economic_taxonomy.contracts import AdminPrincipal
 from app.domain.economic_taxonomy.policy import DEPLOYED_POLICY_VERSIONS
 from app.models.economic_taxonomy import EconomicTheme, EconomicThemeRevision
@@ -154,7 +155,9 @@ class EconomicThemeLifecycleService:
             ):
                 state = "established"
                 transition = "provisional_to_established"
-            elif last_support is None or _utc(last_support) < retirement_cutoff:
+            elif settings.economic_provisional_retirement_enabled and (
+                last_support is None or _utc(last_support) < retirement_cutoff
+            ):
                 state = "retired"
                 transition = POLICY_RETIREMENT
         elif prior_state in {"established", "reactivated"}:

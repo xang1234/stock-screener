@@ -119,6 +119,8 @@ class Settings(BaseSettings):
     social_xui_timeout_seconds: int = 300  # a 1000-post initial scroll outlasts 60s
     social_official_daily_post_limit: int = 2000
     social_llm_daily_budget_usd: Decimal = Decimal("2.00")
+    # Off while a feed outage leaves real themes without recent evidence.
+    economic_provisional_retirement_enabled: bool = True
     social_llm_budget_timezone: str = "Asia/Singapore"
     social_llm_batch_size: int = 20
     social_llm_min_interval_seconds: float = 5.0
