@@ -538,6 +538,30 @@ def test_a_claim_named_like_a_merged_theme_resolves_to_its_target(db_session):
         assert session.scalar(select(func.count()).select_from(EconomicTheme)) == 2
 
 
+def test_plural_and_singular_claims_converge_on_one_theme(db_session):
+    _seed_head(db_session, with_memory=False)
+    heads = []
+    for item, name in enumerate(["Data Center", "Data Centers"] * 2):
+        request = _leased_request(db_session, item=f"data-center-{item}")
+        _reviewed(db_session, request, _candidate(name, {"infrastructure": name}))
+        _processor().process(request.id, request.lease_token)
+        with SessionLocal() as session:
+            heads.append(session.get(TaxonomyAuthority, 1).processing_head_revision)
+
+    with SessionLocal() as session:
+        version_id = session.get(TaxonomyAuthority, 1).processing_taxonomy_version_id
+        facets = session.scalars(
+            select(EconomicThemeFacet.normalized_value).where(
+                EconomicThemeFacet.taxonomy_version_id == version_id,
+                EconomicThemeFacet.dimension_key == "infrastructure",
+            )
+        ).all()
+        assert session.scalar(select(func.count()).select_from(EconomicTheme)) == 1
+    # A new theme, then the plural alias, then nothing left to change.
+    assert heads == [11, 12, 12, 12]
+    assert facets == ["data_center"]
+
+
 def test_multiple_new_themes_from_one_source_publish_one_version(db_session):
     _seed_head(db_session, with_memory=False)
     request = _leased_request(db_session, item="multi-post")

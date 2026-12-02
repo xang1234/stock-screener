@@ -25,10 +25,12 @@ from app.models.economic_taxonomy_runtime import (
 )
 from app.services.economic_exposure_extraction import (
     CAPACITY_UNAVAILABLE,
+    ProviderOutcomeUncertain,
     RetryableProviderError,
     TerminalProviderError,
     UncertainProviderError,
 )
+from app.services.economic_taxonomy_seed import INITIAL_DIMENSIONS
 from app.services.llm.config import (
     MINIMAX_M27,
     OPENCODE_GO_DEEPSEEK_V4_FLASH,
@@ -44,6 +46,7 @@ from app.services.llm.llm_service import (
 )
 from app.services.social_anthropic_llm import AnthropicMeteredLLM
 from app.services.social_llm_budget_service import (
+    AttemptOpen,
     SocialEconomicReservationManager,
     SocialLLMBudgetService,
 )
@@ -88,10 +91,19 @@ Do not invent securities or facts.
 
 JSON schema:"""
 
-_REVIEW_SYSTEM = """You review extracted economic-theme candidates against their evidence.
+_REVIEW_SYSTEM = f"""You review extracted economic-theme candidates against their evidence.
 Return one JSON object only with decisions, one per candidate. Each decision has
 candidate_key, decision (accepted, held, or rejected), and reason. Accept only claims
-whose theme, mechanism, facets, securities, and quoted evidence are mutually supported."""
+whose theme, mechanism, facets, securities, and quoted evidence are mutually supported.
+Judge a candidate's facet values together as one theme. The theme must name an economic
+category, which any of these dimensions can hold: {", ".join(INITIAL_DIMENSIONS)}.
+Otherwise reject the candidate with reason not_economic_theme, even when the evidence
+supports it. Reject:
+- a generic business or financial word, or a count of customers or people, as the whole
+  theme: customers, biggest customer, sales, free cash flow, acquisition, selloff,
+  sector, capacity. Such a word can qualify a category, as in "AI capex";
+- a region or country as the only facet. It can scope a theme;
+- a value not written in English."""
 
 _RESOLVE_SYSTEM = """You decide how each proposed economic theme relates to the existing themes
 shortlisted for it. Return one JSON object that matches the JSON schema at the end of this
@@ -353,21 +365,29 @@ class RoutedEconomicReservationManager:
         price = self.budget.price(self.model)
         if price is None:
             return None
-        return SocialEconomicReservationManager(
-            self.budget,
-            work_ids=(social_work_id,),
-            maximum_usd=price.cost(self.INPUT_TOKEN_LIMIT, self.OUTPUT_TOKEN_LIMIT),
-            now=datetime.now(timezone.utc),
-            pricing_version=price.version,
-            input_token_limit=self.INPUT_TOKEN_LIMIT,
-            output_token_limit=self.OUTPUT_TOKEN_LIMIT,
-        ).reserve(
-            attempt_key=attempt_key,
-            logical_request_id=(
-                f"{logical_request_id}:requeue-{requeues}" if requeues else logical_request_id
-            ),
-            operation_kind=operation_kind,
-        )
+        try:
+            return SocialEconomicReservationManager(
+                self.budget,
+                work_ids=(social_work_id,),
+                maximum_usd=price.cost(self.INPUT_TOKEN_LIMIT, self.OUTPUT_TOKEN_LIMIT),
+                now=datetime.now(timezone.utc),
+                pricing_version=price.version,
+                input_token_limit=self.INPUT_TOKEN_LIMIT,
+                output_token_limit=self.OUTPUT_TOKEN_LIMIT,
+            ).reserve(
+                attempt_key=attempt_key,
+                logical_request_id=(
+                    f"{logical_request_id}:requeue-{requeues}" if requeues else logical_request_id
+                ),
+                operation_kind=operation_kind,
+            )
+        except AttemptOpen as open_attempt:
+            # An attempt still dispatched when its request is claimed again was
+            # almost always cut off with its worker. A live call that outlived the
+            # lease only costs an operator requeue: a late answer still reconciles.
+            if open_attempt.state == "dispatched":
+                self.budget.mark_uncertain(open_attempt.attempt_id)
+            raise ProviderOutcomeUncertain("provider_attempt_open") from open_attempt
 
 
 def build_economic_taxonomy_provider(session_factory):

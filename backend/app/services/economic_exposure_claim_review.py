@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Iterable, Mapping
 from decimal import Decimal
 from typing import Any, Protocol
@@ -38,6 +39,21 @@ from app.services.economic_taxonomy_seed import normalize_facet
 
 class ClaimReviewSchemaError(ValueError):
     pass
+
+
+# A claim that names no economic theme is dropped, not held: it stays listed with
+# its reason, the post's other claims proceed, and a post of only these is empty.
+_DROPPED_REASONS = frozenset({"not_economic_theme", "facet_value_not_normalizable"})
+
+
+def _review_result(
+    accepted: list[dict[str, Any]], held: list[dict[str, str]]
+) -> dict[str, Any]:
+    if any(row["reason"].split(":", 1)[0].strip() not in _DROPPED_REASONS for row in held):
+        status = "review_required"
+    else:
+        status = "accepted_candidates" if accepted else "successful_empty"
+    return {"status": status, "accepted": accepted, "held": held}
 
 
 class ClaimReviewProvider(Protocol):
@@ -242,6 +258,15 @@ class EconomicExposureClaimReviewer:
         ):
             return "technical_setup_not_theme"
         facets = candidate.get("raw_facets") or {}
+        if any(
+            not char.isascii() and unicodedata.category(char)[0] in "LMN"
+            for value in facets.values()
+            if value is not None
+            for char in str(value)
+        ):
+            # The slug drops non-ASCII letters, digits and combining accents (M):
+            # "avancées" would become "avanc_es", or "avance_es" when spelled NFD.
+            return "facet_value_not_normalizable"
         try:
             normalized_facets = {
                 str(key): normalize_facet(str(key), str(value))
@@ -249,7 +274,7 @@ class EconomicExposureClaimReviewer:
                 if key in self.approved_dimensions and value is not None
             }
         except ValueError:
-            # A value with no ASCII slug, such as a term copied from a Chinese post.
+            # A value with no letter or digit.
             return "facet_value_not_normalizable"
         if not normalized_facets:
             return "facet_required"
@@ -320,7 +345,7 @@ class EconomicExposureClaimReviewer:
             {"candidate_key": key, "reason": reason}
             for key, reason in deterministic["held"].items()
         ]
-        return {"status": "review_required", "accepted": [], "held": held}
+        return _review_result([], held)
 
     @staticmethod
     def _apply_provider_decisions(
@@ -370,11 +395,7 @@ class EconomicExposureClaimReviewer:
                         ),
                     }
                 )
-        return {
-            "status": "review_required" if held else "accepted_candidates",
-            "accepted": accepted,
-            "held": held,
-        }
+        return _review_result(accepted, held)
 
     def _persist_artifact(
         self,

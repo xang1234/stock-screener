@@ -128,3 +128,32 @@ def test_a_name_merged_down_a_chain_resolves_to_the_last_target(db_session):
     assert [row.theme_id for row in rows] == [themes[2].id]
     assert {"Memory", "Memory Theme 01"} <= set(rows[0].aliases)
     assert (result.outcome, result.target_theme_id) == ("equivalent", themes[2].id)
+
+
+def test_a_plural_alias_gets_the_exact_name_score(db_session):
+    version, themes = _snapshot(db_session)
+
+    [row] = retrieve_candidates(
+        db_session,
+        taxonomy_version_id=version.id,
+        proposed={"display_name": "DRAMs 0", "normalized_facets": {}},
+    )
+
+    assert row.theme_id == themes[0].id
+    assert row.score >= 4.0
+
+
+def test_a_plural_facet_value_counts_as_a_facet_match(db_session):
+    version, themes = _snapshot(db_session)
+
+    [row] = retrieve_candidates(
+        db_session,
+        taxonomy_version_id=version.id,
+        proposed={
+            "display_name": "Unrelated",
+            "normalized_facets": {"industry": "memory_semiconductor"},
+        },
+    )
+
+    assert row.theme_id == themes[0].id
+    assert row.retrieval_reasons == ("facet",)
