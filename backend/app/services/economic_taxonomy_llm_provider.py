@@ -30,6 +30,7 @@ from app.services.economic_exposure_extraction import (
     TerminalProviderError,
     UncertainProviderError,
 )
+from app.services.economic_taxonomy_seed import INITIAL_DIMENSIONS
 from app.services.llm.config import (
     MINIMAX_M27,
     OPENCODE_GO_DEEPSEEK_V4_FLASH,
@@ -90,10 +91,19 @@ Do not invent securities or facts.
 
 JSON schema:"""
 
-_REVIEW_SYSTEM = """You review extracted economic-theme candidates against their evidence.
+_REVIEW_SYSTEM = f"""You review extracted economic-theme candidates against their evidence.
 Return one JSON object only with decisions, one per candidate. Each decision has
 candidate_key, decision (accepted, held, or rejected), and reason. Accept only claims
-whose theme, mechanism, facets, securities, and quoted evidence are mutually supported."""
+whose theme, mechanism, facets, securities, and quoted evidence are mutually supported.
+Judge a candidate's facet values together as one theme. The theme must name an economic
+category, which any of these dimensions can hold: {", ".join(INITIAL_DIMENSIONS)}.
+Otherwise reject the candidate with reason not_economic_theme, even when the evidence
+supports it. Reject:
+- a generic business or financial word, or a count of customers or people, as the whole
+  theme: customers, biggest customer, sales, free cash flow, acquisition, selloff,
+  sector, capacity. Such a word can qualify a category, as in "AI capex";
+- a region or country as the only facet. It can scope a theme;
+- a value not written in English."""
 
 _RESOLVE_SYSTEM = """You decide how each proposed economic theme relates to the existing themes
 shortlisted for it. Return one JSON object that matches the JSON schema at the end of this

@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
+from pathlib import Path
+import unicodedata
 
 from app.database import SessionLocal
+from app.domain.economic_taxonomy.policy import DEPLOYED_POLICY_VERSIONS
 from app.infra.db.repositories.economic_taxonomy_work_repo import (
     EconomicTaxonomyWorkRepository,
 )
@@ -13,11 +17,15 @@ from app.services.economic_source_admission import (
     EconomicSourceAdmissionService,
     EvidenceAdmission,
 )
+from app.services.economic_taxonomy_benchmark_export import CassetteProvider
 from app.services.economic_taxonomy_seed import INITIAL_DIMENSIONS
 import pytest
 from sqlalchemy import select
 
 NOW = datetime(2026, 9, 21, 8, 0, tzinfo=timezone.utc)
+CASSETTE = (
+    Path(__file__).parents[1] / "fixtures" / "economic_taxonomy" / "claim_review_cassette.json"
+)
 
 
 class Provider:
@@ -80,7 +88,18 @@ def _provider_payload(candidate):
     }
 
 
-def _extraction(db_session, provider, grounding=None):
+class RecordedReview(Provider):
+    """Scripted extraction; claim review answers come from Haiku's recorded responses."""
+
+    def __init__(self, extraction):
+        super().__init__(extraction)
+        self.recorded = CassetteProvider(json.loads(CASSETTE.read_text())["entries"])
+
+    def review(self, **request):
+        return self.recorded.review(**request)
+
+
+def _extraction(db_session, provider, grounding=None, text="Memory pricing rose."):
     db_session.add(
         TaxonomyAuthority(
             id=1,
@@ -97,7 +116,7 @@ def _extraction(db_session, provider, grounding=None):
             provider="x",
             canonical_item_id="review-post",
             capture_route="legacy",
-            original_text="Memory pricing rose.",
+            original_text=text,
             preparation_version="prep-v1",
             grounding_snapshot=grounding
             or {"companies": [{"security_id": 42, "symbol": "MU"}]},
@@ -121,11 +140,11 @@ def _extraction(db_session, provider, grounding=None):
     return request, extraction
 
 
-def _reviewer(provider):
+def _reviewer(provider, policy="review-v1"):
     return EconomicExposureClaimReviewer(
         SessionLocal,
         provider=provider,
-        claim_review_policy_version="review-v1",
+        claim_review_policy_version=policy,
         approved_dimensions=INITIAL_DIMENSIONS,
     )
 
@@ -272,16 +291,29 @@ def test_ungrounded_security_is_held(db_session):
 
 
 @pytest.mark.parametrize(
-    ("facets", "reason"),
+    ("facets", "reason", "status"),
     [
-        # Chinese and Korean posts carry no translation, so a copied term has no ASCII slug.
-        ({"industry": "半导体"}, "facet_value_not_normalizable"),
-        ({"industry": "   "}, "facet_value_not_normalizable"),
-        # Naming needs at least one facet.
-        ({"industry": None}, "facet_required"),
+        # A value with no ASCII slug names no theme, so the claim is dropped. Chinese
+        # and Korean posts carry no translation, so a copied term has no ASCII slug.
+        ({"industry": "半导体"}, "facet_value_not_normalizable", "successful_empty"),
+        ({"industry": "   "}, "facet_value_not_normalizable", "successful_empty"),
+        # A slug drops accented letters, so "avancées" would become "avanc_es", or
+        # "avance_es" when é is spelled e plus a combining accent (NFD).
+        *(
+            (
+                {"product": unicodedata.normalize(form, "puces les plus avancées")},
+                "facet_value_not_normalizable",
+                "successful_empty",
+            )
+            for form in ("NFC", "NFD")
+        ),
+        # Naming needs at least one facet, and an extraction without one is held.
+        ({"industry": None}, "facet_required", "review_required"),
     ],
 )
-def test_candidate_whose_facets_cannot_name_a_theme_is_held(db_session, facets, reason):
+def test_candidate_whose_facets_cannot_name_a_theme_is_not_accepted(
+    db_session, facets, reason, status
+):
     provider = Provider(
         _provider_payload(_candidate(key="chips", name="Chips", facets=facets))
     )
@@ -289,8 +321,120 @@ def test_candidate_whose_facets_cannot_name_a_theme_is_held(db_session, facets, 
 
     result = _reviewer(provider).review(extraction, facet_hash="catalog-v1")
 
-    assert result.result_status == "review_required"
+    assert result.result_status == status
+    assert result.result_payload["accepted"] == []
     assert result.result_payload["held"][0]["reason"] == reason
+    assert provider.review_count == 0
+
+
+def test_claim_that_names_no_theme_does_not_hold_the_other_claims(db_session):
+    provider = Provider(
+        {
+            "status": "accepted_candidates",
+            "candidates": [
+                _candidate(key="chips", name="Chips", facets={"industry": "半导体"}),
+                _candidate(),
+            ],
+        }
+    )
+    _request, extraction = _extraction(db_session, provider)
+
+    result = _reviewer(provider).review(extraction, facet_hash="catalog-v1")
+
+    assert result.result_status == "accepted_candidates"
+    assert [row["candidate_key"] for row in result.result_payload["accepted"]] == ["memory"]
+    assert result.result_payload["held"] == [
+        {"candidate_key": "chips", "reason": "facet_value_not_normalizable"}
+    ]
+
+
+def test_claim_review_rejects_facet_values_that_are_not_economic_themes(db_session):
+    # Every claim is supported by its quote. Under review v1, Haiku accepted
+    # "biggest customer", "all regions" and "chine" as themes. A macro value, a
+    # region scoping an industry, and a generic word qualifying a category ("AI
+    # capex") are themes. The cassette holds Haiku's answer under the deployed
+    # review prompt and policy; changing either misses it, so it must be re-recorded.
+    post = (
+        "Micron says HBM sales doubled as its biggest customer raised orders, "
+        "and free cash flow hit a record. Demand rose across all regions. "
+        "Les ventes en Chine ont doublé. "
+        "Innolight shipped twice as many 800G optical modules. "
+        "Sticky inflation kept rates high, lifting Schwab's interest income. "
+        "TSMC said semiconductors from Taiwan sold out. "
+        "Hyperscalers raised AI capex again, lifting Vertiv's orders."
+    )
+    claims = [
+        ("customer", "Biggest Customer", {"customer": "biggest customer"},
+         "its biggest customer raised orders", "Its biggest customer ordered more from Micron.", 42),
+        ("cash", "Free Cash Flow", {"macro": "free cash flow"},
+         "free cash flow hit a record", "Record free cash flow strengthens Micron.", 42),
+        ("regions", "All Regions", {"geography": "all regions"},
+         "Demand rose across all regions", "Demand in every region lifts Micron's sales.", 42),
+        ("chine", "Chine", {"geography": "chine"},
+         "Les ventes en Chine ont doublé", "Sales in China doubled for Micron.", 42),
+        ("hbm", "HBM", {"product": "HBM"},
+         "Micron says HBM sales doubled", "Doubling HBM sales lift Micron's revenue.", 42),
+        ("optics", "800G Optical Modules", {"product": "800G optical modules"},
+         "Innolight shipped twice as many 800G optical modules",
+         "Doubling 800G optical module shipments lift Innolight's revenue.", 43),
+        ("inflation", "Inflation", {"macro": "inflation"},
+         "Sticky inflation kept rates high, lifting Schwab's interest income",
+         "Higher rates from sticky inflation lift Schwab's interest income.", 44),
+        ("taiwan", "Taiwan Semiconductors", {"industry": "semiconductors", "geography": "taiwan"},
+         "TSMC said semiconductors from Taiwan sold out",
+         "Sold-out Taiwan semiconductor supply lifts TSMC's revenue.", 45),
+        ("capex", "AI Capex", {"end_market": "AI", "macro": "capex"},
+         "Hyperscalers raised AI capex again, lifting Vertiv's orders",
+         "Rising AI capex lifts Vertiv's data center equipment orders.", 46),
+    ]
+    provider = RecordedReview(
+        {
+            "status": "accepted_candidates",
+            "candidates": [
+                {
+                    **_candidate(key=key, name=name, facets=facets),
+                    "evidence_spans": [span],
+                    "relationship_evidence": [span] if len(facets) > 1 else [],
+                    "mechanism": mechanism,
+                    "securities": [{"security_id": security_id}],
+                }
+                for key, name, facets, span, mechanism, security_id in claims
+            ],
+        }
+    )
+    _request, extraction = _extraction(
+        db_session,
+        provider,
+        grounding={
+            "companies": [
+                {"security_id": 42, "symbol": "MU"},
+                {"security_id": 43, "symbol": "300308"},
+                {"security_id": 44, "symbol": "SCHW"},
+                {"security_id": 45, "symbol": "TSM"},
+                {"security_id": 46, "symbol": "VRT"},
+            ]
+        },
+        text=post,
+    )
+
+    result = _reviewer(provider, DEPLOYED_POLICY_VERSIONS["claim_review"]).review(
+        extraction, facet_hash="catalog-v1"
+    )
+
+    # A claim that names no theme is dropped; the post's other claims proceed.
+    assert result.result_status == "accepted_candidates"
+    assert {row["candidate_key"] for row in result.result_payload["accepted"]} == {
+        "hbm",
+        "optics",
+        "inflation",
+        "taiwan",
+        "capex",
+    }
+    # Haiku follows the reason code with its explanation.
+    assert {
+        row["candidate_key"]: row["reason"].split(":")[0]
+        for row in result.result_payload["held"]
+    } == dict.fromkeys(("customer", "cash", "regions", "chine"), "not_economic_theme")
 
 
 def test_security_grounded_by_social_ticker_resolution_is_accepted(db_session):
