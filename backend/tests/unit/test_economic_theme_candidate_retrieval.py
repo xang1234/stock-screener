@@ -74,3 +74,32 @@ def test_deterministic_candidates_ignore_rows_only_evidence_tagging_added():
 
     assert deterministic_candidates(ranked + appended) == ranked
     assert deterministic_candidates(ranked[:3] + [row(("evidence",))]) == ranked[:3]
+
+
+def test_a_plural_alias_gets_the_exact_name_score(db_session):
+    version, themes = _snapshot(db_session)
+
+    [row] = retrieve_candidates(
+        db_session,
+        taxonomy_version_id=version.id,
+        proposed={"display_name": "DRAMs 0", "normalized_facets": {}},
+    )
+
+    assert row.theme_id == themes[0].id
+    assert row.score >= 4.0
+
+
+def test_a_plural_facet_value_counts_as_a_facet_match(db_session):
+    version, themes = _snapshot(db_session)
+
+    [row] = retrieve_candidates(
+        db_session,
+        taxonomy_version_id=version.id,
+        proposed={
+            "display_name": "Unrelated",
+            "normalized_facets": {"industry": "memory_semiconductor"},
+        },
+    )
+
+    assert row.theme_id == themes[0].id
+    assert row.retrieval_reasons == ("facet",)

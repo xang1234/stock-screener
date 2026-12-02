@@ -311,3 +311,45 @@ def test_different_commodities_stay_distinct():
     result = _resolve({"commodity": "gold", "industry": "miners"}, existing)
 
     assert result.outcome == "distinct"
+
+
+def test_name_keeps_the_acronym_casing_the_claim_wrote():
+    for raw, expected in (
+        ("BTM", "BTM"),
+        ("FC-BGA substrates", "FC-BGA Substrates"),
+        ("AEC cables", "AEC Cables"),
+        ("TPUs", "TPUs"),
+    ):
+        result = name_candidate(facets={"product": raw}, snapshot=_snapshot())
+
+        assert result.display_name == expected
+        assert result.normalized_facets["product"] == raw.casefold().replace(
+            "-", "_"
+        ).replace(" ", "_")
+
+
+def test_an_all_caps_phrase_of_acronyms_keeps_them():
+    result = name_candidate(facets={"product": "AI GPU"}, snapshot=_snapshot())
+
+    assert result.display_name == "AI GPU"
+
+
+def test_shouted_words_are_not_read_as_acronyms():
+    for facets, expected in (
+        ({"infrastructure": "DATA CENTERS"}, "Data Centers"),
+        ({"infrastructure": "DATA-CENTERS"}, "Data Centers"),
+        ({"commodity": "COPPER"}, "Copper"),
+        ({"industry": "MEMORY"}, "Memory"),
+    ):
+        result = name_candidate(facets=facets, snapshot=_snapshot())
+
+        assert result.display_name == expected, facets
+
+
+def test_only_the_facets_the_name_stands_for_set_its_casing():
+    result = name_candidate(
+        facets={"product": "Gas turbines", "end_market": "GAS utilities"},
+        snapshot=_snapshot(),
+    )
+
+    assert result.display_name == "Gas Turbines"
