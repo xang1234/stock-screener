@@ -149,6 +149,84 @@
               "unknown_dimensions": [],
               "dropped_facets": [],
               "review_reasons": []
+            },
+            {
+              "candidate_key": "inflation",
+              "display_name": "Inflation",
+              "raw_facets": {
+                "macro": "inflation"
+              },
+              "mechanism": "Higher rates from sticky inflation lift Schwab's interest income.",
+              "evidence_spans": [
+                "Sticky inflation kept rates high, lifting Schwab's interest income"
+              ],
+              "relationship_evidence": [],
+              "exposure_support": "direct",
+              "development_support": "present",
+              "candidate_kind": "economic_exposure",
+              "securities": [
+                {
+                  "security_id": 44
+                }
+              ],
+              "source_membership_keys": [],
+              "unknown_dimensions": [],
+              "dropped_facets": [],
+              "review_reasons": []
+            },
+            {
+              "candidate_key": "taiwan",
+              "display_name": "Taiwan Semiconductors",
+              "raw_facets": {
+                "industry": "semiconductors",
+                "geography": "taiwan"
+              },
+              "mechanism": "Sold-out Taiwan semiconductor supply lifts TSMC's revenue.",
+              "evidence_spans": [
+                "TSMC said semiconductors from Taiwan sold out"
+              ],
+              "relationship_evidence": [
+                "TSMC said semiconductors from Taiwan sold out"
+              ],
+              "exposure_support": "direct",
+              "development_support": "present",
+              "candidate_kind": "economic_exposure",
+              "securities": [
+                {
+                  "security_id": 45
+                }
+              ],
+              "source_membership_keys": [],
+              "unknown_dimensions": [],
+              "dropped_facets": [],
+              "review_reasons": []
+            },
+            {
+              "candidate_key": "capex",
+              "display_name": "AI Capex",
+              "raw_facets": {
+                "end_market": "AI",
+                "macro": "capex"
+              },
+              "mechanism": "Rising AI capex lifts Vertiv's data center equipment orders.",
+              "evidence_spans": [
+                "Hyperscalers raised AI capex again, lifting Vertiv's orders"
+              ],
+              "relationship_evidence": [
+                "Hyperscalers raised AI capex again, lifting Vertiv's orders"
+              ],
+              "exposure_support": "direct",
+              "development_support": "present",
+              "candidate_kind": "economic_exposure",
+              "securities": [
+                {
+                  "security_id": 46
+                }
+              ],
+              "source_membership_keys": [],
+              "unknown_dimensions": [],
+              "dropped_facets": [],
+              "review_reasons": []
             }
           ],
           "accepted_names": [
@@ -157,7 +235,10 @@
             "All Regions",
             "Chine",
             "HBM",
-            "800G Optical Modules"
+            "800G Optical Modules",
+            "Inflation",
+            "Taiwan Semiconductors",
+            "AI Capex"
           ]
         },
         "policy_version": "economic-claim-review-v2",
@@ -166,7 +247,7 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "f0d6e2b5cd516f0ce80b48a3ea93221e4b02f99db7d0e268ed0b01d90aa52bf2"
+          "system_sha256": "80cee7861e9dcfbe3c109eef36c22b8f2739e6b6261d64bb24e031c49b16f513"
         }
       },
       "response": {
@@ -174,35 +255,50 @@
           {
             "candidate_key": "customer",
             "decision": "rejected",
-            "reason": "not_economic_theme: 'biggest customer' is a generic business term, not an investable economic category."
+            "reason": "not_economic_theme: 'biggest customer' is a generic customer-count word, not an economic category."
           },
           {
             "candidate_key": "cash",
             "decision": "rejected",
-            "reason": "not_economic_theme: 'free cash flow' is a generic financial term, not an investable economic category."
+            "reason": "not_economic_theme: 'free cash flow' is a generic financial word, not an economic category."
           },
           {
             "candidate_key": "regions",
             "decision": "rejected",
-            "reason": "not_economic_theme: 'all regions' is a geography-only facet with no product, industry, or customer category."
+            "reason": "not_economic_theme: 'all regions' is a geography-only scope with no economic category."
           },
           {
             "candidate_key": "chine",
             "decision": "rejected",
-            "reason": "not_economic_theme: the evidence is in French, and 'Chine' is a country-only facet with no product, industry, or customer category."
+            "reason": "not_economic_theme: 'Chine' is a country-only facet with a non-English value, and it names no economic category."
           },
           {
             "candidate_key": "hbm",
             "decision": "accepted",
-            "reason": "HBM (high-bandwidth memory) is a product category. The English evidence 'Micron says HBM sales doubled' supports the mechanism that higher HBM sales lift Micron's revenue, and the security is linked."
+            "reason": "HBM is a named product category. The quoted evidence that HBM sales doubled supports the mechanism of higher revenue for Micron."
           },
           {
             "candidate_key": "optics",
             "decision": "accepted",
-            "reason": "800G optical modules are a product category. The English evidence that Innolight shipped twice as many 800G optical modules supports the mechanism that higher shipments lift its revenue, and the security is linked."
+            "reason": "800G optical modules is a named product category. The evidence that Innolight shipped twice as many units supports the revenue mechanism for security 43."
+          },
+          {
+            "candidate_key": "inflation",
+            "decision": "accepted",
+            "reason": "Inflation is a macro category. The evidence that sticky inflation kept rates high and lifted Schwab's interest income supports the mechanism."
+          },
+          {
+            "candidate_key": "taiwan",
+            "decision": "accepted",
+            "reason": "The theme pairs the semiconductor industry with Taiwan as a geographic scope. The evidence that Taiwan semiconductors sold out supports TSMC's revenue mechanism, so the industry category carries the theme."
+          },
+          {
+            "candidate_key": "capex",
+            "decision": "accepted",
+            "reason": "'AI capex' is a qualified end-market and macro spending category. The evidence that hyperscalers raised AI capex, lifting Vertiv's orders, supports the mechanism."
           }
         ],
-        "provider_request_id": "msg_011ChbrL4DAWZ9M2KWYfJPTK",
+        "provider_request_id": "msg_011ChbutcjEucBR4bAe7mGco",
         "actual_cost": "0"
       }
     }

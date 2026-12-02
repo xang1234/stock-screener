@@ -350,14 +350,18 @@ def test_claim_that_names_no_theme_does_not_hold_the_other_claims(db_session):
 
 def test_claim_review_rejects_facet_values_that_are_not_economic_themes(db_session):
     # Every claim is supported by its quote. Under review v1, Haiku accepted
-    # "biggest customer", "all regions" and "chine" as themes. The cassette holds
-    # Haiku's answer under the deployed review prompt and policy; changing either
-    # misses it, so the answer must be re-recorded.
+    # "biggest customer", "all regions" and "chine" as themes. A macro value, a
+    # region scoping an industry, and a generic word qualifying a category ("AI
+    # capex") are themes. The cassette holds Haiku's answer under the deployed
+    # review prompt and policy; changing either misses it, so it must be re-recorded.
     post = (
         "Micron says HBM sales doubled as its biggest customer raised orders, "
         "and free cash flow hit a record. Demand rose across all regions. "
         "Les ventes en Chine ont doublé. "
-        "Innolight shipped twice as many 800G optical modules."
+        "Innolight shipped twice as many 800G optical modules. "
+        "Sticky inflation kept rates high, lifting Schwab's interest income. "
+        "TSMC said semiconductors from Taiwan sold out. "
+        "Hyperscalers raised AI capex again, lifting Vertiv's orders."
     )
     claims = [
         ("customer", "Biggest Customer", {"customer": "biggest customer"},
@@ -373,6 +377,15 @@ def test_claim_review_rejects_facet_values_that_are_not_economic_themes(db_sessi
         ("optics", "800G Optical Modules", {"product": "800G optical modules"},
          "Innolight shipped twice as many 800G optical modules",
          "Doubling 800G optical module shipments lift Innolight's revenue.", 43),
+        ("inflation", "Inflation", {"macro": "inflation"},
+         "Sticky inflation kept rates high, lifting Schwab's interest income",
+         "Higher rates from sticky inflation lift Schwab's interest income.", 44),
+        ("taiwan", "Taiwan Semiconductors", {"industry": "semiconductors", "geography": "taiwan"},
+         "TSMC said semiconductors from Taiwan sold out",
+         "Sold-out Taiwan semiconductor supply lifts TSMC's revenue.", 45),
+        ("capex", "AI Capex", {"end_market": "AI", "macro": "capex"},
+         "Hyperscalers raised AI capex again, lifting Vertiv's orders",
+         "Rising AI capex lifts Vertiv's data center equipment orders.", 46),
     ]
     provider = RecordedReview(
         {
@@ -381,6 +394,7 @@ def test_claim_review_rejects_facet_values_that_are_not_economic_themes(db_sessi
                 {
                     **_candidate(key=key, name=name, facets=facets),
                     "evidence_spans": [span],
+                    "relationship_evidence": [span] if len(facets) > 1 else [],
                     "mechanism": mechanism,
                     "securities": [{"security_id": security_id}],
                 }
@@ -395,6 +409,9 @@ def test_claim_review_rejects_facet_values_that_are_not_economic_themes(db_sessi
             "companies": [
                 {"security_id": 42, "symbol": "MU"},
                 {"security_id": 43, "symbol": "300308"},
+                {"security_id": 44, "symbol": "SCHW"},
+                {"security_id": 45, "symbol": "TSM"},
+                {"security_id": 46, "symbol": "VRT"},
             ]
         },
         text=post,
@@ -409,6 +426,9 @@ def test_claim_review_rejects_facet_values_that_are_not_economic_themes(db_sessi
     assert {row["candidate_key"] for row in result.result_payload["accepted"]} == {
         "hbm",
         "optics",
+        "inflation",
+        "taiwan",
+        "capex",
     }
     # Haiku follows the reason code with its explanation.
     assert {
