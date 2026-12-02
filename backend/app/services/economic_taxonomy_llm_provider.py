@@ -115,11 +115,13 @@ words the names share:
 - distinct: the claim is a separate exposure. When its evidence contrasts it with one of its
   candidates, target_ref names that candidate; otherwise target_ref is none.
 - ambiguous: the evidence cannot settle the relationship; target_ref is none.
-equivalent, specialization and broader name one candidate, never none. When the evidence
-sets the claim apart from a candidate, answer distinct with that candidate. Otherwise, when
-several candidates fit, prefer one the claim contains over one that contains it, then the one
-closest to the claim in scope. When none fits, the claim is distinct. A candidate's mechanism
-describes one example of its exposure, not the limit of it.
+equivalent, specialization and broader name one candidate, never none. Decide in this order:
+1. equivalent, when a candidate names the same exposure as the claim, even in other words;
+2. otherwise distinct with the candidate the evidence sets the claim apart from;
+3. otherwise, of the candidates that fit, prefer one the claim contains over one that
+   contains it, then the one closest to the claim in scope;
+4. when none fits, the claim is distinct.
+A candidate's mechanism describes one example of its exposure, not the limit of it.
 target_ref is one of that claim's own candidate refs (c1, c2, ...) or none.
 evidence_spans are verbatim substrings of that claim's evidence_spans supporting the decision.
 

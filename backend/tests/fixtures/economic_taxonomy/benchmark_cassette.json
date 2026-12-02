@@ -685,7 +685,7 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "7af1c56114bf8f9b70dcfbce25095aa82bc3763c3914e7745890cad585a3185c"
+          "system_sha256": "36d3502e7f2639851598ada43b76051d2fa56136340ad217741edd25dc2937d5"
         }
       },
       "response": {
@@ -696,13 +696,13 @@
             "target_ref": "none",
             "evidence_spans": [
               "Crude tankers are earning their best day rates in years as crude voyages lengthen",
-              "Crude tankers are earning their best day rates in years as crude voyages lengthen, and Frontline ($FRO) runs one of the largest crude tanker fleets."
+              "Frontline ($FRO) runs one of the largest crude tanker fleets."
             ],
-            "rationale": "The claim is exposure to crude tanker shipping day rates and fleet operators, a shipping-industry exposure. Neither candidate, crude oil commodity exposure (c1) nor heavy crude producer realizations (c2), shares this mechanism, and the evidence does not contrast it with either candidate, so it is distinct with no target."
+            "rationale": "The claim is exposure to crude tanker shipping day rates and fleet operators, which is a shipping industry exposure rather than crude oil commodity exposure (c1) or heavy crude producer realizations (c2). Neither candidate names the same mechanism, and the evidence does not contrast it with either candidate, so it is distinct with no target."
           }
         ],
-        "provider_request_id": "msg_011Chc6VUx5EG7JJHH6XJtH1",
-        "actual_cost": "0.000300100000"
+        "provider_request_id": "msg_011Chc82TvHwVKuahBPPvG3X",
+        "actual_cost": "0.000290600000"
       }
     },
     {
@@ -1164,7 +1164,7 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "7af1c56114bf8f9b70dcfbce25095aa82bc3763c3914e7745890cad585a3185c"
+          "system_sha256": "36d3502e7f2639851598ada43b76051d2fa56136340ad217741edd25dc2937d5"
         }
       },
       "response": {
@@ -1177,11 +1177,11 @@
               "Product tankers are a different market from crude tankers",
               "Product tankers are a different market from crude tankers, and Scorpio Tankers ($STNG) runs one of the largest product tanker fleets, earning higher product tanker rates as voyages lengthen."
             ],
-            "rationale": "Product tankers are a separate exposure from crude tankers, as the evidence explicitly contrasts the two markets; the claim is not the same as, nor narrower or broader than, crude tankers. Refining is a different industry whose mechanism (refining margins) does not describe product tanker freight rates, so the contrast candidate is c1."
+            "rationale": "Product tankers are a separate market from crude tankers, so the claim is distinct from c1, the candidate the evidence sets it apart from. It does not name the same exposure as c2 Refining, and it is not a narrower or broader version of either candidate."
           }
         ],
-        "provider_request_id": "msg_011Chc6Vmw2z7W2bJtsGgxG9",
-        "actual_cost": "0.000298700000"
+        "provider_request_id": "msg_011Chc82y9CqaYNviWtYLxpJ",
+        "actual_cost": "0.000288700000"
       }
     },
     {
@@ -1884,7 +1884,7 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "7af1c56114bf8f9b70dcfbce25095aa82bc3763c3914e7745890cad585a3185c"
+          "system_sha256": "36d3502e7f2639851598ada43b76051d2fa56136340ad217741edd25dc2937d5"
         }
       },
       "response": {
@@ -1897,7 +1897,7 @@
               "AI accelerator demand keeps climbing at the hyperscalers",
               "Nvidia ($NVDA) sells the accelerators"
             ],
-            "rationale": "The claim covers AI accelerator demand broadly, which contains Vera Rubin, one Nvidia accelerator platform. Artificial Intelligence (c1) is a broader theme that contains accelerators, so the claim is not a specialization of it, and the claim is closer in scope to the contained Vera Rubin exposure."
+            "rationale": "No candidate names the same exposure as general AI accelerator demand. Vera Rubin is a specific accelerator platform that Nvidia sells, so the claim contains it. Candidate c1 (Artificial Intelligence) contains the claim rather than being contained by it, so the claim-contains-candidate option is preferred and c6 is the closest such candidate in scope."
           },
           {
             "claim_ref": "k2",
@@ -1907,11 +1907,11 @@
               "memory pricing is firming as DRAM inventories normalize",
               "Micron ($MU) sells the DRAM"
             ],
-            "rationale": "The claim covers memory pricing and supply for Micron across memory products, which contains DRAM (c1), the closest contained candidate named in the evidence. HBM (c3) is also a memory product contained in the claim, but the evidence centers on DRAM pricing and inventories."
+            "rationale": "Memory is a broader exposure that contains DRAM, the specific product Micron sells per the evidence. No candidate names the same exposure as general memory. Dram (c1) is the candidate the claim contains and is closest to it in scope; HBM (c3) is a narrower subset, and Chips Act and Taiwan are not product exposures that fit."
           }
         ],
-        "provider_request_id": "msg_011Chc6WGxXGURyF3iq142Vs",
-        "actual_cost": "0.001038300000"
+        "provider_request_id": "msg_011Chc83z4YT2u8oXAjfLsjg",
+        "actual_cost": "0.001281800000"
       }
     },
     {
@@ -2453,7 +2453,7 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "7af1c56114bf8f9b70dcfbce25095aa82bc3763c3914e7745890cad585a3185c"
+          "system_sha256": "36d3502e7f2639851598ada43b76051d2fa56136340ad217741edd25dc2937d5"
         }
       },
       "response": {
@@ -2466,11 +2466,11 @@
               "AI memory demand is outrunning supply as hyperscalers build AI clusters",
               "Micron ($MU) sells the memory those clusters need"
             ],
-            "rationale": "The claim is exposure to memory demand driven by AI clusters, which covers HBM as one narrower case. HBM (c3) is contained within the claim, so the claim is broader than c3. Artificial Intelligence (c1) is a containing exposure, and the claim is narrower than c1 but the preference for a contained candidate applies first."
+            "rationale": "AI Memory is the memory demanded by AI clusters, which covers HBM as one memory type within it, so the claim is broader than the HBM candidate. Among candidates, the claim contains c3 rather than being contained by c1 (Artificial Intelligence), so c3 is preferred under the containment rule. The evidence does not mention HBM directly, so this rests on mechanism scope."
           }
         ],
-        "provider_request_id": "msg_011Chc6X9WawxUdqobnunYcw",
-        "actual_cost": "0.000606200000"
+        "provider_request_id": "msg_011Chc85WDYHxk5isSdAJcFe",
+        "actual_cost": "0.000768200000"
       }
     },
     {
@@ -3732,7 +3732,7 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "7af1c56114bf8f9b70dcfbce25095aa82bc3763c3914e7745890cad585a3185c"
+          "system_sha256": "36d3502e7f2639851598ada43b76051d2fa56136340ad217741edd25dc2937d5"
         }
       },
       "response": {
@@ -3745,11 +3745,11 @@
               "AI model safety is a security market of its own, separate from cybersecurity",
               "guarding AI models against prompt injection and model theft"
             ],
-            "rationale": "The claim is security sold for AI models themselves, which the evidence explicitly sets apart from cybersecurity (c1). It is not a narrower or broader exposure to AI (c2) or to data centers, and none of the other candidates describe AI model protection, so distinct with c1 as the contrasted candidate."
+            "rationale": "The claim is security sold for AI models themselves, which the evidence explicitly sets apart from cybersecurity (c1). It is not the same exposure as c1, and it is not a narrower or broader case of the other candidates, which concern AI chips, inference, photonics, data centers, or policy; so the claim is distinct, with c1 as the candidate it is contrasted against."
           }
         ],
-        "provider_request_id": "msg_011Chc6Y18Kxqs7Uh961K3sB",
-        "actual_cost": "0.000387600000"
+        "provider_request_id": "msg_011Chc87Pm9gG5cAoyfENjYV",
+        "actual_cost": "0.000401600000"
       }
     },
     {
@@ -6487,7 +6487,7 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "7af1c56114bf8f9b70dcfbce25095aa82bc3763c3914e7745890cad585a3185c"
+          "system_sha256": "36d3502e7f2639851598ada43b76051d2fa56136340ad217741edd25dc2937d5"
         }
       },
       "response": {
@@ -6499,11 +6499,11 @@
             "evidence_spans": [
               "AI memory demand outrunning Micron's ($MU) memory capacity through 2027"
             ],
-            "rationale": "The claim covers AI memory demand and capacity generally, which contains HBM as one product example. Artificial Intelligence (c1) contains the claim rather than being contained by it, and the evidence does not single out Taiwan, Chips Act, or the other candidates, so HBM (c3) is the closest candidate the claim contains."
+            "rationale": "The claim concerns AI memory demand in general, which contains HBM as one memory product. HBM (c3) is therefore narrower than the claim and is the closest candidate the claim contains. The broader artificial intelligence candidate (c1) also contains the claim, so the claim-contains-candidate rule favors c3. No candidate names the same exposure, so the outcome is not equivalent."
           }
         ],
-        "provider_request_id": "msg_011Chc6aYP5pdNn8H7zxT6xG",
-        "actual_cost": "0.000650500000"
+        "provider_request_id": "msg_011Chc8CqPewq1NxGQ3rc15E",
+        "actual_cost": "0.000695500000"
       }
     },
     {
@@ -7061,7 +7061,7 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "7af1c56114bf8f9b70dcfbce25095aa82bc3763c3914e7745890cad585a3185c"
+          "system_sha256": "36d3502e7f2639851598ada43b76051d2fa56136340ad217741edd25dc2937d5"
         }
       },
       "response": {
@@ -7071,14 +7071,13 @@
             "outcome": "broader",
             "target_ref": "c4",
             "evidence_spans": [
-              "Hyperscaler capex guidance points to sustained AI memory demand as memory content per accelerator rises",
-              "Micron ($MU) supplies that memory."
+              "Hyperscaler capex guidance points to sustained AI memory demand as memory content per accelerator rises"
             ],
-            "rationale": "The claim covers AI memory demand generally, driven by rising memory content per accelerator and supplied by Micron. HBM is one product within that memory exposure, so the claim contains c4. Candidate c2 (Artificial Intelligence) also fits, since AI memory is narrower than AI, but the rule prefers a candidate the claim contains over one that contains it, so c4 is chosen."
+            "rationale": "AI Memory is a broader exposure that contains HBM, which is one kind of AI memory. The claim covers memory demand per accelerator generally and does not name HBM. Among the candidates that fit, the claim contains HBM, so it is preferred over Artificial Intelligence, which contains the claim."
           }
         ],
-        "provider_request_id": "msg_011Chc6bKF5d5vT1PbZEHrKT",
-        "actual_cost": "0.000778300000"
+        "provider_request_id": "msg_011Chc8Dv3ELGownSQMcuA42",
+        "actual_cost": "0.000765300000"
       }
     }
   ]

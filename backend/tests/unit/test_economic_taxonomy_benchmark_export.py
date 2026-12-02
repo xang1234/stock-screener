@@ -214,6 +214,21 @@ def test_a_retired_theme_never_takes_a_live_theme_label():
     ]
 
 
+def test_a_case_that_reaches_a_retired_theme_fails_loudly():
+    retired = ThemeRow(uuid4(), "Artificial Intelligence", in_anchor=True, retired=True)
+    created = ThemeRow(uuid4(), "Accelerator")
+    rows = replace(
+        EMPTY,
+        themes=(retired, created),
+        relationships=(
+            RelationshipRow(created.theme_id, retired.theme_id, "specialization"),
+        ),
+    )
+
+    with pytest.raises(KeyError):
+        label_case(rows)
+
+
 def test_label_evidence_maps_labels_to_rows_and_lists_claims_no_anchor_quotes():
     attempt, quoted, unquoted, review = uuid4(), uuid4(), uuid4(), uuid4()
     rows = replace(
