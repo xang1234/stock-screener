@@ -320,12 +320,12 @@
           "status": "accepted_candidates"
         },
         "facet_catalog_semantic_hash": "729a33646448f4522ed0a35a8c66934b3bbe3d29e45b5f4b615d87b76c8b5440",
-        "policy_version": "economic-claim-review-v1",
+        "policy_version": "economic-claim-review-v2",
         "provider": {
           "effort": "medium",
           "max_output_tokens": 8000,
           "model": "anthropic/claude-haiku-5-5",
-          "system_sha256": "53f43d79a2b96551099b15b6a45ec14f4797e89ae7abdf749babc17c5c4fad12"
+          "system_sha256": "80cee7861e9dcfbe3c109eef36c22b8f2739e6b6261d64bb24e031c49b16f513"
         }
       },
       "response": {
@@ -659,12 +659,12 @@
           "status": "accepted_candidates"
         },
         "facet_catalog_semantic_hash": "729a33646448f4522ed0a35a8c66934b3bbe3d29e45b5f4b615d87b76c8b5440",
-        "policy_version": "economic-claim-review-v1",
+        "policy_version": "economic-claim-review-v2",
         "provider": {
           "effort": "medium",
           "max_output_tokens": 8000,
           "model": "anthropic/claude-haiku-5-5",
-          "system_sha256": "53f43d79a2b96551099b15b6a45ec14f4797e89ae7abdf749babc17c5c4fad12"
+          "system_sha256": "80cee7861e9dcfbe3c109eef36c22b8f2739e6b6261d64bb24e031c49b16f513"
         }
       },
       "response": {

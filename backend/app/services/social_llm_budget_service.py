@@ -51,6 +51,15 @@ def social_analysis_transaction(factory):
         yield db
 
 
+class AttemptOpen(RuntimeError):
+    """The operation's latest attempt has no final outcome, so another could bill twice."""
+
+    def __init__(self, attempt_id: int, state: str):
+        super().__init__(state)
+        self.attempt_id = attempt_id
+        self.state = state
+
+
 @dataclass(frozen=True)
 class BudgetStatus:
     remaining_usd: Decimal
@@ -220,7 +229,7 @@ class SocialLLMBudgetService:
                 .limit(1)
             )
             if latest is not None and latest.state in {"reserved", "dispatched", "uncertain"}:
-                return None
+                raise AttemptOpen(latest.id, latest.state)
             day, status = self._day(db, now)
             if maximum_usd > status.remaining_usd:
                 return None
@@ -269,6 +278,13 @@ class SocialLLMBudgetService:
                 return False
             attempt.state = "dispatched"
             return True
+
+    def mark_uncertain(self, attempt_id):
+        """A dispatch whose worker is gone keeps its charge; a late answer still reconciles."""
+        with social_analysis_transaction(self.session_factory) as db:
+            attempt = db.get(SocialLLMAttempt, attempt_id)
+            if attempt.state == "dispatched":
+                attempt.state = "uncertain"
 
     def release(self, attempt_id, states=("reserved",)):
         with social_analysis_transaction(self.session_factory) as db:
