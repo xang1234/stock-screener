@@ -555,13 +555,13 @@
             "Crude tankers"
           ]
         },
-        "policy_version": "economic-claim-review-v1",
+        "policy_version": "economic-claim-review-v2",
         "facet_catalog_semantic_hash": "729a33646448f4522ed0a35a8c66934b3bbe3d29e45b5f4b615d87b76c8b5440",
         "provider": {
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "53f43d79a2b96551099b15b6a45ec14f4797e89ae7abdf749babc17c5c4fad12"
+          "system_sha256": "80cee7861e9dcfbe3c109eef36c22b8f2739e6b6261d64bb24e031c49b16f513"
         }
       },
       "response": {
@@ -569,11 +569,140 @@
           {
             "candidate_key": "crude-tankers",
             "decision": "accepted",
-            "reason": "The candidate's theme (crude tanker day rates), mechanism (rates rising as voyages lengthen), and industry facet are consistent with the quoted evidence. The security link is direct because Frontline ($FRO) is described as running one of the largest crude tanker fleets, so its earnings track the cited rate trend. Development support is present and no dropped facets or review reasons apply."
+            "reason": "The theme is an industry category (crude tankers). The mechanism, rising day rates as crude voyages lengthen, is supported by the quoted evidence. Frontline's large crude tanker fleet gives a direct exposure to the listed security, 6226."
           }
         ],
-        "provider_request_id": "msg_011ChZ6wtLiHBdgb473jxQ1P",
-        "actual_cost": "0.000283100000"
+        "provider_request_id": "msg_011Chc41Lr9jnZXZoj8ggtpe",
+        "actual_cost": "0.000193200000"
+      }
+    },
+    {
+      "operation": "resolve",
+      "request": {
+        "policy_version": "economic-resolver-v4",
+        "claims": [
+          {
+            "claim_ref": "k1",
+            "display_name": "Crude Tankers",
+            "normalized_facets": {
+              "industry": "crude_tankers"
+            },
+            "mechanism": "Crude tanker day rates are rising as crude voyages lengthen, and Frontline runs one of the largest crude tanker fleets.",
+            "evidence_spans": [
+              "Crude tankers are earning their best day rates in years as crude voyages lengthen",
+              "Crude tankers are earning their best day rates in years as crude voyages lengthen, and Frontline ($FRO) runs one of the largest crude tanker fleets."
+            ],
+            "candidates": [
+              {
+                "ref": "c1",
+                "display_name": "Crude Oil",
+                "definition": "Economic exposure to Crude.",
+                "mechanism": "The East-West pipeline shutdown after a drone attack reduced Saudi crude flows, cutting Europe's imports of Saudi crude and prompting extra spot cargoes from Aramco.",
+                "normalized_facets": {
+                  "commodity": "crude",
+                  "geography": "europe"
+                },
+                "aliases": [
+                  "Oil"
+                ]
+              },
+              {
+                "ref": "c2",
+                "display_name": "Heavy Crude",
+                "definition": "Economic exposure to Heavy Crude.",
+                "mechanism": "Wider WCS discounts lower realizations for unintegrated Canadian heavy-oil producers while transferring margin to refiners able to process discounted heavy barrels.",
+                "normalized_facets": {
+                  "commodity": "heavy_crude",
+                  "geography": "canadian"
+                },
+                "aliases": []
+              }
+            ]
+          }
+        ],
+        "answer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "decisions"
+          ],
+          "properties": {
+            "decisions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "claim_ref",
+                  "outcome",
+                  "target_ref",
+                  "evidence_spans",
+                  "rationale"
+                ],
+                "properties": {
+                  "claim_ref": {
+                    "type": "string"
+                  },
+                  "outcome": {
+                    "type": "string",
+                    "enum": [
+                      "equivalent",
+                      "specialization",
+                      "broader",
+                      "distinct",
+                      "ambiguous"
+                    ]
+                  },
+                  "target_ref": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "c1",
+                      "c2",
+                      "c3",
+                      "c4",
+                      "c5",
+                      "c6",
+                      "c7",
+                      "c8"
+                    ]
+                  },
+                  "evidence_spans": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "rationale": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "provider": {
+          "model": "anthropic/claude-haiku-5-5",
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "system_sha256": "36d3502e7f2639851598ada43b76051d2fa56136340ad217741edd25dc2937d5"
+        }
+      },
+      "response": {
+        "decisions": [
+          {
+            "claim_ref": "k1",
+            "outcome": "distinct",
+            "target_ref": "none",
+            "evidence_spans": [
+              "Crude tankers are earning their best day rates in years as crude voyages lengthen",
+              "Frontline ($FRO) runs one of the largest crude tanker fleets."
+            ],
+            "rationale": "The claim is exposure to crude tanker shipping day rates and fleet operators, which is a shipping industry exposure rather than crude oil commodity exposure (c1) or heavy crude producer realizations (c2). Neither candidate names the same mechanism, and the evidence does not contrast it with either candidate, so it is distinct with no target."
+          }
+        ],
+        "provider_request_id": "msg_011Chc82TvHwVKuahBPPvG3X",
+        "actual_cost": "0.000290600000"
       }
     },
     {
@@ -905,13 +1034,13 @@
             "Product tankers"
           ]
         },
-        "policy_version": "economic-claim-review-v1",
+        "policy_version": "economic-claim-review-v2",
         "facet_catalog_semantic_hash": "729a33646448f4522ed0a35a8c66934b3bbe3d29e45b5f4b615d87b76c8b5440",
         "provider": {
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "53f43d79a2b96551099b15b6a45ec14f4797e89ae7abdf749babc17c5c4fad12"
+          "system_sha256": "80cee7861e9dcfbe3c109eef36c22b8f2739e6b6261d64bb24e031c49b16f513"
         }
       },
       "response": {
@@ -919,17 +1048,17 @@
           {
             "candidate_key": "product_tankers",
             "decision": "accepted",
-            "reason": "The mechanism is supported by the quoted evidence: Scorpio Tankers runs one of the largest product tanker fleets and earns higher product tanker rates as voyages lengthen, in a market distinct from crude tankers. The industry facet matches the theme, and security 11216 is the company the evidence names. Other facets are null, which is acceptable for a direct exposure claim with a single clear industry facet."
+            "reason": "Product tankers is a distinct industry segment, and the industry facet names it directly. The quoted evidence states that Scorpio Tankers runs one of the largest product tanker fleets and earns product tanker rates that vary with voyage length, so the theme, mechanism, and security are mutually supported."
           }
         ],
-        "provider_request_id": "msg_011ChZ6xXJhRrDDjhxYN4VYG",
-        "actual_cost": "0.000309800000"
+        "provider_request_id": "msg_011Chc428JN6Gb33wQb6q274",
+        "actual_cost": "0.000214400000"
       }
     },
     {
       "operation": "resolve",
       "request": {
-        "policy_version": "economic-resolver-v2",
+        "policy_version": "economic-resolver-v4",
         "claims": [
           {
             "claim_ref": "k1",
@@ -953,6 +1082,19 @@
                   "industry": "crude_tankers"
                 },
                 "aliases": []
+              },
+              {
+                "ref": "c2",
+                "display_name": "Refining",
+                "definition": "Economic exposure to Refining.",
+                "mechanism": "Strong refining margins drove earnings beats and record share prices at Exxon and Chevron.",
+                "normalized_facets": {
+                  "industry": "refining"
+                },
+                "aliases": [
+                  "Refinery",
+                  "Refining margins supported by scarce capacity and constrained product availability"
+                ]
               }
             ]
           }
@@ -1022,7 +1164,7 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "ec8fd98646b27139f9bcaa1898c6982b84c1b4e4f5094d1cddb7a4a85b349257"
+          "system_sha256": "36d3502e7f2639851598ada43b76051d2fa56136340ad217741edd25dc2937d5"
         }
       },
       "response": {
@@ -1032,13 +1174,14 @@
             "outcome": "distinct",
             "target_ref": "c1",
             "evidence_spans": [
-              "Product tankers are a different market from crude tankers"
+              "Product tankers are a different market from crude tankers",
+              "Product tankers are a different market from crude tankers, and Scorpio Tankers ($STNG) runs one of the largest product tanker fleets, earning higher product tanker rates as voyages lengthen."
             ],
-            "rationale": "Product tankers are a separate exposure from crude tankers; the evidence explicitly contrasts the two markets, so the candidate c1 Crude Tankers is named as the contrasted candidate."
+            "rationale": "Product tankers are a separate market from crude tankers, so the claim is distinct from c1, the candidate the evidence sets it apart from. It does not name the same exposure as c2 Refining, and it is not a narrower or broader version of either candidate."
           }
         ],
-        "provider_request_id": "msg_011ChZ6xinkZZM2icpvQrETY",
-        "actual_cost": "0.000217000000"
+        "provider_request_id": "msg_011Chc82y9CqaYNviWtYLxpJ",
+        "actual_cost": "0.000288700000"
       }
     },
     {
@@ -1463,13 +1606,13 @@
             "Memory pricing (DRAM)"
           ]
         },
-        "policy_version": "economic-claim-review-v1",
+        "policy_version": "economic-claim-review-v2",
         "facet_catalog_semantic_hash": "729a33646448f4522ed0a35a8c66934b3bbe3d29e45b5f4b615d87b76c8b5440",
         "provider": {
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "53f43d79a2b96551099b15b6a45ec14f4797e89ae7abdf749babc17c5c4fad12"
+          "system_sha256": "80cee7861e9dcfbe3c109eef36c22b8f2739e6b6261d64bb24e031c49b16f513"
         }
       },
       "response": {
@@ -1477,16 +1620,298 @@
           {
             "candidate_key": "ai-accelerator-demand",
             "decision": "accepted",
-            "reason": "The mechanism (rising hyperscaler demand for AI accelerators benefits Nvidia, which sells them) is directly supported by both quoted evidence spans. The security (Nvidia, $NVDA) matches the evidence, and the facets (AI end market, accelerator product, hyperscaler customer) are consistent with the claim."
+            "reason": "The theme names a clear economic category: AI accelerator demand (end_market AI, product accelerator). The mechanism, rising accelerator demand at hyperscalers benefiting Nvidia as a seller, matches the quoted evidence and the single security, Nvidia (9162)."
           },
           {
             "candidate_key": "memory-pricing-dram",
             "decision": "accepted",
-            "reason": "The mechanism (firming DRAM pricing as inventories normalize benefits Micron, which sells DRAM) is supported by the quoted evidence. The security (Micron, $MU) matches the evidence, and the memory industry, DRAM product, and inventory facets are consistent with the claim."
+            "reason": "The theme names a clear economic category: DRAM memory pricing (industry memory, product DRAM, with inventory normalization as the supply-chain driver). The mechanism, firming prices benefiting Micron as a DRAM seller, matches the quoted evidence and the single security, Micron (8743)."
           }
         ],
-        "provider_request_id": "msg_011ChZ6yM7ocP19JsC5XtNJG",
-        "actual_cost": "0.000332600000"
+        "provider_request_id": "msg_011Chc43Xc6t1Nk5N611tK3H",
+        "actual_cost": "0.000376700000"
+      }
+    },
+    {
+      "operation": "resolve",
+      "request": {
+        "policy_version": "economic-resolver-v4",
+        "claims": [
+          {
+            "claim_ref": "k1",
+            "display_name": "Accelerator",
+            "normalized_facets": {
+              "product": "accelerator"
+            },
+            "mechanism": "Rising demand for AI accelerators at hyperscalers benefits Nvidia, which sells the accelerators.",
+            "evidence_spans": [
+              "AI accelerator demand keeps climbing at the hyperscalers",
+              "Nvidia ($NVDA) sells the accelerators"
+            ],
+            "candidates": [
+              {
+                "ref": "c1",
+                "display_name": "Artificial Intelligence",
+                "definition": "Economic exposure to Artificial Intelligence.",
+                "mechanism": "An Indian AI company seeking $3 billion in financing for NVIDIA chip purchases would drive demand for NVIDIA chips if the financing closes.",
+                "normalized_facets": {
+                  "technology": "artificial_intelligence",
+                  "customer": "enterprise",
+                  "industry": "ai",
+                  "geography": "indian",
+                  "macro": "cash_levels",
+                  "infrastructure": "data_centers",
+                  "product": "chip"
+                },
+                "aliases": [
+                  "AI adoption and client cash levels",
+                  "AI capex funded by debt",
+                  "AI factor model development",
+                  "AI infrastructure facing attack and service disruption risk",
+                  "AI investment payback vs core advertising",
+                  "AI productivity and headcount",
+                  "AI-driven wafer fab equipment",
+                  "Enterprise AI diffusion",
+                  "Lowndes County AI data center campus",
+                  "META AI investment benefits to core business",
+                  "Orbital AI data centers"
+                ]
+              },
+              {
+                "ref": "c2",
+                "display_name": "Ethernet Switch",
+                "definition": "Economic exposure to Ethernet Switch.",
+                "mechanism": "NVIDIA's Spectrum-X co-packaged optics (CPO) Ethernet switch is reported in complete volume production, with lasers and silicon photonics attached directly to the chip.",
+                "normalized_facets": {
+                  "product": "ethernet_switch",
+                  "technology": "co_packaged_optics"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c3",
+                "display_name": "Package Substrate",
+                "definition": "Economic exposure to Package Substrate.",
+                "mechanism": "NVDA-allocated production at SEMCO's package substrate capacity, expanded through capacity deals with substrate makers.",
+                "normalized_facets": {
+                  "product": "package_substrate"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c4",
+                "display_name": "Rtx Chips",
+                "definition": "Economic exposure to Rtx Chips.",
+                "mechanism": "Chinese clients ordered $70 billion of RTX chips, but NVDA will only deliver about 1% of that order, limiting its near-term chip sales to these customers.",
+                "normalized_facets": {
+                  "customer": "chinese_clients",
+                  "product": "rtx_chips"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c5",
+                "display_name": "Rtx Pro 5500 Graphics Cards",
+                "definition": "Economic exposure to Rtx Pro 5500 Graphics Cards.",
+                "mechanism": "Chinese tech giants have placed large orders for Nvidia's export-compliant RTX PRO 5500 cards, which Nvidia may be unable to fill, amid US trade restrictions on China.",
+                "normalized_facets": {
+                  "customer": "bytedance_alibaba_and_tencent",
+                  "product": "rtx_pro_5500_graphics_cards",
+                  "policy": "us_restrictions_on_trade_with_china"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c6",
+                "display_name": "Vera Rubin",
+                "definition": "Economic exposure to Vera Rubin.",
+                "mechanism": "SpaceX management's plan to add 10GW in CY27, mostly Vera Rubin, implies large potential Vera Rubin spend versus pre-call consensus, benefiting NVIDIA as the Vera Rubin supplier.",
+                "normalized_facets": {
+                  "product": "vera_rubin",
+                  "customer": "spacex",
+                  "infrastructure": "10gw"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c7",
+                "display_name": "Fc Bga Substrate",
+                "definition": "Economic exposure to Fc Bga Substrate.",
+                "mechanism": "Tesla and NVIDIA are funding dedicated FC-BGA substrate production lines at Samsung Electro-Mechanics for AI chips, which supports demand for FC-BGA substrates.",
+                "normalized_facets": {
+                  "customer": "tesla",
+                  "end_market": "artificial_intelligence",
+                  "product": "fc_bga_substrate"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c8",
+                "display_name": "Inference",
+                "definition": "Economic exposure to Inference.",
+                "mechanism": "NVIDIA's collaboration with Cerebras combines NVIDIA accelerated computing and Dynamo software with Cerebras systems, providing long-context, low-latency inference that expands the opportunity for agentic services.",
+                "normalized_facets": {
+                  "end_market": "agentic_services",
+                  "product": "inference",
+                  "technology": "artificial_intelligence"
+                },
+                "aliases": [
+                  "Agentic AI inference partnership"
+                ]
+              }
+            ]
+          },
+          {
+            "claim_ref": "k2",
+            "display_name": "Memory",
+            "normalized_facets": {
+              "industry": "memory_semiconductors"
+            },
+            "mechanism": "Firming memory pricing as DRAM inventories normalize benefits Micron, which sells DRAM.",
+            "evidence_spans": [
+              "memory pricing is firming as DRAM inventories normalize",
+              "Micron ($MU) sells the DRAM"
+            ],
+            "candidates": [
+              {
+                "ref": "c1",
+                "display_name": "Dram",
+                "definition": "Economic exposure to Dram.",
+                "mechanism": "Reported DRAM lead times shortened to 19 weeks, down 1 week, which points to easing DRAM supply.",
+                "normalized_facets": {
+                  "supply_chain": "lead_times",
+                  "product": "dram"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c2",
+                "display_name": "Chips Act",
+                "definition": "Economic exposure to Chips Act.",
+                "mechanism": "MU received CHIPS Act grants that restricted stock buybacks; the restriction expires December 9, 2026, which could allow an expanded capital return program and buybacks of up to about $100 billion.",
+                "normalized_facets": {
+                  "policy": "chips_act"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c3",
+                "display_name": "HBM",
+                "definition": "Economic exposure to HBM.",
+                "mechanism": "Cloud and TPU shipment growth is said to require HBM, which would lift demand for memory supplier MU.",
+                "normalized_facets": {
+                  "product": "hbm"
+                },
+                "aliases": [
+                  "HBM ASP and market growth forecast"
+                ]
+              },
+              {
+                "ref": "c4",
+                "display_name": "Taiwan",
+                "definition": "Economic exposure to Taiwan.",
+                "mechanism": "A 24-hour strike by Micron's smaller Taiwan union at the Taoyuan site, after no concrete agreement on bonus or profit-sharing demands, can disrupt Micron's Taiwan operations.",
+                "normalized_facets": {
+                  "geography": "taiwan"
+                },
+                "aliases": []
+              }
+            ]
+          }
+        ],
+        "answer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "decisions"
+          ],
+          "properties": {
+            "decisions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "claim_ref",
+                  "outcome",
+                  "target_ref",
+                  "evidence_spans",
+                  "rationale"
+                ],
+                "properties": {
+                  "claim_ref": {
+                    "type": "string"
+                  },
+                  "outcome": {
+                    "type": "string",
+                    "enum": [
+                      "equivalent",
+                      "specialization",
+                      "broader",
+                      "distinct",
+                      "ambiguous"
+                    ]
+                  },
+                  "target_ref": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "c1",
+                      "c2",
+                      "c3",
+                      "c4",
+                      "c5",
+                      "c6",
+                      "c7",
+                      "c8"
+                    ]
+                  },
+                  "evidence_spans": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "rationale": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "provider": {
+          "model": "anthropic/claude-haiku-5-5",
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "system_sha256": "36d3502e7f2639851598ada43b76051d2fa56136340ad217741edd25dc2937d5"
+        }
+      },
+      "response": {
+        "decisions": [
+          {
+            "claim_ref": "k1",
+            "outcome": "broader",
+            "target_ref": "c6",
+            "evidence_spans": [
+              "AI accelerator demand keeps climbing at the hyperscalers",
+              "Nvidia ($NVDA) sells the accelerators"
+            ],
+            "rationale": "No candidate names the same exposure as general AI accelerator demand. Vera Rubin is a specific accelerator platform that Nvidia sells, so the claim contains it. Candidate c1 (Artificial Intelligence) contains the claim rather than being contained by it, so the claim-contains-candidate option is preferred and c6 is the closest such candidate in scope."
+          },
+          {
+            "claim_ref": "k2",
+            "outcome": "broader",
+            "target_ref": "c1",
+            "evidence_spans": [
+              "memory pricing is firming as DRAM inventories normalize",
+              "Micron ($MU) sells the DRAM"
+            ],
+            "rationale": "Memory is a broader exposure that contains DRAM, the specific product Micron sells per the evidence. No candidate names the same exposure as general memory. Dram (c1) is the candidate the claim contains and is closest to it in scope; HBM (c3) is a narrower subset, and Chips Act and Taiwan are not product exposures that fit."
+          }
+        ],
+        "provider_request_id": "msg_011Chc83z4YT2u8oXAjfLsjg",
+        "actual_cost": "0.001281800000"
       }
     },
     {
@@ -1821,13 +2246,13 @@
             "AI memory demand"
           ]
         },
-        "policy_version": "economic-claim-review-v1",
+        "policy_version": "economic-claim-review-v2",
         "facet_catalog_semantic_hash": "729a33646448f4522ed0a35a8c66934b3bbe3d29e45b5f4b615d87b76c8b5440",
         "provider": {
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "53f43d79a2b96551099b15b6a45ec14f4797e89ae7abdf749babc17c5c4fad12"
+          "system_sha256": "80cee7861e9dcfbe3c109eef36c22b8f2739e6b6261d64bb24e031c49b16f513"
         }
       },
       "response": {
@@ -1835,11 +2260,217 @@
           {
             "candidate_key": "ai-memory-demand",
             "decision": "accepted",
-            "reason": "The mechanism is supported by the quoted evidence: hyperscalers building AI clusters are driving memory demand that outruns supply, and Micron sells the memory those clusters need. The facets (AI end market, hyperscaler customers, memory industry) match the claim, the exposure is direct, and security 8743 is the company the evidence names as the beneficiary."
+            "reason": "The theme names economic categories (memory industry and AI end market), and the mechanism is supported by the quoted evidence: hyperscalers building AI clusters drive memory demand that outruns supply, and Micron sells that memory. The hyperscaler customer facet fits the same demand chain, and the linked security (Micron, 8743) is the memory supplier the evidence describes."
           }
         ],
-        "provider_request_id": "msg_011ChZ6z1aLfigFMg6WCFGhF",
-        "actual_cost": "0.000236900000"
+        "provider_request_id": "msg_011Chc44coBaFx97PrbbYAdF",
+        "actual_cost": "0.000254000000"
+      }
+    },
+    {
+      "operation": "resolve",
+      "request": {
+        "policy_version": "economic-resolver-v4",
+        "claims": [
+          {
+            "claim_ref": "k1",
+            "display_name": "AI Memory",
+            "normalized_facets": {
+              "industry": "memory_semiconductors"
+            },
+            "mechanism": "Hyperscalers building AI clusters drive demand for memory that outruns supply, and Micron sells the memory those clusters need.",
+            "evidence_spans": [
+              "AI memory demand is outrunning supply as hyperscalers build AI clusters",
+              "Micron ($MU) sells the memory those clusters need"
+            ],
+            "candidates": [
+              {
+                "ref": "c1",
+                "display_name": "Artificial Intelligence",
+                "definition": "Economic exposure to Artificial Intelligence.",
+                "mechanism": "An Indian AI company seeking $3 billion in financing for NVIDIA chip purchases would drive demand for NVIDIA chips if the financing closes.",
+                "normalized_facets": {
+                  "technology": "artificial_intelligence",
+                  "customer": "enterprise",
+                  "industry": "ai",
+                  "geography": "indian",
+                  "macro": "cash_levels",
+                  "infrastructure": "data_centers",
+                  "product": "chip"
+                },
+                "aliases": [
+                  "AI adoption and client cash levels",
+                  "AI capex funded by debt",
+                  "AI factor model development",
+                  "AI infrastructure facing attack and service disruption risk",
+                  "AI investment payback vs core advertising",
+                  "AI productivity and headcount",
+                  "AI-driven wafer fab equipment",
+                  "Enterprise AI diffusion",
+                  "Lowndes County AI data center campus",
+                  "META AI investment benefits to core business",
+                  "Orbital AI data centers"
+                ]
+              },
+              {
+                "ref": "c2",
+                "display_name": "Chips Act",
+                "definition": "Economic exposure to Chips Act.",
+                "mechanism": "MU received CHIPS Act grants that restricted stock buybacks; the restriction expires December 9, 2026, which could allow an expanded capital return program and buybacks of up to about $100 billion.",
+                "normalized_facets": {
+                  "policy": "chips_act"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c3",
+                "display_name": "HBM",
+                "definition": "Economic exposure to HBM.",
+                "mechanism": "Cloud and TPU shipment growth is said to require HBM, which would lift demand for memory supplier MU.",
+                "normalized_facets": {
+                  "product": "hbm"
+                },
+                "aliases": [
+                  "HBM ASP and market growth forecast"
+                ]
+              },
+              {
+                "ref": "c4",
+                "display_name": "Taiwan",
+                "definition": "Economic exposure to Taiwan.",
+                "mechanism": "A 24-hour strike by Micron's smaller Taiwan union at the Taoyuan site, after no concrete agreement on bonus or profit-sharing demands, can disrupt Micron's Taiwan operations.",
+                "normalized_facets": {
+                  "geography": "taiwan"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c5",
+                "display_name": "Data Center Capacity",
+                "definition": "Economic exposure to Data Center Capacity.",
+                "mechanism": "A Google executive says the bigger risk is underbuilding data center capacity, citing clear customer demand and confidence that current builds will be used, which supports spending on data center capacity.",
+                "normalized_facets": {
+                  "infrastructure": "data_center_capacity"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c6",
+                "display_name": "Inference",
+                "definition": "Economic exposure to Inference.",
+                "mechanism": "NVIDIA's collaboration with Cerebras combines NVIDIA accelerated computing and Dynamo software with Cerebras systems, providing long-context, low-latency inference that expands the opportunity for agentic services.",
+                "normalized_facets": {
+                  "end_market": "agentic_services",
+                  "product": "inference",
+                  "technology": "artificial_intelligence"
+                },
+                "aliases": [
+                  "Agentic AI inference partnership"
+                ]
+              },
+              {
+                "ref": "c7",
+                "display_name": "Data Center",
+                "definition": "Economic exposure to Data Center.",
+                "mechanism": "Intel CFO cites its strongest data center revenue growth in 15 years; the ticker is reported at -18% after hours.",
+                "normalized_facets": {
+                  "end_market": "artificial_intelligence",
+                  "customer": "frontier_ai_developer",
+                  "infrastructure": "data_center"
+                },
+                "aliases": [
+                  "AI data center deal with frontier AI developer",
+                  "Data center revenue growth",
+                  "Data Centers",
+                  "Data centers exposed to conflict risk"
+                ]
+              }
+            ]
+          }
+        ],
+        "answer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "decisions"
+          ],
+          "properties": {
+            "decisions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "claim_ref",
+                  "outcome",
+                  "target_ref",
+                  "evidence_spans",
+                  "rationale"
+                ],
+                "properties": {
+                  "claim_ref": {
+                    "type": "string"
+                  },
+                  "outcome": {
+                    "type": "string",
+                    "enum": [
+                      "equivalent",
+                      "specialization",
+                      "broader",
+                      "distinct",
+                      "ambiguous"
+                    ]
+                  },
+                  "target_ref": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "c1",
+                      "c2",
+                      "c3",
+                      "c4",
+                      "c5",
+                      "c6",
+                      "c7",
+                      "c8"
+                    ]
+                  },
+                  "evidence_spans": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "rationale": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "provider": {
+          "model": "anthropic/claude-haiku-5-5",
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "system_sha256": "36d3502e7f2639851598ada43b76051d2fa56136340ad217741edd25dc2937d5"
+        }
+      },
+      "response": {
+        "decisions": [
+          {
+            "claim_ref": "k1",
+            "outcome": "broader",
+            "target_ref": "c3",
+            "evidence_spans": [
+              "AI memory demand is outrunning supply as hyperscalers build AI clusters",
+              "Micron ($MU) sells the memory those clusters need"
+            ],
+            "rationale": "AI Memory is the memory demanded by AI clusters, which covers HBM as one memory type within it, so the claim is broader than the HBM candidate. Among candidates, the claim contains c3 rather than being contained by c1 (Artificial Intelligence), so c3 is preferred under the containment rule. The evidence does not mention HBM directly, so this rests on mechanism scope."
+          }
+        ],
+        "provider_request_id": "msg_011Chc85WDYHxk5isSdAJcFe",
+        "actual_cost": "0.000768200000"
       }
     },
     {
@@ -2175,13 +2806,13 @@
             "HBM memory"
           ]
         },
-        "policy_version": "economic-claim-review-v1",
+        "policy_version": "economic-claim-review-v2",
         "facet_catalog_semantic_hash": "729a33646448f4522ed0a35a8c66934b3bbe3d29e45b5f4b615d87b76c8b5440",
         "provider": {
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "53f43d79a2b96551099b15b6a45ec14f4797e89ae7abdf749babc17c5c4fad12"
+          "system_sha256": "80cee7861e9dcfbe3c109eef36c22b8f2739e6b6261d64bb24e031c49b16f513"
         }
       },
       "response": {
@@ -2189,129 +2820,11 @@
           {
             "candidate_key": "hbm-ai-memory",
             "decision": "accepted",
-            "reason": "The quoted evidence directly supports the mechanism: HBM is the fastest-growing part of AI memory, and Micron (security 8743, $MU) reports its HBM output is sold out through 2027. The theme (HBM memory), the facets (memory industry, HBM product, AI end market), the direct exposure, and the security are mutually consistent."
+            "reason": "The theme is HBM memory, a product category within the memory industry and scoped to AI demand. The mechanism is that rising HBM demand supports Micron's HBM sales, and the quoted evidence states both the demand trend and Micron's sold-out HBM output through 2027. The facets (industry memory, product HBM, end_market AI) and the linked security are mutually consistent with that mechanism."
           }
         ],
-        "provider_request_id": "msg_011ChZ6zYRyFp53H9MDZsBKs",
-        "actual_cost": "0.000236200000"
-      }
-    },
-    {
-      "operation": "resolve",
-      "request": {
-        "policy_version": "economic-resolver-v2",
-        "claims": [
-          {
-            "claim_ref": "k1",
-            "display_name": "HBM",
-            "normalized_facets": {
-              "product": "hbm"
-            },
-            "mechanism": "Rising HBM demand within AI memory supports Micron's HBM sales, which it reports are sold out through 2027.",
-            "evidence_spans": [
-              "HBM demand is the fastest-growing part of AI memory",
-              "its HBM output is sold out through 2027",
-              "HBM demand is the fastest-growing part of AI memory, and Micron ($MU) says its HBM output is sold out through 2027."
-            ],
-            "candidates": [
-              {
-                "ref": "c1",
-                "display_name": "AI Memory",
-                "definition": "Economic exposure to AI Memory.",
-                "mechanism": "Hyperscalers building AI clusters drive demand for memory that outruns supply, and Micron sells the memory those clusters need.",
-                "normalized_facets": {
-                  "customer": "hyperscalers",
-                  "end_market": "artificial_intelligence",
-                  "industry": "memory_semiconductors"
-                },
-                "aliases": []
-              }
-            ]
-          }
-        ],
-        "answer_schema": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "decisions"
-          ],
-          "properties": {
-            "decisions": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": [
-                  "claim_ref",
-                  "outcome",
-                  "target_ref",
-                  "evidence_spans",
-                  "rationale"
-                ],
-                "properties": {
-                  "claim_ref": {
-                    "type": "string"
-                  },
-                  "outcome": {
-                    "type": "string",
-                    "enum": [
-                      "equivalent",
-                      "specialization",
-                      "broader",
-                      "distinct",
-                      "ambiguous"
-                    ]
-                  },
-                  "target_ref": {
-                    "type": "string",
-                    "enum": [
-                      "none",
-                      "c1",
-                      "c2",
-                      "c3",
-                      "c4",
-                      "c5",
-                      "c6",
-                      "c7",
-                      "c8"
-                    ]
-                  },
-                  "evidence_spans": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  },
-                  "rationale": {
-                    "type": "string"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "provider": {
-          "model": "anthropic/claude-haiku-5-5",
-          "effort": "medium",
-          "max_output_tokens": 8000,
-          "system_sha256": "ec8fd98646b27139f9bcaa1898c6982b84c1b4e4f5094d1cddb7a4a85b349257"
-        }
-      },
-      "response": {
-        "decisions": [
-          {
-            "claim_ref": "k1",
-            "outcome": "specialization",
-            "target_ref": "c1",
-            "evidence_spans": [
-              "HBM demand is the fastest-growing part of AI memory",
-              "its HBM output is sold out through 2027"
-            ],
-            "rationale": "HBM is a narrower memory product exposure within the broader AI Memory exposure driven by AI cluster memory demand; the claim concerns HBM sales specifically, which is a subset of AI memory sales."
-          }
-        ],
-        "provider_request_id": "msg_011ChZ6zhXR5BDpkpQryBrZd",
-        "actual_cost": "0.000225800000"
+        "provider_request_id": "msg_011Chc45Fr7vkz2g9YJvnREb",
+        "actual_cost": "0.000247300000"
       }
     },
     {
@@ -2646,13 +3159,13 @@
             "Cybersecurity"
           ]
         },
-        "policy_version": "economic-claim-review-v1",
+        "policy_version": "economic-claim-review-v2",
         "facet_catalog_semantic_hash": "729a33646448f4522ed0a35a8c66934b3bbe3d29e45b5f4b615d87b76c8b5440",
         "provider": {
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "53f43d79a2b96551099b15b6a45ec14f4797e89ae7abdf749babc17c5c4fad12"
+          "system_sha256": "80cee7861e9dcfbe3c109eef36c22b8f2739e6b6261d64bb24e031c49b16f513"
         }
       },
       "response": {
@@ -2660,11 +3173,11 @@
           {
             "candidate_key": "cybersecurity-spending",
             "decision": "accepted",
-            "reason": "The theme, mechanism, industry facet, and security are mutually supported. The evidence states that cybersecurity spending is rising as ransomware attacks multiply, and that CrowdStrike is a cybersecurity company gaining share of that spending. The direct exposure and the single linked security (4826) fit the claim."
+            "reason": "The theme is the cybersecurity industry, a valid industry-category economic theme. The mechanism, rising cybersecurity spending driven by ransomware, is stated in the evidence, and the cited span says CrowdStrike is a cybersecurity company gaining share of that spending. The security is directly exposed, and the single industry facet is consistent with the evidence."
           }
         ],
-        "provider_request_id": "msg_011ChZ71LW9ccrds1SFrBspp",
-        "actual_cost": "0.000277700000"
+        "provider_request_id": "msg_011Chc463PYkeoSeFimERaLh",
+        "actual_cost": "0.000212800000"
       }
     },
     {
@@ -3000,13 +3513,13 @@
             "AI model safety"
           ]
         },
-        "policy_version": "economic-claim-review-v1",
+        "policy_version": "economic-claim-review-v2",
         "facet_catalog_semantic_hash": "729a33646448f4522ed0a35a8c66934b3bbe3d29e45b5f4b615d87b76c8b5440",
         "provider": {
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "53f43d79a2b96551099b15b6a45ec14f4797e89ae7abdf749babc17c5c4fad12"
+          "system_sha256": "80cee7861e9dcfbe3c109eef36c22b8f2739e6b6261d64bb24e031c49b16f513"
         }
       },
       "response": {
@@ -3014,17 +3527,17 @@
           {
             "candidate_key": "ai_model_safety",
             "decision": "accepted",
-            "reason": "The theme, mechanism, facets, and security are consistent. The quoted evidence directly states that Palo Alto Networks sells security for AI models, guarding against prompt injection and model theft, as a market separate from cybersecurity. The facets (security industry, model safety product, AI technology) match that mechanism, and the linked security (9493) is the company the evidence names. The candidate has no unresolved dimensions or review reasons."
+            "reason": "The theme names an economic category: a security market for protecting AI models. The industry (security), technology (AI), and product (model safety) facets agree with the mechanism, which is Palo Alto Networks selling protection against prompt injection and model theft. The quoted evidence directly supports that exposure for security 9493."
           }
         ],
-        "provider_request_id": "msg_011ChZ7233hM7d7L8qdrbp8G",
-        "actual_cost": "0.000224500000"
+        "provider_request_id": "msg_011Chc46LNkzcJyA3XPTAFBR",
+        "actual_cost": "0.000230100000"
       }
     },
     {
       "operation": "resolve",
       "request": {
-        "policy_version": "economic-resolver-v2",
+        "policy_version": "economic-resolver-v4",
         "claims": [
           {
             "claim_ref": "k1",
@@ -3044,11 +3557,112 @@
                 "ref": "c1",
                 "display_name": "Cybersecurity",
                 "definition": "Economic exposure to Cybersecurity.",
-                "mechanism": "Rising cybersecurity spending driven by ransomware attacks benefits CrowdStrike, a cybersecurity company gaining share of that spending.",
+                "mechanism": "Models improving at finding exploits in current network infrastructure are expected to make cybersecurity names key over the next few years.",
                 "normalized_facets": {
-                  "industry": "cybersecurity"
+                  "industry": "cybersecurity",
+                  "technology": "models_get_better_at_finding_exploits"
                 },
                 "aliases": []
+              },
+              {
+                "ref": "c2",
+                "display_name": "Artificial Intelligence",
+                "definition": "Economic exposure to Artificial Intelligence.",
+                "mechanism": "An Indian AI company seeking $3 billion in financing for NVIDIA chip purchases would drive demand for NVIDIA chips if the financing closes.",
+                "normalized_facets": {
+                  "technology": "artificial_intelligence",
+                  "customer": "enterprise",
+                  "industry": "ai",
+                  "geography": "indian",
+                  "macro": "cash_levels",
+                  "infrastructure": "data_centers",
+                  "product": "chip"
+                },
+                "aliases": [
+                  "AI adoption and client cash levels",
+                  "AI capex funded by debt",
+                  "AI factor model development",
+                  "AI infrastructure facing attack and service disruption risk",
+                  "AI investment payback vs core advertising",
+                  "AI productivity and headcount",
+                  "AI-driven wafer fab equipment",
+                  "Enterprise AI diffusion",
+                  "Lowndes County AI data center campus",
+                  "META AI investment benefits to core business",
+                  "Orbital AI data centers"
+                ]
+              },
+              {
+                "ref": "c3",
+                "display_name": "Inference",
+                "definition": "Economic exposure to Inference.",
+                "mechanism": "NVIDIA's collaboration with Cerebras combines NVIDIA accelerated computing and Dynamo software with Cerebras systems, providing long-context, low-latency inference that expands the opportunity for agentic services.",
+                "normalized_facets": {
+                  "end_market": "agentic_services",
+                  "product": "inference",
+                  "technology": "artificial_intelligence"
+                },
+                "aliases": [
+                  "Agentic AI inference partnership"
+                ]
+              },
+              {
+                "ref": "c4",
+                "display_name": "Silicon Photonics",
+                "definition": "Economic exposure to Silicon Photonics.",
+                "mechanism": "Wins first production order from OpenLight for AI silicon photonics.",
+                "normalized_facets": {
+                  "product": "silicon_photonics",
+                  "technology": "artificial_intelligence"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c5",
+                "display_name": "Data Center Capacity",
+                "definition": "Economic exposure to Data Center Capacity.",
+                "mechanism": "A Google executive says the bigger risk is underbuilding data center capacity, citing clear customer demand and confidence that current builds will be used, which supports spending on data center capacity.",
+                "normalized_facets": {
+                  "infrastructure": "data_center_capacity"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c6",
+                "display_name": "Photonics",
+                "definition": "Economic exposure to Photonics.",
+                "mechanism": "Marvell's reported $115 billion purchase of Lumentum is read as setting a premium valuation for photonics names.",
+                "normalized_facets": {
+                  "technology": "photonics"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c7",
+                "display_name": "Foreign Investment Security Review",
+                "definition": "Economic exposure to Foreign Investment Security Review.",
+                "mechanism": "China's foreign investment security review body prohibited SoftBank's acquisition of ABB's robotics business in China, which affects the pending divestment of ABB Robotics.",
+                "normalized_facets": {
+                  "policy": "foreign_investment_security_review"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c8",
+                "display_name": "Data Center",
+                "definition": "Economic exposure to Data Center.",
+                "mechanism": "Intel CFO cites its strongest data center revenue growth in 15 years; the ticker is reported at -18% after hours.",
+                "normalized_facets": {
+                  "end_market": "artificial_intelligence",
+                  "customer": "frontier_ai_developer",
+                  "infrastructure": "data_center"
+                },
+                "aliases": [
+                  "AI data center deal with frontier AI developer",
+                  "Data center revenue growth",
+                  "Data Centers",
+                  "Data centers exposed to conflict risk"
+                ]
               }
             ]
           }
@@ -3118,7 +3732,7 @@
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "ec8fd98646b27139f9bcaa1898c6982b84c1b4e4f5094d1cddb7a4a85b349257"
+          "system_sha256": "36d3502e7f2639851598ada43b76051d2fa56136340ad217741edd25dc2937d5"
         }
       },
       "response": {
@@ -3131,11 +3745,11 @@
               "AI model safety is a security market of its own, separate from cybersecurity",
               "guarding AI models against prompt injection and model theft"
             ],
-            "rationale": "The claim describes security sold to protect AI models themselves, a separate market from general cybersecurity spending; the evidence explicitly contrasts it with cybersecurity, so c1 is the contrasted candidate, not a narrower or broader version of it."
+            "rationale": "The claim is security sold for AI models themselves, which the evidence explicitly sets apart from cybersecurity (c1). It is not the same exposure as c1, and it is not a narrower or broader case of the other candidates, which concern AI chips, inference, photonics, data centers, or policy; so the claim is distinct, with c1 as the candidate it is contrasted against."
           }
         ],
-        "provider_request_id": "msg_011ChZ72Bxj2XZew4DDdAPXV",
-        "actual_cost": "0.000238600000"
+        "provider_request_id": "msg_011Chc87Pm9gG5cAoyfENjYV",
+        "actual_cost": "0.000401600000"
       }
     },
     {
@@ -3472,13 +4086,13 @@
             "Copper demand from grid buildouts"
           ]
         },
-        "policy_version": "economic-claim-review-v1",
+        "policy_version": "economic-claim-review-v2",
         "facet_catalog_semantic_hash": "729a33646448f4522ed0a35a8c66934b3bbe3d29e45b5f4b615d87b76c8b5440",
         "provider": {
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "53f43d79a2b96551099b15b6a45ec14f4797e89ae7abdf749babc17c5c4fad12"
+          "system_sha256": "80cee7861e9dcfbe3c109eef36c22b8f2739e6b6261d64bb24e031c49b16f513"
         }
       },
       "response": {
@@ -3486,11 +4100,11 @@
           {
             "candidate_key": "copper-grid-buildouts",
             "decision": "accepted",
-            "reason": "The theme, mechanism, and securities are supported by the quoted evidence. The claim that copper demand is rising as grid buildouts accelerate matches the commodity and infrastructure facets, and the Freeport-McMoRan output increase is a direct exposure linking the security to that demand. The dropped product facet was null, so nothing material was lost."
+            "reason": "The theme is an economic category: copper (commodity) demand driven by grid buildouts (infrastructure). The mechanism, rising copper demand from grid buildouts with producers like Freeport-McMoRan lifting output, is directly supported by both quoted spans. The security is the copper producer that the evidence ties to the theme, and the direct exposure and present development support are consistent with the evidence. The dropped product facet does not affect the theme."
           }
         ],
-        "provider_request_id": "msg_011ChZ72nnUQVZVNZ6xxd9wU",
-        "actual_cost": "0.000266800000"
+        "provider_request_id": "msg_011Chc47Es9nhgqU9VdWJDUp",
+        "actual_cost": "0.000278900000"
       }
     },
     {
@@ -3825,13 +4439,13 @@
             "Copper miners expanding output"
           ]
         },
-        "policy_version": "economic-claim-review-v1",
+        "policy_version": "economic-claim-review-v2",
         "facet_catalog_semantic_hash": "729a33646448f4522ed0a35a8c66934b3bbe3d29e45b5f4b615d87b76c8b5440",
         "provider": {
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "53f43d79a2b96551099b15b6a45ec14f4797e89ae7abdf749babc17c5c4fad12"
+          "system_sha256": "80cee7861e9dcfbe3c109eef36c22b8f2739e6b6261d64bb24e031c49b16f513"
         }
       },
       "response": {
@@ -3839,11 +4453,11 @@
           {
             "candidate_key": "copper-miners-output-expansion",
             "decision": "accepted",
-            "reason": "The mechanism (rising copper prices lead miners to expand output) is directly supported by the quoted evidence. The security (10606, Southern Copper) matches the cited company, the commodity and industry facets fit the theme, and the exposure is direct."
+            "reason": "The theme names an economic category (copper as a commodity, with copper miners as the industry). The mechanism, rising copper prices leading miners to add capacity, matches the quoted evidence. The single security, Southern Copper, is directly exposed to that mechanism."
           }
         ],
-        "provider_request_id": "msg_011ChZ73N4iCsBDAoFGPExeg",
-        "actual_cost": "0.000215800000"
+        "provider_request_id": "msg_011Chc47cKENPCvoFk3Dt3vq",
+        "actual_cost": "0.000203900000"
       }
     },
     {
@@ -4178,13 +4792,13 @@
             "AI memory demand"
           ]
         },
-        "policy_version": "economic-claim-review-v1",
+        "policy_version": "economic-claim-review-v2",
         "facet_catalog_semantic_hash": "729a33646448f4522ed0a35a8c66934b3bbe3d29e45b5f4b615d87b76c8b5440",
         "provider": {
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "53f43d79a2b96551099b15b6a45ec14f4797e89ae7abdf749babc17c5c4fad12"
+          "system_sha256": "80cee7861e9dcfbe3c109eef36c22b8f2739e6b6261d64bb24e031c49b16f513"
         }
       },
       "response": {
@@ -4192,11 +4806,11 @@
           {
             "candidate_key": "ai-memory-demand",
             "decision": "accepted",
-            "reason": "The quoted evidence supports the theme: AI memory demand is described as rising, and Micron ($MU) is adding memory capacity to supply it. The end_market (AI) and industry (memory) facets match the claim, and the direct exposure to security 8743 (Micron) is consistent with the mechanism. The 'data center operators' detail is a paraphrase not in the quoted spans, but it does not change the core claim."
+            "reason": "The theme names an economic category, AI memory demand, supported by the industry facet (memory) and the end_market facet (AI). The mechanism is that data center operators are raising demand for AI memory and Micron is adding capacity to supply it. Both quoted evidence spans support this, and the linked security (Micron, 8743) is directly exposed. Development and exposure support are both present or direct."
           }
         ],
-        "provider_request_id": "msg_011ChZ73uEhbXg23P3jGfTBd",
-        "actual_cost": "0.000253000000"
+        "provider_request_id": "msg_011Chc48hy65obW1p46nKQDH",
+        "actual_cost": "0.000246600000"
       }
     },
     {
@@ -4532,13 +5146,13 @@
             "AI memory demand"
           ]
         },
-        "policy_version": "economic-claim-review-v1",
+        "policy_version": "economic-claim-review-v2",
         "facet_catalog_semantic_hash": "729a33646448f4522ed0a35a8c66934b3bbe3d29e45b5f4b615d87b76c8b5440",
         "provider": {
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "53f43d79a2b96551099b15b6a45ec14f4797e89ae7abdf749babc17c5c4fad12"
+          "system_sha256": "80cee7861e9dcfbe3c109eef36c22b8f2739e6b6261d64bb24e031c49b16f513"
         }
       },
       "response": {
@@ -4546,11 +5160,11 @@
           {
             "candidate_key": "ai-memory-demand",
             "decision": "accepted",
-            "reason": "The theme, mechanism, facets, and security are mutually supported. The quoted evidence states that AI servers are driving memory demand and that Micron ($MU) reports its high-bandwidth memory supply is sold out through next year. The facets (end_market AI, industry memory, product high-bandwidth memory) match that claim, and the exposure is direct."
+            "reason": "The theme names a clear economic category, AI-driven demand for memory, with industry facet memory and end_market AI, and product high-bandwidth memory. The mechanism (AI servers driving memory demand, HBM sold out through next year) is directly supported by the quoted evidence, and the security (8743, Micron) is the subject of that evidence."
           }
         ],
-        "provider_request_id": "msg_011ChZ74YMNh7exphsDNvr1N",
-        "actual_cost": "0.000233600000"
+        "provider_request_id": "msg_011Chc4AGSyYEXoLhHJfekZv",
+        "actual_cost": "0.000164700000"
       }
     },
     {
@@ -5084,25 +5698,25 @@
             "Copper smelter capacity in Chile"
           ]
         },
-        "policy_version": "economic-claim-review-v1",
+        "policy_version": "economic-claim-review-v2",
         "facet_catalog_semantic_hash": "729a33646448f4522ed0a35a8c66934b3bbe3d29e45b5f4b615d87b76c8b5440",
         "provider": {
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "53f43d79a2b96551099b15b6a45ec14f4797e89ae7abdf749babc17c5c4fad12"
+          "system_sha256": "80cee7861e9dcfbe3c109eef36c22b8f2739e6b6261d64bb24e031c49b16f513"
         }
       },
       "response": {
         "decisions": [
           {
             "candidate_key": "copper-smelter-capacity-chile",
-            "decision": "accepted",
-            "reason": "The quoted evidence directly states that Chilean copper smelter capacity is being cut as treatment charges collapse, which matches the stated mechanism (tighter copper smelting supply). The commodity (copper), geography (Chile), and industry (smelter) facets agree with the evidence and the exposure support is direct. Securities are empty, but the candidate is an economic exposure rather than a security claim, so this does not contradict the evidence."
+            "decision": "held",
+            "reason": "The theme is economic: copper smelting capacity, with commodity (copper), industry (smelter), and geography (Chile) facets. The quoted evidence supports the stated fact that Chilean smelter capacity is being cut as treatment charges collapse. The mechanism, that this tightens copper smelting supply, is a reasonable inference from that evidence. However, the securities list is empty, so the candidate is not tied to any investable names, and the claim cannot be confirmed as mutually supported. It should be held until securities are linked."
           }
         ],
-        "provider_request_id": "msg_011ChZ75BY1DcBF3tc9Vukps",
-        "actual_cost": "0.000317400000"
+        "provider_request_id": "msg_011Chc4BJDgFGeZG2afE4CUg",
+        "actual_cost": "0.000365500000"
       }
     },
     {
@@ -5667,13 +6281,13 @@
             "AI memory demand"
           ]
         },
-        "policy_version": "economic-claim-review-v1",
+        "policy_version": "economic-claim-review-v2",
         "facet_catalog_semantic_hash": "729a33646448f4522ed0a35a8c66934b3bbe3d29e45b5f4b615d87b76c8b5440",
         "provider": {
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "53f43d79a2b96551099b15b6a45ec14f4797e89ae7abdf749babc17c5c4fad12"
+          "system_sha256": "80cee7861e9dcfbe3c109eef36c22b8f2739e6b6261d64bb24e031c49b16f513"
         }
       },
       "response": {
@@ -5681,11 +6295,215 @@
           {
             "candidate_key": "ai_memory_demand",
             "decision": "accepted",
-            "reason": "The quoted evidence directly states that AI memory demand is outrunning Micron's ($MU) memory capacity through 2027. The mechanism, the AI end-market and memory industry facets, the memory-capacity supply-chain facet, and the direct exposure support all agree with that evidence. The single security is the named supplier, so the theme, mechanism, facets, and securities are mutually supported."
+            "reason": "The theme 'AI memory demand' names an economic category. Its facets are mutually consistent: end_market AI, industry memory, and supply_chain memory capacity. The quoted evidence states that AI memory demand is outrunning Micron's memory capacity through 2027, which matches the mechanism. The linked security (Micron, $MU) is the company the evidence describes."
           }
         ],
-        "provider_request_id": "msg_011ChZ765UtwKnPvcHpBjN77",
-        "actual_cost": "0.000229300000"
+        "provider_request_id": "msg_011Chc4CHFAULf869dKRK4Wr",
+        "actual_cost": "0.000261900000"
+      }
+    },
+    {
+      "operation": "resolve",
+      "request": {
+        "policy_version": "economic-resolver-v4",
+        "claims": [
+          {
+            "claim_ref": "k1",
+            "display_name": "AI Memory",
+            "normalized_facets": {
+              "industry": "memory_semiconductors"
+            },
+            "mechanism": "AI memory demand is outrunning Micron's memory capacity through 2027, per the supplier deck.",
+            "evidence_spans": [
+              "AI memory demand outrunning Micron's ($MU) memory capacity through 2027"
+            ],
+            "candidates": [
+              {
+                "ref": "c1",
+                "display_name": "Artificial Intelligence",
+                "definition": "Economic exposure to Artificial Intelligence.",
+                "mechanism": "An Indian AI company seeking $3 billion in financing for NVIDIA chip purchases would drive demand for NVIDIA chips if the financing closes.",
+                "normalized_facets": {
+                  "technology": "artificial_intelligence",
+                  "customer": "enterprise",
+                  "industry": "ai",
+                  "geography": "indian",
+                  "macro": "cash_levels",
+                  "infrastructure": "data_centers",
+                  "product": "chip"
+                },
+                "aliases": [
+                  "AI adoption and client cash levels",
+                  "AI capex funded by debt",
+                  "AI factor model development",
+                  "AI infrastructure facing attack and service disruption risk",
+                  "AI investment payback vs core advertising",
+                  "AI productivity and headcount",
+                  "AI-driven wafer fab equipment",
+                  "Enterprise AI diffusion",
+                  "Lowndes County AI data center campus",
+                  "META AI investment benefits to core business",
+                  "Orbital AI data centers"
+                ]
+              },
+              {
+                "ref": "c2",
+                "display_name": "Chips Act",
+                "definition": "Economic exposure to Chips Act.",
+                "mechanism": "MU received CHIPS Act grants that restricted stock buybacks; the restriction expires December 9, 2026, which could allow an expanded capital return program and buybacks of up to about $100 billion.",
+                "normalized_facets": {
+                  "policy": "chips_act"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c3",
+                "display_name": "HBM",
+                "definition": "Economic exposure to HBM.",
+                "mechanism": "Cloud and TPU shipment growth is said to require HBM, which would lift demand for memory supplier MU.",
+                "normalized_facets": {
+                  "product": "hbm"
+                },
+                "aliases": [
+                  "HBM ASP and market growth forecast"
+                ]
+              },
+              {
+                "ref": "c4",
+                "display_name": "Taiwan",
+                "definition": "Economic exposure to Taiwan.",
+                "mechanism": "A 24-hour strike by Micron's smaller Taiwan union at the Taoyuan site, after no concrete agreement on bonus or profit-sharing demands, can disrupt Micron's Taiwan operations.",
+                "normalized_facets": {
+                  "geography": "taiwan"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c5",
+                "display_name": "Data Center Capacity",
+                "definition": "Economic exposure to Data Center Capacity.",
+                "mechanism": "A Google executive says the bigger risk is underbuilding data center capacity, citing clear customer demand and confidence that current builds will be used, which supports spending on data center capacity.",
+                "normalized_facets": {
+                  "infrastructure": "data_center_capacity"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c6",
+                "display_name": "Inference",
+                "definition": "Economic exposure to Inference.",
+                "mechanism": "NVIDIA's collaboration with Cerebras combines NVIDIA accelerated computing and Dynamo software with Cerebras systems, providing long-context, low-latency inference that expands the opportunity for agentic services.",
+                "normalized_facets": {
+                  "end_market": "agentic_services",
+                  "product": "inference",
+                  "technology": "artificial_intelligence"
+                },
+                "aliases": [
+                  "Agentic AI inference partnership"
+                ]
+              },
+              {
+                "ref": "c7",
+                "display_name": "Data Center",
+                "definition": "Economic exposure to Data Center.",
+                "mechanism": "Intel CFO cites its strongest data center revenue growth in 15 years; the ticker is reported at -18% after hours.",
+                "normalized_facets": {
+                  "end_market": "artificial_intelligence",
+                  "customer": "frontier_ai_developer",
+                  "infrastructure": "data_center"
+                },
+                "aliases": [
+                  "AI data center deal with frontier AI developer",
+                  "Data center revenue growth",
+                  "Data Centers",
+                  "Data centers exposed to conflict risk"
+                ]
+              }
+            ]
+          }
+        ],
+        "answer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "decisions"
+          ],
+          "properties": {
+            "decisions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "claim_ref",
+                  "outcome",
+                  "target_ref",
+                  "evidence_spans",
+                  "rationale"
+                ],
+                "properties": {
+                  "claim_ref": {
+                    "type": "string"
+                  },
+                  "outcome": {
+                    "type": "string",
+                    "enum": [
+                      "equivalent",
+                      "specialization",
+                      "broader",
+                      "distinct",
+                      "ambiguous"
+                    ]
+                  },
+                  "target_ref": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "c1",
+                      "c2",
+                      "c3",
+                      "c4",
+                      "c5",
+                      "c6",
+                      "c7",
+                      "c8"
+                    ]
+                  },
+                  "evidence_spans": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "rationale": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "provider": {
+          "model": "anthropic/claude-haiku-5-5",
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "system_sha256": "36d3502e7f2639851598ada43b76051d2fa56136340ad217741edd25dc2937d5"
+        }
+      },
+      "response": {
+        "decisions": [
+          {
+            "claim_ref": "k1",
+            "outcome": "broader",
+            "target_ref": "c3",
+            "evidence_spans": [
+              "AI memory demand outrunning Micron's ($MU) memory capacity through 2027"
+            ],
+            "rationale": "The claim concerns AI memory demand in general, which contains HBM as one memory product. HBM (c3) is therefore narrower than the claim and is the closest candidate the claim contains. The broader artificial intelligence candidate (c1) also contains the claim, so the claim-contains-candidate rule favors c3. No candidate names the same exposure, so the outcome is not equivalent."
+          }
+        ],
+        "provider_request_id": "msg_011Chc8CqPewq1NxGQ3rc15E",
+        "actual_cost": "0.000695500000"
       }
     },
     {
@@ -6022,13 +6840,13 @@
             "AI memory demand"
           ]
         },
-        "policy_version": "economic-claim-review-v1",
+        "policy_version": "economic-claim-review-v2",
         "facet_catalog_semantic_hash": "729a33646448f4522ed0a35a8c66934b3bbe3d29e45b5f4b615d87b76c8b5440",
         "provider": {
           "model": "anthropic/claude-haiku-5-5",
           "effort": "medium",
           "max_output_tokens": 8000,
-          "system_sha256": "53f43d79a2b96551099b15b6a45ec14f4797e89ae7abdf749babc17c5c4fad12"
+          "system_sha256": "80cee7861e9dcfbe3c109eef36c22b8f2739e6b6261d64bb24e031c49b16f513"
         }
       },
       "response": {
@@ -6036,11 +6854,230 @@
           {
             "candidate_key": "ai-memory-demand",
             "decision": "accepted",
-            "reason": "The theme, mechanism, facets, and security are consistent. The quoted evidence supports the chain: hyperscaler capex guidance points to sustained AI memory demand as memory content per accelerator rises, and Micron (security 8743) supplies that memory. The end_market (AI) and industry (memory) facets match the theme, and the direct exposure is supported by the evidence. The dropped customer facet does not affect the theme."
+            "reason": "The theme 'AI memory demand' names an economic category, with industry 'memory' and end_market 'AI' facets that match the mechanism. The quoted evidence supports the chain: hyperscaler capex guidance points to sustained AI memory demand as memory content per accelerator rises, and Micron supplies that memory. The security is directly exposed, and the dropped customer facet does not affect the theme."
           }
         ],
-        "provider_request_id": "msg_011ChZ76j857Qr6cmGMvXDar",
-        "actual_cost": "0.000273800000"
+        "provider_request_id": "msg_011Chc4DgsjqzwFfnt9JRx9T",
+        "actual_cost": "0.000255900000"
+      }
+    },
+    {
+      "operation": "resolve",
+      "request": {
+        "policy_version": "economic-resolver-v4",
+        "claims": [
+          {
+            "claim_ref": "k1",
+            "display_name": "AI Memory",
+            "normalized_facets": {
+              "industry": "memory_semiconductors"
+            },
+            "mechanism": "Hyperscaler capex guidance points to sustained AI memory demand as memory content per accelerator rises, and Micron supplies that memory.",
+            "evidence_spans": [
+              "Hyperscaler capex guidance points to sustained AI memory demand as memory content per accelerator rises",
+              "Micron ($MU) supplies that memory."
+            ],
+            "candidates": [
+              {
+                "ref": "c1",
+                "display_name": "Capital Expenditures",
+                "definition": "Economic exposure to Capital Expenditures.",
+                "mechanism": "Rising capital expenditures, including finance lease principal payments, pushed Meta's free cash flow negative in Q3 2026.",
+                "normalized_facets": {
+                  "infrastructure": "capital_expenditures",
+                  "industry": "capital_expenditures"
+                },
+                "aliases": [
+                  "Capex",
+                  "Meta 2026 capital expenditure guidance"
+                ]
+              },
+              {
+                "ref": "c2",
+                "display_name": "Artificial Intelligence",
+                "definition": "Economic exposure to Artificial Intelligence.",
+                "mechanism": "An Indian AI company seeking $3 billion in financing for NVIDIA chip purchases would drive demand for NVIDIA chips if the financing closes.",
+                "normalized_facets": {
+                  "technology": "artificial_intelligence",
+                  "customer": "enterprise",
+                  "industry": "ai",
+                  "geography": "indian",
+                  "macro": "cash_levels",
+                  "infrastructure": "data_centers",
+                  "product": "chip"
+                },
+                "aliases": [
+                  "AI adoption and client cash levels",
+                  "AI capex funded by debt",
+                  "AI factor model development",
+                  "AI infrastructure facing attack and service disruption risk",
+                  "AI investment payback vs core advertising",
+                  "AI productivity and headcount",
+                  "AI-driven wafer fab equipment",
+                  "Enterprise AI diffusion",
+                  "Lowndes County AI data center campus",
+                  "META AI investment benefits to core business",
+                  "Orbital AI data centers"
+                ]
+              },
+              {
+                "ref": "c3",
+                "display_name": "Chips Act",
+                "definition": "Economic exposure to Chips Act.",
+                "mechanism": "MU received CHIPS Act grants that restricted stock buybacks; the restriction expires December 9, 2026, which could allow an expanded capital return program and buybacks of up to about $100 billion.",
+                "normalized_facets": {
+                  "policy": "chips_act"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c4",
+                "display_name": "HBM",
+                "definition": "Economic exposure to HBM.",
+                "mechanism": "Cloud and TPU shipment growth is said to require HBM, which would lift demand for memory supplier MU.",
+                "normalized_facets": {
+                  "product": "hbm"
+                },
+                "aliases": [
+                  "HBM ASP and market growth forecast"
+                ]
+              },
+              {
+                "ref": "c5",
+                "display_name": "Taiwan",
+                "definition": "Economic exposure to Taiwan.",
+                "mechanism": "A 24-hour strike by Micron's smaller Taiwan union at the Taoyuan site, after no concrete agreement on bonus or profit-sharing demands, can disrupt Micron's Taiwan operations.",
+                "normalized_facets": {
+                  "geography": "taiwan"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c6",
+                "display_name": "Data Center Capacity",
+                "definition": "Economic exposure to Data Center Capacity.",
+                "mechanism": "A Google executive says the bigger risk is underbuilding data center capacity, citing clear customer demand and confidence that current builds will be used, which supports spending on data center capacity.",
+                "normalized_facets": {
+                  "infrastructure": "data_center_capacity"
+                },
+                "aliases": []
+              },
+              {
+                "ref": "c7",
+                "display_name": "Inference",
+                "definition": "Economic exposure to Inference.",
+                "mechanism": "NVIDIA's collaboration with Cerebras combines NVIDIA accelerated computing and Dynamo software with Cerebras systems, providing long-context, low-latency inference that expands the opportunity for agentic services.",
+                "normalized_facets": {
+                  "end_market": "agentic_services",
+                  "product": "inference",
+                  "technology": "artificial_intelligence"
+                },
+                "aliases": [
+                  "Agentic AI inference partnership"
+                ]
+              },
+              {
+                "ref": "c8",
+                "display_name": "Data Center",
+                "definition": "Economic exposure to Data Center.",
+                "mechanism": "Intel CFO cites its strongest data center revenue growth in 15 years; the ticker is reported at -18% after hours.",
+                "normalized_facets": {
+                  "end_market": "artificial_intelligence",
+                  "customer": "frontier_ai_developer",
+                  "infrastructure": "data_center"
+                },
+                "aliases": [
+                  "AI data center deal with frontier AI developer",
+                  "Data center revenue growth",
+                  "Data Centers",
+                  "Data centers exposed to conflict risk"
+                ]
+              }
+            ]
+          }
+        ],
+        "answer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "decisions"
+          ],
+          "properties": {
+            "decisions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "claim_ref",
+                  "outcome",
+                  "target_ref",
+                  "evidence_spans",
+                  "rationale"
+                ],
+                "properties": {
+                  "claim_ref": {
+                    "type": "string"
+                  },
+                  "outcome": {
+                    "type": "string",
+                    "enum": [
+                      "equivalent",
+                      "specialization",
+                      "broader",
+                      "distinct",
+                      "ambiguous"
+                    ]
+                  },
+                  "target_ref": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "c1",
+                      "c2",
+                      "c3",
+                      "c4",
+                      "c5",
+                      "c6",
+                      "c7",
+                      "c8"
+                    ]
+                  },
+                  "evidence_spans": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "rationale": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "provider": {
+          "model": "anthropic/claude-haiku-5-5",
+          "effort": "medium",
+          "max_output_tokens": 8000,
+          "system_sha256": "36d3502e7f2639851598ada43b76051d2fa56136340ad217741edd25dc2937d5"
+        }
+      },
+      "response": {
+        "decisions": [
+          {
+            "claim_ref": "k1",
+            "outcome": "broader",
+            "target_ref": "c4",
+            "evidence_spans": [
+              "Hyperscaler capex guidance points to sustained AI memory demand as memory content per accelerator rises"
+            ],
+            "rationale": "AI Memory is a broader exposure that contains HBM, which is one kind of AI memory. The claim covers memory demand per accelerator generally and does not name HBM. Among the candidates that fit, the claim contains HBM, so it is preferred over Artificial Intelligence, which contains the claim."
+          }
+        ],
+        "provider_request_id": "msg_011Chc8Dv3ELGownSQMcuA42",
+        "actual_cost": "0.000765300000"
       }
     }
   ]

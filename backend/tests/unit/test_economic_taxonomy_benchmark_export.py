@@ -195,6 +195,50 @@ def test_a_case_theme_named_like_an_anchor_theme_is_its_duplicate():
     ]
 
 
+def test_a_retired_theme_never_takes_a_live_theme_label():
+    # A merge retires same-name themes, and they were created first.
+    retired = ThemeRow(uuid4(), "Artificial Intelligence", in_anchor=True, retired=True)
+    live = ThemeRow(uuid4(), "Artificial Intelligence", in_anchor=True)
+    created = ThemeRow(uuid4(), "Accelerator")
+    rows = replace(
+        EMPTY,
+        themes=(retired, live, created),
+        relationships=(
+            RelationshipRow(created.theme_id, live.theme_id, "specialization"),
+        ),
+    )
+
+    assert label_case(rows).identities == [
+        "theme:accelerator",
+        "theme:artificial-intelligence",
+    ]
+
+
+def test_a_case_that_reaches_a_retired_theme_fails_loudly():
+    retired = ThemeRow(uuid4(), "Artificial Intelligence", in_anchor=True, retired=True)
+    created = ThemeRow(uuid4(), "Accelerator")
+    rows = replace(
+        EMPTY,
+        themes=(retired, created),
+        relationships=(
+            RelationshipRow(created.theme_id, retired.theme_id, "specialization"),
+        ),
+    )
+
+    with pytest.raises(KeyError):
+        label_case(rows)
+
+
+def test_an_unreached_retired_theme_does_not_break_the_export():
+    retired = ThemeRow(uuid4(), "Stale Theme", retired=True)
+    created = ThemeRow(uuid4(), "Accelerator")
+
+    labels = label_case(replace(EMPTY, themes=(retired, created)))
+
+    assert "theme:accelerator" in labels.identities
+    assert all("stale" not in label for label in labels.identities)
+
+
 def test_label_evidence_maps_labels_to_rows_and_lists_claims_no_anchor_quotes():
     attempt, quoted, unquoted, review = uuid4(), uuid4(), uuid4(), uuid4()
     rows = replace(

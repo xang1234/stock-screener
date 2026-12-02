@@ -68,6 +68,7 @@ class ThemeRow:
     theme_id: UUID
     display_name: str
     in_anchor: bool = False  # the anchor the case started from already held it
+    retired: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,7 +141,10 @@ def _slug(display_name: str) -> str:
 def _theme_labels(themes: Iterable[ThemeRow]) -> dict[UUID, str]:
     seen: Counter[str] = Counter()
     labels = {}
-    for theme in themes:
+    # Retired themes get no label: labeling one would mark a live theme of the
+    # same name, created after it, as a duplicate. A case that reaches one
+    # through a claim or relationship fails loudly; an unreached one is skipped.
+    for theme in (row for row in themes if not row.retired):
         slug = _slug(theme.display_name)
         labels[theme.theme_id] = f"theme:{slug}" + ("-duplicate" if seen[slug] else "")
         seen[slug] += 1
@@ -167,7 +171,11 @@ def _selected_assignments(rows: CaseRows) -> list[AssignmentRow]:
 def _identities(rows: CaseRows, themes: Mapping[UUID, str]) -> Iterator[_Label]:
     # On a clone the anchor holds the live themes. A case observes the themes
     # it created plus the anchor themes its claims or relationships reached.
-    reached = [theme.theme_id for theme in rows.themes if not theme.in_anchor]
+    reached = [
+        theme.theme_id
+        for theme in rows.themes
+        if not theme.in_anchor and not theme.retired
+    ]
     reached += [row.theme_id for row in _selected_assignments(rows)]
     reached += [
         end
@@ -760,7 +768,11 @@ def _read_rows(
         )
     }
     themes = session.execute(
-        select(EconomicThemeRevision.theme_id, EconomicThemeRevision.display_name)
+        select(
+            EconomicThemeRevision.theme_id,
+            EconomicThemeRevision.display_name,
+            EconomicThemeRevision.lifecycle,
+        )
         .join(EconomicTheme, EconomicTheme.id == EconomicThemeRevision.theme_id)
         .where(EconomicThemeRevision.taxonomy_version_id == version_id)
         .order_by(EconomicTheme.created_at, EconomicTheme.id)
@@ -805,8 +817,8 @@ def _read_rows(
     rows = CaseRows(
         claim_anchors=scenario.claim_anchors,
         themes=tuple(
-            ThemeRow(theme_id, name, theme_id in anchor_themes)
-            for theme_id, name in themes
+            ThemeRow(theme_id, name, theme_id in anchor_themes, lifecycle == "retired")
+            for theme_id, name, lifecycle in themes
         ),
         relationships=tuple(
             RelationshipRow(
