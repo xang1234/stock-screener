@@ -152,12 +152,85 @@ def test_a_memory_product_names_the_theme_over_the_memory_industry():
         )
 
 
-def test_a_product_that_only_restates_memory_keeps_the_memory_name():
+def test_a_product_or_technology_names_the_theme_over_industry_and_end_market():
+    # Owner decision on #833, as a general rule: the most specific facet names
+    # the theme. A product outranks a technology, and both outrank the
+    # industry and the end market, memory included.
+    for facets, expected in (
+        (
+            {"industry": "semiconductors", "technology": "co-packaged optics"},
+            ("Co Packaged Optics", {"technology": "co_packaged_optics"}),
+        ),
+        (
+            {"end_market": "AI", "technology": "co-packaged optics"},
+            ("Co Packaged Optics", {"technology": "co_packaged_optics"}),
+        ),
+        (
+            {"industry": "memory", "technology": "NAND flash"},
+            ("NAND Flash", {"technology": "nand_flash"}),
+        ),
+        (
+            {"end_market": "AI", "industry": "memory", "technology": "NAND flash"},
+            ("NAND Flash", {"technology": "nand_flash"}),
+        ),
+        (
+            {
+                "industry": "semiconductors",
+                "product": "optical transceivers",
+                "technology": "co-packaged optics",
+            },
+            ("Optical Transceivers", {"product": "optical_transceivers"}),
+        ),
+        (
+            {"end_market": "AI", "industry": "memory", "product": "DRAM", "technology": "EUV"},
+            ("DRAM", {"product": "dram"}),
+        ),
+    ):
+        for ordered in (facets, dict(reversed(facets.items()))):
+            named = name_candidate(facets=ordered, snapshot=_snapshot())
+
+            assert (named.display_name, named.defining_facets) == expected, ordered
+
+
+def test_compounds_keep_naming_over_a_specific_facet():
     def named(facets):
         return name_candidate(facets=facets, snapshot=_snapshot()).display_name
 
-    assert named({"end_market": "AI", "industry": "memory", "product": "memory"}) == "AI Memory"
-    assert named({"industry": "memory", "product": "memory semiconductors"}) == "Memory"
+    assert named({"technology": "AI", "industry": "security", "product": "model firewalls"}) == "AI Security"
+    assert named({"commodity": "copper", "industry": "miners", "technology": "SX-EW"}) == "Copper Miners"
+
+
+def test_a_product_that_only_restates_memory_keeps_the_memory_name():
+    for facets, expected in (
+        ({"end_market": "AI", "industry": "memory", "product": "memory"}, "AI Memory"),
+        ({"industry": "memory", "product": "memory semiconductors"}, "Memory"),
+        ({"industry": "memory", "product": "memory chips"}, "Memory"),
+        ({"industry": "memory", "technology": "semiconductor memories"}, "Memory"),
+        ({"end_market": "AI", "industry": "memory", "product": "AI memory"}, "AI Memory"),
+        ({"industry": "memory", "product": "AI memory chips"}, "AI Memory"),
+        ({"industry": "memory", "technology": "AI memory"}, "AI Memory"),
+    ):
+        named = name_candidate(facets=facets, snapshot=_snapshot())
+
+        assert (named.display_name, named.defining_facets) == (
+            expected,
+            {"industry": "memory_semiconductors"},
+        ), facets
+
+
+def test_a_specific_memory_product_names_the_theme():
+    for raw, expected in (
+        ("DRAM", "DRAM"),
+        ("NAND flash", "NAND Flash"),
+        ("DRAM memory", "DRAM Memory"),
+        ("HBM3E", "HBM3E"),
+    ):
+        named = name_candidate(
+            facets={"end_market": "AI", "industry": "memory", "product": raw},
+            snapshot=_snapshot(),
+        )
+
+        assert (named.display_name, list(named.defining_facets)) == (expected, ["product"])
 
 
 def test_commodity_and_industry_name_the_compound():
@@ -302,6 +375,19 @@ def test_a_dram_claim_joins_the_dram_theme_instead_of_becoming_its_parent():
     )
 
     assert (result.outcome, result.target_theme_id) == ("equivalent", dram.theme_id)
+
+
+def test_a_generic_ai_memory_product_joins_the_ai_memory_theme():
+    # Named from the product "AI memory", the claim conflicted with this
+    # theme's product facet and split AI Memory in two.
+    existing = _existing(
+        "AI Memory",
+        {"end_market": "artificial_intelligence", "industry": "memory_semiconductors", "product": "nand"},
+    )
+
+    result = _resolve({"end_market": "AI", "industry": "memory", "product": "AI memory"}, existing)
+
+    assert (result.outcome, result.target_theme_id) == ("equivalent", existing.theme_id)
 
 
 def test_ai_technology_memory_joins_an_ai_memory_theme_from_ai_demand():
