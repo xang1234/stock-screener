@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from uuid import UUID
 
@@ -12,7 +12,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.domain.economic_taxonomy.contracts import AdminPrincipal
-from app.models.economic_taxonomy import EconomicThemeRevision
+from app.domain.economic_taxonomy.policy import DEPLOYED_POLICY_VERSIONS
+from app.models.economic_taxonomy import EconomicTheme, EconomicThemeRevision
 from app.models.economic_taxonomy_runtime import (
     ClaimAssignment,
     InterpretationSelection,
@@ -22,6 +23,7 @@ from app.models.economic_taxonomy_runtime import (
     TaxonomyOperationRequest,
     ThemeConstituentExposure,
 )
+from app.services.economic_taxonomy_fence import producer_write
 from app.services.economic_taxonomy_operations import (
     EconomicTaxonomyOperationService,
 )
@@ -30,7 +32,8 @@ from app.services.economic_theme_observation_service import (
 )
 from app.utils.datetime_utils import as_aware_utc as _utc
 
-LIFECYCLE_POLICY_VERSION = "economic-theme-lifecycle-v1"
+PROVISIONAL_RETIREMENT_DAYS = 30
+POLICY_RETIREMENT = "provisional_to_retired"
 
 
 class LifecycleEvaluationError(ValueError):
@@ -55,6 +58,8 @@ class LifecycleTheme:
     breadth_assertion_actor: str | None = None
     state_since: datetime | None = None
     reactivated_at: datetime | None = None
+    created_at: datetime | None = None
+    retired_by_policy: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +77,8 @@ class LifecycleEvaluation:
     transitioned_at: datetime | None
     policy_version: str
     evidence_counts: dict[str, int]
+    created_at: datetime | None = None
+    retired_by_policy: bool = False
 
     @property
     def changed(self) -> bool:
@@ -131,6 +138,12 @@ class EconomicThemeLifecycleService:
             theme.reviewed_multi_security_breadth
             and bool((theme.breadth_assertion_actor or "").strip())
         )
+        retirement_cutoff = as_of - timedelta(days=PROVISIONAL_RETIREMENT_DAYS)
+        latest_root = max((_utc(root.available_at) for root in roots), default=None)
+        fresh_root = latest_root is not None and latest_root >= retirement_cutoff
+        # Support ages with its evidence, not with when processing reached it;
+        # creation only stands in until a theme's first root is published.
+        last_support = latest_root or theme.created_at
 
         if prior_state == "provisional":
             if (
@@ -141,6 +154,9 @@ class EconomicThemeLifecycleService:
             ):
                 state = "established"
                 transition = "provisional_to_established"
+            elif last_support is None or _utc(last_support) < retirement_cutoff:
+                state = "retired"
+                transition = POLICY_RETIREMENT
         elif prior_state in {"established", "reactivated"}:
             state_age_allows_dormancy = (
                 theme.state_since is None
@@ -155,7 +171,9 @@ class EconomicThemeLifecycleService:
                 transition = "dormant_to_reactivated"
                 reactivated_at = as_of
         elif prior_state == "retired":
-            state = "retired"
+            if theme.retired_by_policy and fresh_root:
+                state = "provisional"
+                transition = "retired_to_provisional"
         else:
             raise LifecycleEvaluationError("unsupported_lifecycle_state")
 
@@ -175,7 +193,7 @@ class EconomicThemeLifecycleService:
             reactivated_at=reactivated_at,
             transition=transition,
             transitioned_at=transitioned_at,
-            policy_version=LIFECYCLE_POLICY_VERSION,
+            policy_version=DEPLOYED_POLICY_VERSIONS["lifecycle"],
             evidence_counts={
                 "direct_roots_30d": len(root_keys_30),
                 "source_families_30d": len(families_30),
@@ -192,6 +210,11 @@ class EconomicThemeLifecycleService:
                     theme.accepted_constituent_security_ids
                 ),
             },
+            created_at=theme.created_at,
+            retired_by_policy=(
+                transition == POLICY_RETIREMENT
+                or (state == "retired" and theme.retired_by_policy)
+            ),
         )
 
     def propose_lifecycle_snapshot(
@@ -213,42 +236,78 @@ class EconomicThemeLifecycleService:
                 interpretation_set_id=interpretation_set_id,
                 reviewed_breadth_assertions=reviewed_breadth_assertions or {},
             )
+        planned = {theme.theme_id: theme for theme in themes}
         evaluations = tuple(self.evaluate(theme, as_of=as_of) for theme in themes)
-        transitions = [evaluation for evaluation in evaluations if evaluation.changed]
         authority = self.session.get(TaxonomyAuthority, 1)
         if authority is None or authority.processing_taxonomy_version_id is None:
             raise LifecycleEvaluationError("processing_taxonomy_head_missing")
         output_version_id = authority.processing_taxonomy_version_id
         operations = EconomicTaxonomyOperationService(self.session)
-        for evaluation in sorted(transitions, key=lambda item: str(item.theme_id)):
-            preview = operations.preview_operation(
-                {
-                    "operation_kind": "lifecycle_override",
-                    "theme_id": str(evaluation.theme_id),
-                    "lifecycle": evaluation.state,
-                    "lifecycle_policy_version": evaluation.policy_version,
-                    "transition": evaluation.transition,
-                    "transitioned_at": evaluation.transitioned_at,
-                    "reactivated_at": evaluation.reactivated_at,
-                    "evidence_counts": evaluation.evidence_counts,
-                    "incompatible_with_prepared_generation": True,
-                },
-                principal=principal,
+        transition_count = 0
+        candidates = sorted(
+            (evaluation.theme_id for evaluation in evaluations if evaluation.changed),
+            key=str,
+        )
+        for theme_id in candidates:
+            # One transaction per transition: the producer fence is held for a
+            # single clone, a crash keeps earlier transitions, and the theme is
+            # re-evaluated under the fence so an operator change made after
+            # planning is never undone.
+            with producer_write(
+                self.session,
                 expected_epoch=expected_epoch,
-            )
-            applied = operations.apply_operation(
-                preview.preview_id,
-                principal=principal,
-                reason=(
-                    f"Automatic {evaluation.transition} under "
-                    f"{evaluation.policy_version}."
-                ),
-                expected_epoch=expected_epoch,
-            )
-            output_version_id = applied.taxonomy_version_id
+                allowed_modes={"shadow", "dual", "economic"},
+            ) as authority:
+                current = self.session.get(
+                    EconomicThemeRevision,
+                    (authority.processing_taxonomy_version_id, theme_id),
+                )
+                # ponytail: rescans operation history per transition; filter it
+                # by theme in SQL if it outgrows the clone each apply makes.
+                state_since, reactivated_at, retired_by_policy = (
+                    self._lifecycle_times()
+                )
+                evaluation = self.evaluate(
+                    replace(
+                        planned[theme_id],
+                        state=current.lifecycle,
+                        state_since=state_since.get(theme_id),
+                        reactivated_at=reactivated_at.get(theme_id),
+                        retired_by_policy=theme_id in retired_by_policy,
+                    ),
+                    as_of=as_of,
+                )
+                if evaluation.changed:
+                    preview = operations.preview_operation(
+                        {
+                            "operation_kind": "lifecycle_override",
+                            "theme_id": str(evaluation.theme_id),
+                            "lifecycle": evaluation.state,
+                            "lifecycle_policy_version": evaluation.policy_version,
+                            "transition": evaluation.transition,
+                            "transitioned_at": evaluation.transitioned_at,
+                            "reactivated_at": evaluation.reactivated_at,
+                            "evidence_counts": evaluation.evidence_counts,
+                            "incompatible_with_prepared_generation": True,
+                        },
+                        principal=principal,
+                        expected_epoch=expected_epoch,
+                    )
+                    applied = operations.apply_operation(
+                        preview.preview_id,
+                        principal=principal,
+                        reason=(
+                            f"Automatic {evaluation.transition} under "
+                            f"{evaluation.policy_version}."
+                        ),
+                        expected_epoch=expected_epoch,
+                    )
+                    output_version_id = applied.taxonomy_version_id
+                    transition_count += 1
+            self.session.commit()
         return LifecycleSnapshotResult(
             taxonomy_version_id=output_version_id,
-            transition_count=len(transitions),
+            transition_count=transition_count,
             evaluations=evaluations,
         )
 
@@ -269,10 +328,10 @@ class EconomicThemeLifecycleService:
         if authority is None or authority.processing_taxonomy_version_id is None:
             raise LifecycleEvaluationError("processing_taxonomy_head_missing")
         version_id = authority.processing_taxonomy_version_id
-        revisions = self.session.scalars(
-            select(EconomicThemeRevision).where(
-                EconomicThemeRevision.taxonomy_version_id == version_id
-            )
+        revisions = self.session.execute(
+            select(EconomicThemeRevision, EconomicTheme.created_at)
+            .join(EconomicTheme, EconomicTheme.id == EconomicThemeRevision.theme_id)
+            .where(EconomicThemeRevision.taxonomy_version_id == version_id)
         ).all()
         interpretation = self.session.get(InterpretationSet, interpretation_set_id)
         if interpretation is None:
@@ -312,7 +371,7 @@ class EconomicThemeLifecycleService:
         for exposure, assignment in exposure_rows:
             if exposure.payload.get("decision", "accepted") == "accepted":
                 constituents[assignment.economic_theme_id].add(exposure.security_id)
-        lifecycle_times, reactivated_at = self._lifecycle_times()
+        lifecycle_times, reactivated_at, retired_by_policy = self._lifecycle_times()
         return [
             LifecycleTheme(
                 theme_id=revision.theme_id,
@@ -329,11 +388,15 @@ class EconomicThemeLifecycleService:
                 ),
                 state_since=lifecycle_times.get(revision.theme_id),
                 reactivated_at=reactivated_at.get(revision.theme_id),
+                created_at=created_at,
+                retired_by_policy=revision.theme_id in retired_by_policy,
             )
-            for revision in revisions
+            for revision, created_at in revisions
         ]
 
-    def _lifecycle_times(self) -> tuple[dict[UUID, datetime], dict[UUID, datetime]]:
+    def _lifecycle_times(
+        self,
+    ) -> tuple[dict[UUID, datetime], dict[UUID, datetime], set[UUID]]:
         rows = self.session.execute(
             select(TaxonomyOperationRequest, TaxonomyOperationEvent)
             .join(
@@ -342,15 +405,35 @@ class EconomicThemeLifecycleService:
                 == TaxonomyOperationRequest.id,
             )
             .where(
-                TaxonomyOperationRequest.operation_kind == "lifecycle_override",
+                TaxonomyOperationRequest.operation_kind.in_(
+                    ("lifecycle_override", "retire", "merge")
+                ),
                 TaxonomyOperationEvent.event_type == "applied",
             )
-            .order_by(TaxonomyOperationEvent.created_at)
         ).all()
+        # Applies serialize on the authority row and each bumps the head
+        # revision; created_at is only the transaction start on PostgreSQL.
+        rows.sort(key=lambda row: int(row[1].event_payload["processing_head_revision"]))
         state_times: dict[UUID, datetime] = {}
         reactivation_times: dict[UUID, datetime] = {}
+        retired_by_policy: set[UUID] = set()
         for request, event in rows:
-            theme_id = UUID(str(request.request_payload["theme_id"]))
+            payload = request.request_payload
+            # An operator retirement or merge is never undone by evidence.
+            if request.operation_kind == "merge":
+                retired_by_policy.discard(UUID(str(payload["source_theme_id"])))
+                continue
+            theme_id = UUID(str(payload["theme_id"]))
+            if (
+                request.operation_kind == "lifecycle_override"
+                and payload.get("transition") == POLICY_RETIREMENT
+                and payload.get("lifecycle") == "retired"
+            ):
+                retired_by_policy.add(theme_id)
+            else:
+                retired_by_policy.discard(theme_id)
+            if request.operation_kind == "retire":
+                continue
             transitioned = request.request_payload.get("transitioned_at")
             transitioned_at = (
                 _utc(datetime.fromisoformat(transitioned.replace("Z", "+00:00")))
@@ -365,4 +448,4 @@ class EconomicThemeLifecycleService:
                     if isinstance(reactivated, str) and reactivated
                     else transitioned_at
                 )
-        return state_times, reactivation_times
+        return state_times, reactivation_times, retired_by_policy
