@@ -229,6 +229,16 @@ def test_a_case_that_reaches_a_retired_theme_fails_loudly():
         label_case(rows)
 
 
+def test_an_unreached_retired_theme_does_not_break_the_export():
+    retired = ThemeRow(uuid4(), "Stale Theme", retired=True)
+    created = ThemeRow(uuid4(), "Accelerator")
+
+    labels = label_case(replace(EMPTY, themes=(retired, created)))
+
+    assert "theme:accelerator" in labels.identities
+    assert all("stale" not in label for label in labels.identities)
+
+
 def test_label_evidence_maps_labels_to_rows_and_lists_claims_no_anchor_quotes():
     attempt, quoted, unquoted, review = uuid4(), uuid4(), uuid4(), uuid4()
     rows = replace(
