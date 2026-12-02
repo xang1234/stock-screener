@@ -581,6 +581,14 @@ def test_both_spellings_of_a_new_theme_in_one_request_make_one_theme(db_session)
         assigned = session.scalars(select(ClaimAssignment.economic_theme_id)).all()
     assert len(assigned) == 2 and len(set(assigned)) == 1
     assert result.created_identity_count == 1
+    with SessionLocal() as session:
+        head = session.get(TaxonomyAuthority, 1).processing_taxonomy_version_id
+        aliases = session.scalars(
+            select(EconomicThemeAlias.alias).where(
+                EconomicThemeAlias.taxonomy_version_id == head
+            )
+        ).all()
+    assert "Data Centers" in aliases
 
 
 @pytest.mark.parametrize(
