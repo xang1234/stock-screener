@@ -282,3 +282,18 @@ def test_merge_with_redirect_but_active_source_fails_clearly(
     out = capsys.readouterr().out
     assert "[1/1] merge: FAILED OperationFailed: merge_partially_applied" in out
     assert _head(db_session)[0] == 4
+
+
+def test_a_merge_into_an_already_merged_theme_is_refused(
+    db_session, themes, tmp_path, capsys
+):
+    ai, compute, shipping = themes
+    first = {"kind": "merge", "source_theme_id": str(compute), "target_theme_id": str(ai), "reason": "Duplicate."}
+    onto_retired = {"kind": "merge", "source_theme_id": str(shipping), "target_theme_id": str(compute), "reason": "Duplicate."}
+
+    assert main(["--plan", _plan(tmp_path, [first, onto_retired]), "--actor", "admin:alice", "--apply"]) == 1
+
+    out = capsys.readouterr().out
+    assert "merge_target_retired" in out
+    _revision, head_id = _head(db_session)
+    assert db_session.get(EconomicThemeRedirect, (head_id, shipping)) is None
