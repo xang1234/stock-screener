@@ -145,6 +145,17 @@ def test_a_root_exactly_thirty_days_old_still_counts_as_support():
     assert state("retired", just_past, retired_by_policy=True) == "retired"
 
 
+def test_retirement_switch_off_keeps_stale_provisional_themes(monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "economic_provisional_retirement_enabled", False)
+    stale = LifecycleTheme(
+        theme_id=uuid4(), state="provisional", roots=(_root(days=45),)
+    )
+
+    assert EconomicThemeLifecycleService.evaluate(stale, as_of=NOW).state == "provisional"
+
+
 def test_established_themes_never_retire_and_operator_retirement_sticks():
     retired = LifecycleTheme(theme_id=uuid4(), state="retired", roots=())
     established = LifecycleTheme(theme_id=uuid4(), state="established", roots=())
