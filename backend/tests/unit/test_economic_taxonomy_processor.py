@@ -562,6 +562,27 @@ def test_plural_and_singular_claims_converge_on_one_theme(db_session):
     assert facets == ["data_center"]
 
 
+def test_both_spellings_of_a_new_theme_in_one_request_make_one_theme(db_session):
+    _seed_head(db_session, with_memory=False)
+    request = _leased_request(db_session, item="data-center-pair")
+    _reviewed(
+        db_session,
+        request,
+        candidates=[
+            _candidate(name, {"infrastructure": name})
+            for name in ("Data Center", "Data Centers")
+        ],
+    )
+
+    result = _processor().process(request.id, request.lease_token)
+
+    with SessionLocal() as session:
+        assert session.scalar(select(func.count()).select_from(EconomicTheme)) == 1
+        assigned = session.scalars(select(ClaimAssignment.economic_theme_id)).all()
+    assert len(assigned) == 2 and len(set(assigned)) == 1
+    assert result.created_identity_count == 1
+
+
 def test_multiple_new_themes_from_one_source_publish_one_version(db_session):
     _seed_head(db_session, with_memory=False)
     request = _leased_request(db_session, item="multi-post")
