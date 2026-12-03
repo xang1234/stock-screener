@@ -151,6 +151,7 @@ services:
       MINIMAX_BASE_URL: ${MINIMAX_BASE_URL:-${MINIMAX_API_BASE:-https://api.minimax.io/v1}}
       TAVILY_API_KEY: ${TAVILY_API_KEY:-}
       SERPER_API_KEY: ${SERPER_API_KEY:-}
+      FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
     volumes:
       - "${HERMES_DATA_DIR:-./data/hermes}:/opt/data"
       - ./integrations/hermes/skills:/opt/external-skills:ro

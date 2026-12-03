@@ -239,6 +239,9 @@ skills:
   external_dirs:
     - /opt/external-skills
 EOF
+  if [[ -n "${HERMES_WEB_BACKEND:-}" ]]; then
+    printf '\nweb:\n  backend: "%s"\n' "$(yaml_escape "$HERMES_WEB_BACKEND")"
+  fi
 }
 
 render_hermes_env() {
@@ -260,6 +263,7 @@ MINIMAX_API_KEY=${MINIMAX_API_KEY:-}
 MINIMAX_BASE_URL=${MINIMAX_BASE_URL_VALUE}
 TAVILY_API_KEY=${TAVILY_API_KEY:-}
 SERPER_API_KEY=${SERPER_API_KEY:-}
+FIRECRAWL_API_KEY=${FIRECRAWL_API_KEY:-}
 EOF
 }
 

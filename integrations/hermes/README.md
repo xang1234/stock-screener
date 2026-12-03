@@ -188,7 +188,7 @@ If you want backend and Hermes both under Docker Compose:
 1. Copy the Docker env file:
    `cp .env.docker.example .env.docker`
 2. Set at least:
-   `SERVER_AUTH_PASSWORD`, one Hermes inference key such as `MINIMAX_API_KEY`, and optional `TAVILY_API_KEY` / `SERPER_API_KEY`
+   `SERVER_AUTH_PASSWORD`, one Hermes inference key such as `MINIMAX_API_KEY`, and optional `TAVILY_API_KEY` / `SERPER_API_KEY` / `FIRECRAWL_API_KEY`
 3. Start the stack:
    `bash scripts/start_docker_assistant_stack.sh .env.docker`
 4. Verify:
