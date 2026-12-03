@@ -54,6 +54,8 @@ HERMES_DATA_DIR=${HERMES_DATA_DIR}
 FRONTEND_PORT=${FRONTEND_PORT}
 MINIMAX_API_KEY=smoke-minimax-key
 SERPER_API_KEY=smoke-serper-key
+FIRECRAWL_API_KEY=smoke-firecrawl-key
+HERMES_WEB_BACKEND=firecrawl
 EOF
 
 echo "Starting assistant profile compose stack on frontend port ${FRONTEND_PORT}..."
@@ -127,7 +129,9 @@ wait_for_url "http://127.0.0.1:${FRONTEND_PORT}/nginx-health" "frontend"
 wait_for_assistant_available
 
 docker compose --env-file "$ENV_FILE" --profile assistant exec -T hermes \
-  sh -lc 'test -f /opt/data/config.yaml && test -f /opt/data/.env'
+  sh -lc 'test -f /opt/data/config.yaml && test -f /opt/data/.env \
+    && grep -qx "FIRECRAWL_API_KEY=smoke-firecrawl-key" /opt/data/.env \
+    && grep -qx "  backend: \"firecrawl\"" /opt/data/config.yaml'
 
 HEALTH_PAYLOAD="$(curl -fsS \
   -H "x-server-auth: ${SERVER_AUTH_PASSWORD}" \

@@ -213,7 +213,7 @@ The Celery task `app.tasks.cache_tasks.cleanup_orphaned_scans` remains the sched
 
 **LLM Integration** (`services/llm/`):
 - Supported provider path: Groq for chatbot/research, Minimax for primary theme extraction/merge, Z.AI fallback for extraction/merge
-- The assistant (`services/assistant_gateway_service.py`) proxies chat to the Hermes sidecar. Hermes reads `TAVILY_API_KEY` and `SERPER_API_KEY`; the backend reads neither
+- The assistant (`services/assistant_gateway_service.py`) proxies chat to the Hermes sidecar. Hermes reads `TAVILY_API_KEY`, `SERPER_API_KEY` and `FIRECRAWL_API_KEY`; the backend reads none of them
 
 ### Frontend Structure
 - **React 18** with Vite
@@ -278,7 +278,8 @@ When designing a feature that reads or writes prices, state what it does mid-ses
 - `ZAI_API_KEY`, `ZAI_API_KEYS` - Z.AI (theme extraction/merge fallback)
 
 **Web search** (read by the Hermes assistant sidecar, not the backend):
-- `TAVILY_API_KEY`, `SERPER_API_KEY`
+- `TAVILY_API_KEY`, `SERPER_API_KEY`, `FIRECRAWL_API_KEY`
+- `HERMES_WEB_BACKEND` - optional `web.backend` for Hermes (`scripts/start_docker_assistant_stack.sh`)
 
 **Infrastructure**:
 - `DATABASE_URL` - PostgreSQL connection string (e.g., `postgresql://user:pass@localhost/stockscanner`)

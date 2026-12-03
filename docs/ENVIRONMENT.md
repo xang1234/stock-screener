@@ -39,6 +39,8 @@ The Hermes assistant sidecar (the `hermes` service in `docker-compose.yml`) read
 | Serper | `SERPER_API_KEY` | [serper.dev](https://serper.dev) |
 | Firecrawl | `FIRECRAWL_API_KEY` | [firecrawl.dev](https://firecrawl.dev) |
 
+Set `HERMES_WEB_BACKEND` (for example `firecrawl`) to pick Hermes's web backend. `scripts/start_docker_assistant_stack.sh` writes it to `web.backend` in `data/hermes/config.yaml` on every run; leave it empty to let Hermes choose.
+
 ## Database
 
 ### PostgreSQL
