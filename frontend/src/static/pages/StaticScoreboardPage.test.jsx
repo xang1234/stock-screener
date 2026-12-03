@@ -138,16 +138,18 @@ describe('StaticScoreboardPage', () => {
     expect(row).not.toHaveTextContent('%');
   });
 
-  it('keeps the rows of a collapsed section hidden until it is opened', async () => {
+  it('opens every not-live section by default, and each still folds', async () => {
     renderRoute('/scoreboard');
     const toggle = await screen.findByRole('button', { name: PRE_FIX_TOGGLE });
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    expect(rowFor(sectionFor(PRE_FIX_TITLE), 'VCP')).not.toBeVisible();
-
-    openSection(PRE_FIX_TOGGLE);
-
-    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    for (const name of [ARTIFACT_TOGGLE, PRE_FIX_TOGGLE, REPLAY_TOGGLE]) {
+      expect(sectionToggle(name)).toHaveAttribute('aria-expanded', 'true');
+    }
     expect(rowFor(sectionFor(PRE_FIX_TITLE), 'VCP')).toBeVisible();
+
+    fireEvent.click(toggle);
+
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await waitFor(() => expect(rowFor(sectionFor(PRE_FIX_TITLE), 'VCP')).not.toBeVisible());
   });
 
   it('changes the shown number when the horizon changes', async () => {
@@ -222,8 +224,6 @@ describe('StaticScoreboardPage', () => {
     renderRoute('/scoreboard');
     await screen.findByText('Recorded live');
 
-    expect(sectionToggle(ARTIFACT_TOGGLE)).toHaveAttribute('aria-expanded', 'true');
-    expect(sectionToggle(PRE_FIX_TOGGLE)).toHaveAttribute('aria-expanded', 'false');
     expect(pressedHorizon()).toBe('5 sessions');
     const row = rowFor(sectionFor(ARTIFACT_TITLE), 'Minervini');
     expect(row).toBeVisible();
@@ -243,22 +243,18 @@ describe('StaticScoreboardPage', () => {
     expect(sampleOf(row)).toEqual(['26 closed · 6 dates', 'effective 4.8 · 300 pending · 294 overlapping']);
   });
 
-  it('passes over an artifact section with nothing closed and opens the pre-fix section at 5 sessions', async () => {
+  it('passes over an artifact section with nothing closed and picks 5 sessions from the pre-fix section', async () => {
     renderRoute('/scoreboard?market=CN');
-    const toggle = await screen.findByRole('button', { name: PRE_FIX_TOGGLE });
+    await screen.findByRole('button', { name: PRE_FIX_TOGGLE });
 
-    expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    expect(sectionToggle(ARTIFACT_TOGGLE)).toHaveAttribute('aria-expanded', 'false');
     expect(pressedHorizon()).toBe('5 sessions');
     expect(sampleOf(rowFor(sectionFor(PRE_FIX_TITLE), 'VCP'))).toEqual(['90 closed · 4 dates', 'effective 3.6 · 0 pending']);
   });
 
-  it('opens nothing and shows 5 sessions when live has closed only at 5', async () => {
+  it('shows 5 sessions when live has closed only at 5', async () => {
     renderRoute('/scoreboard?market=DE');
     const live = (await screen.findByText('Recorded live')).closest('section');
 
-    expect(sectionToggle(ARTIFACT_TOGGLE)).toHaveAttribute('aria-expanded', 'false');
-    expect(sectionToggle(PRE_FIX_TOGGLE)).toHaveAttribute('aria-expanded', 'false');
     expect(pressedHorizon()).toBe('5 sessions');
     expect(sampleOf(rowFor(live, 'Minervini'))).toEqual(['42 closed · 6 dates', 'effective 5.2 · 18 pending']);
     expect(within(live).queryByText(/Nothing here is a result/)).not.toBeInTheDocument();
@@ -334,7 +330,6 @@ describe('StaticScoreboardPage', () => {
     expect(within(sectionToggle(ARTIFACT_TOGGLE)).getByText('Not live')).toBeVisible();
     expect(within(sectionToggle(ARTIFACT_TOGGLE)).getByText('Recovered from retained build artifacts, not recorded live.'))
       .toBeVisible();
-    expect(sectionToggle(PRE_FIX_TOGGLE)).toHaveAttribute('aria-expanded', 'false');
     expect(within(sectionToggle(PRE_FIX_TOGGLE)).getByText('Recovered from retained build artifacts, not recorded live, from before the Stage calculation fix (#671).'))
       .toBeVisible();
     expect(sectionToggle(PRE_FIX_TOGGLE)).toHaveAccessibleDescription(
@@ -343,12 +338,12 @@ describe('StaticScoreboardPage', () => {
     expect(within(sectionFor('Recorded live')).queryByText('Not live')).not.toBeInTheDocument();
   });
 
-  it('lists replayed cohorts last, collapsed, under a Not live badge that says how their days were made', async () => {
+  it('lists replayed cohorts last, open, under a Not live badge that says how their days were made', async () => {
     renderRoute('/scoreboard');
     await screen.findByText('Recorded live');
 
     const toggle = sectionToggle(REPLAY_TOGGLE);
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
     expect(toggle).toHaveAccessibleDescription(REPLAY_DETAIL);
     expect(screen.getAllByRole('heading', { level: 2 }).at(-1)).toBe(toggle.closest('h2'));
     openSection(REPLAY_TOGGLE);
@@ -382,7 +377,7 @@ describe('StaticScoreboardPage', () => {
     await screen.findByRole('button', { name: ARTIFACT_TOGGLE });
     expect(pressedHorizon()).toBe('5 sessions');
     expect(sectionToggle(ARTIFACT_TOGGLE)).toHaveAttribute('aria-expanded', 'true');
-    expect(sectionToggle(PRE_FIX_TOGGLE)).toHaveAttribute('aria-expanded', 'false');
+    expect(sectionToggle(PRE_FIX_TOGGLE)).toHaveAttribute('aria-expanded', 'true');
   });
 
   it('says Few dates, not Small sample, when many closed windows sit on few dates', async () => {
