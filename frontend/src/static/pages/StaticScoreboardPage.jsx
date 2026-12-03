@@ -315,12 +315,13 @@ function CohortRow({ cohort, sessions, showRange }) {
 
 const defaultView = (cohorts) => {
   const closedIn = (origin) => cohorts.some((cohort) => cohort.origin === origin && hasClosedWindow(cohort));
-  const openOrigin = closedIn('live')
+  // The horizon follows live results, else the first not-live section that has any.
+  const fallbackOrigin = closedIn('live')
     ? null
     : ORIGIN_SECTIONS.find((section) => section.collapsed && closedIn(section.origin))?.origin;
-  const visible = cohorts.filter((cohort) => cohort.origin === 'live' || cohort.origin === openOrigin);
+  const visible = cohorts.filter((cohort) => cohort.origin === 'live' || cohort.origin === fallbackOrigin);
   const onlyShorterClosed = visible.some(hasClosedWindow) && !visible.some((cohort) => horizonOf(cohort, 20).sample_size > 0);
-  return { openOrigin, sessions: onlyShorterClosed ? 5 : 20 };
+  return onlyShorterClosed ? 5 : 20;
 };
 
 function HeadingText({ id, title, badge, detail }) {
@@ -366,7 +367,7 @@ function SortableHeader({ column, sort, onSort }) {
   );
 }
 
-function OriginSection({ market, section, cohorts, sessions, sort, onSort, defaultExpanded }) {
+function OriginSection({ market, section, cohorts, sessions, sort, onSort }) {
   const summary = pendingSummary(cohorts, sessions);
   const range = sharedRange(cohorts);
   const table = cohorts.length > 0 && (
@@ -416,7 +417,8 @@ function OriginSection({ market, section, cohorts, sessions, sort, onSort, defau
   if (cohorts.length === 0) return null;
   return (
     <Box component="section">
-      <Accordion defaultExpanded={defaultExpanded} disableGutters elevation={0} sx={{ border: '1px solid', borderColor: 'divider' }}>
+      {/* Open by default so readers find the not-live tables; each still folds. */}
+      <Accordion defaultExpanded disableGutters elevation={0} sx={{ border: '1px solid', borderColor: 'divider' }}>
         <AccordionHeading
           title={section.title}
           badge={section.badge}
@@ -474,7 +476,7 @@ export default function StaticScoreboardPage() {
     );
   }
 
-  const { openOrigin, sessions: defaultSessions } = defaultView(scoreboard.cohorts);
+  const defaultSessions = defaultView(scoreboard.cohorts);
   const sessions = pickedSessions ?? defaultSessions;
   const toggleSort = (label) => setSort((current) => (current.label === label
     ? { label, direction: current.direction === 'desc' ? 'asc' : 'desc' }
@@ -525,7 +527,7 @@ export default function StaticScoreboardPage() {
       </ToggleButtonGroup>
       {ORIGIN_SECTIONS.flatMap((section) => [
         <OriginSection
-          // A market already loaded skips the spinner, and an Accordion reads defaultExpanded only on mount.
+          // One key per market, so a market switch remounts the section and reopens it.
           key={`${marketEntry.market}-${section.origin}`}
           market={marketEntry.market}
           section={section}
@@ -533,7 +535,6 @@ export default function StaticScoreboardPage() {
           sessions={sessions}
           sort={sort}
           onSort={toggleSort}
-          defaultExpanded={section.origin === openOrigin}
         />,
         // After the live table, ahead of the recovered ones; one key keeps its picks across markets.
         ...(section.origin === 'live' ? [<FactorAttributionSection key="factor" marketEntry={marketEntry} />] : []),
