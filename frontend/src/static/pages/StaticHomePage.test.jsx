@@ -264,6 +264,21 @@ describe('StaticHomePage', () => {
     expect(screen.queryByText('Scan rankings unavailable')).not.toBeInTheDocument();
   });
 
+  it('keeps the snapshot when the scan manifest fails to load', async () => {
+    const defaultImpl = fetchStaticJson.getMockImplementation();
+    fetchStaticJson.mockImplementation((path, ...rest) => (
+      path === 'markets/us/scan/manifest.json'
+        ? Promise.reject(new Error('scan manifest down'))
+        : defaultImpl(path, ...rest)
+    ));
+
+    renderWithProviders(<StaticHomePage />);
+
+    expect(await screen.findByText(/Snapshot$/)).toBeInTheDocument();
+    expect(await screen.findByText('Scan rankings unavailable')).toBeInTheDocument();
+    expect(screen.queryByText('Failed to load the daily snapshot.')).not.toBeInTheDocument();
+  });
+
   it('filters key market cards to entries with renderable close history', async () => {
     homePayload.key_markets = [
       {
