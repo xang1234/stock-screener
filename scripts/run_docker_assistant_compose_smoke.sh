@@ -130,7 +130,6 @@ wait_for_assistant_available
 
 docker compose --env-file "$ENV_FILE" --profile assistant exec -T hermes \
   sh -lc 'test -f /opt/data/config.yaml && test -f /opt/data/.env \
-    && grep -qx "FIRECRAWL_API_KEY=smoke-firecrawl-key" /opt/data/.env \
     && grep -qx "  backend: \"firecrawl\"" /opt/data/config.yaml'
 
 HEALTH_PAYLOAD="$(curl -fsS \
@@ -159,5 +158,21 @@ conversation_id = payload.get("conversation_id", "")
 if not conversation_id:
     raise SystemExit("conversation_id missing from assistant conversation payload")
 PY
+
+# A key changed in the env file must reach Hermes on a plain `docker compose up`,
+# without rerunning start_docker_assistant_stack.sh (#839). Ask Hermes's own
+# dotenv loader, since it applies /opt/data/.env over the container environment.
+sed -i.bak 's/^FIRECRAWL_API_KEY=.*/FIRECRAWL_API_KEY=smoke-firecrawl-rotated/' "$ENV_FILE"
+# Compose prefers an exported shell value over --env-file, so drop any inherited one.
+env -u FIRECRAWL_API_KEY docker compose --env-file "$ENV_FILE" --profile assistant up -d hermes
+docker compose --env-file "$ENV_FILE" --profile assistant exec -T hermes sh -lc '
+  cd /opt/hermes && /opt/hermes/.venv/bin/python -c "
+import os
+from hermes_cli.env_loader import load_hermes_dotenv
+load_hermes_dotenv(hermes_home=\"/opt/data\", load_external_secrets=False)
+value = os.environ.get(\"FIRECRAWL_API_KEY\", \"\")
+assert value == \"smoke-firecrawl-rotated\", f\"Hermes sees FIRECRAWL_API_KEY={value!r}\"
+print(\"rotated FIRECRAWL_API_KEY reached Hermes\")
+"'
 
 echo "Assistant compose smoke check passed."
