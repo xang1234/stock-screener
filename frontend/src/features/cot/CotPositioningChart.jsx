@@ -98,7 +98,7 @@ const CotPositioningChart = ({ history, mode, participant, visibleParticipants, 
             <Legend />
             {mode === 'net' ? participants.map((item, index) => (
               visible.includes(item.participant) && (
-                <Bar
+                <Bar isAnimationActive={false}
                   key={item.participant}
                   yAxisId="position"
                   dataKey={item.participant}
@@ -109,11 +109,11 @@ const CotPositioningChart = ({ history, mode, participant, visibleParticipants, 
               )
             )) : (
               <>
-                <Bar yAxisId="position" dataKey="long" name="Long" fill="#4f7cac" maxBarSize={24} />
-                <Bar yAxisId="position" dataKey="short" name="Short" fill="#d96c75" maxBarSize={24} />
+                <Bar isAnimationActive={false} yAxisId="position" dataKey="long" name="Long" fill="#4f7cac" maxBarSize={24} />
+                <Bar isAnimationActive={false} yAxisId="position" dataKey="short" name="Short" fill="#d96c75" maxBarSize={24} />
               </>
             )}
-            <Line yAxisId="price" dataKey="price" name="Price" stroke="#8796a5" strokeDasharray="5 4" dot={false} connectNulls={false} />
+            <Line isAnimationActive={false} yAxisId="price" dataKey="price" name="Price" stroke="#8796a5" strokeDasharray="5 4" dot={false} connectNulls={false} />
           </ComposedChart>
         </ResponsiveContainer>
       </Box>
@@ -125,7 +125,7 @@ const CotPositioningChart = ({ history, mode, participant, visibleParticipants, 
             <XAxis dataKey="reportDate" hide />
             <YAxis tickFormatter={formatCotNumber} />
             <Tooltip formatter={(value) => formatCotNumber(value)} />
-            <Bar dataKey="openInterest" name="Open interest" fill="#6da77f" />
+            <Bar isAnimationActive={false} dataKey="openInterest" name="Open interest" fill="#6da77f" />
           </BarChart>
         </ResponsiveContainer>
       </Box>

@@ -1,4 +1,4 @@
-import { Fragment, useMemo } from 'react';
+import { Fragment, memo, useMemo } from 'react';
 import { Box, Chip, Grid, Paper, Typography, useTheme } from '@mui/material';
 import {
   Area,
@@ -265,7 +265,7 @@ function MarketHealthExposure({ exposure }) {
                 <XAxis dataKey="label" tick={{ fontSize: 10 }} minTickGap={24} />
                 <YAxis domain={[0, 100]} ticks={[0, 25, 50, 75, 100]} tick={{ fontSize: 10 }} width={30} />
                 <Tooltip content={<TimelineTooltip />} />
-                <Area type="monotone" dataKey="exposure_score" stroke={color} strokeWidth={2} fill="url(#exposureFill)" />
+                <Area isAnimationActive={false} type="monotone" dataKey="exposure_score" stroke={color} strokeWidth={2} fill="url(#exposureFill)" />
                 {ftdPoints.map((p) => (
                   <ReferenceDot
                     key={p.date}
@@ -328,4 +328,4 @@ function MarketHealthExposure({ exposure }) {
   );
 }
 
-export default MarketHealthExposure;
+export default memo(MarketHealthExposure);

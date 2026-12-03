@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Alert,
@@ -24,6 +24,7 @@ import {
   useStaticGeneration,
   useStaticManifest,
 } from '../dataClient';
+import { TableSkeleton } from '../../components/common/LoadingSkeletons';
 import { useStaticChartIndex } from '../chartClient';
 import KeyMarketCard from '../../components/MarketScan/KeyMarketCard';
 import StaticChartViewerModal from '../StaticChartViewerModal';
@@ -46,6 +47,14 @@ import StaticCotSection from '../components/StaticCotSection';
 const ONE_COLUMN_WHEN_NARROW = { '@media (max-width: 299.95px)': { flexBasis: '100%', maxWidth: '100%' } };
 
 const EMPTY_RESULTS = [];
+
+// Still, not pulsing: dozens of animated cells repaint every frame and starve
+// the main thread that is reading the scan chunks.
+const ScanTableSkeleton = ({ label }) => (
+  <Box sx={{ mb: 2 }}>
+    <TableSkeleton label={label} rows={10} columns={7} animation={false} />
+  </Box>
+);
 const DEFAULT_TOP_RESULTS = 20;
 const LEADERS_SCREEN_ID = 'leaders_in_leading_groups';
 const CORRECTION_SURVIVORS_SCREEN_ID = 'correction_survivors';
@@ -200,7 +209,48 @@ function StaticHomePage() {
     ? 'Top 20 by report card: group rank <=40, RS >=80.'
     : `Top 20 by report card: group rank <=40, RS >=80, dollar volume >= ${formatNumber(leadingGroupMinVolume)}.`;
 
-  if (manifestQuery.isLoading || homeQuery.isLoading || scanBundleQuery.isLoading) {
+  // Stable props let the memoized sections skip the render when scan rows land.
+  const handleRowClick = useCallback((symbol, navigationSymbols) => {
+    if (chartEnabledSymbols.has(symbol)) {
+      setSelectedChartSymbol(symbol);
+      setModalNavigationSymbols(navigationSymbols);
+      setChartModalOpen(true);
+    }
+  }, [chartEnabledSymbols]);
+  const keyMarkets = useMemo(
+    () => (homeQuery.data?.key_markets || [])
+      .map((item) => ({
+        ...item,
+        _closes: (item.history || []).map((h) => h.close).filter((c) => c != null),
+      }))
+      .filter((item) => item.latest_close != null && item._closes.length > 1),
+    [homeQuery.data?.key_markets],
+  );
+  const marketCapAction = useMemo(() => (
+    <TextField
+      select
+      size="small"
+      label="Mkt Cap"
+      value={marketCapMin}
+      onChange={(event) => {
+        const nextValue = event.target.value;
+        setMarketCapMin(nextValue === '' ? '' : Number(nextValue));
+      }}
+      sx={{ minWidth: 140 }}
+    >
+      <MenuItem value="">All</MenuItem>
+      {MARKET_CAP_OPTIONS.map((option) => (
+        <MenuItem key={option.value} value={option.value}>
+          {option.label}
+        </MenuItem>
+      ))}
+    </TextField>
+  ), [marketCapMin]);
+  // The snapshot renders without waiting on the multi-megabyte scan bundle;
+  // only the scan sections hold placeholders until it lands.
+  const scanBundleLoading = scanBundleQuery.isLoading;
+
+  if (manifestQuery.isLoading || homeQuery.isLoading) {
     return (
       <Box display="flex" justifyContent="center" py={8}>
         <CircularProgress />
@@ -208,7 +258,7 @@ function StaticHomePage() {
     );
   }
 
-  if (manifestQuery.isError || homeQuery.isError || scanBundleQuery.isError) {
+  if (manifestQuery.isError || homeQuery.isError) {
     return (
       <Alert severity="error">
         Failed to load the daily snapshot.
@@ -221,13 +271,6 @@ function StaticHomePage() {
   const marketDisplay = home?.market_display_name || marketEntry.display_name;
   const flag = marketFlag(marketEntry.market);
 
-  const handleRowClick = (symbol, navigationSymbols) => {
-    if (chartEnabledSymbols.has(symbol)) {
-      setSelectedChartSymbol(symbol);
-      setModalNavigationSymbols(navigationSymbols);
-      setChartModalOpen(true);
-    }
-  };
 
   return (
     <Box>
@@ -255,17 +298,11 @@ function StaticHomePage() {
       </Box>
 
       <Grid container spacing={1.5} sx={{ mb: 2 }}>
-        {(home.key_markets || [])
-          .map((item) => ({
-            ...item,
-            _closes: (item.history || []).map((h) => h.close).filter((c) => c != null),
-          }))
-          .filter((item) => item.latest_close != null && item._closes.length > 1)
-          .map((item) => (
-            <Grid item xs={6} sm={4} lg={2.4} key={item.symbol} sx={ONE_COLUMN_WHEN_NARROW}>
-              <KeyMarketCard item={item} currency={item.currency} />
-            </Grid>
-          ))}
+        {keyMarkets.map((item) => (
+          <Grid item xs={6} sm={4} lg={2.4} key={item.symbol} sx={ONE_COLUMN_WHEN_NARROW}>
+            <KeyMarketCard item={item} currency={item.currency} />
+          </Grid>
+        ))}
       </Grid>
 
       <MarketHealthExposure exposure={home?.market_health_exposure} />
@@ -275,6 +312,7 @@ function StaticHomePage() {
       {opportunityStateEnabled ? (
         <CorrectionSurvivorsPanel
           summary={correctionSurvivorSummary}
+          loading={scanBundleLoading}
           posture={home?.market_health_exposure}
           chartEnabledSymbols={chartEnabledSymbols}
           navigationSymbols={correctionSurvivorNavigationSymbols}
@@ -282,7 +320,14 @@ function StaticHomePage() {
         />
       ) : null}
 
-      {!scanBundleComplete ? (
+      {scanBundleLoading ? (
+        <>
+          <ScanTableSkeleton label="Loading top scan candidates" />
+          <ScanTableSkeleton label="Loading leaders in leading groups" />
+        </>
+      ) : null}
+
+      {!scanBundleLoading && !scanBundleComplete ? (
         <Alert severity="warning" sx={{ mb: 2 }}>
           Scan rankings unavailable
         </Alert>
@@ -303,26 +348,7 @@ function StaticHomePage() {
           onOpenChart={handleRowClick}
           emptyMessage="No scan candidates match the current filters."
           showRating
-          action={(
-            <TextField
-              select
-              size="small"
-              label="Mkt Cap"
-              value={marketCapMin}
-              onChange={(event) => {
-                const nextValue = event.target.value;
-                setMarketCapMin(nextValue === '' ? '' : Number(nextValue));
-              }}
-              sx={{ minWidth: 140 }}
-            >
-              <MenuItem value="">All</MenuItem>
-              {MARKET_CAP_OPTIONS.map((option) => (
-                <MenuItem key={option.value} value={option.value}>
-                  {option.label}
-                </MenuItem>
-              ))}
-            </TextField>
-          )}
+          action={marketCapAction}
         />
       ) : null}
 

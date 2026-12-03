@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Alert, Box } from '@mui/material';
 
 import CotPositioningView from '../../features/cot/CotPositioningView';
@@ -35,4 +35,4 @@ const StaticCotSection = ({ manifest }) => {
   );
 };
 
-export default StaticCotSection;
+export default memo(StaticCotSection);
