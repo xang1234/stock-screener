@@ -38,20 +38,32 @@ describe('App cold start', () => {
   afterEach(() => {
     loadedPaths.length = 0;
     vi.doUnmock('./config/runtimeMode');
+    vi.unstubAllGlobals();
     window.history.pushState({}, '', '/');
   });
 
   it("requests the current route's page code before capabilities resolve", async () => {
+    const fetchMock = vi.fn(() => new Promise(() => {}));
+    vi.stubGlobal('fetch', fetchMock);
     const App = await importAppAt('/breadth');
 
     expect(loadedPaths).toEqual(['/breadth']);
+    expect(fetchMock).not.toHaveBeenCalled();
     render(<App />);
     expect(screen.getByText('Stock Scanner')).toBeInTheDocument();
   });
 
   it('leaves live page code alone in the static site', async () => {
-    vi.doMock('./config/runtimeMode', () => ({ STATIC_SITE_MODE: true }));
+    vi.doMock('./config/runtimeMode', () => ({
+      STATIC_SITE_MODE: true,
+      getStaticDataUrl: (path) => `/static-data/${path}`,
+    }));
+    const fetchMock = vi.fn(() => new Promise(() => {}));
+    vi.stubGlobal('fetch', fetchMock);
     const App = await importAppAt('/breadth');
+
+    // The manifest fetch starts at boot, before the static shell's code loads.
+    expect(fetchMock).toHaveBeenCalledWith('/static-data/manifest.json', expect.anything());
 
     render(<App />);
 

@@ -3,12 +3,14 @@ import { Box, Chip, Paper, Typography } from '@mui/material';
 
 import { ACTION_STATE_META } from '../../features/opportunityState/actionState';
 import DailyScanRowsTable from './DailyScanRowsTable';
+import { TableSkeleton } from '../common/LoadingSkeletons';
 import OpportunityEvidenceDrawer from './OpportunityEvidenceDrawer';
 
 const EMPTY_ROWS = [];
 
 function CorrectionSurvivorsPanel({
   summary,
+  loading = false,
   posture,
   chartEnabledSymbols = null,
   navigationSymbols,
@@ -72,7 +74,9 @@ function CorrectionSurvivorsPanel({
         ) : null}
       </Box>
 
-      {!isComplete ? (
+      {loading ? (
+        <TableSkeleton label="Loading correction survivors" rows={6} columns={6} title={false} bare animation={false} />
+      ) : !isComplete ? (
         <Typography role="status" variant="body2" color="warning.main" sx={{ py: 1 }}>
           Survivor data incomplete
         </Typography>

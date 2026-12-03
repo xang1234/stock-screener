@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import {
   Box,
   Chip,
@@ -253,4 +254,4 @@ function DailyScanRowsTable({
   );
 }
 
-export default DailyScanRowsTable;
+export default memo(DailyScanRowsTable);

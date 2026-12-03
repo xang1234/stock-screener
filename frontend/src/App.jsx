@@ -30,6 +30,7 @@ import {
   PERSISTED_QUERY_CACHE_BUSTER,
   shouldDehydratePersistedQuery,
 } from './appQueryPersistence';
+import { staticManifestQuery } from './static/dataClient';
 import { isLiveOptionsAvailable } from './features/options/optionsAvailability';
 import {
   loadBreadthPage,
@@ -138,6 +139,11 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+// Every static page waits on the manifest: fetch it alongside the shell's code.
+if (STATIC_SITE_MODE) {
+  queryClient.prefetchQuery(staticManifestQuery);
+}
 
 // Persist the query cache to localStorage so a page refresh paints last-known
 // data immediately instead of an empty shell. Restored capabilities open the

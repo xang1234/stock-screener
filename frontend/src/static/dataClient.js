@@ -99,13 +99,19 @@ export const fetchStaticBreadthContributors = (indexPath, date, dataRoot = '') =
 
 // Every observer reads the manifest; only the tab's lifecycle observer polls
 // it (``{ poll: true }``), so mounted views do not each start an interval.
-export const useStaticManifest = ({ poll = false } = {}) => useQuery({
+// Shared with App's boot-time prefetch, which starts the fetch before the
+// static shell's code has loaded.
+export const staticManifestQuery = {
   queryKey: ['staticManifest'],
   queryFn: fetchStaticManifest,
   staleTime: STATIC_MANIFEST_REFRESH_MS,
+  gcTime: Infinity,
+};
+
+export const useStaticManifest = ({ poll = false } = {}) => useQuery({
+  ...staticManifestQuery,
   refetchOnWindowFocus: poll,
   ...(poll ? { refetchInterval: STATIC_MANIFEST_REFRESH_MS } : {}),
-  gcTime: Infinity,
 });
 
 export const useStaticGeneration = () => {

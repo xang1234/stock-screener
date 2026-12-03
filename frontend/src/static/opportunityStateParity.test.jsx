@@ -128,7 +128,7 @@ describe('opportunity-state static/live parity fixture', () => {
     renderWithProviders(<StaticHomePage />);
     const panel = await screen.findByTestId('correction-survivors-panel');
 
-    expect(within(panel).getByText('Total survivors: 5')).toBeInTheDocument();
+    expect(await within(panel).findByText('Total survivors: 5')).toBeInTheDocument();
     expect(within(panel).getByText('Exit Risk: 0')).toBeInTheDocument();
     expect(within(panel).getByText('Deteriorating: 1')).toBeInTheDocument();
     expect(within(panel).getByText('Event Risk: 1')).toBeInTheDocument();

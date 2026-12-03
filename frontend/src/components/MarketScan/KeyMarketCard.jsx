@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { Box, Paper, Typography } from '@mui/material';
 import PriceSparkline from '../Scan/PriceSparkline';
 import { formatLocalCurrency } from '../../utils/formatUtils';
@@ -8,7 +9,7 @@ const signed = (value) => `${value > 0 ? '+' : ''}${Number(value).toFixed(2)}%`;
 // Index/ETF tile on the Daily page. The 1D change and the sparkline's trend are
 // labelled separately: a green day inside a falling window must not read as a
 // contradiction.
-export default function KeyMarketCard({ item, currency }) {
+function KeyMarketCard({ item, currency }) {
   // Keep each close's position so a gap (null close) doesn't shorten the window.
   const points = (item.history || [])
     .map((h, index) => ({ index, close: h.close }))
@@ -61,3 +62,5 @@ export default function KeyMarketCard({ item, currency }) {
     </Paper>
   );
 }
+
+export default memo(KeyMarketCard);

@@ -3,9 +3,6 @@ import { HashRouter as Router, Navigate, Route, Routes } from 'react-router-dom'
 import StaticLayout from './StaticLayout';
 import { PageSkeleton } from '../components/common/LoadingSkeletons';
 import StaticHomePage from './pages/StaticHomePage';
-import StaticScanPage from './pages/StaticScanPage';
-import StaticBreadthPage from './pages/StaticBreadthPage';
-import StaticGroupsPage from './pages/StaticGroupsPage';
 import { StaticMarketProvider } from './StaticMarketContext';
 import {
   getStaticSupportedMarkets,
@@ -13,6 +10,10 @@ import {
   useStaticManifest,
 } from './dataClient';
 
+// Only the landing page ships with the shell; the rest load on navigation.
+const StaticScanPage = lazy(() => import('./pages/StaticScanPage'));
+const StaticBreadthPage = lazy(() => import('./pages/StaticBreadthPage'));
+const StaticGroupsPage = lazy(() => import('./pages/StaticGroupsPage'));
 const StaticOptionsPage = lazy(() => import('./pages/StaticOptionsPage'));
 const StaticOptionsSymbolPage = lazy(() => import('./pages/StaticOptionsSymbolPage'));
 const StaticScoreboardPage = lazy(() => import('./pages/StaticScoreboardPage'));
@@ -29,7 +30,7 @@ function StaticAppContent() {
       defaultMarket={defaultMarket}
     >
       <StaticLayout>
-        {/* Lazy pages (Options) load inside the layout, keeping the app bar. */}
+        {/* Lazy pages load inside the layout, keeping the app bar. */}
         <Suspense fallback={<PageSkeleton />}>
           <Routes>
             <Route path="/" element={<StaticHomePage />} />

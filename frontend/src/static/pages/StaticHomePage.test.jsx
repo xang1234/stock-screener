@@ -249,6 +249,36 @@ describe('StaticHomePage', () => {
     });
   });
 
+  it('renders the snapshot while the scan bundle is still loading', async () => {
+    const pendingChunk = new Promise(() => {});
+    const defaultImpl = fetchStaticJson.getMockImplementation();
+    fetchStaticJson.mockImplementation((path, ...rest) => (
+      path === 'markets/us/scan/chunks/chunk-0001.json' ? pendingChunk : defaultImpl(path, ...rest)
+    ));
+
+    renderWithProviders(<StaticHomePage />);
+
+    expect(await screen.findByText(/Snapshot$/)).toBeInTheDocument();
+    expect(screen.getByText('Loading top scan candidates')).toBeInTheDocument();
+    expect(screen.queryByTestId('top-scan-candidates-section')).not.toBeInTheDocument();
+    expect(screen.queryByText('Scan rankings unavailable')).not.toBeInTheDocument();
+  });
+
+  it('keeps the snapshot when the scan manifest fails to load', async () => {
+    const defaultImpl = fetchStaticJson.getMockImplementation();
+    fetchStaticJson.mockImplementation((path, ...rest) => (
+      path === 'markets/us/scan/manifest.json'
+        ? Promise.reject(new Error('scan manifest down'))
+        : defaultImpl(path, ...rest)
+    ));
+
+    renderWithProviders(<StaticHomePage />);
+
+    expect(await screen.findByText(/Snapshot$/)).toBeInTheDocument();
+    expect(await screen.findByText('Scan rankings unavailable')).toBeInTheDocument();
+    expect(screen.queryByText('Failed to load the daily snapshot.')).not.toBeInTheDocument();
+  });
+
   it('filters key market cards to entries with renderable close history', async () => {
     homePayload.key_markets = [
       {
@@ -600,7 +630,7 @@ describe('StaticHomePage', () => {
     renderWithProviders(<StaticHomePage />);
 
     const panel = await screen.findByTestId('correction-survivors-panel');
-    expect(within(panel).getByText('Total survivors: 2')).toBeInTheDocument();
+    expect(await within(panel).findByText('Total survivors: 2')).toBeInTheDocument();
     expect(within(panel).getByText('Setup Ready: 1')).toBeInTheDocument();
     expect(within(panel).getByText('Watch: 1')).toBeInTheDocument();
     expect(within(panel).getByText('Confirmed Uptrend')).toBeInTheDocument();
@@ -683,7 +713,7 @@ describe('StaticHomePage', () => {
 
     const health = await screen.findByTestId('market-health-exposure');
     const cot = screen.getByTestId('static-cot-section');
-    const candidates = screen.getByTestId('top-scan-candidates-section');
+    const candidates = await screen.findByTestId('top-scan-candidates-section');
     expect(health.compareDocumentPosition(cot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(cot.compareDocumentPosition(candidates) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(staticCotSpy.mock.calls.at(-1)[0].assets.cot.path).toBe('cot/index.json');

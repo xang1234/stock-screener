@@ -225,4 +225,11 @@ describe('CorrectionSurvivorsPanel', () => {
     expect(onOpenChart).toHaveBeenCalledOnce();
     expect(onOpenChart).toHaveBeenCalledWith('FIRST', ['FIRST', 'SECOND']);
   });
+
+  it('shows a loading placeholder instead of the incomplete warning while rows load', () => {
+    renderWithProviders(<CorrectionSurvivorsPanel summary={{ available: false, complete: false }} loading />);
+
+    expect(screen.getByText('Loading correction survivors')).toBeInTheDocument();
+    expect(screen.queryByText('Survivor data incomplete')).not.toBeInTheDocument();
+  });
 });

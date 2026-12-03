@@ -16,8 +16,11 @@ const visuallyHidden = {
 
 const LoadingText = ({ children }) => <Box component="span" sx={visuallyHidden}>{children}</Box>;
 
-/** `bare` drops the outlined card for use inside an existing Paper. */
-export function TableSkeleton({ label = 'Loading', rows = 8, columns = 6, title = true, bare = false }) {
+/**
+ * `bare` drops the outlined card for use inside an existing Paper.
+ * `animation={false}` holds the cells still: many pulsing cells repaint every frame.
+ */
+export function TableSkeleton({ label = 'Loading', rows = 8, columns = 6, title = true, bare = false, animation = 'pulse' }) {
   return (
     <Box
       component={bare ? 'div' : Paper}
@@ -26,15 +29,15 @@ export function TableSkeleton({ label = 'Loading', rows = 8, columns = 6, title 
       sx={{ p: bare ? 0 : 1.5 }}
     >
       <LoadingText>{label}</LoadingText>
-      {title ? <Skeleton variant="text" width={180} height={24} sx={{ mb: 1 }} /> : null}
-      <Skeleton variant="rounded" height={28} sx={{ mb: 1 }} />
+      {title ? <Skeleton animation={animation} variant="text" width={180} height={24} sx={{ mb: 1 }} /> : null}
+      <Skeleton animation={animation} variant="rounded" height={28} sx={{ mb: 1 }} />
       <Stack spacing={1}>
         {Array.from({ length: rows }, (_, row) => (
           <Box
             key={row}
             sx={{ display: 'grid', gridTemplateColumns: `2fr repeat(${Math.max(columns - 1, 1)}, 1fr)`, gap: 1.5 }}
           >
-            {Array.from({ length: columns }, (_, col) => <Skeleton key={col} variant="text" height={20} />)}
+            {Array.from({ length: columns }, (_, col) => <Skeleton animation={animation} key={col} variant="text" height={20} />)}
           </Box>
         ))}
       </Stack>
