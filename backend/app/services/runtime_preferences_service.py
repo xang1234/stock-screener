@@ -126,18 +126,29 @@ def _ensure_bootstrap_started_at(db: Session) -> None:
 
 
 def get_runtime_preferences(db: Session) -> RuntimePreferences:
-    primary_setting = _get_setting(db, PRIMARY_MARKET_KEY)
+    values = dict(
+        db.query(AppSetting.key, AppSetting.value)
+        .filter(
+            AppSetting.key.in_(
+                (
+                    PRIMARY_MARKET_KEY,
+                    ENABLED_MARKETS_KEY,
+                    BOOTSTRAP_STATE_KEY,
+                    BOOTSTRAP_STARTED_AT_KEY,
+                )
+            )
+        )
+        .all()
+    )
     primary_market = _normalize_supported_market(
-        primary_setting.value
-        if primary_setting and primary_setting.value
-        else DEFAULT_PRIMARY_MARKET
+        values.get(PRIMARY_MARKET_KEY) or DEFAULT_PRIMARY_MARKET
     )
 
-    enabled_setting = _get_setting(db, ENABLED_MARKETS_KEY)
+    enabled_value = values.get(ENABLED_MARKETS_KEY)
     enabled_markets_payload: list[str] | tuple[str, ...] | None = None
-    if enabled_setting and enabled_setting.value:
+    if enabled_value:
         try:
-            parsed = json.loads(enabled_setting.value)
+            parsed = json.loads(enabled_value)
         except json.JSONDecodeError:
             parsed = None
         if isinstance(parsed, list):
@@ -147,20 +158,13 @@ def get_runtime_preferences(db: Session) -> RuntimePreferences:
     if primary_market not in enabled_markets:
         enabled_markets = [primary_market, *enabled_markets]
 
-    bootstrap_setting = _get_setting(db, BOOTSTRAP_STATE_KEY)
-    bootstrap_state = _normalize_bootstrap_state(
-        bootstrap_setting.value if bootstrap_setting else None
-    )
-    bootstrap_started_at_setting = _get_setting(db, BOOTSTRAP_STARTED_AT_KEY)
-    bootstrap_started_at = _parse_bootstrap_started_at(
-        bootstrap_started_at_setting.value if bootstrap_started_at_setting else None
-    )
-
     return RuntimePreferences(
         primary_market=primary_market,
         enabled_markets=enabled_markets,
-        bootstrap_state=bootstrap_state,
-        bootstrap_started_at=bootstrap_started_at,
+        bootstrap_state=_normalize_bootstrap_state(values.get(BOOTSTRAP_STATE_KEY)),
+        bootstrap_started_at=_parse_bootstrap_started_at(
+            values.get(BOOTSTRAP_STARTED_AT_KEY)
+        ),
     )
 
 
@@ -270,29 +274,28 @@ def is_market_enabled_now(market: str | None) -> bool:
 def get_runtime_bootstrap_status(db: Session) -> RuntimeBootstrapStatus:
     prefs = get_runtime_preferences(db)
     enabled_markets = list(prefs.enabled_markets)
-    manifest = BootstrapRunManifestRepository().load(db)
-    enabled_market_set = set(enabled_markets)
-    balanced_publication_markets = [
-        market
-        for market in (
-            manifest.pending_balanced_activation_markets if manifest is not None else ()
-        )
-        if market in enabled_market_set
-    ]
-    readiness = get_bootstrap_readiness_service().evaluate(
-        db,
-        enabled_markets=enabled_markets,
-        bootstrap_started_at=prefs.bootstrap_started_at,
-        balanced_publication_markets=balanced_publication_markets,
-    )
-    empty_system = readiness.empty_system
+    readiness_service = get_bootstrap_readiness_service()
 
     bootstrap_state = prefs.bootstrap_state
     readiness_active = bootstrap_state in {"running", "ready", "failed"}
-    primary_result = readiness.market_results.get(prefs.primary_market)
-    primary_market_ready = (
-        bool(primary_result and primary_result.ready) if readiness_active else False
-    )
+    # Only the primary market's readiness decides the status, and only while
+    # a bootstrap is active.
+    primary_market_ready = False
+    if readiness_active:
+        manifest = BootstrapRunManifestRepository().load(db)
+        pending_markets = (
+            manifest.pending_balanced_activation_markets if manifest is not None else ()
+        )
+        primary_market_ready = readiness_service.evaluate_market(
+            db,
+            prefs.primary_market,
+            bootstrap_started_at=prefs.bootstrap_started_at,
+            awaiting_balanced_publication=prefs.primary_market in pending_markets,
+        ).ready
+    # A ready primary market has active universe, price and fundamental rows,
+    # so the system cannot be empty.
+    empty_system = not primary_market_ready and readiness_service.is_empty_system(db)
+
     if primary_market_ready:
         bootstrap_state = "ready"
     elif empty_system and bootstrap_state == "ready":

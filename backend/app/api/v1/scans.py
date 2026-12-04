@@ -5,7 +5,7 @@ Handles creating scans, checking progress, and retrieving results.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from typing import List, Literal, Any
 from pydantic import BaseModel, ValidationError
 import logging
@@ -41,6 +41,7 @@ from ...wiring.bootstrap import (
     get_job_backend,
     get_ui_snapshot_service,
 )
+from ._etag import etag_json_response
 from .scan_queries import router as scan_queries_router
 from ...use_cases.scanning.create_scan import (
     ActiveScanConflictError,
@@ -137,6 +138,7 @@ def _queue_scan_bootstrap_publish(scan_id: str, *, prune_history: bool = False) 
 
 @router.get("/bootstrap", response_model=UISnapshotEnvelope)
 def get_scan_bootstrap(
+    request: Request,
     scan_id: str | None = Query(None, description="Optional explicit scan bootstrap variant"),
     market: str | None = Query(None, description="Latest variant for one universe market (e.g. US, HK)"),
     snapshot_service: Any = Depends(get_ui_snapshot_service),
@@ -152,7 +154,9 @@ def get_scan_bootstrap(
 
             queue_scan_latest_bootstrap_publish(normalized_market)
         raise HTTPException(status_code=404, detail="No published scan bootstrap snapshot is available")
-    return UISnapshotEnvelope(**snapshot.to_dict())
+    return etag_json_response(
+        request, snapshot.envelope_json, snapshot.etag, cache_control="private, no-cache"
+    )
 
 
 @router.get("", response_model=ScanListResponse)

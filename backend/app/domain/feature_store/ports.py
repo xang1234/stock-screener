@@ -295,8 +295,12 @@ class FeatureStoreRepository(abc.ABC):
         spec: QuerySpec,
         include_sparklines: bool = True,
         include_setup_payload: bool = True,
+        include_counts: bool = True,
     ) -> ResultPage:
         """Paginated query of a feature run mapped to scanning-domain models.
+
+        ``include_counts=False`` skips the filtered count; ``total`` is then
+        the page's item count.
 
         Raises:
             EntityNotFoundError: If *run_id* does not exist.

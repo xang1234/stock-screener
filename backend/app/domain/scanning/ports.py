@@ -152,6 +152,7 @@ class ScanResultRepository(abc.ABC):
         *,
         include_sparklines: bool = True,
         include_setup_payload: bool = True,
+        include_counts: bool = True,
     ) -> ResultPage:
         """Return a paginated, filtered, sorted page of scan results.
 
@@ -161,6 +162,8 @@ class ScanResultRepository(abc.ABC):
             include_sparklines: Whether to populate sparkline arrays in results.
             include_setup_payload: Whether to include heavy setup-engine explain
                 payload fields (se_explain, se_candidates).
+            include_counts: When false, skip the filtered count; ``total`` is
+                then the page's item count.
 
         Returns:
             A :class:`ResultPage` with the matching items and total count.

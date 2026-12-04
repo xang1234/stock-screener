@@ -951,6 +951,49 @@ class TestQueryRunNoNPlusOne:
         # 1 = session.get(FeatureRun, run_id), 2 = COUNT(*), 3 = SELECT...LIMIT
         assert counter["count"] <= 3, f"Expected <=3 queries, got {counter['count']}"
 
+    def test_published_run_is_probed_once_per_session(
+        self, repo: SqlFeatureStoreRepository, session: Session, engine
+    ):
+        published = _create_run(session, status="published")
+        running = _create_run(session, status="running")
+        for run_id in (published, running):
+            repo.upsert_snapshot_rows(run_id, [_make_row("A"), _make_row("B")])
+
+        def probes(run_id: int) -> int:
+            with count_queries(engine) as counter:
+                for _ in range(3):
+                    repo.query_run_as_scan_results(
+                        run_id, QuerySpec(), include_counts=False
+                    )
+            return counter["count"] - 3  # one page query per call
+
+        assert probes(published) == 1
+        assert probes(running) == 3
+
+        repo.upsert_snapshot_rows(published, [_make_row("C")])
+        assert probes(published) == 1
+
+    def test_scan_results_without_counts_skip_the_count_query(
+        self, repo: SqlFeatureStoreRepository, session: Session, engine
+    ):
+        run_id = _create_run(session)
+        repo.upsert_snapshot_rows(run_id, [_make_row(f"SYM{i}") for i in range(5)])
+        spec = QuerySpec(page=PageSpec(page=1, per_page=2))
+
+        with count_queries(engine) as counted:
+            full = repo.query_run_as_scan_results(run_id, spec)
+        with count_queries(engine) as uncounted:
+            rows_only = repo.query_run_as_scan_results(
+                run_id, spec, include_counts=False
+            )
+
+        assert full.total == 5
+        assert rows_only.total == 2
+        assert [item.symbol for item in rows_only.items] == [
+            item.symbol for item in full.items
+        ]
+        assert uncounted["count"] == counted["count"] - 1
+
 
 # ---------------------------------------------------------------------------
 # TestUpsertSnapshotRows (extension)

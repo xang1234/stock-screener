@@ -44,6 +44,9 @@ class GetScanResultsQuery:
     include_sparklines: bool = True
     include_setup_payload: bool = False
     passes_only: bool = False
+    # False skips both counts: ``page.total`` is the page's item count and
+    # ``unfiltered_total`` is 0. For callers that show only the rows.
+    include_counts: bool = True
 
 
 # ── Result (output) ─────────────────────────────────────────────────────
@@ -97,8 +100,13 @@ class GetScanResultsUseCase:
                     query_spec,
                     include_sparklines=query.include_sparklines,
                     include_setup_payload=query.include_setup_payload,
+                    include_counts=query.include_counts,
                 )
-                unfiltered_total = uow.feature_store.count_by_run_id(run_id)
+                unfiltered_total = (
+                    uow.feature_store.count_by_run_id(run_id)
+                    if query.include_counts
+                    else 0
+                )
             else:
                 logger.info(
                     "Scan %s: reading from scan_results (no feature run)",
@@ -109,8 +117,13 @@ class GetScanResultsUseCase:
                     query_spec,
                     include_sparklines=query.include_sparklines,
                     include_setup_payload=query.include_setup_payload,
+                    include_counts=query.include_counts,
                 )
-                unfiltered_total = uow.scan_results.count_by_scan_id(query.scan_id)
+                unfiltered_total = (
+                    uow.scan_results.count_by_scan_id(query.scan_id)
+                    if query.include_counts
+                    else 0
+                )
 
         result_page = replace(
             result_page,

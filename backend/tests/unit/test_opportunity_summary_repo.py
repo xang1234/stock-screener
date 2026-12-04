@@ -423,12 +423,11 @@ def test_feature_run_issues_a_single_statement():
         finally:
             event.remove(engine, "before_cursor_execute", capture)
 
-    assert len(statements) == 2, statements
-    # The probe is the catalog lookup. On SQLite it fails ("no such table:
-    # pg_index"), which is the documented fallback -- so the second statement is
-    # legitimately the grouped one. The guarantee is that the shape is chosen by
-    # the probe and issued once, not split per state.
-    assert sum("pg_index" in s for s in statements) <= 1, statements
+    # The probe is the catalog lookup. SQLite has no ``pg_index``, so the probe
+    # is skipped and the one statement is the grouped fallback. The guarantee
+    # is that the shape is chosen once and issued once, not split per state.
+    assert len(statements) == 1, statements
+    assert not any("pg_index" in s for s in statements), statements
     counted = [s for s in statements if "pg_index" not in s]
     assert len(counted) == 1, statements
     assert "GROUP BY" not in counted[0].upper() or "JSON_EXTRACT" in counted[0], counted[0]
@@ -792,3 +791,26 @@ def test_index_probe_is_scoped_to_the_table_that_is_queried():
 
     # And the caller passes the relation the aggregation actually reads.
     assert StockFeatureDaily.__tablename__ == "stock_feature_daily"
+
+
+def test_index_probe_skips_the_catalog_query_off_postgresql(caplog):
+    """SQLite has no ``pg_index``: no failing statement, no warning per call."""
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.orm import sessionmaker
+
+    from app.infra.db.repositories import opportunity_summary_repo as mod
+
+    engine = create_engine("sqlite:///:memory:")
+    session = sessionmaker(bind=engine)()
+    statements: list[str] = []
+    event.listen(
+        engine, "before_cursor_execute", lambda *args: statements.append(args[2])
+    )
+    try:
+        with caplog.at_level("WARNING", logger=mod.logger.name):
+            assert mod._count_index_is_usable(session) is False
+        assert statements == []
+        assert "index probe failed" not in caplog.text
+    finally:
+        session.close()
+        engine.dispose()

@@ -8,7 +8,7 @@ import logging
 from datetime import date, datetime, timedelta
 from typing import List
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -37,6 +37,7 @@ from ...services.breadth.contributor_query import (
     list_contributor_dates,
 )
 from ...wiring.bootstrap import get_ui_snapshot_service
+from ._etag import etag_json_response
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +128,7 @@ def get_current_breadth(
 
 @router.get("/bootstrap", response_model=UISnapshotEnvelope)
 def get_breadth_bootstrap(
+    request: Request,
     market: str = Query("US", description=MARKET_QUERY_DESCRIPTION),
     snapshot_service=Depends(get_ui_snapshot_service),
 ):
@@ -138,7 +140,9 @@ def get_breadth_bootstrap(
             status_code=404,
             detail=f"No published breadth bootstrap snapshot is available for market {normalized_market}",
         )
-    return UISnapshotEnvelope(**snapshot.to_dict())
+    return etag_json_response(
+        request, snapshot.envelope_json, snapshot.etag, cache_control="private, no-cache"
+    )
 
 
 @router.get("/historical", response_model=List[BreadthResponse])

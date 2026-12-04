@@ -694,11 +694,14 @@ class SqlScanResultRepository(ScanResultRepository):
         *,
         include_sparklines: bool = True,
         include_setup_payload: bool = True,
+        include_counts: bool = True,
     ) -> ResultPage:
         q = _scan_results_query(self._session, scan_id)
         q = apply_filter_expression(q, spec.expression)
 
-        rows, total = apply_sort_and_paginate(q, spec.sort, spec.page)
+        rows, total = apply_sort_and_paginate(
+            q, spec.sort, spec.page, include_total=include_counts
+        )
 
         items = tuple(
             _map_row_to_domain(

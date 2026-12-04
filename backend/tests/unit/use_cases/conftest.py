@@ -242,12 +242,14 @@ class FakeScanResultRepository(ScanResultRepository):
         *,
         include_sparklines=True,
         include_setup_payload=True,
+        include_counts=True,
     ):
         self.last_query_args = {
             "scan_id": scan_id,
             "spec": spec,
             "include_sparklines": include_sparklines,
             "include_setup_payload": include_setup_payload,
+            "include_counts": include_counts,
         }
         page_items = self._items[spec.page.offset : spec.page.offset + spec.page.limit]
         return ResultPage(
@@ -929,6 +931,7 @@ class FakeFeatureStoreRepository(FeatureStoreRepository):
         *,
         include_sparklines=True,
         include_setup_payload=True,
+        include_counts=True,
     ):
         """Bridge method for dual-source tests."""
         self.last_query_run_as_scan_results_args = {
@@ -936,6 +939,7 @@ class FakeFeatureStoreRepository(FeatureStoreRepository):
             "spec": spec,
             "include_sparklines": include_sparklines,
             "include_setup_payload": include_setup_payload,
+            "include_counts": include_counts,
         }
         if run_id not in self._rows:
             raise EntityNotFoundError("FeatureRun", run_id)

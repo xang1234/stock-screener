@@ -1265,3 +1265,33 @@ def test_index_off_high_migration_follows_the_participation_migration():
 
     assert (module.revision, module.down_revision) == ("20261123_0078", "20261123_0077")
     assert MarketExposure.__table__.c.index_off_high_pct.nullable is True
+
+
+def test_build_exposure_payload_reads_components_only_for_the_headline_row():
+    from sqlalchemy import event
+
+    from app.database import SessionLocal
+    from app.models.market_exposure import MarketExposure
+
+    db = SessionLocal()
+    statements = []
+
+    def record(_conn, _cursor, statement, *_args):
+        statements.append(statement)
+
+    engine = db.get_bind()
+    try:
+        for day in (date(2026, 6, 1), date(2026, 6, 2), date(2026, 6, 3)):
+            db.add(MarketExposure(market="US", date=day, exposure_score=60.0,
+                                  stance="Confirmed Uptrend", components={"big": "blob"}))
+        db.commit()
+        event.listen(engine, "before_cursor_execute", record)
+
+        payload = build_exposure_payload(db, "US")
+
+        assert payload["components"] == {"big": "blob"}
+        assert len(payload["history"]) == 3
+        assert sum("components" in sql for sql in statements) == 1
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+        db.close()

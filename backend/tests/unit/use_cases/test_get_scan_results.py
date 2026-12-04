@@ -245,6 +245,44 @@ class TestUnboundScanFallback:
         assert result.page.total == 0
         assert result.opportunity_state_available is True
 
+    def test_without_counts_skips_both_counts_on_a_bound_scan(self):
+        feature_store = FakeFeatureStoreRepository()
+        uow = FakeUnitOfWork(feature_store=feature_store)
+        _setup_bound_scan(uow, feature_store)
+
+        def fail_count(_run_id):
+            raise AssertionError("count_by_run_id must not run without counts")
+
+        feature_store.count_by_run_id = fail_count
+
+        result = GetScanResultsUseCase().execute(
+            uow, _make_query(include_counts=False)
+        )
+
+        assert result.unfiltered_total == 0
+        assert len(result.page.items) == 2
+        assert (
+            feature_store.last_query_run_as_scan_results_args["include_counts"]
+            is False
+        )
+
+    def test_without_counts_skips_both_counts_on_an_unbound_scan(self):
+        scan_results = FakeScanResultRepository(items=[make_domain_item("AAPL")])
+        uow = FakeUnitOfWork(scan_results=scan_results)
+        uow.scans.create(scan_id="scan-legacy", status="completed")
+
+        def fail_count(_scan_id):
+            raise AssertionError("count_by_scan_id must not run without counts")
+
+        scan_results.count_by_scan_id = fail_count
+
+        result = GetScanResultsUseCase().execute(
+            uow, _make_query(scan_id="scan-legacy", include_counts=False)
+        )
+
+        assert result.unfiltered_total == 0
+        assert scan_results.last_query_args["include_counts"] is False
+
     def test_unbound_scan_passes_query_args_to_scan_results(self):
         """Verify scan_id and spec are forwarded to scan_results.query()."""
         items = [make_domain_item("AAPL")]

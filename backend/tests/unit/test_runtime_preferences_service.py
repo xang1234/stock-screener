@@ -32,34 +32,36 @@ class _FakeBootstrapReadinessService:
     ):
         self._module = module
         self._empty_system = empty_system
-        self._market_results = market_results
+        self._market_results = {
+            market: (core_ready, scan_ready)
+            for market, core_ready, scan_ready in market_results
+        }
         self._balanced_publications = frozenset(balanced_publications)
         self.calls = calls if calls is not None else []
+        self.empty_system_checks = 0
 
-    def evaluate(
+    def is_empty_system(self, db):
+        self.empty_system_checks += 1
+        return self._empty_system
+
+    def evaluate_market(
         self,
         db,
+        market,
         *,
-        enabled_markets,
         bootstrap_started_at=None,
-        balanced_publication_markets=(),
+        awaiting_balanced_publication=False,
     ):
-        self.calls.append((db, list(enabled_markets), bootstrap_started_at))
-        pending = set(balanced_publication_markets)
-        return self._module.BootstrapReadiness(
-            empty_system=self._empty_system,
-            market_results={
-                market: self._module.MarketBootstrapReadiness(
-                    market=market,
-                    core_ready=core_ready,
-                    scan_ready=scan_ready,
-                    rs_ready=(
-                        market not in pending
-                        or market in self._balanced_publications
-                    ),
-                )
-                for market, core_ready, scan_ready in self._market_results
-            },
+        self.calls.append((db, market, bootstrap_started_at))
+        core_ready, scan_ready = self._market_results[market]
+        return self._module.MarketBootstrapReadiness(
+            market=market,
+            core_ready=core_ready,
+            scan_ready=scan_ready,
+            rs_ready=(
+                not awaiting_balanced_publication
+                or market in self._balanced_publications
+            ),
         )
 
 
@@ -245,7 +247,7 @@ def test_bootstrap_ready_does_not_wait_for_secondary_market_scans(monkeypatch):
     assert status.bootstrap_state == "ready"
 
 
-def test_bootstrap_status_uses_readiness_service(monkeypatch):
+def test_bootstrap_status_evaluates_only_the_primary_market(monkeypatch):
     from app.services import runtime_preferences_service as module
 
     prefs = module.RuntimePreferences(
@@ -273,7 +275,7 @@ def test_bootstrap_status_uses_readiness_service(monkeypatch):
 
     status = module.get_runtime_bootstrap_status(db)
 
-    assert calls == [(db, ["US", "HK"], None)]
+    assert calls == [(db, "US", None)]
     assert status.bootstrap_required is False
     assert status.bootstrap_state == "ready"
 
@@ -307,7 +309,7 @@ def test_bootstrap_status_passes_bootstrap_start_boundary_to_readiness(monkeypat
 
     status = module.get_runtime_bootstrap_status(db)
 
-    assert calls == [(db, ["US"], bootstrap_started_at)]
+    assert calls == [(db, "US", bootstrap_started_at)]
     assert status.bootstrap_state == "ready"
 
 
@@ -411,6 +413,98 @@ def test_save_runtime_preferences_resets_bootstrap_start_boundary_for_new_attemp
         assert prefs.bootstrap_started_at is not None
         assert before_save <= prefs.bootstrap_started_at <= after_save
         assert persisted_started_at.value == prefs.bootstrap_started_at.isoformat()
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_ready_primary_market_skips_the_empty_system_probe(monkeypatch):
+    from app.services import runtime_preferences_service as module
+
+    prefs = module.RuntimePreferences(
+        primary_market="US",
+        enabled_markets=["US", "HK"],
+        bootstrap_state="ready",
+    )
+    service = _FakeBootstrapReadinessService(
+        module,
+        empty_system=True,
+        market_results=[("US", True, True), ("HK", False, False)],
+    )
+    monkeypatch.setattr(module, "get_runtime_preferences", lambda _db: prefs)
+    monkeypatch.setattr(module, "get_bootstrap_readiness_service", lambda: service)
+
+    status = module.get_runtime_bootstrap_status(object())
+
+    assert service.empty_system_checks == 0
+    assert status.empty_system is False
+    assert status.bootstrap_state == "ready"
+
+
+def test_not_started_bootstrap_checks_only_for_an_empty_system(monkeypatch):
+    from app.services import runtime_preferences_service as module
+
+    prefs = module.RuntimePreferences(
+        primary_market="US",
+        enabled_markets=["US"],
+        bootstrap_state="not_started",
+    )
+    calls = []
+    service = _FakeBootstrapReadinessService(
+        module,
+        empty_system=True,
+        market_results=[("US", True, True)],
+        calls=calls,
+    )
+    monkeypatch.setattr(module, "get_runtime_preferences", lambda _db: prefs)
+    monkeypatch.setattr(module, "get_bootstrap_readiness_service", lambda: service)
+
+    status = module.get_runtime_bootstrap_status(object())
+
+    assert calls == []
+    assert service.empty_system_checks == 1
+    assert status.empty_system is True
+    assert status.bootstrap_required is True
+
+
+def test_get_runtime_preferences_reads_every_setting_in_one_query() -> None:
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.orm import sessionmaker
+
+    from app.database import Base
+    from app.models.app_settings import AppSetting
+    from app.services import runtime_preferences_service as module
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    db = sessionmaker(engine)()
+    try:
+        for key, value in (
+            (module.PRIMARY_MARKET_KEY, "HK"),
+            (module.ENABLED_MARKETS_KEY, '["us"]'),
+            (module.BOOTSTRAP_STATE_KEY, "running"),
+            (module.BOOTSTRAP_STARTED_AT_KEY, "2026-05-04T09:30:00+00:00"),
+        ):
+            db.add(
+                AppSetting(
+                    key=key, value=value, category=module.RUNTIME_SETTINGS_CATEGORY
+                )
+            )
+        db.commit()
+        statements = []
+        event.listen(
+            engine,
+            "before_cursor_execute",
+            lambda *args: statements.append(args[2]),
+        )
+
+        prefs = module.get_runtime_preferences(db)
+
+        assert len(statements) == 1
+        assert prefs.primary_market == "HK"
+        assert prefs.enabled_markets == ["HK", "US"]
+        assert prefs.bootstrap_state == "running"
+        assert prefs.bootstrap_started_at is not None
     finally:
         db.close()
         engine.dispose()

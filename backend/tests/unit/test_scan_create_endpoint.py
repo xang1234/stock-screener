@@ -792,16 +792,17 @@ async def test_refresh_scan_cache_only_blocks_same_market_active_refresh(client,
 
 @pytest.mark.asyncio
 async def test_scan_bootstrap_passes_normalized_market_to_snapshot_service(client):
+    from datetime import datetime, timezone
+
+    from app.services.ui_snapshot_service import SnapshotResult
     from app.wiring.bootstrap import get_ui_snapshot_service
 
-    snapshot = SimpleNamespace(
-        to_dict=lambda: {
-            "snapshot_revision": "1",
-            "source_revision": "hk-2",
-            "published_at": "2026-09-30T12:00:00Z",
-            "is_stale": False,
-            "payload": {"market": "HK"},
-        }
+    snapshot = SnapshotResult(
+        snapshot_revision="1",
+        source_revision="hk-2",
+        published_at=datetime(2026, 9, 30, 12, tzinfo=timezone.utc),
+        is_stale=False,
+        payload={"market": "HK"},
     )
     service = MagicMock()
     service.get_scan_bootstrap.return_value = snapshot

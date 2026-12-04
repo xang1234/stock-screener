@@ -108,6 +108,10 @@ def _count_index_is_usable(session: Session) -> bool:
         staged write retained: yes
         session still usable : yes
     """
+    bind = getattr(session, "bind", None)
+    if bind is not None and bind.dialect.name != "postgresql":
+        # Only PostgreSQL has these catalogs; probing elsewhere just fails.
+        return False
     try:
         # ``begin_nested`` on the connection, not the session: no flush, so the
         # caller's pending writes are neither issued nor risked here.

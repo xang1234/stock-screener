@@ -10,12 +10,14 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from time import monotonic
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
-from sqlalchemy import func
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.domain.common.query import FilterSpec, PageSpec, SortOrder, SortSpec
@@ -70,10 +72,15 @@ VOLUME_FILTER_FIELD = "volume"
 @dataclass(frozen=True)
 class _DailySnapshotMemoryCacheEntry:
     payload_json: str
+    etag: str
     expires_at: float
 
 
 _daily_snapshot_memory_cache: dict[str, _DailySnapshotMemoryCacheEntry] = {}
+
+# Per-key build locks with their holder/waiter counts, removed once unused.
+_build_locks: dict[str, tuple[threading.Lock, int]] = {}
+_build_locks_guard = threading.Lock()
 
 
 def daily_snapshot_cache_key(
@@ -103,11 +110,21 @@ def derived_outputs_version(db: Session, market: str) -> str:
     """
     code = market.upper()
 
-    def latest(column) -> str:
-        value = db.query(func.max(column)).filter(column.class_.market == code).scalar()
+    def latest(column):
+        return (
+            select(func.max(column))
+            .where(column.class_.market == code)
+            .scalar_subquery()
+        )
+
+    breadth, exposure = db.execute(
+        select(latest(MarketBreadth.date), latest(MarketExposure.updated_at))
+    ).one()
+
+    def text(value) -> str:
         return str(value) if value is not None else "none"
 
-    return f"b={latest(MarketBreadth.date)};e={latest(MarketExposure.updated_at)}"
+    return f"b={text(breadth)};e={text(exposure)}"
 
 
 def daily_snapshot_etag(payload_json: str) -> str:
@@ -162,6 +179,7 @@ def set_daily_snapshot_memory_cache(
         _daily_snapshot_memory_cache.pop(next(iter(_daily_snapshot_memory_cache)), None)
     _daily_snapshot_memory_cache[cache_key] = _DailySnapshotMemoryCacheEntry(
         payload_json=payload_json,
+        etag=daily_snapshot_etag(payload_json),
         expires_at=now + ttl_seconds,
     )
 
@@ -222,6 +240,24 @@ def _write_daily_snapshot_redis_cache(
         logger.warning("Daily snapshot cache write failed: %s", exc)
 
 
+@contextmanager
+def _single_flight(cache_key: str) -> Iterator[None]:
+    """Serialize builds of one key, so concurrent misses build it once."""
+    with _build_locks_guard:
+        lock, users = _build_locks.get(cache_key, (threading.Lock(), 0))
+        _build_locks[cache_key] = (lock, users + 1)
+    try:
+        with lock:
+            yield
+    finally:
+        with _build_locks_guard:
+            lock, users = _build_locks[cache_key]
+            if users == 1:
+                del _build_locks[cache_key]
+            else:
+                _build_locks[cache_key] = (lock, users - 1)
+
+
 def get_or_build_daily_snapshot_payload(
     cache_key: str,
     build_payload_json: Callable[[], str],
@@ -232,7 +268,47 @@ def get_or_build_daily_snapshot_payload(
     payload_json = get_daily_snapshot_memory_cache(cache_key, now=now)
     if payload_json is not None:
         return payload_json
+    with _single_flight(cache_key):
+        # A build that held the lock before us has filled the cache.
+        payload_json = get_daily_snapshot_memory_cache(cache_key, now=now)
+        if payload_json is not None:
+            return payload_json
+        return _load_or_build_daily_snapshot_payload(
+            cache_key,
+            build_payload_json,
+            redis_client_factory=redis_client_factory,
+            now=now,
+        )
 
+
+def get_or_build_daily_snapshot(
+    cache_key: str,
+    build_payload_json: Callable[[], str],
+    *,
+    redis_client_factory: Callable[[], Any | None] = get_redis_client,
+    now: float | None = None,
+) -> tuple[str, str]:
+    """``(payload_json, etag)``; the etag is hashed once per memory-cache fill."""
+    payload_json = get_or_build_daily_snapshot_payload(
+        cache_key,
+        build_payload_json,
+        redis_client_factory=redis_client_factory,
+        now=now,
+    )
+    entry = _daily_snapshot_memory_cache.get(cache_key)
+    # ``==`` short-circuits on identity, which a memory hit always has.
+    if entry is not None and entry.payload_json == payload_json:
+        return payload_json, entry.etag
+    return payload_json, daily_snapshot_etag(payload_json)
+
+
+def _load_or_build_daily_snapshot_payload(
+    cache_key: str,
+    build_payload_json: Callable[[], str],
+    *,
+    redis_client_factory: Callable[[], Any | None],
+    now: float | None,
+) -> str:
     try:
         redis = redis_client_factory()
     except Exception as exc:  # noqa: BLE001 - Redis outages should fall back to rebuilding.
@@ -303,7 +379,7 @@ def _query_scan_rows(
     sort: SortSpec | None = None,
     per_page: int = DAILY_SNAPSHOT_TOP_RESULTS,
     include_sparklines: bool = True,
-) -> tuple[list[dict[str, Any]], int]:
+) -> list[dict[str, Any]]:
     query = GetScanResultsQuery(
         scan_id=scan_id,
         query_spec=QuerySpec.from_filter_spec(
@@ -314,15 +390,16 @@ def _query_scan_rows(
         ),
         include_sparklines=include_sparklines,
         include_setup_payload=False,
+        # Every caller shows only the rows, so skip both COUNT(*) queries.
+        include_counts=False,
     )
     result = use_case.execute(uow, query)
-    rows = [
+    return [
         ScanResultItem.from_domain(item, include_setup_payload=False).model_dump(
             mode="json"
         )
         for item in result.page.items
     ]
-    return rows, result.page.total
 
 
 def _empty_correction_survivor_summary(*, available: bool) -> dict[str, Any]:
@@ -358,7 +435,7 @@ def _build_correction_survivor_summary(
         return _empty_correction_survivor_summary(available=False)
 
     survivor_filters = FilterSpec().add_boolean("correction_survivor", True)
-    rows, _ = _query_scan_rows(
+    rows = _query_scan_rows(
         uow=uow,
         use_case=scan_results_use_case,
         scan_id=scan.scan_id,
@@ -469,7 +546,7 @@ def build_daily_snapshot_payload(
     if scan is not None:
         candidate_filters = FilterSpec()
         candidate_filters.add_range(VOLUME_FILTER_FIELD, min_volume, None)
-        top_candidates, _ = _query_scan_rows(
+        top_candidates = _query_scan_rows(
             uow=uow,
             use_case=scan_results_use_case,
             scan_id=scan.scan_id,
@@ -480,7 +557,7 @@ def build_daily_snapshot_payload(
         leader_filters.add_range(VOLUME_FILTER_FIELD, min_volume, None)
         leader_filters.add_range("rs_rating", LEADERS_MIN_RS_RATING, None)
         leader_filters.add_range("ibd_group_rank", None, LEADERS_MAX_GROUP_RANK)
-        leaders, _ = _query_scan_rows(
+        leaders = _query_scan_rows(
             uow=uow,
             use_case=scan_results_use_case,
             scan_id=scan.scan_id,
