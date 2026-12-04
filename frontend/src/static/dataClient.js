@@ -155,17 +155,25 @@ export const useStaticGroupsRRG = (marketEntry) => {
   }));
 };
 
-export const useStaticScoreboard = (marketEntry) => {
-  const path = marketEntry?.assets?.scoreboard?.path;
-  const { generation, dataRoot } = useStaticGeneration();
-  return useQuery(staticQueryOptions({
-    key: ['staticScoreboard', path],
-    generation,
-    queryFn: () => fetchStaticJson(path, dataRoot),
-    enabled: Boolean(path),
-    gcTime: Infinity,
-  }));
-};
+// A page's primary JSON, shared by the page and the nav prefetch so a
+// prefetch fills the cache entry the page reads.
+const staticJsonQuery = (name, path, { generation, dataRoot }, options = {}) => staticQueryOptions({
+  key: [name, path],
+  generation,
+  queryFn: () => fetchStaticJson(path, dataRoot),
+  enabled: Boolean(path),
+  ...options,
+});
+export const staticScanManifestQuery = (path, generation) => staticJsonQuery('staticScanManifest', path, generation);
+export const staticBreadthQuery = (path, generation) => staticJsonQuery('staticBreadth', path, generation);
+export const staticGroupsQuery = (path, generation) => staticJsonQuery('staticGroups', path, generation);
+export const staticScoreboardQuery = (path, generation) => (
+  staticJsonQuery('staticScoreboard', path, generation, { gcTime: Infinity })
+);
+
+export const useStaticScoreboard = (marketEntry) => useQuery(
+  staticScoreboardQuery(marketEntry?.assets?.scoreboard?.path, useStaticGeneration()),
+);
 
 export const useStaticFactorAttribution = (marketEntry) => {
   const path = marketEntry?.assets?.factor_attribution?.path;

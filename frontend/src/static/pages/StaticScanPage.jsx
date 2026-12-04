@@ -12,7 +12,7 @@ import ResultsTable from '../../components/Scan/ResultsTable';
 import {
   fetchStaticJson,
   resolveStaticMarketEntry,
-  staticQueryOptions,
+  staticScanManifestQuery,
   useStaticGeneration,
   useStaticManifest,
 } from '../dataClient';
@@ -59,12 +59,7 @@ function StaticScanPage() {
   );
   const { generation, dataRoot } = useStaticGeneration();
   const scanPath = marketEntry.pages?.scan?.path;
-  const scanManifestQuery = useQuery(staticQueryOptions({
-    key: ['staticScanManifest', scanPath],
-    generation,
-    queryFn: () => fetchStaticJson(scanPath, dataRoot),
-    enabled: Boolean(scanPath),
-  }));
+  const scanManifestQuery = useQuery(staticScanManifestQuery(scanPath, { generation, dataRoot }));
   // A new data generation must not reset the user's filters, sort or page
   // size: those defaults apply once per scan (market), not per publish.
   const defaultsAppliedFor = useRef(null);

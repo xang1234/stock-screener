@@ -19,9 +19,11 @@ function RSSparkline({ data, trend, width = 60, height = 20 }) {
   const { palette } = useTheme();
   const hasData = Array.isArray(data) && data.length > 0;
   // Raw RS ratios (stock_price / SPY_price), like Google Sheets
-  const { bars, maxIndex, minIndex } = useMemo(() => {
+  // One compound path per colour (normal, max, min) instead of a path per bar:
+  // tables render dozens of these, so 30 nodes per row adds up.
+  const { normalPath, maxPath, minPath } = useMemo(() => {
     if (!hasData) {
-      return { bars: [], maxIndex: -1, minIndex: -1 };
+      return { normalPath: '', maxPath: '', minPath: '' };
     }
 
     const values = data;
@@ -43,7 +45,17 @@ function RSSparkline({ data, trend, width = 60, height = 20 }) {
       domain: [minVal - padding, maxVal + padding],
       maxBarSize: 3,
     });
-    return { bars, maxIndex, minIndex };
+    // Max wins when every value is equal (maxIndex === minIndex). Either index
+    // is -1 when the data holds null/NaN, leaving every bar normal.
+    const normal = [];
+    bars.forEach((rect, index) => {
+      if (index !== maxIndex && index !== minIndex) normal.push(roundedTopRectPath(rect, 1));
+    });
+    return {
+      normalPath: normal.join(' '),
+      maxPath: maxIndex >= 0 ? roundedTopRectPath(bars[maxIndex], 1) : '',
+      minPath: minIndex >= 0 && minIndex !== maxIndex ? roundedTopRectPath(bars[minIndex], 1) : '',
+    };
   }, [data, hasData, width, height]);
 
   // Get trend text and percentage for tooltip
@@ -84,24 +96,11 @@ function RSSparkline({ data, trend, width = 60, height = 20 }) {
     >
       <Box sx={{ width, height, cursor: 'pointer' }}>
         <svg width={width} height={height} style={{ display: 'block' }}>
-          {bars.map((rect, index) => {
-            // Color coding matching Google Sheets, in theme colours:
-            // - Accent: highest value (highcolor)
-            // - Red: lowest value (lowcolor)
-            // - Lighter green: all other bars (color)
-            const extreme = index === maxIndex || index === minIndex;
-            const fillColor = index === maxIndex
-              ? palette.primary.main
-              : index === minIndex ? palette.error.main : palette.success.main;
-            return (
-              <path
-                key={index}
-                d={roundedTopRectPath(rect, 1)}
-                fill={fillColor}
-                fillOpacity={extreme ? 1 : 0.55}
-              />
-            );
-          })}
+          {/* Google Sheets colours, in theme colours: accent for the highest
+              value, red for the lowest, lighter green for the rest. */}
+          {normalPath && <path d={normalPath} fill={palette.success.main} fillOpacity={0.55} />}
+          {maxPath && <path d={maxPath} fill={palette.primary.main} fillOpacity={1} />}
+          {minPath && <path d={minPath} fill={palette.error.main} fillOpacity={1} />}
         </svg>
       </Box>
     </Tooltip>

@@ -28,13 +28,21 @@ import {
   MobileBottomNav,
 } from '../components/Layout/AppNav';
 import { CORE_NAV_ITEMS, mobileNavOffset, safeGutters, useIsMobileShell } from '../components/Layout/shellNav';
+import { useQueryClient } from '@tanstack/react-query';
 import { useStaticMarket } from './StaticMarketContext';
 import {
+  getStaticGeneration,
   getStaticSupportedMarkets,
   getStaticUnavailableMarkets,
   resolveStaticMarketEntry,
+  staticBreadthQuery,
+  staticGroupsQuery,
+  staticScanManifestQuery,
+  staticScoreboardQuery,
   useStaticManifest,
 } from './dataClient';
+import { staticChartIndexQuery } from './chartClient';
+import { staticLoaderForPath } from './staticPageLoaders';
 import { useStaticGenerationLifecycle } from './useStaticGenerationLifecycle';
 import { REPO_URL, SITE_NAME, SITE_TITLE } from './siteMeta';
 import { marketFlag } from '../utils/marketFlags';
@@ -66,6 +74,46 @@ const useMinuteClock = () => {
   return now;
 };
 
+// Hover, focus or touch on a nav item starts loading that page's code and its
+// primary JSON, so the click lands on warm caches. Uses the pages' own query
+// builders, so the prefetch fills the entry the page reads.
+const useStaticNavPrefetch = (marketEntry, generation) => {
+  const queryClient = useQueryClient();
+  // Disabled until the manifest names a generation and the page's path; a
+  // failed query waits for its page to retry it rather than every hover.
+  const ready = (query) => (
+    query.enabled !== false && queryClient.getQueryState(query.queryKey)?.status !== 'error'
+  );
+  const prefetch = (query) => {
+    if (ready(query)) queryClient.prefetchQuery(query);
+  };
+
+  return (path) => {
+    staticLoaderForPath(path)?.().catch(() => {});
+    if (!marketEntry) return;
+    const { pages, assets } = marketEntry;
+    if (path === '/scan') {
+      // The chart index path lives in the scan manifest.
+      const scan = staticScanManifestQuery(pages.scan?.path, generation);
+      if (!ready(scan)) return;
+      queryClient.fetchQuery(scan)
+        .then((manifest) => prefetch(staticChartIndexQuery(manifest?.charts?.path, generation)))
+        .catch(() => {});
+    } else if (path === '/breadth') {
+      prefetch(staticBreadthQuery(pages.breadth?.path, generation));
+    } else if (path === '/groups') {
+      prefetch(staticGroupsQuery(pages.groups?.path, generation));
+    } else if (path === '/scoreboard') {
+      prefetch(staticScoreboardQuery(assets.scoreboard?.path, generation));
+    } else if (path === '/options') {
+      // optionsClient carries the options schema, so it stays out of the shell.
+      import('./optionsClient')
+        .then(({ staticOptionsManifestQuery }) => prefetch(staticOptionsManifestQuery(marketEntry, generation)))
+        .catch(() => {});
+    }
+  };
+};
+
 function StaticLayout({ children }) {
   const isMobile = useIsMobileShell();
   const manifestQuery = useStaticManifest();
@@ -82,6 +130,11 @@ function StaticLayout({ children }) {
     ...(isStaticOptionsAvailable(marketEntry) ? [OPTIONS_NAV_ITEM] : []),
     ...(marketEntry.assets?.scoreboard?.path ? [SCOREBOARD_NAV_ITEM] : []),
   ];
+  // An unavailable market shows no page, so it has nothing to prefetch.
+  const prefetchStaticPage = useStaticNavPrefetch(
+    selectedUnavailable ? null : marketEntry,
+    getStaticGeneration(manifestQuery.data),
+  );
   const { pathname } = useLocation();
   // Title from every route: /options and /scoreboard still render (an unavailable notice) when their nav items are hidden.
   const pageLabel = allNavItems.find((item) => (
@@ -151,7 +204,7 @@ function StaticLayout({ children }) {
           {!isMobile && (
             <>
               <Box sx={{ flexGrow: 1 }} />
-              <DesktopNav items={navItems} />
+              <DesktopNav items={navItems} onIntent={prefetchStaticPage} />
               <Button
                 href={REPO_URL}
                 target="_blank"
@@ -203,6 +256,7 @@ function StaticLayout({ children }) {
       {isMobile && (
         <MobileBottomNav
           items={navItems}
+          onIntent={prefetchStaticPage}
           extras={(close) => (
             <>
               <ListItem>

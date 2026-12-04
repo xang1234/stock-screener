@@ -1,4 +1,10 @@
-import { fetchStaticJson, getStaticGeneration, keepGenerationData, withGeneration } from './dataClient';
+import {
+  fetchStaticJson,
+  getStaticGeneration,
+  keepGenerationData,
+  staticQueryOptions,
+  withGeneration,
+} from './dataClient';
 import {
   normalizeOptionsCommandCenter,
   normalizeOptionsManifest,
@@ -27,6 +33,18 @@ export const getStaticOptionsManifest = async (marketEntry, dataRoot = '') => {
   if (!path) throw new Error('Options Command Center is not advertised for this market');
   const manifest = await fetchStaticJson(path, dataRoot);
   return normalizeOptionsManifest(manifest);
+};
+
+// Shared by the Options page and the nav prefetch. Only the US publishes options.
+export const staticOptionsManifestQuery = (marketEntry, { generation, dataRoot }) => {
+  const path = marketEntry?.pages?.options?.path;
+  return staticQueryOptions({
+    key: ['options-analytics', 'manifest', 'static', marketEntry?.market, path],
+    generation,
+    queryFn: () => getStaticOptionsManifest(marketEntry, dataRoot),
+    enabled: marketEntry?.market === 'US' && Boolean(path),
+    gcTime: Infinity,
+  });
 };
 
 export const getStaticOptionsCommandCenter = async (rawManifest, dataRoot = '') => {

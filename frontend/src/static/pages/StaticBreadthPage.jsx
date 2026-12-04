@@ -19,9 +19,8 @@ import BreadthGroupAttribution from '../components/BreadthGroupAttribution';
 import {
   fetchStaticBreadthContributorIndex,
   fetchStaticBreadthContributors,
-  fetchStaticJson,
   resolveStaticMarketEntry,
-  staticQueryOptions,
+  staticBreadthQuery,
   useStaticGeneration,
   useStaticManifest,
   withGeneration,
@@ -38,12 +37,7 @@ function StaticBreadthPage() {
     [manifestQuery.data, selectedMarket],
   );
   const { generation, dataRoot } = useStaticGeneration();
-  const breadthQuery = useQuery(staticQueryOptions({
-    key: ['staticBreadth', marketEntry.pages?.breadth?.path],
-    generation,
-    queryFn: () => fetchStaticJson(marketEntry.pages.breadth.path, dataRoot),
-    enabled: Boolean(marketEntry.pages?.breadth?.path),
-  }));
+  const breadthQuery = useQuery(staticBreadthQuery(marketEntry.pages?.breadth?.path, { generation, dataRoot }));
   const contributorIndexPath = marketEntry.assets?.breadth_contributors?.index_path;
   const contributorDrilldown = useBreadthContributors({
     market: marketEntry.market,

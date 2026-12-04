@@ -17,9 +17,8 @@ import {
 } from '@mui/material';
 import {
   useStaticManifest,
-  fetchStaticJson,
   resolveStaticMarketEntry,
-  staticQueryOptions,
+  staticGroupsQuery,
   useStaticGeneration,
   useStaticGroupsRRG,
   useStaticGroupMatrix,
@@ -231,12 +230,7 @@ function StaticGroupsPage() {
     [manifestQuery.data, selectedMarket],
   );
   const { generation, dataRoot } = useStaticGeneration();
-  const groupsQuery = useQuery(staticQueryOptions({
-    key: ['staticGroups', marketEntry.pages?.groups?.path],
-    generation,
-    queryFn: () => fetchStaticJson(marketEntry.pages.groups.path, dataRoot),
-    enabled: Boolean(marketEntry.pages?.groups?.path),
-  }));
+  const groupsQuery = useQuery(staticGroupsQuery(marketEntry.pages?.groups?.path, { generation, dataRoot }));
   const chartIndexQuery = useStaticChartIndex(marketEntry.assets?.charts?.path);
   const rrgQuery = useStaticGroupsRRG(marketEntry);
   const rrgAvailable = Boolean(marketEntry.assets?.groups_rrg?.path);

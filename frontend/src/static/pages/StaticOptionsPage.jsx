@@ -6,12 +6,11 @@ import OptionsCommandCenterView from '../../features/options/OptionsCommandCente
 import { useStaticMarket } from '../StaticMarketContext';
 import {
   resolveStaticMarketEntry,
-  staticQueryOptions,
   useStaticGeneration,
   useStaticManifest,
 } from '../dataClient';
 import {
-  getStaticOptionsManifest,
+  staticOptionsManifestQuery,
   staticOptionsCommandCenterQueryOptions,
 } from '../optionsClient';
 
@@ -20,16 +19,8 @@ export default function StaticOptionsPage() {
   const rootManifest = useStaticManifest();
   const { selectedMarket } = useStaticMarket();
   const marketEntry = resolveStaticMarketEntry(rootManifest.data, selectedMarket);
-  const market = marketEntry.market || selectedMarket;
-  const optionsPath = marketEntry.pages?.options?.path;
   const generation = useStaticGeneration();
-  const manifestQuery = useQuery(staticQueryOptions({
-    key: ['options-analytics', 'manifest', 'static', market, optionsPath],
-    generation: generation.generation,
-    queryFn: () => getStaticOptionsManifest(marketEntry, generation.dataRoot),
-    enabled: market === 'US' && Boolean(optionsPath),
-    gcTime: Infinity,
-  }));
+  const manifestQuery = useQuery(staticOptionsManifestQuery(marketEntry, generation));
   const commandOptions = manifestQuery.data
     ? staticOptionsCommandCenterQueryOptions(manifestQuery.data, generation)
     : { queryKey: ['options-analytics', 'command-center', 'static', 'pending'], queryFn: async () => null };
