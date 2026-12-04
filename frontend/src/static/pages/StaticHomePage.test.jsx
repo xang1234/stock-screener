@@ -391,6 +391,87 @@ describe('StaticHomePage', () => {
     });
   });
 
+  it('renders every dashboard section from home.json dashboard_sections without the scan bundle or chart index', async () => {
+    manifest.markets.US.features = { opportunity_state: true };
+    const rowsBySymbol = {
+      '0700.HK': { ...scanChunkPayload.rows[0] },
+      NVDA: { ...scanManifestPayload.initial_rows[0] },
+      AAPL: { ...scanChunkPayload.rows[1] },
+      LEAD01: makeLeaderRow(1),
+      SURV1: {
+        ...makeLeaderRow(5, { symbol: 'SURV1' }),
+        correction_survivor: true,
+        resilience_score: 90,
+        action_state: 'setup_ready',
+        opportunity_state: {},
+      },
+    };
+    homePayload.dashboard_sections = {
+      default_filters: { minVolume: 100_000_000 },
+      top_candidates: {
+        default: ['0700.HK', 'NVDA', 'AAPL'],
+        by_market_cap_min: { 1000000000: ['NVDA', 'AAPL'] },
+      },
+      leaders: { min_volume: 100_000_000, symbols: ['LEAD01'] },
+      correction_survivors: {
+        complete: true,
+        count: 7,
+        counts_by_action_state: { setup_ready: 7 },
+        symbols: ['SURV1'],
+      },
+      rows_by_symbol: rowsBySymbol,
+      chart_entries: [
+        { symbol: 'NVDA', rank: 2, path: 'markets/us/charts/NVDA.json' },
+        { symbol: 'AAPL', rank: 3, path: 'markets/us/charts/AAPL.json' },
+      ],
+    };
+
+    renderWithProviders(<StaticHomePage />);
+
+    const topSection = await screen.findByTestId('top-scan-candidates-section');
+    expect(within(topSection).getByText('0700.HK')).toBeInTheDocument();
+    expect(within(topSection).getByText(/Dollar volume >= 100,000,000/)).toBeInTheDocument();
+    const leadersSection = screen.getByTestId('leaders-in-leading-groups-section');
+    expect(within(leadersSection).getByText('LEAD01')).toBeInTheDocument();
+    expect(within(leadersSection).getByText(/dollar volume >= 100,000,000/)).toBeInTheDocument();
+    const panel = screen.getByTestId('correction-survivors-panel');
+    expect(within(panel).getByText('Total survivors: 7')).toBeInTheDocument();
+    expect(within(panel).getByText('SURV1')).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('combobox', { name: 'Mkt Cap' }));
+    await user.click(await screen.findByRole('option', { name: '>$1B' }));
+    await waitFor(() => {
+      expect(within(topSection).queryByText('0700.HK')).not.toBeInTheDocument();
+    });
+    await user.click(within(topSection).getByText('NVDA'));
+
+    await waitFor(() => {
+      expect(modalSpy.mock.calls.at(-1)?.[0]).toMatchObject({
+        open: true,
+        initialSymbol: 'NVDA',
+        navigationSymbols: ['NVDA', 'AAPL'],
+        chartIndex: {
+          symbols: homePayload.dashboard_sections.chart_entries,
+          generation: 'flat',
+        },
+      });
+    });
+    const fetchedPaths = fetchStaticJson.mock.calls.map(([path]) => path);
+    expect(fetchedPaths).toEqual(['markets/us/home.json']);
+    expect(useStaticChartIndex).not.toHaveBeenCalledWith(expect.anything(), true);
+  });
+
+  it('does not start the scan bundle or chart index while home.json is in flight', async () => {
+    fetchStaticJson.mockImplementation(() => new Promise(() => {}));
+
+    renderWithProviders(<StaticHomePage />);
+
+    await waitFor(() => expect(fetchStaticJson).toHaveBeenCalledWith('markets/us/home.json', ''));
+    expect(fetchStaticJson.mock.calls.map(([path]) => path)).toEqual(['markets/us/home.json']);
+    expect(useStaticChartIndex).not.toHaveBeenCalledWith(expect.anything(), true);
+  });
+
   it('uses the static scan manifest default volume for Daily top candidates', async () => {
     scanManifestPayload.default_filters = { minVolume: 1_300_000 };
     scanManifestPayload.preset_screens = [makeLeadersPresetScreen(1_300_000)];

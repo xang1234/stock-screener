@@ -59,6 +59,11 @@ const DEFAULT_TOP_RESULTS = 20;
 const LEADERS_SCREEN_ID = 'leaders_in_leading_groups';
 const CORRECTION_SURVIVORS_SCREEN_ID = 'correction_survivors';
 
+// home.json's dashboard_sections name rows by symbol; rows_by_symbol holds each once.
+const hydrateDashboardRows = (sections, symbols) => (symbols || [])
+  .map((symbol) => sections.rows_by_symbol[symbol])
+  .filter(Boolean);
+
 const formatNumber = (value, digits = 0) => {
   if (value == null) return '-';
   return Number(value).toLocaleString(undefined, {
@@ -78,9 +83,16 @@ function StaticHomePage() {
   const homeQuery = useQuery(staticQueryOptions({
     key: ['staticHome', marketEntry.pages?.home?.path],
     generation,
-    queryFn: () => fetchStaticJson(marketEntry.pages.home.path, dataRoot),
+    // The generation marks the precomputed chart entries as current (see isCurrentChartIndex).
+    queryFn: async () => ({ ...(await fetchStaticJson(marketEntry.pages.home.path, dataRoot)), generation }),
     enabled: Boolean(marketEntry.pages?.home?.path),
   }));
+  const dashboardSections = homeQuery.data?.dashboard_sections?.rows_by_symbol
+    ? homeQuery.data.dashboard_sections
+    : null;
+  // Wait for home.json: when it carries the dashboard sections, the scan
+  // bundle and chart index are never downloaded.
+  const needsScanBundle = Boolean(homeQuery.data) && !dashboardSections;
   const scanBundleQuery = useQuery(staticQueryOptions({
     key: ['staticHomeScanRows', marketEntry.pages?.scan?.path],
     generation,
@@ -116,10 +128,17 @@ function StaticHomePage() {
           && rowsBySymbol.size >= rowsTotal,
       };
     },
-    enabled: Boolean(marketEntry.pages?.scan?.path),
+    enabled: Boolean(marketEntry.pages?.scan?.path) && needsScanBundle,
     gcTime: Infinity,
   }));
-  const chartIndexQuery = useStaticChartIndex(marketEntry.assets?.charts?.path);
+  const chartIndexQuery = useStaticChartIndex(marketEntry.assets?.charts?.path, needsScanBundle);
+  const homeGeneration = homeQuery.data?.generation;
+  const chartIndex = useMemo(
+    () => (dashboardSections
+      ? { symbols: dashboardSections.chart_entries || [], generation: homeGeneration }
+      : chartIndexQuery.data),
+    [chartIndexQuery.data, dashboardSections, homeGeneration],
+  );
 
   const [chartModalOpen, setChartModalOpen] = useState(false);
   const [selectedChartSymbol, setSelectedChartSymbol] = useState(null);
@@ -127,8 +146,8 @@ function StaticHomePage() {
   const [marketCapMin, setMarketCapMin] = useState('');
   const topGroups = homeQuery.data?.top_groups ?? EMPTY_RESULTS;
   const scanDefaultFilters = useMemo(
-    () => scanBundleQuery.data?.defaultFilters ?? {},
-    [scanBundleQuery.data?.defaultFilters]
+    () => (dashboardSections ? dashboardSections.default_filters : scanBundleQuery.data?.defaultFilters) ?? {},
+    [dashboardSections, scanBundleQuery.data?.defaultFilters]
   );
   const topCandidateFilters = useMemo(
     () => applyScanFilterDefaults({
@@ -138,19 +157,29 @@ function StaticHomePage() {
     [marketCapMin, scanDefaultFilters]
   );
   const scanRows = scanBundleQuery.data?.rows ?? EMPTY_RESULTS;
-  const scanBundleComplete = scanBundleQuery.data?.complete === true;
+  const scanBundleComplete = Boolean(dashboardSections) || scanBundleQuery.data?.complete === true;
   const topResults = useMemo(() => {
+    if (dashboardSections) {
+      const top = dashboardSections.top_candidates || {};
+      return hydrateDashboardRows(
+        dashboardSections,
+        marketCapMin === '' ? top.default : top.by_market_cap_min?.[String(marketCapMin)],
+      );
+    }
     return sortStaticScanRows(
       filterStaticScanRows(scanRows, topCandidateFilters),
       'composite_score',
       'desc'
     ).slice(0, DEFAULT_TOP_RESULTS);
-  }, [scanRows, topCandidateFilters]);
+  }, [dashboardSections, marketCapMin, scanRows, topCandidateFilters]);
   const leadingGroupScreen = useMemo(
     () => scanBundleQuery.data?.presetScreens?.find((screen) => screen.id === LEADERS_SCREEN_ID) ?? null,
     [scanBundleQuery.data?.presetScreens]
   );
   const leadingGroupRows = useMemo(() => {
+    if (dashboardSections) {
+      return hydrateDashboardRows(dashboardSections, dashboardSections.leaders?.symbols);
+    }
     if (!leadingGroupScreen) {
       return EMPTY_RESULTS;
     }
@@ -159,7 +188,7 @@ function StaticHomePage() {
       leadingGroupScreen.sort_by,
       leadingGroupScreen.sort_order
     ).slice(0, DEFAULT_TOP_RESULTS);
-  }, [leadingGroupScreen, scanRows]);
+  }, [dashboardSections, leadingGroupScreen, scanRows]);
   const opportunityStateEnabled = marketEntry.features?.opportunity_state === true;
   const correctionSurvivorsScreen = useMemo(() => {
     if (!opportunityStateEnabled) return null;
@@ -168,26 +197,42 @@ function StaticHomePage() {
     ) ?? null;
   }, [opportunityStateEnabled, scanBundleQuery.data?.presetScreens]);
   const correctionSurvivorRows = useMemo(() => {
-    if (!opportunityStateEnabled || !correctionSurvivorsScreen) return EMPTY_RESULTS;
+    if (!opportunityStateEnabled) return EMPTY_RESULTS;
+    if (dashboardSections) {
+      return hydrateDashboardRows(dashboardSections, dashboardSections.correction_survivors?.symbols);
+    }
+    if (!correctionSurvivorsScreen) return EMPTY_RESULTS;
     return sortStaticScanRows(
       filterStaticScanRows(scanRows, buildFiltersFromPreset(correctionSurvivorsScreen)),
       correctionSurvivorsScreen.sort_by,
       correctionSurvivorsScreen.sort_order,
     );
-  }, [correctionSurvivorsScreen, opportunityStateEnabled, scanRows]);
+  }, [correctionSurvivorsScreen, dashboardSections, opportunityStateEnabled, scanRows]);
   const correctionSurvivorSummary = useMemo(() => {
     if (!opportunityStateEnabled) return null;
+    if (dashboardSections) {
+      const survivors = dashboardSections.correction_survivors;
+      if (survivors?.complete !== true) return buildCorrectionSurvivorSummary([], { complete: false });
+      return {
+        available: true,
+        complete: true,
+        count: survivors.count,
+        counts_by_action_state: survivors.counts_by_action_state,
+        rows: correctionSurvivorRows,
+      };
+    }
     return buildCorrectionSurvivorSummary(correctionSurvivorRows, {
       complete: Boolean(correctionSurvivorsScreen) && scanBundleQuery.data?.complete === true,
     });
   }, [
     correctionSurvivorRows,
     correctionSurvivorsScreen,
+    dashboardSections,
     opportunityStateEnabled,
     scanBundleQuery.data?.complete,
   ]);
 
-  const chartEntries = useMemo(() => chartIndexQuery.data?.symbols || [], [chartIndexQuery.data]);
+  const chartEntries = useMemo(() => chartIndex?.symbols || [], [chartIndex]);
   const chartEnabledSymbols = useMemo(() => new Set(chartEntries.map((e) => e.symbol)), [chartEntries]);
   const topNavigationSymbols = useMemo(
     () => topResults.map((r) => r.symbol).filter((s) => chartEnabledSymbols.has(s)),
@@ -204,7 +249,9 @@ function StaticHomePage() {
       .filter((symbol) => chartEnabledSymbols.has(symbol)),
     [chartEnabledSymbols, correctionSurvivorRows],
   );
-  const leadingGroupMinVolume = leadingGroupScreen?.filters?.minVolume;
+  const leadingGroupMinVolume = dashboardSections
+    ? dashboardSections.leaders?.min_volume
+    : leadingGroupScreen?.filters?.minVolume;
   const leadingGroupSubtitle = leadingGroupMinVolume == null
     ? 'Top 20 by report card: group rank <=40, RS >=80.'
     : `Top 20 by report card: group rank <=40, RS >=80, dollar volume >= ${formatNumber(leadingGroupMinVolume)}.`;
@@ -248,7 +295,7 @@ function StaticHomePage() {
   ), [marketCapMin]);
   // The snapshot renders without waiting on the multi-megabyte scan bundle;
   // only the scan sections hold placeholders until it lands.
-  const scanBundleLoading = scanBundleQuery.isLoading;
+  const scanBundleLoading = !dashboardSections && scanBundleQuery.isLoading;
 
   if (manifestQuery.isLoading || homeQuery.isLoading) {
     return (
@@ -404,7 +451,7 @@ function StaticHomePage() {
         open={chartModalOpen}
         onClose={() => setChartModalOpen(false)}
         initialSymbol={selectedChartSymbol}
-        chartIndex={chartIndexQuery.data}
+        chartIndex={chartIndex}
         navigationSymbols={modalNavigationSymbols}
       />
     </Box>

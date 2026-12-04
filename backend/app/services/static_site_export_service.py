@@ -57,6 +57,7 @@ from app.services.static_chart_bundle_exporter import (
 from app.services.static_cot_section import StaticCotSection
 from app.services.static_group_section_builder import StaticGroupSectionBuilder
 from app.services.static_group_matrix import export_group_matrix
+from app.services.static_home_dashboard_sections import build_dashboard_sections
 from app.services.static_groups_rrg_export import (
     StaticGroupsRRGDatabasePayloadSource,
     StaticGroupsRRGPayloadSource,
@@ -500,6 +501,8 @@ class StaticSiteExportService:
             scan_manifest=scan_manifest,
             breadth_payload=breadth_payload,
             groups_payload=groups_payload,
+            serialized_rows=serialized_rows,
+            chart_manifest=chart_manifest,
         )
         contributor_calculation_signatures = breadth_payload.pop(
             "_contributor_calculation_signatures",
@@ -879,6 +882,8 @@ class StaticSiteExportService:
         scan_manifest: dict[str, Any],
         breadth_payload: dict[str, Any],
         groups_payload: dict[str, Any],
+        serialized_rows: list[dict[str, Any]] | None = None,
+        chart_manifest: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         key_markets = build_key_market_entries(
             db,
@@ -922,7 +927,7 @@ class StaticSiteExportService:
             groups_applicable=market_entry.capabilities.group_rankings,
         )
 
-        return {
+        payload = {
             "schema_version": STATIC_SITE_SCHEMA_VERSION,
             "generated_at": generated_at,
             "as_of_date": snapshot_date,
@@ -941,6 +946,13 @@ class StaticSiteExportService:
             },
             "top_groups": top_groups,
         }
+        if serialized_rows is not None:
+            payload["dashboard_sections"] = build_dashboard_sections(
+                serialized_rows=serialized_rows,
+                scan_manifest=scan_manifest,
+                chart_entries=(chart_manifest or {}).get("entries") or (),
+            )
+        return payload
 
     def _serialize_scan_row(self, row) -> dict[str, Any]:
         return self._scan_bundle_exporter.serialize_scan_row(row)
