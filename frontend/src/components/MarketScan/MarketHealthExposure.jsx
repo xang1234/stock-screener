@@ -1,6 +1,7 @@
-import { Fragment, memo, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useId, useMemo, useRef, useState } from 'react';
 import { Box, Chip, Grid, Paper, Typography, useTheme } from '@mui/material';
 import { monotoneXPath } from '../Scan/sparklineGeometry';
+import useContainerWidth from '../../hooks/useContainerWidth';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -158,27 +159,9 @@ const DEFAULT_TIMELINE_WIDTH = 420;
 const MARGIN = { top: 6, right: 8, bottom: 20, left: 30 };
 const Y_TICKS = [0, 25, 50, 75, 100];
 
-// Paints at a default width on frame 1, then tracks the container's real width.
-function useContainerWidth(ref) {
-  const [width, setWidth] = useState(DEFAULT_TIMELINE_WIDTH);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return undefined;
-    if (el.clientWidth) setWidth(el.clientWidth);
-    if (typeof ResizeObserver === 'undefined') return undefined;
-    const observer = new ResizeObserver(([entry]) => {
-      const next = Math.round(entry.contentRect.width);
-      if (next) setWidth(next);
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [ref]);
-  return width;
-}
-
 function ExposureTimeline({ history, color, palette }) {
   const containerRef = useRef(null);
-  const width = useContainerWidth(containerRef);
+  const width = useContainerWidth(containerRef, DEFAULT_TIMELINE_WIDTH);
   const gradientId = useId();
   const [activeIndex, setActiveIndex] = useState(null);
 
