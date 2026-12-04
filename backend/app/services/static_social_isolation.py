@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from app.infra.serialization import json_safe
+from app.services.static_artifact_io import write_static_json
 
 
 LIVE_ONLY_STATIC_KEY_FRAGMENTS = (
@@ -84,8 +85,4 @@ def write_isolated_json(path: Path, payload: dict[str, Any]) -> None:
         raise StaticSocialIsolationError(
             f"Live-only static key {violation} is forbidden in {path.name}"
         )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(safe_payload, allow_nan=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    write_static_json(path, safe_payload)
