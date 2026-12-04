@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { applyScanFilterDefaults } from '../../features/scan/defaultFilters';
 import { filterStaticScanRows } from '../scanClient';
-import { annotateExpressionMatches } from '../../features/scan/filterExpressionEvaluator';
+import { evaluateExpression } from '../../features/scan/filterExpressionEvaluator';
 
 export function buildFiltersFromPreset(screen) {
   return applyScanFilterDefaults(screen?.filters ?? {});
@@ -20,7 +20,7 @@ export function usePresetScreens({
       screens.map((s) => [
         s.id,
         s.filter_expression
-          ? annotateExpressionMatches(allRows, s.filter_expression).length
+          ? allRows.filter((row) => evaluateExpression(row, s.filter_expression)).length
           : filterStaticScanRows(allRows, buildFiltersFromPreset(s)).length,
       ]),
     );
