@@ -10,13 +10,23 @@ import {
   useStaticManifest,
 } from './dataClient';
 
-// Only the landing page ships with the shell; the rest load on navigation.
-const StaticScanPage = lazy(() => import('./pages/StaticScanPage'));
-const StaticBreadthPage = lazy(() => import('./pages/StaticBreadthPage'));
-const StaticGroupsPage = lazy(() => import('./pages/StaticGroupsPage'));
-const StaticOptionsPage = lazy(() => import('./pages/StaticOptionsPage'));
-const StaticOptionsSymbolPage = lazy(() => import('./pages/StaticOptionsSymbolPage'));
-const StaticScoreboardPage = lazy(() => import('./pages/StaticScoreboardPage'));
+import {
+  loadStaticBreadthPage,
+  loadStaticGroupsPage,
+  loadStaticOptionsPage,
+  loadStaticOptionsSymbolPage,
+  loadStaticScanPage,
+  loadStaticScoreboardPage,
+} from './staticPageLoaders';
+
+// Only the landing page ships with the shell; the rest load on navigation
+// (or earlier, when the nav prefetches them on hover).
+const StaticScanPage = lazy(loadStaticScanPage);
+const StaticBreadthPage = lazy(loadStaticBreadthPage);
+const StaticGroupsPage = lazy(loadStaticGroupsPage);
+const StaticOptionsPage = lazy(loadStaticOptionsPage);
+const StaticOptionsSymbolPage = lazy(loadStaticOptionsSymbolPage);
+const StaticScoreboardPage = lazy(loadStaticScoreboardPage);
 
 function StaticAppContent() {
   const manifestQuery = useStaticManifest();

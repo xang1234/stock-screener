@@ -16,6 +16,8 @@ import hashlib
 import json
 from pathlib import Path
 
+from app.services.static_artifact_io import static_json_text
+
 GENERATIONS_DIRNAME = "g"
 MANIFEST_FILENAME = "manifest.json"
 
@@ -62,5 +64,5 @@ def relocate_into_generation(output_dir: Path) -> str:
 
     manifest["generation"] = generation
     manifest["data_root"] = f"{GENERATIONS_DIRNAME}/{generation}/"
-    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    manifest_path.write_text(static_json_text(manifest), encoding="utf-8")
     return generation

@@ -908,4 +908,105 @@ describe('StaticScanPage', () => {
     expect(screen.getByTestId('results-table-rows')).toHaveTextContent('NVDA,MSFT,AAPL');
     expect(screen.getByText(/143 charts/i)).toBeInTheDocument();
   });
+
+  it('requests chunks concurrently and keeps the table on the first page until hydration completes', async () => {
+    const chunks = [deferred(), deferred(), deferred()];
+    const chunkRows = [
+      [{ symbol: 'MSFT', composite_score: 89.2 }],
+      [{ symbol: 'AAPL', composite_score: 87.1 }],
+      [{ symbol: 'AMZN', composite_score: 85.0 }],
+    ];
+
+    globalThis.fetch = vi.fn(async (url) => {
+      const path = String(url).split('/static-data/')[1];
+      if (path === 'manifest.json') {
+        return { ok: true, status: 200, json: async () => ({ pages: { scan: { path: 'scan/manifest.json' } } }) };
+      }
+      if (path === 'scan/manifest.json') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            as_of_date: '2026-03-31',
+            run_id: 9,
+            sort: { field: 'composite_score', order: 'desc' },
+            default_page_size: 50,
+            rows_total: 4,
+            filter_options: {},
+            initial_rows: [{ symbol: 'NVDA', composite_score: 97.5 }],
+            chunks: chunks.map((_, index) => ({ path: `scan/chunks/chunk-000${index + 1}.json`, count: 1 })),
+          }),
+        };
+      }
+      const chunkMatch = path.match(/^scan\/chunks\/chunk-000(\d)\.json$/);
+      if (chunkMatch) {
+        return { ok: true, status: 200, json: () => chunks[Number(chunkMatch[1]) - 1].promise };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    });
+
+    renderPage();
+
+    // All chunks are in flight before any of them resolves.
+    await waitFor(() => {
+      const requested = globalThis.fetch.mock.calls.map(([url]) => String(url));
+      expect(requested.filter((url) => url.includes('scan/chunks/'))).toHaveLength(3);
+    });
+
+    await act(async () => {
+      chunks[0].resolve({ rows: chunkRows[0] });
+      chunks[1].resolve({ rows: chunkRows[1] });
+    });
+
+    expect(await screen.findByText(/Loading full scan dataset: 3 \/ 4 rows/i)).toBeInTheDocument();
+    expect(screen.getByTestId('results-table-rows')).toHaveTextContent(/^NVDA$/);
+    const symbolsShownMidHydration = resultsTableSpy.mock.calls
+      .flatMap(([props]) => props.results.map((row) => row.symbol));
+    expect(new Set(symbolsShownMidHydration)).toEqual(new Set(['NVDA']));
+
+    await act(async () => {
+      chunks[2].resolve({ rows: chunkRows[2] });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText(/Loading full scan dataset/i)).not.toBeInTheDocument();
+      expect(screen.getByTestId('results-table-rows')).toHaveTextContent('NVDA,MSFT,AAPL,AMZN');
+      expect(screen.getByTestId('results-table-total')).toHaveTextContent('4');
+    });
+  });
+
+  it('surfaces a hydration error when a chunk payload has a non-array rows field', async () => {
+    globalThis.fetch = vi.fn(async (url) => {
+      const path = String(url).split('/static-data/')[1];
+      if (path === 'manifest.json') {
+        return { ok: true, status: 200, json: async () => ({ pages: { scan: { path: 'scan/manifest.json' } } }) };
+      }
+      if (path === 'scan/manifest.json') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            as_of_date: '2026-03-31',
+            run_id: 9,
+            sort: { field: 'composite_score', order: 'desc' },
+            default_page_size: 50,
+            rows_total: 2,
+            filter_options: {},
+            initial_rows: [{ symbol: 'NVDA', composite_score: 97.5 }],
+            chunks: [{ path: 'scan/chunks/chunk-0001.json', count: 2 }],
+          }),
+        };
+      }
+      if (path === 'scan/chunks/chunk-0001.json') {
+        return { ok: true, status: 200, json: async () => ({ rows: {} }) };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    });
+
+    renderPage();
+
+    expect(await screen.findByText(/Background hydration failed/i)).toBeInTheDocument();
+    expect(screen.queryByTestId('filter-panel')).not.toBeInTheDocument();
+    expect(screen.getByTestId('results-table-rows')).toHaveTextContent('NVDA');
+  });
 });

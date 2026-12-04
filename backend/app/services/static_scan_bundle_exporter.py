@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,13 +12,13 @@ from app.domain.scanning.materialization import (
     config_has_opportunity_state_materialization,
 )
 from app.domain.scanning.scoring import is_core_scored
-from app.infra.serialization import json_safe
 from app.schemas.scanning import FilterOptionsResponse, ScanResultItem
 from app.services.feature_run_rs_identity import resolve_feature_run_rs_identity
 from app.services.preset_screens import (
     PRESET_SCREENS,
     resolve_preset_screens_for_defaults,
 )
+from app.services.static_artifact_io import write_static_json
 
 SCAN_BUNDLE_SCHEMA_VERSION = "static-scan-v2"
 SCAN_CHUNK_SIZE = 1000
@@ -278,14 +277,4 @@ class StaticScanBundleExporter:
 
     @staticmethod
     def write_json(path: Path, payload: dict[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(
-                json_safe(payload),
-                allow_nan=False,
-                indent=2,
-                sort_keys=True,
-            )
-            + "\n",
-            encoding="utf-8",
-        )
+        write_static_json(path, payload)

@@ -19,31 +19,58 @@ function RSSparkline({ data, trend, width = 60, height = 20 }) {
   const { palette } = useTheme();
   const hasData = Array.isArray(data) && data.length > 0;
   // Raw RS ratios (stock_price / SPY_price), like Google Sheets
-  const { bars, maxIndex, minIndex } = useMemo(() => {
+  // One compound path per colour (normal, max, min) instead of a path per bar:
+  // tables render dozens of these, so 30 nodes per row adds up.
+  const { normalPath, maxPath, minPath } = useMemo(() => {
     if (!hasData) {
-      return { bars: [], maxIndex: -1, minIndex: -1 };
+      return { normalPath: '', maxPath: '', minPath: '' };
     }
 
     const values = data;
-    const minVal = Math.min(...values);
-    const maxVal = Math.max(...values);
+    let minVal = Infinity;
+    let maxVal = -Infinity;
+    let minIndex = -1;
+    let maxIndex = -1;
+    for (let i = 0; i < values.length; i += 1) {
+      const value = values[i];
+      if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+      if (value < minVal) {
+        minVal = value;
+        minIndex = i;
+      }
+      if (value > maxVal) {
+        maxVal = value;
+        maxIndex = i;
+      }
+    }
+    if (maxIndex === -1) {
+      return { normalPath: '', maxPath: '', minPath: '' };
+    }
 
-    // Find indices of max and min values for color highlighting
-    const maxIndex = values.indexOf(maxVal);
-    const minIndex = values.indexOf(minVal);
-
-    // Add padding to domain for better visualization
     const range = maxVal - minVal || 0.01;
     const padding = range * 0.1;
 
-    const bars = barRects(values, {
+    const safeValues = values.map((value) => (
+      typeof value === 'number' && Number.isFinite(value) ? value : minVal
+    ));
+    const bars = barRects(safeValues, {
       width,
       height,
       margin: 1,
       domain: [minVal - padding, maxVal + padding],
       maxBarSize: 3,
     });
-    return { bars, maxIndex, minIndex };
+    const normal = [];
+    bars.forEach((rect, index) => {
+      const value = values[index];
+      if (typeof value !== 'number' || !Number.isFinite(value)) return;
+      if (index !== maxIndex && index !== minIndex) normal.push(roundedTopRectPath(rect, 1));
+    });
+    return {
+      normalPath: normal.join(' '),
+      maxPath: roundedTopRectPath(bars[maxIndex], 1),
+      minPath: minIndex !== maxIndex ? roundedTopRectPath(bars[minIndex], 1) : '',
+    };
   }, [data, hasData, width, height]);
 
   // Get trend text and percentage for tooltip
@@ -84,24 +111,11 @@ function RSSparkline({ data, trend, width = 60, height = 20 }) {
     >
       <Box sx={{ width, height, cursor: 'pointer' }}>
         <svg width={width} height={height} style={{ display: 'block' }}>
-          {bars.map((rect, index) => {
-            // Color coding matching Google Sheets, in theme colours:
-            // - Accent: highest value (highcolor)
-            // - Red: lowest value (lowcolor)
-            // - Lighter green: all other bars (color)
-            const extreme = index === maxIndex || index === minIndex;
-            const fillColor = index === maxIndex
-              ? palette.primary.main
-              : index === minIndex ? palette.error.main : palette.success.main;
-            return (
-              <path
-                key={index}
-                d={roundedTopRectPath(rect, 1)}
-                fill={fillColor}
-                fillOpacity={extreme ? 1 : 0.55}
-              />
-            );
-          })}
+          {/* Google Sheets colours, in theme colours: accent for the highest
+              value, red for the lowest, lighter green for the rest. */}
+          {normalPath && <path d={normalPath} fill={palette.success.main} fillOpacity={0.55} />}
+          {maxPath && <path d={maxPath} fill={palette.primary.main} fillOpacity={1} />}
+          {minPath && <path d={minPath} fill={palette.error.main} fillOpacity={1} />}
         </svg>
       </Box>
     </Tooltip>

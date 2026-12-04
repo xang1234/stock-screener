@@ -5,7 +5,7 @@ Daily Snapshot payload.
 """
 from typing import Any, List
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
@@ -25,12 +25,12 @@ from ...services.daily_snapshot_service import (
     build_daily_snapshot_payload,
     daily_snapshot_cache_key,
     derived_outputs_version,
-    daily_snapshot_etag,
-    get_or_build_daily_snapshot_payload,
+    get_or_build_daily_snapshot,
     latest_completed_scan,
     serialize_daily_snapshot_payload,
 )
 from ...wiring.bootstrap import get_get_scan_results_use_case, get_uow
+from ._etag import etag_json_response
 
 router = APIRouter()
 
@@ -38,22 +38,6 @@ _market_catalog = get_market_catalog()
 
 # Default symbols for the US Key Markets watchlist.
 DEFAULT_KEY_MARKETS = key_market_watchlist_defaults("US")
-
-
-def _if_none_match_matches(header_value: str | None, etag: str) -> bool:
-    """RFC 7232 weak comparison against a (possibly comma-separated) If-None-Match."""
-    if not header_value:
-        return False
-
-    def opaque(tag: str) -> str:
-        return tag[2:] if tag.startswith("W/") else tag
-
-    target = opaque(etag)
-    for token in header_value.split(","):
-        token = token.strip()
-        if token and (token == "*" or opaque(token) == target):
-            return True
-    return False
 
 
 # The handler returns a raw Response so the cached JSON string is served
@@ -93,26 +77,23 @@ def get_daily_snapshot(
     )
 
     def build_payload_json() -> str:
-        payload = build_daily_snapshot_payload(
-            db,
-            market=code,
-            market_display_name=_market_catalog.get(code).label,
-            scan=scan,
-            uow=uow,
-            scan_results_use_case=use_case,
-        )
+        # One session for every section, so the feature store probes the
+        # scan's run once instead of once per section.
+        with uow:
+            payload = build_daily_snapshot_payload(
+                db,
+                market=code,
+                market_display_name=_market_catalog.get(code).label,
+                scan=scan,
+                uow=uow,
+                scan_results_use_case=use_case,
+            )
         DailySnapshotResponse.model_validate(payload)
         return serialize_daily_snapshot_payload(payload)
 
-    payload_json = get_or_build_daily_snapshot_payload(cache_key, build_payload_json)
-
-    etag = daily_snapshot_etag(payload_json)
-    if _if_none_match_matches(request.headers.get("if-none-match"), etag):
-        return Response(status_code=304, headers={"ETag": etag})
-    return Response(
-        content=payload_json,
-        media_type="application/json",
-        headers={"ETag": etag, "Cache-Control": "private, max-age=60"},
+    payload_json, etag = get_or_build_daily_snapshot(cache_key, build_payload_json)
+    return etag_json_response(
+        request, payload_json, etag, cache_control="private, max-age=60"
     )
 
 

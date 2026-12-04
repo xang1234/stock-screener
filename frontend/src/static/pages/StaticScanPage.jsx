@@ -12,7 +12,7 @@ import ResultsTable from '../../components/Scan/ResultsTable';
 import {
   fetchStaticJson,
   resolveStaticMarketEntry,
-  staticQueryOptions,
+  staticScanManifestQuery,
   useStaticGeneration,
   useStaticManifest,
 } from '../dataClient';
@@ -23,7 +23,7 @@ import {
 } from '../../features/scan/defaultFilters';
 import { normalizeScanFilterOptions } from '../../features/scan/filterOptions';
 import { paginateStaticScanRows, sortStaticScanRows } from '../scanClient';
-import StaticChartViewerModal from '../StaticChartViewerModal';
+import StaticChartViewerModal from '../StaticChartViewerModalLazy';
 import ScreenSelector from '../components/ScreenSelector';
 import { usePresetScreens, buildFiltersFromPreset } from '../hooks/usePresetScreens';
 import { useStaticMarket } from '../StaticMarketContext';
@@ -48,7 +48,8 @@ import {
 } from '../../features/scan/filterState';
 import { PageSkeleton } from '../../components/common/LoadingSkeletons';
 
-const HYDRATION_BATCH_SIZE = 2;
+// Matches the browser's per-origin HTTP/1.1 connection limit.
+const HYDRATION_CONCURRENCY = 6;
 
 function StaticScanPage() {
   const manifestQuery = useStaticManifest();
@@ -59,12 +60,7 @@ function StaticScanPage() {
   );
   const { generation, dataRoot } = useStaticGeneration();
   const scanPath = marketEntry.pages?.scan?.path;
-  const scanManifestQuery = useQuery(staticQueryOptions({
-    key: ['staticScanManifest', scanPath],
-    generation,
-    queryFn: () => fetchStaticJson(scanPath, dataRoot),
-    enabled: Boolean(scanPath),
-  }));
+  const scanManifestQuery = useQuery(staticScanManifestQuery(scanPath, { generation, dataRoot }));
   // A new data generation must not reset the user's filters, sort or page
   // size: those defaults apply once per scan (market), not per publish.
   const defaultsAppliedFor = useRef(null);
@@ -178,48 +174,51 @@ function StaticScanPage() {
     });
 
     let cancelled = false;
-    const hydrateRows = async () => {
-      try {
-        for (let index = 0; index < chunks.length; index += HYDRATION_BATCH_SIZE) {
-          const batch = chunks.slice(index, index + HYDRATION_BATCH_SIZE);
-          const payloads = await Promise.all(batch.map((chunk) => fetchStaticJson(chunk.path, dataRoot)));
-          if (cancelled) {
-            return;
+    // Chunks land out of order; keep each in its slot so the committed rows
+    // follow chunk order. Mid-hydration only the progress count changes, so
+    // the table keeps rendering the exported first page.
+    const chunkRows = new Array(chunks.length);
+    const loadedSymbols = new Set(rowsBySymbol.keys());
+    let nextChunk = 0;
+    let failure = null;
+    const fetchChunks = async () => {
+      while (!cancelled && failure === null && nextChunk < chunks.length) {
+        const index = nextChunk;
+        nextChunk += 1;
+        try {
+          const payload = await fetchStaticJson(chunks[index].path, dataRoot);
+          const rows = payload?.rows === undefined ? [] : payload.rows;
+          if (!Array.isArray(rows)) {
+            throw new Error('Invalid scan chunk payload');
           }
-
-          payloads.forEach((payload) => {
-            (payload.rows || []).forEach((row) => {
-              rowsBySymbol.set(row.symbol, row);
-            });
-          });
-
-          setHydrationState({
-            status: rowsBySymbol.size >= totalRows ? 'complete' : 'loading',
-            rows: Array.from(rowsBySymbol.values()),
-            loadedRows: Math.min(rowsBySymbol.size, totalRows),
-            error: null,
-          });
+          chunkRows[index] = rows;
+        } catch (error) {
+          failure ??= error;
+          return;
         }
-
-        if (!cancelled) {
-          setHydrationState({
-            status: 'complete',
-            rows: Array.from(rowsBySymbol.values()),
-            loadedRows: Math.min(rowsBySymbol.size, totalRows),
-            error: null,
-          });
+        if (cancelled) {
+          return;
         }
-      } catch (error) {
-        if (!cancelled) {
-          const accumulatedRows = Array.from(rowsBySymbol.values());
-          setHydrationState({
-            status: 'error',
-            rows: accumulatedRows,
-            loadedRows: Math.min(accumulatedRows.length, totalRows),
-            error: error instanceof Error ? error.message : 'Unknown hydration error',
-          });
-        }
+        chunkRows[index].forEach((row) => loadedSymbols.add(row.symbol));
+        const loadedRows = Math.min(loadedSymbols.size, totalRows);
+        setHydrationState((previous) => ({ ...previous, loadedRows }));
       }
+    };
+    const hydrateRows = async () => {
+      await Promise.all(
+        Array.from({ length: Math.min(HYDRATION_CONCURRENCY, chunks.length) }, fetchChunks),
+      );
+      if (cancelled) {
+        return;
+      }
+      chunkRows.forEach((rows) => rows?.forEach((row) => rowsBySymbol.set(row.symbol, row)));
+      const rows = Array.from(rowsBySymbol.values());
+      setHydrationState({
+        status: failure ? 'error' : 'complete',
+        rows,
+        loadedRows: Math.min(rows.length, totalRows),
+        error: failure && (failure instanceof Error ? failure.message : 'Unknown hydration error'),
+      });
     };
 
     void hydrateRows();
@@ -319,9 +318,12 @@ function StaticScanPage() {
     ),
     [filteredRows, hydrationComplete, sortBy, sortOrder]
   );
+  // A failed hydration keeps the rows it loaded, so they stay browsable.
+  const pagingEnabled = hydrationComplete || hydrationState.status === 'error';
+  const visiblePage = pagingEnabled ? page : 1;
   const pagedRows = useMemo(
-    () => (hydrationComplete ? paginateStaticScanRows(sortedRows, page, perPage) : filteredRows),
-    [filteredRows, hydrationComplete, page, perPage, sortedRows]
+    () => paginateStaticScanRows(sortedRows, visiblePage, perPage),
+    [perPage, sortedRows, visiblePage]
   );
   const chartsAvailable = chartEnabledSymbols.size > 0;
   const isChartEnabled = useCallback(
@@ -394,7 +396,7 @@ function StaticScanPage() {
 
       {hydrationState.status === 'error' && (
         <Alert severity="warning" sx={{ mb: 2 }}>
-          Background hydration failed. Showing the exported first page only.
+          Background hydration failed. Showing only the rows loaded before the failure.
         </Alert>
       )}
 
@@ -430,13 +432,13 @@ function StaticScanPage() {
 
       <ResultsTable
         results={pagedRows}
-        total={hydrationComplete ? sortedRows.length : pagedRows.length}
-        page={hydrationComplete ? page : 1}
+        total={pagingEnabled ? sortedRows.length : pagedRows.length}
+        page={visiblePage}
         perPage={perPage}
         sortBy={sortBy}
         sortOrder={sortOrder}
-        onPageChange={hydrationComplete ? setPage : () => setPage(1)}
-        onPerPageChange={hydrationComplete ? setPerPage : () => setPage(1)}
+        onPageChange={pagingEnabled ? setPage : () => setPage(1)}
+        onPerPageChange={pagingEnabled ? setPerPage : () => setPage(1)}
         onSortChange={(nextSortBy, nextSortOrder) => {
           if (!hydrationComplete) {
             return;

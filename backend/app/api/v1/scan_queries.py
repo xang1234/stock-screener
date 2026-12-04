@@ -123,6 +123,13 @@ def get_scan_results(
     scan_id: str,
     passes_only: bool = Query(False, description="Show only stocks passing template"),
     include_sparklines: bool = Query(True, description="Include sparkline data"),
+    include_counts: bool = Query(
+        True,
+        description=(
+            "Count matching and unfiltered rows. False skips both counts for "
+            "top-N slices: total is the page's row count, unfiltered_total is 0."
+        ),
+    ),
     detail_level: Literal["table", "full"] = Query(
         "table",
         description="Response detail level. 'table' excludes heavy setup-engine payload fields.",
@@ -143,6 +150,7 @@ def get_scan_results(
                 include_sparklines=include_sparklines,
                 include_setup_payload=include_setup_payload,
                 passes_only=passes_only,
+                include_counts=include_counts,
             ),
         ),
         log_context="Error getting scan results",

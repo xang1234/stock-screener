@@ -47,6 +47,7 @@ from app.services.price_row_normalization import (
     normalize_price_frame,
     stock_price_frames_by_symbol,
 )
+from app.services.static_artifact_io import static_json_text
 from app.services.static_market_artifact_contract import (
     STATIC_MARKET_METADATA_FILENAME,
     STATIC_SCOREBOARD_HORIZONS,
@@ -372,7 +373,7 @@ def write_scoreboard(
     target = market_dir / "scoreboard.json"
     write_atomic(target, json.dumps(payload, allow_nan=False, separators=(",", ":")) + "\n")
     entry["assets"]["scoreboard"] = {"path": f"markets/{market.lower()}/scoreboard.json"}
-    write_atomic(manifest_path, json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    write_atomic(manifest_path, static_json_text(manifest))
     scored_days = sum(_is_scored(day, as_of_date) for day in ledger)
     print(f"{market}: scored {scored_days} of {len(ledger)} ledger days into {len(payload['cohorts'])} cohorts", flush=True)
     return True

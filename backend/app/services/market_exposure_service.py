@@ -582,8 +582,18 @@ def build_exposure_payload(
         return None
 
     start = latest.date - timedelta(days=history_days)
+    # Scalar columns only: each full row also carries a ``components`` blob.
     rows = (
-        db.query(MarketExposure)
+        db.query(
+            MarketExposure.date,
+            MarketExposure.exposure_score,
+            MarketExposure.stance,
+            MarketExposure.cycle_state,
+            MarketExposure.rally_day,
+            MarketExposure.follow_through_day,
+            MarketExposure.follow_through_date,
+            MarketExposure.failed_ftd_date,
+        )
         .filter(
             MarketExposure.market == market,
             MarketExposure.date >= start,

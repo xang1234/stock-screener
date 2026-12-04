@@ -32,6 +32,7 @@ from app.scripts.factor_markets import FACTOR_MARKETS, LocalCapm, describe
 from app.scripts.market_history import read_picks, read_seed
 from app.scripts.scoreboard_ledger import format_timestamp
 from app.services import factor_returns_service
+from app.services.static_artifact_io import static_json_text
 from app.services.factor_attribution_service import (
     ATTRIBUTION_HORIZONS,
     MissingBenchmark,
@@ -156,7 +157,7 @@ def write_factor_attribution(
         market_dir / "factor_attribution.json", json.dumps(payload, allow_nan=False, separators=(",", ":")) + "\n"
     )
     entry["assets"]["factor_attribution"] = {"path": f"markets/{market.lower()}/factor_attribution.json"}
-    write_atomic(manifest_path, json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    write_atomic(manifest_path, static_json_text(manifest))
     for horizon, result in payload["horizons"].items():
         print(f"{market} factor attribution at {horizon} sessions: {result['status']}, {result['fit_days']} fit days", flush=True)
     return payload

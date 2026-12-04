@@ -10,6 +10,7 @@ from typing import Any
 
 from app.domain.relative_strength import BALANCED_RS_FORMULA_VERSION
 from app.services.atomic_directory_publisher import AtomicDirectoryPublisher
+from app.services.static_artifact_io import static_json_text
 from app.services.static_group_matrix import validate_group_matrix_asset
 from app.services.breadth.types import CURRENT_BREADTH_CALCULATION_REVISION
 from app.services.market_session_lag import market_session_lag, publication_late_after
@@ -649,7 +650,7 @@ class StaticArtifactCombiner:
                     else:
                         dropped.unlink(missing_ok=True)
             (stage / "manifest.json").write_text(
-                json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+                static_json_text(manifest),
                 encoding="utf-8",
             )
 

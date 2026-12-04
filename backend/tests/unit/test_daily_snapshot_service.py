@@ -8,7 +8,7 @@ import app.services.daily_snapshot_service as daily_snapshot_service
 import app.services.key_market_history as key_market_history
 import app.services.snapshot_date_coherence as snapshot_date_coherence
 import pytest
-from app.api.v1.market_scan import _if_none_match_matches
+from app.api.v1._etag import if_none_match_matches
 from app.domain.relative_strength import (
     BALANCED_RS_FORMULA_VERSION,
     BALANCED_RS_PRICE_BASIS,
@@ -29,6 +29,7 @@ from app.services.daily_snapshot_service import (
     daily_snapshot_cache_key,
     daily_snapshot_etag,
     get_daily_snapshot_memory_cache,
+    get_or_build_daily_snapshot,
     get_or_build_daily_snapshot_payload,
     set_daily_snapshot_memory_cache,
 )
@@ -228,6 +229,27 @@ class TestSnapshotCacheHelpers:
         db.commit()
         assert version(db, "US") != first
 
+    def test_derived_outputs_version_is_one_statement(self):
+        from sqlalchemy import create_engine, event
+        from sqlalchemy.orm import sessionmaker
+
+        from app.models.market_breadth import MarketBreadth
+        from app.models.market_exposure import MarketExposure
+
+        engine = create_engine("sqlite:///:memory:")
+        MarketBreadth.__table__.create(engine)
+        MarketExposure.__table__.create(engine)
+        db = sessionmaker(engine)()
+        statements = []
+        event.listen(
+            engine, "before_cursor_execute", lambda *args: statements.append(args[2])
+        )
+
+        assert daily_snapshot_service.derived_outputs_version(db, "US") == (
+            "b=none;e=none"
+        )
+        assert len(statements) == 1
+
     def test_cache_key_without_scan(self):
         key = daily_snapshot_cache_key("hk", None)
         assert key == "daily_snapshot:v7:HK:no-scan"
@@ -373,6 +395,98 @@ class TestSnapshotCacheHelpers:
             key,
             now=100.0 + DAILY_SNAPSHOT_CACHE_TTL_SECONDS,
         ) is None
+
+
+class TestSnapshotEtagAndSingleFlight:
+    def setup_method(self):
+        _clear_daily_snapshot_memory_cache()
+
+    def teardown_method(self):
+        _clear_daily_snapshot_memory_cache()
+
+    def test_etag_is_hashed_once_per_cache_fill(self, monkeypatch):
+        key = daily_snapshot_cache_key("us", "scan-abc")
+        hashes = []
+        monkeypatch.setattr(
+            daily_snapshot_service,
+            "daily_snapshot_etag",
+            lambda payload_json: hashes.append(payload_json) or 'W/"x"',
+        )
+
+        for _ in range(3):
+            payload, etag = get_or_build_daily_snapshot(
+                key,
+                lambda: '{"ok":true}',
+                redis_client_factory=lambda: None,
+                now=100.0,
+            )
+            assert (payload, etag) == ('{"ok":true}', 'W/"x"')
+
+        assert hashes == ['{"ok":true}']
+
+    def test_etag_matches_the_payload_hash(self):
+        key = daily_snapshot_cache_key("us", "scan-abc")
+
+        payload, etag = get_or_build_daily_snapshot(
+            key, lambda: '{"ok":true}', redis_client_factory=lambda: None, now=100.0
+        )
+
+        assert etag == daily_snapshot_etag(payload)
+
+    def test_concurrent_misses_on_one_key_build_once(self):
+        import threading
+        import time
+
+        key = daily_snapshot_cache_key("us", "scan-abc")
+        builds = []
+        first_build_started = threading.Event()
+
+        def build():
+            builds.append(1)
+            first_build_started.set()
+            time.sleep(0.1)
+            return '{"ok":true}'
+
+        results = []
+
+        def request():
+            results.append(
+                get_or_build_daily_snapshot_payload(
+                    key, build, redis_client_factory=lambda: None
+                )
+            )
+
+        first = threading.Thread(target=request)
+        first.start()
+        first_build_started.wait(timeout=5)
+        waiters = [threading.Thread(target=request) for _ in range(4)]
+        for thread in waiters:
+            thread.start()
+        for thread in (first, *waiters):
+            thread.join(timeout=5)
+
+        assert len(builds) == 1
+        assert results == ['{"ok":true}'] * 5
+        assert daily_snapshot_service._build_locks == {}
+
+    def test_failed_build_releases_the_key(self):
+        key = daily_snapshot_cache_key("us", "scan-abc")
+
+        def fail():
+            raise RuntimeError("build failed")
+
+        with pytest.raises(RuntimeError):
+            get_or_build_daily_snapshot_payload(
+                key, fail, redis_client_factory=lambda: None
+            )
+
+        assert daily_snapshot_service._build_locks == {}
+        assert (
+            get_or_build_daily_snapshot_payload(
+                key, lambda: '{"ok":true}', redis_client_factory=lambda: None
+            )
+            == '{"ok":true}'
+        )
 
 
 class TestScanFreshness:
@@ -785,22 +899,22 @@ class TestIfNoneMatchMatching:
     ETAG = 'W/"abc123"'
 
     def test_exact_match(self):
-        assert _if_none_match_matches('W/"abc123"', self.ETAG)
+        assert if_none_match_matches('W/"abc123"', self.ETAG)
 
     def test_comma_separated_list(self):
-        assert _if_none_match_matches('W/"other", W/"abc123"', self.ETAG)
+        assert if_none_match_matches('W/"other", W/"abc123"', self.ETAG)
 
     def test_weak_comparison_ignores_weak_prefix(self):
         # RFC 7232 If-None-Match uses weak comparison on both sides.
-        assert _if_none_match_matches('"abc123"', self.ETAG)
+        assert if_none_match_matches('"abc123"', self.ETAG)
 
     def test_star_matches_anything(self):
-        assert _if_none_match_matches("*", self.ETAG)
+        assert if_none_match_matches("*", self.ETAG)
 
     def test_no_match(self):
-        assert not _if_none_match_matches('W/"other"', self.ETAG)
-        assert not _if_none_match_matches("", self.ETAG)
-        assert not _if_none_match_matches(None, self.ETAG)
+        assert not if_none_match_matches('W/"other"', self.ETAG)
+        assert not if_none_match_matches("", self.ETAG)
+        assert not if_none_match_matches(None, self.ETAG)
 
 
 class TestDailySnapshotResponseSchema:
@@ -955,3 +1069,49 @@ class TestDailySnapshotResponseSchema:
         assert key_market["latest_close"] is None
         assert key_market["change_1d"] is None
         assert key_market["history"][-1]["close"] is None
+
+
+def test_daily_snapshot_endpoint_builds_in_one_uow_and_answers_304(monkeypatch):
+    import app.api.v1.market_scan as market_scan
+
+    _clear_daily_snapshot_memory_cache()
+    payload = TestDailySnapshotResponseSchema._payload()
+    entered = []
+
+    class FakeUow:
+        def __enter__(self):
+            entered.append(True)
+            return self
+
+        def __exit__(self, *_exc):
+            return None
+
+    monkeypatch.setattr(market_scan, "latest_completed_scan", lambda _db, _m: None)
+    monkeypatch.setattr(market_scan, "derived_outputs_version", lambda _db, _m: "v")
+    monkeypatch.setattr(
+        market_scan, "build_daily_snapshot_payload", lambda *_a, **_k: payload
+    )
+    monkeypatch.setattr(daily_snapshot_service, "get_redis_client", lambda: None)
+
+    def get(if_none_match=None):
+        headers = {"if-none-match": if_none_match} if if_none_match else {}
+        return market_scan.get_daily_snapshot(
+            SimpleNamespace(headers=headers),
+            market="US",
+            db=object(),
+            uow=FakeUow(),
+            use_case=object(),
+        )
+
+    try:
+        first = get()
+        etag = first.headers["etag"]
+        assert first.status_code == 200
+        assert etag == daily_snapshot_etag(first.body.decode())
+        assert json.loads(first.body)["scan_id"] == "scan-abc"
+        assert entered == [True]
+
+        assert get(etag).status_code == 304
+        assert entered == [True]  # served from memory, no rebuild
+    finally:
+        _clear_daily_snapshot_memory_cache()

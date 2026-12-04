@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { screen } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
 import { renderWithProviders } from '../../test/renderWithProviders';
 import MarketHealthExposure from './MarketHealthExposure';
 
@@ -127,6 +127,63 @@ describe('MarketHealthExposure', () => {
     const ftdQuality = { ftd_date: '2026-11-11', stocks_up_4pct: null, up_4pct_near_high_count: null, near_high_share: null };
     renderWithProviders(<MarketHealthExposure exposure={{ ...SAMPLE, ftd_quality: ftdQuality }} />);
     expect(screen.queryByText(/^FTD /)).not.toBeInTheDocument();
+  });
+
+  it('renders the gauge and timeline as SVG on the first render', () => {
+    renderWithProviders(<MarketHealthExposure exposure={SAMPLE} />);
+    expect(screen.getByRole('img', { name: 'Exposure 42 of 100' })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Exposure score over time' })).toBeInTheDocument();
+    expect(screen.getAllByTestId('timeline-x-tick').map((t) => t.textContent)).toEqual(['Jun 12', 'Jun 15', 'Jun 16']);
+  });
+
+  it.each([
+    ['empty', [], []],
+    ['single-point', [SAMPLE.history[2]], ['Jun 16']],
+  ])('renders the timeline with %s history', (_, history, ticks) => {
+    renderWithProviders(<MarketHealthExposure exposure={{ ...SAMPLE, history }} />);
+    expect(screen.getByRole('img', { name: 'Exposure score over time' })).toBeInTheDocument();
+    expect(screen.queryAllByTestId('timeline-x-tick').map((t) => t.textContent)).toEqual(ticks);
+  });
+
+  it('labels a missing score as unavailable and skips its markers', () => {
+    const history = [{ ...SAMPLE.history[0], exposure_score: null }, ...SAMPLE.history.slice(1)];
+    renderWithProviders(<MarketHealthExposure exposure={{ ...SAMPLE, exposure_score: null, history }} />);
+    expect(screen.getByRole('img', { name: 'Exposure score unavailable' })).toBeInTheDocument();
+    expect(screen.queryAllByTestId('ftd-marker')).toHaveLength(0);
+    expect(screen.getAllByTestId('failed-ftd-marker')).toHaveLength(1);
+  });
+
+  it('draws one marker per follow-through and failed follow-through day', () => {
+    const history = [...SAMPLE.history, { ...SAMPLE.history[0], date: '2026-06-17' }];
+    renderWithProviders(<MarketHealthExposure exposure={{ ...SAMPLE, history }} />);
+    expect(screen.getAllByTestId('ftd-marker')).toHaveLength(2);
+    expect(screen.getAllByTestId('failed-ftd-marker')).toHaveLength(1);
+  });
+
+  it('shows the nearest day in a tooltip on hover and hides it on leave', () => {
+    renderWithProviders(<MarketHealthExposure exposure={SAMPLE} />);
+    const timeline = screen.getByRole('img', { name: 'Exposure score over time' });
+
+    fireEvent.pointerMove(timeline, { clientX: 0 });
+    let tooltip = within(screen.getByTestId('timeline-tooltip'));
+    expect(tooltip.getByText('2026-06-12')).toBeInTheDocument();
+    expect(tooltip.getByText('60 · Uptrend Under Pressure')).toBeInTheDocument();
+    expect(tooltip.getByText('Uptrend')).toBeInTheDocument();
+    expect(tooltip.getByText('● follow-through day')).toBeInTheDocument();
+
+    // jsdom lays out nothing, so the plot spans the 420px default: day 2 sits at x=221.
+    fireEvent.pointerMove(timeline, { clientX: 221 });
+    tooltip = within(screen.getByTestId('timeline-tooltip'));
+    expect(tooltip.getByText('2026-06-15')).toBeInTheDocument();
+    expect(tooltip.getByText('○ failed follow-through day')).toBeInTheDocument();
+
+    fireEvent.pointerMove(timeline, { clientX: 10000 });
+    tooltip = within(screen.getByTestId('timeline-tooltip'));
+    expect(tooltip.getByText('42 · Uptrend Under Pressure')).toBeInTheDocument();
+    expect(tooltip.getByText('Rally attempt, day 3')).toBeInTheDocument();
+
+    fireEvent.pointerLeave(timeline);
+    expect(screen.queryByTestId('timeline-tooltip')).not.toBeInTheDocument();
   });
 
   it('renders a placeholder when there is no exposure data', () => {

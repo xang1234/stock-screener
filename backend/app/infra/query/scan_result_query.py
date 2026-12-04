@@ -185,12 +185,18 @@ def apply_sort_and_paginate(
     query: Query,
     sort: SortSpec,
     page: PageSpec,
+    *,
+    include_total: bool = True,
 ) -> tuple[list, int]:
-    """Apply SQL sort + pagination.  Returns (rows, total_count)."""
-    total = lean_count(query)
+    """Apply SQL sort + pagination.  Returns (rows, total_count).
+
+    Without ``include_total`` the count query is skipped and the total is the
+    page's row count.
+    """
+    total = lean_count(query) if include_total else None
     query = apply_sql_sort(query, sort, _FILTER_FIELD_RESOLVER)
     rows = query.offset(page.offset).limit(page.limit).all()
-    return rows, total
+    return rows, len(rows) if total is None else total
 
 
 def apply_sort_all(query: Query, sort: SortSpec) -> list:

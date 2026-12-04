@@ -1,19 +1,17 @@
-import { Fragment, memo, useMemo } from 'react';
+import { Fragment, memo, useId, useMemo, useRef, useState } from 'react';
 import { Box, Chip, Grid, Paper, Typography, useTheme } from '@mui/material';
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  PolarAngleAxis,
-  RadialBar,
-  RadialBarChart,
-  ReferenceDot,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
-import { format, parseISO } from 'date-fns';
+import { monotoneXPath } from '../Scan/sparklineGeometry';
+import useContainerWidth from '../../hooks/useContainerWidth';
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+// ISO 'YYYY-MM-DD' read as a calendar day, never through Date, so no timezone shifts it.
+function isoParts(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || '');
+  return m && MONTHS[m[2] - 1] ? { month: Number(m[2]), day: Number(m[3]) } : null;
+}
+const shortDate = (iso) => { const d = isoParts(iso); return d ? `${MONTHS[d.month - 1]} ${d.day}` : iso; };
+const slashDate = (iso) => { const d = isoParts(iso); return d ? `${d.month}/${d.day}` : iso; };
 
 // Stance band -> color. Mirrors the backend rubric ordering (high score = green).
 const STANCE_COLORS = {
@@ -80,7 +78,7 @@ function ftdQualityText(quality) {
     templateEntriesText(quality),
   ].filter(Boolean);
   if (!parts.length) return null;
-  return `FTD ${format(parseISO(quality.ftd_date), 'M/d')}: ${parts.join(' · ')}`;
+  return `FTD ${slashDate(quality.ftd_date)}: ${parts.join(' · ')}`;
 }
 
 function humanize(key) {
@@ -95,12 +93,10 @@ function fmt(value, digits = 2) {
   });
 }
 
-function TimelineTooltip({ active, payload }) {
-  if (!active || !payload?.length) return null;
-  const point = payload[0].payload;
+function TimelineTooltip({ point }) {
   const cycle = cycleLabel(point);
   return (
-    <Paper elevation={3} sx={{ p: 1 }}>
+    <Paper elevation={3} sx={{ p: 1, whiteSpace: 'nowrap' }}>
       <Typography variant="caption" sx={{ display: 'block', fontWeight: 600 }}>
         {point.date}
       </Typography>
@@ -126,24 +122,203 @@ function TimelineTooltip({ active, payload }) {
   );
 }
 
+// Semicircle gauge in a fixed 150x150 box: radius 75, ring from 72% to 100%.
+const GAUGE_C = 75;
+const GAUGE_R = 64.5;
+const GAUGE_W = 21;
+
+function gaugeArc(score) {
+  const angle = Math.PI * (1 - score / 100);
+  const x = GAUGE_C + GAUGE_R * Math.cos(angle);
+  const y = GAUGE_C - GAUGE_R * Math.sin(angle);
+  return `M${GAUGE_C - GAUGE_R},${GAUGE_C}A${GAUGE_R},${GAUGE_R},0,0,1,${x.toFixed(3)},${y.toFixed(3)}`;
+}
+
+function ExposureGauge({ score, color, track }) {
+  const value = score == null || Number.isNaN(Number(score)) ? null : Math.min(100, Math.max(0, Number(score)));
+  return (
+    <svg
+      width="100%"
+      height="100%"
+      viewBox="0 0 150 150"
+      role="img"
+      aria-label={value == null ? 'Exposure score unavailable' : `Exposure ${fmt(value, 0)} of 100`}
+      style={{ display: 'block' }}
+    >
+      <path d={gaugeArc(100)} fill="none" stroke={track} strokeWidth={GAUGE_W} strokeLinecap="round" />
+      {/* ponytail: a zero-length round-capped arc would paint a dot, so 0 draws no arc */}
+      {value > 0 && (
+        <path d={gaugeArc(value)} fill="none" stroke={color} strokeWidth={GAUGE_W} strokeLinecap="round" />
+      )}
+    </svg>
+  );
+}
+
+const TIMELINE_HEIGHT = 170;
+const DEFAULT_TIMELINE_WIDTH = 420;
+const MARGIN = { top: 6, right: 8, bottom: 20, left: 30 };
+const Y_TICKS = [0, 25, 50, 75, 100];
+
+function ExposureTimeline({ history, color, palette }) {
+  const containerRef = useRef(null);
+  const width = useContainerWidth(containerRef, DEFAULT_TIMELINE_WIDTH);
+  const gradientId = useId();
+  const [activeIndex, setActiveIndex] = useState(null);
+
+  const plotLeft = MARGIN.left;
+  const plotRight = width - MARGIN.right;
+  const plotBottom = TIMELINE_HEIGHT - MARGIN.bottom;
+  const last = history.length - 1;
+  const step = last > 0 ? (plotRight - plotLeft) / last : 0;
+  const xAt = (i) => (last > 0 ? plotLeft + i * step : (plotLeft + plotRight) / 2);
+  const yAt = (v) => plotBottom - (Math.min(100, Math.max(0, v)) / 100) * (plotBottom - MARGIN.top);
+  const hasScore = (p) => p.exposure_score != null && !Number.isNaN(Number(p.exposure_score));
+
+  // Null scores break the line into separate runs.
+  const segments = [];
+  let run = [];
+  history.forEach((p, i) => {
+    if (hasScore(p)) run.push([xAt(i), yAt(p.exposure_score)]);
+    else if (run.length) { segments.push(run); run = []; }
+  });
+  if (run.length) segments.push(run);
+
+  const tickCount = Math.min(history.length, Math.max(2, Math.floor((plotRight - plotLeft) / 80)));
+  const xTicks = [...new Set(
+    Array.from({ length: tickCount }, (_, k) => (tickCount > 1 ? Math.round((k * last) / (tickCount - 1)) : 0)),
+  )];
+
+  const handlePointer = (event) => {
+    if (!history.length) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const scale = rect.width ? width / rect.width : 1;
+    const x = (event.clientX - rect.left) * scale;
+    setActiveIndex(step ? Math.min(last, Math.max(0, Math.round((x - plotLeft) / step))) : 0);
+  };
+
+  const active = activeIndex != null ? history[activeIndex] : null;
+  const activeX = active ? xAt(activeIndex) : 0;
+  const textStyle = { fontSize: 10, fill: palette.text.secondary };
+  const markers = (flag) => history
+    .map((p, i) => (p[flag] && hasScore(p) ? [xAt(i), yAt(p.exposure_score), p.date] : null))
+    .filter(Boolean);
+
+  return (
+    <Box ref={containerRef} sx={{ position: 'relative', height: TIMELINE_HEIGHT }}>
+      <svg
+        width="100%"
+        height={TIMELINE_HEIGHT}
+        viewBox={`0 0 ${width} ${TIMELINE_HEIGHT}`}
+        role="img"
+        aria-label="Exposure score over time"
+        style={{ display: 'block', touchAction: 'pan-y' }}
+        onPointerDown={handlePointer}
+        onPointerMove={handlePointer}
+        onPointerLeave={() => setActiveIndex(null)}
+      >
+        <defs>
+          <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={color} stopOpacity={0.4} />
+            <stop offset="100%" stopColor={color} stopOpacity={0.02} />
+          </linearGradient>
+        </defs>
+        {Y_TICKS.map((tick) => (
+          <g key={tick}>
+            <line
+              x1={plotLeft}
+              x2={plotRight}
+              y1={yAt(tick)}
+              y2={yAt(tick)}
+              stroke={palette.text.secondary}
+              strokeOpacity={0.3}
+              strokeDasharray="3 3"
+            />
+            <text x={plotLeft - 6} y={yAt(tick)} textAnchor="end" dominantBaseline="middle" style={textStyle}>
+              {tick}
+            </text>
+          </g>
+        ))}
+        {xTicks.map((i) => (
+          <text
+            key={i}
+            data-testid="timeline-x-tick"
+            x={xAt(i)}
+            y={TIMELINE_HEIGHT - 6}
+            textAnchor={last > 0 && i === last ? 'end' : 'middle'}
+            style={textStyle}
+          >
+            {shortDate(history[i].date)}
+          </text>
+        ))}
+        {segments.map((run) => {
+          const line = monotoneXPath(run);
+          if (run.length === 1) return <circle key={run[0][0]} cx={run[0][0]} cy={run[0][1]} r={2.5} fill={color} />;
+          const area = `${line}L${run[run.length - 1][0]},${plotBottom}L${run[0][0]},${plotBottom}Z`;
+          return (
+            <g key={run[0][0]}>
+              <path d={area} fill={`url(#${gradientId})`} />
+              <path d={line} fill="none" stroke={color} strokeWidth={2} />
+            </g>
+          );
+        })}
+        {markers('follow_through').map(([x, y, date]) => (
+          <circle
+            key={date}
+            data-testid="ftd-marker"
+            cx={x}
+            cy={y}
+            r={4}
+            fill={palette.primary.main}
+            stroke={palette.background.paper}
+            strokeWidth={1.5}
+          />
+        ))}
+        {markers('failed_ftd').map(([x, y, date]) => (
+          <circle
+            key={date}
+            data-testid="failed-ftd-marker"
+            cx={x}
+            cy={y}
+            r={4}
+            fill={palette.background.paper}
+            stroke={palette.error.main}
+            strokeWidth={2}
+          />
+        ))}
+        {active && (
+          <g pointerEvents="none">
+            <line x1={activeX} x2={activeX} y1={MARGIN.top} y2={plotBottom} stroke={palette.text.secondary} strokeOpacity={0.5} />
+            {hasScore(active) && (
+              <circle cx={activeX} cy={yAt(active.exposure_score)} r={4} fill={color} stroke={palette.background.paper} strokeWidth={1.5} />
+            )}
+          </g>
+        )}
+      </svg>
+      {active && (
+        <Box
+          data-testid="timeline-tooltip"
+          sx={{
+            position: 'absolute',
+            top: 0,
+            left: `${(activeX / width) * 100}%`,
+            // Flip to the left of the guide in the right half so it never clips.
+            transform: activeX > width / 2 ? 'translateX(calc(-100% - 8px))' : 'translateX(8px)',
+            pointerEvents: 'none',
+            zIndex: 1,
+          }}
+        >
+          <TimelineTooltip point={active} />
+        </Box>
+      )}
+    </Box>
+  );
+}
+
 function MarketHealthExposure({ exposure }) {
   const { palette } = useTheme();
   const color = stanceColor(exposure?.stance);
 
-  const history = useMemo(
-    () =>
-      (exposure?.history || []).map((point) => ({
-        ...point,
-        label: (() => {
-          try {
-            return format(parseISO(point.date), 'MMM d');
-          } catch {
-            return point.date;
-          }
-        })(),
-      })),
-    [exposure?.history],
-  );
+  const history = exposure?.history || [];
 
   // The "why": every score contribution except the starting base.
   const contributions = useMemo(
@@ -151,8 +326,8 @@ function MarketHealthExposure({ exposure }) {
     [exposure?.components],
   );
 
-  const ftdPoints = useMemo(() => history.filter((p) => p.follow_through), [history]);
-  const failedFtdPoints = useMemo(() => history.filter((p) => p.failed_ftd), [history]);
+  const hasFtd = history.some((p) => p.follow_through);
+  const hasFailedFtd = history.some((p) => p.failed_ftd);
 
   if (!exposure) {
     return (
@@ -188,18 +363,7 @@ function MarketHealthExposure({ exposure }) {
         {/* Left: gauge + stance + readout */}
         <Grid item xs={12} md={4}>
           <Box sx={{ position: 'relative', height: 150 }}>
-            <ResponsiveContainer width="100%" height="100%">
-              <RadialBarChart
-                innerRadius="72%"
-                outerRadius="100%"
-                startAngle={180}
-                endAngle={0}
-                data={[{ value: score, fill: color }]}
-              >
-                <PolarAngleAxis type="number" domain={[0, 100]} tick={false} />
-                <RadialBar background dataKey="value" cornerRadius={6} />
-              </RadialBarChart>
-            </ResponsiveContainer>
+            <ExposureGauge score={score} color={color} track={palette.divider} />
             <Box sx={{ position: 'absolute', inset: 0, top: '28%', display: 'flex', flexDirection: 'column', alignItems: 'center', pointerEvents: 'none' }}>
               <Typography sx={{ fontSize: 34, fontWeight: 800, lineHeight: 1, color }}>
                 {fmt(score, 0)}
@@ -240,59 +404,19 @@ function MarketHealthExposure({ exposure }) {
           <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.5 }}>
             <Typography variant="caption" color="text.secondary">Exposure over time</Typography>
             <Box sx={{ display: 'flex', gap: 1 }}>
-              {ftdPoints.length > 0 && (
+              {hasFtd && (
                 <Typography variant="caption" sx={{ color: FTD_COLOR, fontSize: 10, fontWeight: 600 }}>
                   ● follow-through day
                 </Typography>
               )}
-              {failedFtdPoints.length > 0 && (
+              {hasFailedFtd && (
                 <Typography variant="caption" sx={{ color: FAILED_FTD_COLOR, fontSize: 10, fontWeight: 600 }}>
                   ○ failed FTD
                 </Typography>
               )}
             </Box>
           </Box>
-          <Box sx={{ height: 170 }}>
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={history} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
-                <defs>
-                  <linearGradient id="exposureFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor={color} stopOpacity={0.4} />
-                    <stop offset="100%" stopColor={color} stopOpacity={0.02} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} opacity={0.3} />
-                <XAxis dataKey="label" tick={{ fontSize: 10 }} minTickGap={24} />
-                <YAxis domain={[0, 100]} ticks={[0, 25, 50, 75, 100]} tick={{ fontSize: 10 }} width={30} />
-                <Tooltip content={<TimelineTooltip />} />
-                <Area isAnimationActive={false} type="monotone" dataKey="exposure_score" stroke={color} strokeWidth={2} fill="url(#exposureFill)" />
-                {ftdPoints.map((p) => (
-                  <ReferenceDot
-                    key={p.date}
-                    x={p.label}
-                    y={p.exposure_score}
-                    r={4}
-                    fill={palette.primary.main}
-                    stroke={palette.background.paper}
-                    strokeWidth={1.5}
-                    ifOverflow="extendDomain"
-                  />
-                ))}
-                {failedFtdPoints.map((p) => (
-                  <ReferenceDot
-                    key={`failed-${p.date}`}
-                    x={p.label}
-                    y={p.exposure_score}
-                    r={4}
-                    fill={palette.background.paper}
-                    stroke={palette.error.main}
-                    strokeWidth={2}
-                    ifOverflow="extendDomain"
-                  />
-                ))}
-              </AreaChart>
-            </ResponsiveContainer>
-          </Box>
+          <ExposureTimeline history={history} color={color} palette={palette} />
         </Grid>
 
         {/* Far right: transparent "why" breakdown */}

@@ -224,6 +224,7 @@ class StaticChartBundleExporter:
             "symbols_total": len(entries),
             "available": bool(entries),
             "skipped_symbols": skipped_symbols,
+            "entries": entries,
         }
 
     @staticmethod

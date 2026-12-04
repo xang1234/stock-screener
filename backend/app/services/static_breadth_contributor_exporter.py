@@ -13,6 +13,8 @@ from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
+from app.services.static_artifact_io import write_static_json
+
 from .breadth.contributor_query import (
     BreadthContributorSnapshotInconsistent,
     BreadthContributorSnapshotUnavailable,
@@ -41,11 +43,7 @@ class StaticBreadthContributorExporter:
 
     @staticmethod
     def _write_json(path: Path, payload: Any) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(payload, indent=2, sort_keys=True),
-            encoding="utf-8",
-        )
+        write_static_json(path, payload)
 
     def export(
         self,

@@ -286,6 +286,8 @@ class SqlFeatureStoreRepository(FeatureStoreRepository):
 
     def __init__(self, session: Session) -> None:
         self._session = session
+        # ``_require_run`` results for published runs probed in this session.
+        self._published_levels: dict[int, DetailsLevel] = {}
 
     def upsert_snapshot_rows(
         self,
@@ -294,6 +296,7 @@ class SqlFeatureStoreRepository(FeatureStoreRepository):
     ) -> int:
         if not rows:
             return 0
+        self._published_levels.pop(run_id, None)
 
         count = 0
         for i in range(0, len(rows), _BATCH_SIZE):
@@ -428,7 +431,13 @@ class SqlFeatureStoreRepository(FeatureStoreRepository):
         would silently miss such rows, so a run reads them only when every row
         carries them. The probes check NULL flags only, not the blobs, and ride
         on the run lookup so they cost no extra round trip.
+
+        The probes still scan the whole run, so a published run's answer is
+        kept for the rest of the session: its rows no longer change.
         """
+        cached = self._published_levels.get(run_id)
+        if cached is not None:
+            return cached
 
         def missing(column):
             return exists().where(
@@ -439,7 +448,7 @@ class SqlFeatureStoreRepository(FeatureStoreRepository):
 
         found = (
             self._session.query(
-                FeatureRun.id,
+                FeatureRun.status,
                 ~missing(StockFeatureDaily.table_details_json),
                 ~missing(StockFeatureDaily.hot_fields_stored),
             )
@@ -448,10 +457,14 @@ class SqlFeatureStoreRepository(FeatureStoreRepository):
         )
         if found is None:
             raise EntityNotFoundError("FeatureRun", run_id)
-        _id, table_ready, typed_ready = found
+        status, table_ready, typed_ready = found
         if not table_ready:
-            return DetailsLevel.LEGACY
-        return DetailsLevel.TYPED if typed_ready else DetailsLevel.TABLE
+            level = DetailsLevel.LEGACY
+        else:
+            level = DetailsLevel.TYPED if typed_ready else DetailsLevel.TABLE
+        if status == "published":
+            self._published_levels[run_id] = level
+        return level
 
     def _details_field(self, level: DetailsLevel, field: str):
         """``field`` of each row's details, from the cheapest source at ``level``."""
@@ -505,6 +518,7 @@ class SqlFeatureStoreRepository(FeatureStoreRepository):
         *,
         include_sparklines: bool = True,
         include_setup_payload: bool = True,
+        include_counts: bool = True,
     ) -> ResultPage:
         """Query feature store and return results as ScanResultItemDomain.
 
@@ -526,7 +540,11 @@ class SqlFeatureStoreRepository(FeatureStoreRepository):
         )
         q = apply_filter_expression(q, spec.expression, table_details=ready)
         rows, total = apply_sort_and_paginate(
-            q, spec.sort, spec.page, table_details=ready
+            q,
+            spec.sort,
+            spec.page,
+            table_details=ready,
+            include_total=include_counts,
         )
 
         items = tuple(

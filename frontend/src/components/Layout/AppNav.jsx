@@ -28,7 +28,7 @@ const isActive = (item, pathname) => (
 );
 
 // Hover, keyboard focus or a touch says a link is about to be followed; the
-// live shell passes `onIntent` to prefetch the page, the static shell does not.
+// live and static shells pass `onIntent` to prefetch the page.
 const intentHandlers = (onIntent, path) => (onIntent ? {
   onMouseEnter: () => onIntent(path),
   onFocus: () => onIntent(path),

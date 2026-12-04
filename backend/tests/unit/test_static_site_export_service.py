@@ -1439,6 +1439,227 @@ def test_home_payload_builds_key_markets_with_canonical_as_of_date(
     assert payload["freshness"]["date_coherence_status"] == "partial"
 
 
+
+def _dashboard_row(symbol, **overrides):
+    return {
+        "symbol": symbol,
+        "composite_score": 50.0,
+        "minervini_score": 60.0,
+        "canslim_score": None,
+        "volume": 150_000_000,
+        "currency": "USD",
+        "market": "US",
+        "market_cap": 2_000_000_000,
+        "rs_rating": 70,
+        "ibd_group_rank": 90,
+        **overrides,
+    }
+
+
+def _dashboard_scan_manifest(*, capable=True, presets=None):
+    from app.services.preset_screens import (
+        PRESET_SCREENS,
+        resolve_preset_screens_for_defaults,
+    )
+
+    defaults = {"minVolume": 100_000_000}
+    return {
+        "rows_total": 0,
+        "default_filtered_rows_total": 0,
+        "preview_rows": [],
+        "features": {"opportunity_state": capable},
+        "default_filters": defaults,
+        "preset_screens": resolve_preset_screens_for_defaults(
+            PRESET_SCREENS if presets is None else presets, defaults
+        ),
+    }
+
+
+def _build_dashboard_home(service, session_factory, monkeypatch, **kwargs):
+    monkeypatch.setattr(export_module, "build_key_market_entries", lambda *a, **k: [])
+    monkeypatch.setattr(export_module, "build_exposure_payload", lambda *a, **k: {})
+    latest_run = SimpleNamespace(
+        id=42,
+        as_of_date=date(2026, 4, 18),
+        published_at=datetime(2026, 4, 18, 22, 0, 0),
+    )
+    with session_factory() as db:
+        return service._build_home_payload(  # noqa: SLF001 - verifies export assembly contract
+            db=db,
+            generated_at="2026-04-18T22:00:00Z",
+            latest_run=latest_run,
+            market="US",
+            breadth_payload={"payload": {"current": {"date": "2026-04-18"}}},
+            groups_payload={"payload": {"rankings": {"date": "2026-04-18", "rankings": []}}},
+            **kwargs,
+        )
+
+
+def test_home_payload_precomputes_dashboard_sections_like_static_home_page(
+    service_and_session_factory,
+    monkeypatch,
+    tmp_path,
+):
+    service, session_factory = service_and_session_factory
+    rows = [
+        _dashboard_row("THIN", composite_score=100.0, volume=1_000_000),
+        _dashboard_row("IPO1", composite_score=99.5, minervini_score=None),
+        _dashboard_row(
+            "0700.HK",
+            composite_score=99.0,
+            currency="HKD",
+            market="HK",
+            market_cap=3_900_000_000_000,
+            market_cap_usd=500_000_000,
+        ),
+        _dashboard_row("NVDA", composite_score=98.0, rs_rating=95, ibd_group_rank=10),
+        _dashboard_row("AAPL", composite_score=97.0, market_cap=3_000_000_000),
+        _dashboard_row(
+            "KRX", composite_score=96.0, currency="KRW", market="KR", market_cap=5e12
+        ),
+        _dashboard_row(
+            "LEADNULL", composite_score=None, rs_rating=90, ibd_group_rank=5
+        ),
+        _dashboard_row(
+            "SURV1",
+            volume=10_000_000,
+            correction_survivor=True,
+            resilience_score=80.0,
+            action_state="setup_ready",
+        ),
+        _dashboard_row(
+            "SURV2",
+            volume=10_000_000,
+            correction_survivor=True,
+            resilience_score=None,
+            action_state="watch",
+        ),
+        _dashboard_row(
+            "SURV3",
+            volume=10_000_000,
+            correction_survivor=True,
+            resilience_score=90.0,
+            action_state="exit_risk",
+        ),
+        *(
+            _dashboard_row(f"F{index:02d}", composite_score=40.0 - index)
+            for index in range(25)
+        ),
+    ]
+    chart_manifest = {
+        "entries": [
+            {"symbol": "NVDA", "rank": 1, "path": "markets/us/charts/NVDA.json"},
+            {"symbol": "SURV3", "rank": None, "path": "markets/us/charts/SURV3.json"},
+            {"symbol": "F24", "rank": 9, "path": "markets/us/charts/F24.json"},
+        ],
+    }
+
+    payload = _build_dashboard_home(
+        service,
+        session_factory,
+        monkeypatch,
+        scan_manifest=_dashboard_scan_manifest(),
+        serialized_rows=rows,
+        chart_manifest=chart_manifest,
+    )
+    sections = payload["dashboard_sections"]
+
+    assert sections["default_filters"] == {"minVolume": 100_000_000}
+    top = sections["top_candidates"]
+    # Volume floor drops THIN; IPO-only composite ranks after core-scored rows;
+    # a null composite sorts last.
+    assert top["default"][:5] == ["0700.HK", "NVDA", "AAPL", "KRX", "F00"]
+    assert len(top["default"]) == 20
+    assert "THIN" not in top["default"]
+    assert set(top["by_market_cap_min"]) == {
+        "100000000", "200000000", "500000000", "1000000000",
+        "2000000000", "5000000000", "10000000000",
+    }
+    # market_cap_usd wins over native HKD market_cap; non-USD native caps
+    # without market_cap_usd never pass; USD rows fall back to market_cap.
+    assert top["by_market_cap_min"]["500000000"][:3] == ["0700.HK", "NVDA", "AAPL"]
+    assert top["by_market_cap_min"]["1000000000"][:2] == ["NVDA", "AAPL"]
+    assert "KRX" not in top["by_market_cap_min"]["100000000"]
+    assert top["by_market_cap_min"]["5000000000"] == []
+
+    assert sections["leaders"] == {
+        "min_volume": 100_000_000,
+        "symbols": ["NVDA", "LEADNULL"],
+    }
+    assert sections["correction_survivors"] == {
+        "complete": True,
+        "count": 3,
+        "counts_by_action_state": {
+            "exit_risk": 1,
+            "deteriorating": 0,
+            "event_risk": 0,
+            "extended": 0,
+            "data_limited": 0,
+            "setup_ready": 1,
+            "watch": 1,
+        },
+        "symbols": ["SURV3", "SURV1", "SURV2"],
+    }
+
+    referenced = {
+        *top["default"],
+        *(symbol for bucket in top["by_market_cap_min"].values() for symbol in bucket),
+        *sections["leaders"]["symbols"],
+        *sections["correction_survivors"]["symbols"],
+    }
+    assert set(sections["rows_by_symbol"]) == referenced
+    assert "F24" not in referenced
+    assert sections["rows_by_symbol"]["0700.HK"]["market_cap_usd"] == 500_000_000
+    assert sections["chart_entries"] == [
+        {"symbol": "NVDA", "rank": 1, "path": "markets/us/charts/NVDA.json"},
+        {"symbol": "SURV3", "rank": None, "path": "markets/us/charts/SURV3.json"},
+    ]
+
+    export_module.write_isolated_json(tmp_path / "home.json", payload)
+    export_module.assert_live_only_static_isolation(tmp_path)
+
+
+def test_home_payload_dashboard_survivors_follow_capability_and_preset(
+    service_and_session_factory,
+    monkeypatch,
+):
+    service, session_factory = service_and_session_factory
+    rows = [_dashboard_row("SURV1", correction_survivor=True, resilience_score=80.0)]
+
+    disabled = _build_dashboard_home(
+        service,
+        session_factory,
+        monkeypatch,
+        scan_manifest=_dashboard_scan_manifest(capable=False),
+        serialized_rows=rows,
+    )
+    missing_preset = _build_dashboard_home(
+        service,
+        session_factory,
+        monkeypatch,
+        scan_manifest=_dashboard_scan_manifest(presets=[]),
+        serialized_rows=rows,
+    )
+    legacy = _build_dashboard_home(
+        service,
+        session_factory,
+        monkeypatch,
+        scan_manifest=_dashboard_scan_manifest(),
+    )
+
+    assert disabled["dashboard_sections"]["correction_survivors"] is None
+    survivors = missing_preset["dashboard_sections"]["correction_survivors"]
+    assert survivors["complete"] is False
+    assert survivors["count"] == 0
+    assert survivors["symbols"] == []
+    assert set(survivors["counts_by_action_state"].values()) == {0}
+    assert missing_preset["dashboard_sections"]["leaders"] == {
+        "min_volume": None,
+        "symbols": [],
+    }
+    assert missing_preset["dashboard_sections"]["chart_entries"] == []
+    assert "dashboard_sections" not in legacy
+
 def test_static_default_min_volume_filters_notional_turnover_not_share_count():
     rows = [
         {"symbol": "LOCAL_LIQUID", "volume": 5_000_000, "avg_volume_shares": 1_000},
@@ -4543,3 +4764,30 @@ def test_build_groups_payload_rejects_market_rs_run_date_mismatch(
             _build_balanced_groups_payload(service, db, latest_run)
 
     assert exc_info.value.section == "groups"
+
+
+def test_build_dashboard_sections_breaks_symbol_ties_in_code_point_order_at_cutoff():
+    from app.services.static_home_dashboard_sections import build_dashboard_sections
+
+    lead_rows = [
+        {
+            "symbol": f"A{i:02d}",
+            "composite_score": 99.0 - i * 0.1,
+            "minervini_score": 80.0,
+            "volume": 200_000_000,
+        }
+        for i in range(19)
+    ]
+    tied_rows = [
+        {"symbol": "BRK_B", "composite_score": 90.0, "minervini_score": 80.0, "volume": 200_000_000},
+        {"symbol": "BRK.B", "composite_score": 90.0, "minervini_score": 80.0, "volume": 200_000_000},
+        {"symbol": "BRK-B", "composite_score": 90.0, "minervini_score": 80.0, "volume": 200_000_000},
+    ]
+
+    sections = build_dashboard_sections(
+        serialized_rows=[*lead_rows, *tied_rows],
+        scan_manifest={"default_filters": {"minVolume": 100_000_000}, "preset_screens": []},
+    )
+
+    assert len(sections["top_candidates"]["default"]) == 20
+    assert sections["top_candidates"]["default"][-1] == "BRK-B"

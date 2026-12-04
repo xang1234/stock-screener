@@ -214,6 +214,7 @@ describe('DailyMarketSnapshotTab', () => {
           sort_order: 'desc',
           min_volume: 100_000_000,
           min_market_cap_usd: 1_000_000_000,
+          include_counts: false,
         })
       );
     });
@@ -266,9 +267,38 @@ describe('DailyMarketSnapshotTab', () => {
           open: true,
           initialSymbol: '0700.HK',
           navigationSymbolsOverride: ['0700.HK', 'AAPL'],
+          currentPageResults: [
+            expect.objectContaining({ symbol: '0700.HK', currency: 'HKD' }),
+            expect.objectContaining({ symbol: 'AAPL' }),
+          ],
         })
       );
     });
+  });
+
+  it('opens a leader chart with the leader rows for navigation', async () => {
+    renderWithProviders(<DailyMarketSnapshotTab />);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByText('LEAD'));
+
+    await waitFor(() => {
+      expect(chartModalSpy).toHaveBeenLastCalledWith(expect.objectContaining({
+        open: true,
+        initialSymbol: 'LEAD',
+        navigationSymbolsOverride: ['LEAD'],
+        currentPageResults: [expect.objectContaining({ symbol: 'LEAD', company_name: 'Leader Corp' })],
+      }));
+    });
+  });
+
+  it('holds a labelled skeleton while the snapshot loads', () => {
+    getDailySnapshot.mockReturnValue(new Promise(() => {}));
+
+    renderWithProviders(<DailyMarketSnapshotTab />);
+
+    expect(screen.getByRole('status')).toHaveTextContent('Loading daily snapshot');
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
   });
 
   it('renders the live survivor aggregate in backend order with counts, posture, evidence, and daily telemetry seam', async () => {

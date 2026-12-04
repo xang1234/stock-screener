@@ -40,14 +40,25 @@ export default defineConfig(({ mode }) => {
   const configuredBase = env.VITE_BASE_PATH || '/';
   const base = configuredBase.endsWith('/') ? configuredBase : `${configuredBase}/`;
   const siteUrl = env.VITE_SITE_URL && (env.VITE_SITE_URL.endsWith('/') ? env.VITE_SITE_URL : `${env.VITE_SITE_URL}/`);
+  const isStaticSite = env.VITE_STATIC_SITE === 'true';
 
   return {
     base,
     plugins: [
       react(),
       optionsValidatorsPlugin(),
-      ...(env.VITE_STATIC_SITE === 'true' ? [staticSiteMetaPlugin(siteUrl)] : []),
+      ...(isStaticSite ? [staticSiteMetaPlugin(siteUrl)] : []),
     ],
+    resolve: {
+      alias: {
+        // The static site boots from its own root so no live-app code
+        // (Layout, providers, axios, persistence) reaches its entry chunk.
+        '@app-entry': fileURLToPath(new URL(
+          isStaticSite ? './src/static/StaticEntryApp.jsx' : './src/App.jsx',
+          import.meta.url,
+        )),
+      },
+    },
     test: {
       environment: 'jsdom',
       globals: true,
@@ -80,7 +91,11 @@ export default defineConfig(({ mode }) => {
             'react-vendor': [
               'react', 'react-dom', 'react-router-dom',
               '@tanstack/react-query', '@tanstack/react-virtual',
-              '@tanstack/react-query-persist-client', '@tanstack/query-sync-storage-persister',
+              // Cache persistence is live-only; listing it here would ship it
+              // in the static site's eager vendor chunk.
+              ...(isStaticSite ? [] : [
+                '@tanstack/react-query-persist-client', '@tanstack/query-sync-storage-persister',
+              ]),
             ],
             // Only loads with the (lazy) candlestick chart modals.
             'price-charts-vendor': ['lightweight-charts'],

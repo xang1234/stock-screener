@@ -336,21 +336,37 @@ class BootstrapReadinessService:
         return BootstrapReadiness(
             empty_system=self.is_empty_system(db),
             market_results={
-                market: MarketBootstrapReadiness(
-                    market=market,
-                    core_ready=self.has_core_market_data(db, market),
-                    scan_ready=self.has_completed_auto_scan(
-                        db,
-                        market,
-                        bootstrap_started_at=bootstrap_started_at,
-                    ),
-                    rs_ready=(
-                        market not in awaiting_publication
-                        or self.has_balanced_publication(db, market)
-                    ),
+                market: self.evaluate_market(
+                    db,
+                    market,
+                    bootstrap_started_at=bootstrap_started_at,
+                    awaiting_balanced_publication=market in awaiting_publication,
                 )
                 for market in normalized_markets
             },
+        )
+
+    def evaluate_market(
+        self,
+        db: Session,
+        market: str,
+        *,
+        bootstrap_started_at: datetime | None = None,
+        awaiting_balanced_publication: bool = False,
+    ) -> MarketBootstrapReadiness:
+        market = self.normalize_market(market)
+        return MarketBootstrapReadiness(
+            market=market,
+            core_ready=self.has_core_market_data(db, market),
+            scan_ready=self.has_completed_auto_scan(
+                db,
+                market,
+                bootstrap_started_at=bootstrap_started_at,
+            ),
+            rs_ready=(
+                not awaiting_balanced_publication
+                or self.has_balanced_publication(db, market)
+            ),
         )
 
     def stage_status(self, db: Session, market: str) -> dict[str, str]:

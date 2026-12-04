@@ -53,4 +53,39 @@ describe('RSSparkline', () => {
     expect(bars.map((bar) => bar.getAttribute('fill-opacity'))).toEqual(['0.55', '1', '1']);
     expect(numbers(bars[0].getAttribute('d')).slice(0, 2)).toEqual([8.5, 11]);
   });
+
+  it('draws 30 bars as one compound path per colour', () => {
+    const data = Array.from({ length: 30 }, (_, i) => 10 + Math.sin(i));
+    const { container } = renderWithProviders(<RSSparkline data={data} trend={1} />);
+    const paths = [...container.querySelectorAll('svg path')];
+
+    expect(paths).toHaveLength(3);
+    const fills = paths.map((p) => p.getAttribute('fill'));
+    expect(new Set(fills).size).toBe(3);
+    expect(paths.map((p) => p.getAttribute('fill-opacity'))).toEqual(['0.55', '1', '1']);
+    // Every bar is still drawn: 28 normal subpaths plus the max and min bars.
+    expect(paths[0].getAttribute('d').match(/M/g)).toHaveLength(28);
+  });
+
+  it('marks only the first bar of flat data, as the highest', () => {
+    const { container } = renderWithProviders(<RSSparkline data={[5, 5, 5]} trend={0} />);
+    const [normal, max, ...rest] = [...container.querySelectorAll('svg path')];
+
+    expect(rest).toHaveLength(0);
+    expect(normal.getAttribute('d').match(/M/g)).toHaveLength(2);
+    expect(max.getAttribute('fill-opacity')).toBe('1');
+    expect(max.getAttribute('fill')).not.toBe(normal.getAttribute('fill'));
+  });
+
+  it('ignores non-finite values without emitting NaN coordinates', () => {
+    const { container } = renderWithProviders(
+      <RSSparkline data={[1.0, null, Number.NaN, 1.4, 1.2]} trend={1} />,
+    );
+    const paths = [...container.querySelectorAll('svg path')];
+
+    expect(paths).toHaveLength(3);
+    paths.forEach((p) => {
+      expect(p.getAttribute('d')).not.toContain('NaN');
+    });
+  });
 });

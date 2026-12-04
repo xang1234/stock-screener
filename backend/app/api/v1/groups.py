@@ -5,7 +5,7 @@ Provides access to current and historical group rankings,
 rank movers, and manual calculation triggers.
 """
 import logging
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 from datetime import date, datetime, timedelta, timezone
 
@@ -26,6 +26,7 @@ from ...schemas.groups import (
     BackfillRequest,
 )
 from ...schemas.ui_view_snapshot import UISnapshotEnvelope
+from ._etag import etag_json_response
 from ...domain.analytics.scope import market_scope_tag
 from ...domain.markets.catalog import get_market_catalog
 from ...services.group_rankings_cache import cached_group_payload
@@ -403,6 +404,7 @@ def get_rrg(
 
 @router.get("/bootstrap", response_model=UISnapshotEnvelope)
 def get_groups_bootstrap(
+    request: Request,
     market: str = Query("US", description=MARKET_QUERY_DESCRIPTION),
     db: Session = Depends(get_db),
     snapshot_service=Depends(get_ui_snapshot_service),
@@ -412,7 +414,12 @@ def get_groups_bootstrap(
     if normalized_market == "US":
         snapshot = snapshot_service.get_groups_bootstrap()
         if snapshot is not None and not snapshot.is_stale:
-            return UISnapshotEnvelope(**snapshot.to_dict())
+            return etag_json_response(
+                request,
+                snapshot.envelope_json,
+                snapshot.etag,
+                cache_control="private, no-cache",
+            )
 
     try:
         payload = _build_groups_payload(db, market=normalized_market)

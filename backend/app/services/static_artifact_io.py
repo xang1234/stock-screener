@@ -77,19 +77,24 @@ def safe_artifact_path(
     return resolved
 
 
+def static_json_text(payload: Any) -> str:
+    """Compact, key-sorted, finite JSON: the one encoding every published static file uses."""
+    return (
+        json.dumps(json_safe(payload), allow_nan=False, separators=(",", ":"), sort_keys=True)
+        + "\n"
+    )
+
+
 def write_static_json(path: Path, payload: dict[str, Any]) -> None:
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(
-        json.dumps(json_safe(payload), allow_nan=False, indent=2, sort_keys=True)
-        + "\n",
-        encoding="utf-8",
-    )
+    destination.write_text(static_json_text(payload), encoding="utf-8")
 
 
 __all__ = [
     "load_finite_json",
     "require_finite_json",
     "safe_artifact_path",
+    "static_json_text",
     "write_static_json",
 ]

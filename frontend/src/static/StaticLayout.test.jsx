@@ -1,11 +1,27 @@
-import { act, fireEvent, screen, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderWithProviders } from '../test/renderWithProviders';
 import { STATIC_MARKET_STORAGE_KEY, StaticMarketProvider } from './StaticMarketContext';
 import StaticLayout from './StaticLayout';
 import { SITE_TITLE } from './siteMeta';
-import { STATIC_GENERATION_EXPIRED_EVENT } from './dataClient';
+import {
+  STATIC_GENERATION_EXPIRED_EVENT,
+  getStaticGeneration,
+  staticBreadthQuery,
+  staticScanManifestQuery,
+} from './dataClient';
+import { staticChartIndexQuery } from './chartClient';
+
+const loaders = vi.hoisted(() => ({
+  '/scan': vi.fn(() => Promise.resolve({})),
+  '/breadth': vi.fn(() => Promise.resolve({})),
+  '/groups': vi.fn(() => Promise.resolve({})),
+}));
+
+vi.mock('./staticPageLoaders', () => ({
+  staticLoaderForPath: (path) => loaders[path] ?? null,
+}));
 
 const manifest = {
   default_market: 'US',
@@ -20,13 +36,14 @@ const manifest = {
 };
 
 const refetch = vi.fn();
+const manifestState = vi.hoisted(() => ({ loaded: true }));
 
 vi.mock('./dataClient', async (importOriginal) => ({
   ...(await importOriginal()),
-  useStaticManifest: () => ({ data: manifest, refetch, isFetching: false }),
+  useStaticManifest: () => ({ data: manifestState.loaded ? manifest : undefined, refetch, isFetching: false }),
 }));
 
-const renderLayout = (initialEntry = '/') => renderWithProviders(
+const renderLayout = (initialEntry = '/', options) => renderWithProviders(
   <MemoryRouter initialEntries={[initialEntry]}>
     <StaticMarketProvider
       supportedMarkets={manifest.supported_markets}
@@ -36,6 +53,7 @@ const renderLayout = (initialEntry = '/') => renderWithProviders(
       <StaticLayout><div data-testid="page">page</div></StaticLayout>
     </StaticMarketProvider>
   </MemoryRouter>,
+  options,
 );
 
 describe('StaticLayout market selector', () => {
@@ -178,6 +196,75 @@ describe('StaticLayout publication status chip (#503)', () => {
     renderLayout();
 
     expect(screen.queryByRole('status', { name: /^US data status/ })).not.toBeInTheDocument();
+  });
+});
+
+describe('StaticLayout nav intent prefetch', () => {
+  const PAGES = {
+    scan: { path: 'us/scan/manifest.json' },
+    breadth: { path: 'us/breadth.json' },
+    groups: { path: 'us/groups.json' },
+  };
+  const PAYLOADS = {
+    'us/scan/manifest.json': { charts: { path: 'us/charts/index.json' } },
+    'us/charts/index.json': { symbols: {} },
+    'us/breadth.json': { rows: [] },
+    'us/groups.json': { rows: [] },
+  };
+  const fetchMock = vi.fn(async (url) => {
+    const path = Object.keys(PAYLOADS).find((p) => String(url).endsWith(p));
+    return path
+      ? { ok: true, status: 200, json: async () => PAYLOADS[path] }
+      : { ok: false, status: 500, json: async () => ({}) };
+  });
+  const generation = getStaticGeneration(manifest);
+
+  beforeEach(() => {
+    manifest.markets.US.pages = PAGES;
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    manifest.markets.US.pages = {};
+    manifestState.loaded = true;
+    vi.unstubAllGlobals();
+    fetchMock.mockClear();
+    Object.values(loaders).forEach((loader) => loader.mockClear());
+  });
+
+  it('loads the page code and its JSON into the key the page reads', async () => {
+    const { queryClient } = renderLayout('/');
+
+    fireEvent.mouseEnter(screen.getByRole('link', { name: 'Breadth' }));
+
+    expect(loaders['/breadth']).toHaveBeenCalledOnce();
+    const { queryKey } = staticBreadthQuery(PAGES.breadth.path, generation);
+    await waitFor(() => expect(queryClient.getQueryData(queryKey)).toEqual(PAYLOADS['us/breadth.json']));
+  });
+
+  it('follows the scan manifest to its chart index on focus', async () => {
+    const { queryClient } = renderLayout('/');
+
+    fireEvent.focus(screen.getByRole('link', { name: 'Scan' }));
+
+    expect(loaders['/scan']).toHaveBeenCalledOnce();
+    const chartKey = staticChartIndexQuery('us/charts/index.json', generation).queryKey;
+    await waitFor(() => expect(queryClient.getQueryData(chartKey)).toEqual({ symbols: {}, generation: 'g1' }));
+    expect(queryClient.getQueryData(staticScanManifestQuery(PAGES.scan.path, generation).queryKey))
+      .toEqual(PAYLOADS['us/scan/manifest.json']);
+  });
+
+  it('loads only the page code before the manifest has loaded', async () => {
+    manifestState.loaded = false;
+    renderLayout('/');
+
+    fireEvent.mouseEnter(screen.getByRole('link', { name: 'Groups' }));
+    fireEvent.touchStart(screen.getByRole('link', { name: 'Scan' }));
+
+    expect(loaders['/groups']).toHaveBeenCalledOnce();
+    expect(loaders['/scan']).toHaveBeenCalledOnce();
+    await act(async () => {});
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 

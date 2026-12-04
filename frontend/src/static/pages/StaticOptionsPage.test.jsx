@@ -14,7 +14,11 @@ vi.mock('../dataClient', async (importOriginal) => ({
   resolveStaticMarketEntry: (manifest) => manifest.markets.US,
 }));
 vi.mock('../optionsClient', () => ({
-  getStaticOptionsManifest: vi.fn(() => Promise.resolve(optionsManifestFixture)),
+  staticOptionsManifestQuery: vi.fn(() => ({
+    queryKey: ['static-options-manifest'],
+    queryFn: () => Promise.resolve(optionsManifestFixture),
+    staleTime: Infinity,
+  })),
   staticOptionsCommandCenterQueryOptions: vi.fn(() => ({
     queryKey: ['static-options-command'],
     queryFn: () => Promise.resolve(commandCenterFixture),

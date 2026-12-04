@@ -1,6 +1,6 @@
 // One loader per page, shared by the router's lazy() and the prefetchers, so
-// a page whose code was fetched early is the module the router renders.
-export const loadMarketScanPage = () => import('./pages/MarketScanPage');
+// a page whose code was fetched early is the module the router renders. The
+// landing page (/) ships in the entry chunk, so it has no loader.
 export const loadScanPage = () => import('./pages/ScanPage');
 export const loadStockDetails = () => import('./components/Stock/StockDetails');
 export const loadBreadthPage = () => import('./pages/BreadthPage');
@@ -13,7 +13,6 @@ export const loadOptionsPage = () => import('./pages/OptionsPage');
 export const loadOptionsSymbolPage = () => import('./pages/OptionsSymbolPage');
 
 const PATH_LOADERS = {
-  '/': loadMarketScanPage,
   '/scan': loadScanPage,
   '/breadth': loadBreadthPage,
   '/groups': loadGroupRankingsPage,

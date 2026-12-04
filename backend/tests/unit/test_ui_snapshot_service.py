@@ -985,3 +985,107 @@ def test_market_breadth_dict_carries_participation():
     assert payload["down_20pct_from_high_pct"] == 45.0
     assert payload["up_4pct_near_high_count"] == 6
     assert payload["off_high_eligible_count"] == 100
+
+
+def test_snapshot_reads_skip_the_payload_until_a_republish():
+    from sqlalchemy import event
+
+    engine = create_engine("sqlite:///:memory:")
+    Session = sessionmaker(bind=engine)
+    Base.metadata.create_all(engine)
+    service = UISnapshotService(Session)
+
+    def read(db, source_revision="rev-1"):
+        return service._get_snapshot(  # noqa: SLF001
+            db=db,
+            view_key="test_view",
+            variant_key="default",
+            source_revision=source_revision,
+        )
+
+    with Session() as db:
+        service._publish(  # noqa: SLF001
+            db=db,
+            view_key="test_view",
+            variant_key="default",
+            source_revision="rev-1",
+            payload={"value": 1},
+        )
+        first = read(db)
+        statements = []
+        event.listen(
+            engine, "before_cursor_execute", lambda *args: statements.append(args[2])
+        )
+
+        assert read(db) is first
+        assert len(statements) == 1
+        assert "payload_json" not in statements[0]
+        stale = read(db, "rev-2")
+        assert stale.is_stale is True and stale.payload == {"value": 1}
+        assert read(db, "rev-2") is stale
+
+        # Same source revision: the row is updated in place, under the same id.
+        service._publish(  # noqa: SLF001
+            db=db,
+            view_key="test_view",
+            variant_key="default",
+            source_revision="rev-1",
+            payload={"value": 2},
+        )
+        republished = read(db)
+
+    assert republished.snapshot_revision == first.snapshot_revision
+    assert republished.payload == {"value": 2}
+    assert republished.etag != first.etag
+
+
+def test_snapshot_cache_miss_keys_entry_by_payload_row_timestamp():
+    """A same-revision republish between header read and payload read must not
+    cache the newer payload under the older published_at key."""
+    engine = create_engine("sqlite:///:memory:")
+    Session = sessionmaker(bind=engine)
+    Base.metadata.create_all(engine)
+    service = UISnapshotService(Session)
+
+    t1 = datetime(2026, 4, 1, 10, 0, 0)
+    t2 = datetime(2026, 4, 1, 10, 1, 0)
+    with Session() as db:
+        first = service._publish(  # noqa: SLF001
+            db=db,
+            view_key="test_view",
+            variant_key="default",
+            source_revision="rev-1",
+            payload={"value": 1},
+        )
+        row = db.get(UIViewSnapshot, int(first.snapshot_revision))
+        row.published_at = t1
+        db.commit()
+
+        # Simulate a concurrent republish occurring right after the header query.
+        original_query = db.query
+        mutated = {"done": False}
+
+        def query_with_concurrent_republish(*entities, **kwargs):
+            if (
+                not mutated["done"]
+                and len(entities) == 3
+                and entities[2] is UIViewSnapshot.payload_json
+            ):
+                mutated["done"] = True
+                with Session() as other:
+                    target = other.get(UIViewSnapshot, int(first.snapshot_revision))
+                    target.payload_json = {"value": 2}
+                    target.published_at = t2
+                    other.commit()
+            return original_query(*entities, **kwargs)
+
+        db.query = query_with_concurrent_republish  # type: ignore[method-assign]
+        result = service._get_current(db, view_key="test_view", variant_key="default")  # noqa: SLF001
+
+    assert result is not None
+    assert result.payload == {"value": 2}
+    assert result.published_at == t2
+    old_key = ("test_view", "default", int(first.snapshot_revision), "rev-1", t1)
+    new_key = ("test_view", "default", int(first.snapshot_revision), "rev-1", t2)
+    assert old_key not in service._current_cache  # noqa: SLF001
+    assert service._current_cache[new_key] is result  # noqa: SLF001

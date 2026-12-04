@@ -9,16 +9,17 @@ export const staticChartKeys = {
 // The index records the generation it was loaded from. While a new generation
 // loads, the previous index is shown as placeholder; its entries must not be
 // fetched from the new data root (see ``isCurrentChartIndex``).
-export const useStaticChartIndex = (path, enabled = true) => {
-  const { generation, dataRoot } = useStaticGeneration();
-  return useQuery(staticQueryOptions({
-    key: staticChartKeys.index(path),
-    generation,
-    queryFn: async () => ({ ...(await fetchStaticJson(path, dataRoot)), generation }),
-    enabled: Boolean(path) && enabled,
-    gcTime: Infinity,
-  }));
-};
+export const staticChartIndexQuery = (path, { generation, dataRoot }, enabled = true) => staticQueryOptions({
+  key: staticChartKeys.index(path),
+  generation,
+  queryFn: async () => ({ ...(await fetchStaticJson(path, dataRoot)), generation }),
+  enabled: Boolean(path) && enabled,
+  gcTime: Infinity,
+});
+
+export const useStaticChartIndex = (path, enabled = true) => useQuery(
+  staticChartIndexQuery(path, useStaticGeneration(), enabled),
+);
 
 // An index not loaded through ``useStaticChartIndex`` carries no generation
 // and is taken as current.

@@ -512,7 +512,7 @@ def test_daily_snapshot_service_filters_the_volume_field(monkeypatch):
 
     def _fake_query_scan_rows(*, filters, **_kw):
         captured.append(filters)
-        return [], 0
+        return []
 
     monkeypatch.setattr(svc, "_query_scan_rows", _fake_query_scan_rows)
     monkeypatch.setattr(svc, "resolve_default_scan_filters", lambda _m: {"minVolume": 5})

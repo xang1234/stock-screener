@@ -1,9 +1,8 @@
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Alert,
   Box,
-  CircularProgress,
   Grid,
   MenuItem,
   Paper,
@@ -26,14 +25,17 @@ import CorrectionSurvivorsPanel from '../shared/CorrectionSurvivorsPanel';
 import DailyScanRowsTable from '../shared/DailyScanRowsTable';
 import RankChangeCell from '../shared/RankChangeCell';
 import TickerCell from '../common/TickerCell';
+import { PageSkeleton } from '../common/LoadingSkeletons';
 import { MARKET_CAP_OPTIONS } from '../../features/scan/components/filterPanel/constants';
 import { useMarket } from '../../contexts/MarketContext';
 import { marketFlag } from '../../utils/marketFlags';
 import { formatSnapshotFreshnessLabel } from '../../utils/snapshotFreshness';
-import DailySocialSignalsCard from '../../features/socialSignals/DailySocialSignalsCard';
 
 // Two key-market cards per row stop fitting below ~300px (e.g. a phone at 200% zoom).
 const ONE_COLUMN_WHEN_NARROW = { '@media (max-width: 299.95px)': { flexBasis: '100%', maxWidth: '100%' } };
+
+// Social signals are off by default, so their code loads only when shown.
+const DailySocialSignalsCard = lazy(() => import('../../features/socialSignals/DailySocialSignalsCard'));
 
 const EMPTY_ROWS = [];
 const DEFAULT_TOP_RESULTS = 20;
@@ -66,6 +68,8 @@ function DailyMarketSnapshotTab({ showSocialSignals = false, onOpenSocialSignals
       sort_order: 'desc',
       ...(minDollarVolume != null ? { min_volume: minDollarVolume } : {}),
       min_market_cap_usd: Number(marketCapMin),
+      // Only the top rows render, so skip the server's COUNT(*) queries.
+      include_counts: false,
     }),
     enabled: Boolean(scanId) && marketCapMin !== '',
     staleTime: 60_000,
@@ -82,7 +86,10 @@ function DailyMarketSnapshotTab({ showSocialSignals = false, onOpenSocialSignals
     : (filteredResultsQuery.data?.results ?? EMPTY_ROWS);
   const leaders = snapshot?.leaders?.rows ?? EMPTY_ROWS;
   const correctionSurvivorRows = snapshot?.correction_survivors?.rows ?? EMPTY_ROWS;
-  const topGroups = (snapshot?.top_groups ?? EMPTY_ROWS).slice(0, 10);
+  const topGroups = useMemo(
+    () => (snapshot?.top_groups ?? EMPTY_ROWS).slice(0, 10),
+    [snapshot?.top_groups],
+  );
 
   const keyMarkets = useMemo(() => (
     (snapshot?.key_markets ?? EMPTY_ROWS)
@@ -112,24 +119,53 @@ function DailyMarketSnapshotTab({ showSocialSignals = false, onOpenSocialSignals
   const [selectedSymbol, setSelectedSymbol] = useState(null);
   const [modalNavigationSymbols, setModalNavigationSymbols] = useState([]);
 
+  // Stable props let the memoized tables skip re-rendering on unrelated state.
+  // Both tables always pass their own navigation symbols.
+  const handleRowClick = useCallback((symbol, navigationSymbols) => {
+    setSelectedSymbol(symbol);
+    setModalNavigationSymbols(navigationSymbols);
+    setChartModalOpen(true);
+  }, []);
+  const handleCloseChart = useCallback(() => setChartModalOpen(false), []);
+  const marketCapAction = useMemo(() => (
+    <TextField
+      select
+      size="small"
+      label="Mkt Cap"
+      value={marketCapMin}
+      onChange={(event) => {
+        const nextValue = event.target.value;
+        setMarketCapMin(nextValue === '' ? '' : Number(nextValue));
+      }}
+      sx={{ minWidth: 140 }}
+    >
+      <MenuItem value="">All</MenuItem>
+      {MARKET_CAP_OPTIONS.map((option) => (
+        <MenuItem key={option.value} value={option.value}>
+          {option.label}
+        </MenuItem>
+      ))}
+    </TextField>
+  ), [marketCapMin]);
+  // The closed modal renders nothing, so only build its rows while it is open.
+  const modalRows = useMemo(() => {
+    if (!chartModalOpen) return EMPTY_ROWS;
+    const bySymbol = new Map();
+    for (const rows of [topResults, leaders, correctionSurvivorRows]) {
+      for (const row of rows) {
+        if (!bySymbol.has(row.symbol)) bySymbol.set(row.symbol, row);
+      }
+    }
+    return modalNavigationSymbols.map((symbol) => bySymbol.get(symbol)).filter(Boolean);
+  }, [chartModalOpen, modalNavigationSymbols, topResults, leaders, correctionSurvivorRows]);
+
   if (snapshotQuery.isLoading) {
-    return (
-      <Box display="flex" justifyContent="center" py={8}>
-        <CircularProgress />
-      </Box>
-    );
+    return <PageSkeleton label="Loading daily snapshot" />;
   }
 
   if (snapshotQuery.isError) {
     return <Alert severity="error">Failed to load the daily snapshot.</Alert>;
   }
-
-  const handleRowClick = (symbol, navigationSymbols = topResultSymbols) => {
-    if (!scanId) return;
-    setSelectedSymbol(symbol);
-    setModalNavigationSymbols(navigationSymbols);
-    setChartModalOpen(true);
-  };
 
   const flag = marketFlag(snapshot?.market);
   const marketDisplay = snapshot?.market_display_name || snapshot?.market || '';
@@ -171,7 +207,9 @@ function DailyMarketSnapshotTab({ showSocialSignals = false, onOpenSocialSignals
       <MarketHealthExposure exposure={snapshot?.market_health_exposure} />
 
       {showSocialSignals ? (
-        <DailySocialSignalsCard market={selectedMarket} onOpen={onOpenSocialSignals} />
+        <Suspense fallback={null}>
+          <DailySocialSignalsCard market={selectedMarket} onOpen={onOpenSocialSignals} />
+        </Suspense>
       ) : null}
 
       {snapshot?.correction_survivors?.available === true && (
@@ -199,26 +237,7 @@ function DailyMarketSnapshotTab({ showSocialSignals = false, onOpenSocialSignals
         showRating
         navigationSymbols={topResultSymbols}
         onOpenChart={scanId ? handleRowClick : null}
-        action={(
-          <TextField
-            select
-            size="small"
-            label="Mkt Cap"
-            value={marketCapMin}
-            onChange={(event) => {
-              const nextValue = event.target.value;
-              setMarketCapMin(nextValue === '' ? '' : Number(nextValue));
-            }}
-            sx={{ minWidth: 140 }}
-          >
-            <MenuItem value="">All</MenuItem>
-            {MARKET_CAP_OPTIONS.map((option) => (
-              <MenuItem key={option.value} value={option.value}>
-                {option.label}
-              </MenuItem>
-            ))}
-          </TextField>
-        )}
+        action={marketCapAction}
       />
 
       <DailyScanRowsTable
@@ -273,17 +292,14 @@ function DailyMarketSnapshotTab({ showSocialSignals = false, onOpenSocialSignals
       {scanId && (
         <ChartViewerModal
           open={chartModalOpen}
-          onClose={() => setChartModalOpen(false)}
+          onClose={handleCloseChart}
           initialSymbol={selectedSymbol}
           scanId={scanId}
           filters={{}}
           sortBy="composite_score"
           sortOrder="desc"
           navigationSymbolsOverride={modalNavigationSymbols}
-          currentPageResults={modalNavigationSymbols.map((symbol) => (
-            [...topResults, ...leaders, ...correctionSurvivorRows]
-              .find((row) => row.symbol === symbol)
-          )).filter(Boolean)}
+          currentPageResults={modalRows}
         />
       )}
     </Box>

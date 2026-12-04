@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
+from functools import cached_property
 from threading import Lock
 from collections.abc import Callable
 from typing import Any
@@ -52,6 +54,7 @@ from app.schemas.scanning import (
     ScanStatusResponse,
     normalize_scan_warnings_for_response,
 )
+from app.schemas.ui_view_snapshot import UISnapshotEnvelope
 from app.schemas.theme import (
     AlertsResponse,
     CandidateThemeQueueItemResponse,
@@ -101,6 +104,7 @@ DEFAULT_THEME_SOURCE_TYPES = ["substack", "twitter", "news", "reddit"]
 _SNAPSHOT_SCHEMA_LOCK = Lock()
 _SNAPSHOT_SCHEMA_READY = False
 _SNAPSHOT_CACHE_TABLES = ("ui_view_snapshot_pointers", "ui_view_snapshots")
+_CURRENT_CACHE_MAX_ENTRIES = 64
 
 
 @dataclass(frozen=True)
@@ -120,6 +124,21 @@ class SnapshotResult:
             "payload": self.payload,
         }
 
+    # The service caches results, so each of these is computed once per
+    # published revision rather than once per request.
+    @cached_property
+    def envelope_json(self) -> bytes:
+        """This result as a ``UISnapshotEnvelope`` JSON response body."""
+        return UISnapshotEnvelope(**self.to_dict()).model_dump_json().encode()
+
+    @cached_property
+    def etag(self) -> str:
+        return f'W/"{hashlib.sha1(self.envelope_json).hexdigest()}"'
+
+    @cached_property
+    def as_stale(self) -> SnapshotResult:
+        return replace(self, is_stale=True)
+
 
 class GroupsBootstrapUnavailableError(RuntimeError):
     """Raised when group rankings have not been calculated yet."""
@@ -131,6 +150,10 @@ class UISnapshotService:
     def __init__(self, session_factory: sessionmaker) -> None:
         self._session_factory = session_factory
         self._engine = session_factory.kw.get("bind")
+        # Published snapshots by (view, variant, id, source, published_at): a
+        # republish moves ``published_at``, so a hit is never outdated.
+        self._current_cache: dict[tuple, SnapshotResult] = {}
+        self._current_cache_lock = Lock()
 
     def get_scan_bootstrap(
         self, scan_id: str | None = None, market: str | None = None
@@ -450,33 +473,59 @@ class UISnapshotService:
             return None
         if current.source_revision == source_revision:
             return current
-        return SnapshotResult(
-            snapshot_revision=current.snapshot_revision,
-            source_revision=current.source_revision,
-            published_at=current.published_at,
-            is_stale=True,
-            payload=current.payload,
-        )
+        return current.as_stale
 
     def _get_current(self, db: Session, *, view_key: str, variant_key: str) -> SnapshotResult | None:
-        pointer = (
-            db.query(UIViewSnapshotPointer)
+        # The header alone decides a cache hit, so a hit never reads or parses
+        # the payload.
+        header = (
+            db.query(
+                UIViewSnapshot.id,
+                UIViewSnapshot.source_revision,
+                UIViewSnapshot.published_at,
+            )
+            .join(
+                UIViewSnapshotPointer,
+                UIViewSnapshotPointer.snapshot_id == UIViewSnapshot.id,
+            )
             .filter(
                 UIViewSnapshotPointer.view_key == view_key,
                 UIViewSnapshotPointer.variant_key == variant_key,
             )
             .first()
         )
-        if pointer is None or pointer.snapshot is None:
+        if header is None:
             return None
-        snapshot = pointer.snapshot
-        return SnapshotResult(
-            snapshot_revision=str(snapshot.id),
-            source_revision=snapshot.source_revision,
-            published_at=snapshot.published_at,
-            is_stale=False,
-            payload=snapshot.payload_json or {},
+        snapshot_id, source_revision, published_at = header
+        key = (view_key, variant_key, snapshot_id, source_revision, published_at)
+        cached = self._current_cache.get(key)
+        if cached is not None:
+            return cached
+        row = (
+            db.query(
+                UIViewSnapshot.source_revision,
+                UIViewSnapshot.published_at,
+                UIViewSnapshot.payload_json,
+            )
+            .filter(UIViewSnapshot.id == snapshot_id)
+            .first()
         )
+        if row is None:
+            return None
+        row_source_revision, row_published_at, payload = row
+        key = (view_key, variant_key, snapshot_id, row_source_revision, row_published_at)
+        result = SnapshotResult(
+            snapshot_revision=str(snapshot_id),
+            source_revision=row_source_revision,
+            published_at=row_published_at,
+            is_stale=False,
+            payload=payload or {},
+        )
+        with self._current_cache_lock:
+            if len(self._current_cache) >= _CURRENT_CACHE_MAX_ENTRIES:
+                self._current_cache.pop(next(iter(self._current_cache)))
+            self._current_cache[key] = result
+        return result
 
     def _publish(
         self,
@@ -572,6 +621,8 @@ class UISnapshotService:
             db.flush()
         else:
             row.payload_json = payload
+            # A new publish time also gives the new payload a new read-cache key.
+            row.published_at = datetime.now(UTC)
             db.flush()
 
         pointer = (

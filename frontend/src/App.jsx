@@ -1,5 +1,5 @@
-import { useEffect, useMemo, lazy, Suspense } from 'react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { lazy, Suspense } from 'react';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { PersistQueryClientProvider, removeOldestQuery } from '@tanstack/react-query-persist-client';
 import { createSyncStoragePersister } from '@tanstack/query-sync-storage-persister';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
@@ -7,36 +7,32 @@ import {
   AppBar,
   Box,
   Container,
-  CssBaseline,
-  ThemeProvider,
   Toolbar,
-  createTheme,
 } from '@mui/material';
 
 import { STATIC_SITE_MODE } from './config/runtimeMode';
 
-import AppErrorBoundary from './components/App/AppErrorBoundary';
+import ThemedAppRoot from './components/App/ThemedAppRoot';
+import { createAppQueryClient } from './appQueryClient';
 import Layout from './components/Layout/Layout';
 import { BrandMark } from './components/Layout/AppNav';
 import { PageSkeleton } from './components/common/LoadingSkeletons';
-import { getDesignTokens, useColorMode } from './theme';
 import { PipelineProvider } from './contexts/PipelineContext';
 import { MarketProvider } from './contexts/MarketContext';
 import { useMarket } from './contexts/MarketContext';
 import { RuntimeProvider, useRuntime } from './contexts/RuntimeContext';
 import { StrategyProfileProvider } from './contexts/StrategyProfileContext';
-import { ColorModeContext } from './contexts/ColorModeContext';
 import {
   PERSISTED_QUERY_CACHE_BUSTER,
   shouldDehydratePersistedQuery,
 } from './appQueryPersistence';
 import { staticManifestQuery } from './static/dataClient';
 import { isLiveOptionsAvailable } from './features/options/optionsAvailability';
+import MarketScanPage from './pages/MarketScanPage';
 import {
   loadBreadthPage,
   loadChatbotPage,
   loadGroupRankingsPage,
-  loadMarketScanPage,
   loadOperationsPage,
   loadOptionsPage,
   loadOptionsSymbolPage,
@@ -47,11 +43,11 @@ import {
   loaderForPath,
 } from './pageLoaders';
 
-// All pages are lazy-loaded so the initial bundle stays free of heavy
-// page-specific chunks (MarketScanPage alone pulls in recharts, ~400KB).
+// The landing page ships in the entry chunk: it is small, and lazy-loading it
+// split its shared imports into a waterfall of tiny chunks. Every other page
+// is lazy-loaded so its code stays out of the initial bundle.
 const BootstrapSetupScreen = lazy(() => import('./components/App/BootstrapSetupScreen'));
 const ServerLoginScreen = lazy(() => import('./components/App/ServerLoginScreen'));
-const MarketScanPage = lazy(loadMarketScanPage);
 const ScanPage = lazy(loadScanPage);
 const StockDetails = lazy(loadStockDetails);
 const BreadthPage = lazy(loadBreadthPage);
@@ -114,31 +110,7 @@ const AppLoadingScreen = ({ label = 'Stock Scanner' }) => (
   </Box>
 );
 
-// Create React Query client with optimized settings
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      refetchOnWindowFocus: false,
-      // Retry transient (network / 5xx) failures once; 4xx responses are
-      // deterministic, so retrying them only doubles the failed requests.
-      retry: (failureCount, error) => {
-        const status = error?.response?.status;
-        if (status != null && status >= 400 && status < 500) {
-          return false;
-        }
-        return failureCount < 1;
-      },
-      refetchIntervalInBackground: false,
-      staleTime: 5 * 60 * 1000, // 5 minutes - data considered fresh
-      gcTime: 30 * 60 * 1000, // 30 minutes - keep in cache (was cacheTime in v4)
-      // No global keep-previous-data placeholder: most queries here are keyed
-      // by market/entity, where carrying the previous key's data across a
-      // switch displays wrong data under the new label (and once poisoned a
-      // bootstrap-seeded cache). Queries that benefit from previous data
-      // (e.g. paginated tables) opt in explicitly.
-    },
-  },
-});
+const queryClient = createAppQueryClient();
 
 // Every static page waits on the manifest: fetch it alongside the shell's code.
 if (STATIC_SITE_MODE) {
@@ -173,18 +145,6 @@ const persistOptions = {
 };
 
 function App() {
-  const { mode, toggleColorMode } = useColorMode();
-  const colorMode = useMemo(() => ({ mode, toggleColorMode }), [mode, toggleColorMode]);
-
-  const theme = useMemo(() => createTheme(getDesignTokens(mode)), [mode]);
-
-  // Keep the pre-React background (index.css) and the mobile browser bar in step.
-  useEffect(() => {
-    document.documentElement.dataset.colorMode = mode;
-    document.querySelector('meta[name="theme-color"]')
-      ?.setAttribute('content', theme.palette.background.paper);
-  }, [mode, theme]);
-
   const appShell = STATIC_SITE_MODE ? (
     // The static shell mounts its own chrome, so its cold start shows the same
     // app bar + skeleton frame instead of a bare skeleton flush to the edges.
@@ -197,14 +157,7 @@ function App() {
     </RuntimeProvider>
   );
 
-  const themedApp = (
-    <ColorModeContext.Provider value={colorMode}>
-      <ThemeProvider theme={theme}>
-        <CssBaseline />
-        <AppErrorBoundary>{appShell}</AppErrorBoundary>
-      </ThemeProvider>
-    </ColorModeContext.Provider>
-  );
+  const themedApp = <ThemedAppRoot>{appShell}</ThemedAppRoot>;
 
   // Static mode serves pre-baked JSON bundles that resolve synchronously —
   // persistence would only pause those queries during cache restore. Only

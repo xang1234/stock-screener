@@ -261,15 +261,20 @@ def apply_sort_and_paginate(
     page: PageSpec,
     *,
     table_details: DetailsLevel | bool = False,
+    include_total: bool = True,
 ) -> tuple[list, int]:
-    """Apply sort + pagination.  Returns (rows, total_count)."""
-    total = lean_count(query)
+    """Apply sort + pagination.  Returns (rows, total_count).
+
+    Without ``include_total`` the count query is skipped and the total is the
+    page's row count.
+    """
+    total = lean_count(query) if include_total else None
 
     query = apply_sql_sort(query, sort, _resolver(table_details))
     query = query.offset(page.offset).limit(page.limit)
     rows = query.all()
 
-    return rows, total
+    return rows, len(rows) if total is None else total
 
 
 def apply_sort_all(
