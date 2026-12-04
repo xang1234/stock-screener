@@ -83,17 +83,17 @@ function StaticHomePage() {
   }));
   const homeScanPath = marketEntry.pages?.home_scan?.path;
   const scanBundleQuery = useQuery(staticQueryOptions({
-    key: ['staticHomeScanRows', homeScanPath ?? marketEntry.pages?.scan?.path],
+    key: ['staticHomeScanRows', marketEntry.pages?.scan?.path],
     generation,
     queryFn: async () => {
       if (homeScanPath) {
         // Only the rows the home tables can show: 160 of 10,050 US rows on 2026-12-02.
         const home = await fetchStaticJson(homeScanPath, dataRoot);
         return {
-          rows: home.rows || [],
-          defaultFilters: home.default_filters || {},
-          presetScreens: home.preset_screens || [],
-          complete: true,
+          rows: Array.isArray(home?.rows) ? home.rows : [],
+          defaultFilters: home?.default_filters || {},
+          presetScreens: home?.preset_screens || [],
+          complete: Array.isArray(home?.rows),
         };
       }
       // Markets publish separately, so an artifact from before home_rows.json
@@ -129,7 +129,7 @@ function StaticHomePage() {
           && rowsBySymbol.size >= rowsTotal,
       };
     },
-    enabled: Boolean(homeScanPath || marketEntry.pages?.scan?.path),
+    enabled: Boolean(marketEntry.pages?.scan?.path),
     gcTime: Infinity,
   }));
   const chartIndexQuery = useStaticChartIndex(marketEntry.assets?.charts?.path);

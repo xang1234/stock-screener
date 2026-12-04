@@ -418,6 +418,22 @@ describe('StaticHomePage', () => {
     }
   });
 
+  it('reports scan rankings unavailable when home_rows.json has no rows array', async () => {
+    manifest.markets.US.pages.home_scan = { path: 'markets/us/scan/home_rows.json' };
+    const defaultImpl = fetchStaticJson.getMockImplementation();
+    fetchStaticJson.mockImplementation((path, ...rest) => (
+      path === 'markets/us/scan/home_rows.json' ? Promise.resolve({}) : defaultImpl(path, ...rest)
+    ));
+
+    try {
+      renderWithProviders(<StaticHomePage />);
+
+      expect(await screen.findByText('Scan rankings unavailable')).toBeInTheDocument();
+    } finally {
+      delete manifest.markets.US.pages.home_scan;
+    }
+  });
+
   it('uses the static scan manifest default volume for Daily top candidates', async () => {
     scanManifestPayload.default_filters = { minVolume: 1_300_000 };
     scanManifestPayload.preset_screens = [makeLeadersPresetScreen(1_300_000)];

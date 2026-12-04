@@ -172,3 +172,47 @@ def test_home_rows_keep_every_row_a_home_table_can_show(tmp_path: Path):
         "correction_survivors",
         "leaders_in_leading_groups",
     ]
+
+
+def test_home_rows_select_on_the_values_written_to_disk(tmp_path: Path):
+    """A NaN cap is written as null, so it must not count as a cap here."""
+
+    def row(symbol, score, cap):
+        return {
+            "symbol": symbol,
+            "composite_score": score,
+            "minervini_score": 60.0,
+            "canslim_score": 60.0,
+            "volume": 200_000_000,
+            "market_cap_usd": cap,
+        }
+
+    serialized = {
+        **{f"A{i:02d}": row(f"A{i:02d}", 90.0 - i, 1e6) for i in range(20)},
+        "NAN0": row("NAN0", 70.5, float("nan")),
+        **{f"B{i:02d}": row(f"B{i:02d}", 70.0 - i, 1e6) for i in range(20)},
+        "GIANT": row("GIANT", 10.0, 2e12),  # top 1 above a $1T threshold
+    }
+    publication = SimpleNamespace(
+        snapshot=SimpleNamespace(formula_version="balanced-v1", as_of_date=date(2026, 8, 21)),
+        market_rs_run_id=9,
+        universe_size=5000,
+    )
+    StaticScanBundleExporter(
+        rs_identity_resolver=lambda *_args, **_kwargs: SimpleNamespace(
+            publication=publication
+        )
+    ).export_scan_bundle(
+        StaticScanBundleRequest(
+            output_dir=tmp_path,
+            generated_at="2026-08-22T00:00:00Z",
+            run=SimpleNamespace(id=42, as_of_date=date(2026, 8, 21), config_json={}),
+            rows=[SimpleNamespace(symbol=symbol) for symbol in serialized],
+            filter_options=SimpleNamespace(ibd_industries=(), gics_sectors=(), ratings=()),
+            market="US",
+            row_serializer=lambda r: dict(serialized[r.symbol]),
+        )
+    )
+
+    home = json.loads((tmp_path / "scan/home_rows.json").read_text())
+    assert "GIANT" in [r["symbol"] for r in home["rows"]]

@@ -88,7 +88,8 @@ class StaticScanBundleExporter:
         chunk_dir.mkdir(parents=True, exist_ok=True)
 
         serializer = request.row_serializer or self.serialize_scan_row
-        rows = [serializer(row) for row in request.rows]
+        # Rank and select on the values written to disk (NaN and Inf become null).
+        rows = [json_safe(serializer(row)) for row in request.rows]
         rs_metadata = self._rs_metadata(request.run)
         for row in rows:
             row.update(rs_metadata)
@@ -147,6 +148,7 @@ class StaticScanBundleExporter:
                 "generated_at": request.generated_at,
                 "as_of_date": request.run.as_of_date.isoformat(),
                 "run_id": request.run.id,
+                **rs_metadata,
                 "default_filters": dict(defaults),
                 "preset_screens": home_presets,
                 "rows": self.select_home_rows(
