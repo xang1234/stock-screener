@@ -214,6 +214,7 @@ describe('DailyMarketSnapshotTab', () => {
           sort_order: 'desc',
           min_volume: 100_000_000,
           min_market_cap_usd: 1_000_000_000,
+          include_counts: false,
         })
       );
     });

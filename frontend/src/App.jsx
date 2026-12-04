@@ -28,11 +28,11 @@ import {
 } from './appQueryPersistence';
 import { staticManifestQuery } from './static/dataClient';
 import { isLiveOptionsAvailable } from './features/options/optionsAvailability';
+import MarketScanPage from './pages/MarketScanPage';
 import {
   loadBreadthPage,
   loadChatbotPage,
   loadGroupRankingsPage,
-  loadMarketScanPage,
   loadOperationsPage,
   loadOptionsPage,
   loadOptionsSymbolPage,
@@ -43,11 +43,11 @@ import {
   loaderForPath,
 } from './pageLoaders';
 
-// All pages are lazy-loaded so the initial bundle stays free of heavy
-// page-specific chunks (MarketScanPage alone pulls in recharts, ~400KB).
+// The landing page ships in the entry chunk: it is small, and lazy-loading it
+// split its shared imports into a waterfall of tiny chunks. Every other page
+// is lazy-loaded so its code stays out of the initial bundle.
 const BootstrapSetupScreen = lazy(() => import('./components/App/BootstrapSetupScreen'));
 const ServerLoginScreen = lazy(() => import('./components/App/ServerLoginScreen'));
-const MarketScanPage = lazy(loadMarketScanPage);
 const ScanPage = lazy(loadScanPage);
 const StockDetails = lazy(loadStockDetails);
 const BreadthPage = lazy(loadBreadthPage);

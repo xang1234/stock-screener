@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 
 import {
   loadBreadthPage,
-  loadMarketScanPage,
   loadOptionsSymbolPage,
   loadScanPage,
   loadStockDetails,
@@ -11,7 +10,6 @@ import {
 
 describe('loaderForPath', () => {
   it.each([
-    ['/', loadMarketScanPage],
     ['/scan', loadScanPage],
     ['/breadth', loadBreadthPage],
     ['/stocks/AAPL', loadStockDetails],
@@ -26,5 +24,9 @@ describe('loaderForPath', () => {
 
   it('has nothing to load for an unknown path', () => {
     expect(loaderForPath('/nope')).toBeNull();
+  });
+
+  it('has nothing to load for the landing page, which ships in the entry chunk', () => {
+    expect(loaderForPath('/')).toBeNull();
   });
 });

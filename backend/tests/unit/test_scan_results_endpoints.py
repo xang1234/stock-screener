@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 
 import httpx
@@ -146,6 +147,59 @@ class TestScanResultEndpoints:
             assert row["rs_line_blue_dot_recent"] is True
             assert row["rs_line_new_high_date"] == "2026-01-06"
             assert resp.json()["capabilities"] == {"opportunity_state": False}
+        finally:
+            app.dependency_overrides.pop(get_uow, None)
+
+    @pytest.mark.parametrize(
+        ("query", "expected"),
+        [
+            ("", {"count_calls": 1, "total": 3, "unfiltered_total": 3, "pages": 2}),
+            (
+                "&include_counts=false",
+                {"count_calls": 0, "total": 2, "unfiltered_total": 0, "pages": 1},
+            ),
+        ],
+    )
+    async def test_results_include_counts_controls_count_queries(
+        self, client, query, expected
+    ):
+        class CountingScanResults(FakeScanResultRepository):
+            count_calls = 0
+
+            def count_by_scan_id(self, scan_id):
+                self.count_calls += 1
+                return len(self._items)
+
+            def query(self, scan_id, spec, *, include_counts=True, **kwargs):
+                page = super().query(
+                    scan_id, spec, include_counts=include_counts, **kwargs
+                )
+                # The real repository skips COUNT(*) and reports the page size.
+                return page if include_counts else replace(page, total=len(page.items))
+
+        scan_results = CountingScanResults(
+            items=[make_domain_item(s) for s in ("AAA", "BBB", "CCC")]
+        )
+        scan_repo = FakeScanRepository()
+        scan_repo.scans["scan-top"] = _make_scan("scan-top")
+        uow = _FakeUoW(scans=scan_repo, scan_results=scan_results)
+
+        app.dependency_overrides[get_uow] = lambda: uow
+        try:
+            resp = await client.get(
+                f"/api/v1/scans/scan-top/results?page=1&per_page=2{query}"
+            )
+
+            assert resp.status_code == 200
+            payload = resp.json()
+            assert [row["symbol"] for row in payload["results"]] == ["AAA", "BBB"]
+            assert scan_results.count_calls == expected["count_calls"]
+            assert scan_results.last_query_args["include_counts"] is bool(
+                expected["count_calls"]
+            )
+            assert payload["total"] == expected["total"]
+            assert payload["unfiltered_total"] == expected["unfiltered_total"]
+            assert payload["pages"] == expected["pages"]
         finally:
             app.dependency_overrides.pop(get_uow, None)
 

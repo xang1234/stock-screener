@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Alert,
@@ -30,10 +30,12 @@ import { MARKET_CAP_OPTIONS } from '../../features/scan/components/filterPanel/c
 import { useMarket } from '../../contexts/MarketContext';
 import { marketFlag } from '../../utils/marketFlags';
 import { formatSnapshotFreshnessLabel } from '../../utils/snapshotFreshness';
-import DailySocialSignalsCard from '../../features/socialSignals/DailySocialSignalsCard';
 
 // Two key-market cards per row stop fitting below ~300px (e.g. a phone at 200% zoom).
 const ONE_COLUMN_WHEN_NARROW = { '@media (max-width: 299.95px)': { flexBasis: '100%', maxWidth: '100%' } };
+
+// Social signals are off by default, so their code loads only when shown.
+const DailySocialSignalsCard = lazy(() => import('../../features/socialSignals/DailySocialSignalsCard'));
 
 const EMPTY_ROWS = [];
 const DEFAULT_TOP_RESULTS = 20;
@@ -66,6 +68,8 @@ function DailyMarketSnapshotTab({ showSocialSignals = false, onOpenSocialSignals
       sort_order: 'desc',
       ...(minDollarVolume != null ? { min_volume: minDollarVolume } : {}),
       min_market_cap_usd: Number(marketCapMin),
+      // Only the top rows render, so skip the server's COUNT(*) queries.
+      include_counts: false,
     }),
     enabled: Boolean(scanId) && marketCapMin !== '',
     staleTime: 60_000,
@@ -203,7 +207,9 @@ function DailyMarketSnapshotTab({ showSocialSignals = false, onOpenSocialSignals
       <MarketHealthExposure exposure={snapshot?.market_health_exposure} />
 
       {showSocialSignals ? (
-        <DailySocialSignalsCard market={selectedMarket} onOpen={onOpenSocialSignals} />
+        <Suspense fallback={null}>
+          <DailySocialSignalsCard market={selectedMarket} onOpen={onOpenSocialSignals} />
+        </Suspense>
       ) : null}
 
       {snapshot?.correction_survivors?.available === true && (
