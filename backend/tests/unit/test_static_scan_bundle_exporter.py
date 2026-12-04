@@ -105,3 +105,70 @@ def test_bundle_ranks_fully_scored_rows_before_ipo_only_rows(tmp_path: Path):
         "CANSLIM",
         "IPO",
     ]
+
+
+def test_home_rows_keep_every_row_a_home_table_can_show(tmp_path: Path):
+    """home_rows.json carries each market-cap threshold's top 20 under the
+    default filters, plus every leader and survivor match, in bundle order."""
+
+    def row(symbol, score, cap, **extra):
+        return {
+            "symbol": symbol,
+            "composite_score": score,
+            "minervini_score": 60.0,
+            "canslim_score": 60.0,
+            "volume": 200_000_000,
+            "market_cap_usd": cap,
+            **extra,
+        }
+
+    serialized = {
+        "THIN": row("THIN", 99.0, 1e9, volume=1_000),  # fails minVolume
+        **{f"R{i:02d}": row(f"R{i:02d}", 90.0 - i, 1e9) for i in range(1, 26)},
+        "BIGCAP": row("BIGCAP", 50.0, 1e12),  # top 1 above a $1T threshold
+        "SMALL": row("SMALL", 49.0, 5e8),  # 25 bigger rows rank above it
+        # The browser reads market_cap for USD rows without market_cap_usd.
+        "USDCAP": {**row("USDCAP", 48.0, None), "currency": "USD", "market_cap": 2e12},
+        "LEADER": row("LEADER", 10.0, 2e8, ibd_group_rank=5, rs_rating=90),
+        "SURV": row("SURV", 5.0, 2e8, correction_survivor=True),
+    }
+    publication = SimpleNamespace(
+        snapshot=SimpleNamespace(formula_version="balanced-v1", as_of_date=date(2026, 8, 21)),
+        market_rs_run_id=9,
+        universe_size=5000,
+    )
+    exporter = StaticScanBundleExporter(
+        rs_identity_resolver=lambda *_args, **_kwargs: SimpleNamespace(
+            publication=publication
+        )
+    )
+
+    exporter.export_scan_bundle(
+        StaticScanBundleRequest(
+            output_dir=tmp_path,
+            generated_at="2026-08-22T00:00:00Z",
+            run=SimpleNamespace(
+                id=42,
+                as_of_date=date(2026, 8, 21),
+                config_json={"materialization_versions": {"opportunity_state": 1}},
+            ),
+            rows=[SimpleNamespace(symbol=symbol) for symbol in serialized],
+            filter_options=SimpleNamespace(ibd_industries=(), gics_sectors=(), ratings=()),
+            market="US",
+            row_serializer=lambda r: dict(serialized[r.symbol]),
+        )
+    )
+
+    home = json.loads((tmp_path / "scan/home_rows.json").read_text())
+    assert [r["symbol"] for r in home["rows"]] == [
+        *(f"R{i:02d}" for i in range(1, 21)),
+        "BIGCAP",
+        "USDCAP",
+        "LEADER",
+        "SURV",
+    ]
+    assert home["default_filters"] == {"minVolume": 100_000_000}
+    assert [s["id"] for s in home["preset_screens"]] == [
+        "correction_survivors",
+        "leaders_in_leading_groups",
+    ]

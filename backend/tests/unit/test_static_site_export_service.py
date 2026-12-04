@@ -1007,6 +1007,7 @@ def test_export_writes_serializable_manifest_and_page_bundles(
     )
     assert manifest["markets"]["US"]["pages"]["scan"]["path"] == "markets/us/scan/manifest.json"
     assert manifest["markets"]["US"]["features"]["opportunity_state"] is True
+    assert manifest["markets"]["US"]["pages"]["home_scan"]["path"] == "markets/us/scan/home_rows.json"
     assert manifest["markets"]["US"]["assets"]["charts"]["path"] == "charts/index.json"
     assert manifest["markets"]["US"]["assets"]["groups_rrg"]["path"] == "markets/us/groups_rrg.json"
     assert manifest["markets"]["US"]["assets"]["breadth_contributors"] == {

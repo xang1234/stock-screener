@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+from bisect import bisect_left, insort
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from app.contracts.filter_expression import expression_from_payload
 from app.domain.scanning.default_filters import resolve_default_scan_filters
+from app.domain.scanning.filter_expression_evaluator import evaluate_expression
+from app.domain.scanning.legacy_filter_expression import legacy_filters_to_expression
 from app.domain.scanning.materialization import (
     config_has_opportunity_state_materialization,
 )
@@ -23,6 +27,10 @@ from app.services.preset_screens import (
 
 SCAN_BUNDLE_SCHEMA_VERSION = "static-scan-v2"
 SCAN_CHUNK_SIZE = 1000
+HOME_ROWS_FILENAME = "home_rows.json"
+# The static home page's tables: DEFAULT_TOP_RESULTS and its two preset ids.
+HOME_TOP_N = 20
+HOME_PRESET_IDS = ("correction_survivors", "leaders_in_leading_groups")
 
 RowSerializer = Callable[[Any], dict[str, Any]]
 JsonWriter = Callable[[Path, dict[str, Any]], None]
@@ -46,6 +54,16 @@ class StaticScanBundleRequest:
 class StaticScanBundleResult:
     manifest: dict[str, Any]
     serialized_rows: tuple[dict[str, Any], ...]
+
+
+def _browser_market_cap_usd(row: Mapping[str, Any]) -> Any:
+    """The cap the browser filters on (filterExpressionEvaluator.js rowValue)."""
+    cap = row.get("market_cap_usd")
+    if cap is None and (
+        str(row.get("currency") or "").upper() == "USD" or row.get("market") == "US"
+    ):
+        return row.get("market_cap")
+    return cap
 
 
 class StaticScanBundleExporter:
@@ -121,6 +139,21 @@ class StaticScanBundleExporter:
             "preview_rows": default_rows[:10],
         }
         self._json_writer(scan_dir / "manifest.json", manifest)
+        home_presets = [p for p in presets if p.get("id") in HOME_PRESET_IDS]
+        self._json_writer(
+            scan_dir / HOME_ROWS_FILENAME,
+            {
+                "schema_version": SCAN_BUNDLE_SCHEMA_VERSION,
+                "generated_at": request.generated_at,
+                "as_of_date": request.run.as_of_date.isoformat(),
+                "run_id": request.run.id,
+                "default_filters": dict(defaults),
+                "preset_screens": home_presets,
+                "rows": self.select_home_rows(
+                    rows, default_filters=defaults, presets=home_presets
+                ),
+            },
+        )
         return StaticScanBundleResult(
             manifest=manifest,
             serialized_rows=tuple(rows),
@@ -236,6 +269,44 @@ class StaticScanBundleExporter:
                 row_index, _ = ranked[rank_index]
                 rows[row_index][destination] = percentile
             position = end + 1
+
+    @staticmethod
+    def select_home_rows(
+        rows: list[dict[str, Any]],
+        *,
+        default_filters: Mapping[str, Any],
+        presets: Sequence[Mapping[str, Any]],
+        top_n: int = HOME_TOP_N,
+    ) -> list[dict[str, Any]]:
+        """Every row a static home table can show, in bundle (rank) order.
+
+        The top-candidates table applies the market defaults plus an optional
+        minimum market cap, so a row stays when it is in the top ``top_n`` for
+        some cap threshold: fewer than ``top_n`` matching rows above it have a
+        cap at least its own. Leader and survivor tables keep every match, and
+        the browser ranks and counts them with the scan page's own code.
+        """
+        defaults = legacy_filters_to_expression(dict(default_filters))
+        preset_expressions = [
+            expression_from_payload(preset["filter_expression"]) for preset in presets
+        ]
+        matched = 0
+        caps: list[float] = []  # sorted caps of matching rows ranked above
+        selected = []
+        for row in rows:
+            keep = any(evaluate_expression(row, e) for e in preset_expressions)
+            if evaluate_expression(row, defaults):
+                cap = _browser_market_cap_usd(row)
+                if matched < top_n or (
+                    cap is not None and len(caps) - bisect_left(caps, cap) < top_n
+                ):
+                    keep = True
+                matched += 1
+                if cap is not None:
+                    insort(caps, cap)
+            if keep:
+                selected.append(row)
+        return selected
 
     @staticmethod
     def resolve_static_default_filters(

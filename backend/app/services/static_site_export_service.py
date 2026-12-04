@@ -71,6 +71,7 @@ from app.services.static_scan_bundle_exporter import (
     SCAN_BUNDLE_SCHEMA_VERSION as _SCAN_BUNDLE_SCHEMA_VERSION,
 )
 from app.services.static_scan_bundle_exporter import (
+    HOME_ROWS_FILENAME,
     SCAN_CHUNK_SIZE,
     StaticScanBundleExporter,
     StaticScanBundleRequest,
@@ -597,6 +598,7 @@ class StaticSiteExportService:
             "pages": {
                 "home": {"path": home_path.as_posix()},
                 "scan": {"path": (path_prefix / "scan" / "manifest.json").as_posix()},
+                "home_scan": {"path": (path_prefix / "scan" / HOME_ROWS_FILENAME).as_posix()},
                 "breadth": {"path": breadth_path.as_posix()},
                 "groups": {"path": groups_path.as_posix()},
             },

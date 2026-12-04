@@ -81,10 +81,23 @@ function StaticHomePage() {
     queryFn: () => fetchStaticJson(marketEntry.pages.home.path, dataRoot),
     enabled: Boolean(marketEntry.pages?.home?.path),
   }));
+  const homeScanPath = marketEntry.pages?.home_scan?.path;
   const scanBundleQuery = useQuery(staticQueryOptions({
-    key: ['staticHomeScanRows', marketEntry.pages?.scan?.path],
+    key: ['staticHomeScanRows', homeScanPath ?? marketEntry.pages?.scan?.path],
     generation,
     queryFn: async () => {
+      if (homeScanPath) {
+        // Only the rows the home tables can show: 160 of 10,050 US rows on 2026-12-02.
+        const home = await fetchStaticJson(homeScanPath, dataRoot);
+        return {
+          rows: home.rows || [],
+          defaultFilters: home.default_filters || {},
+          presetScreens: home.preset_screens || [],
+          complete: true,
+        };
+      }
+      // Markets publish separately, so an artifact from before home_rows.json
+      // still needs the full bundle.
       const scanManifest = await fetchStaticJson(marketEntry.pages.scan.path, dataRoot);
       const rowsBySymbol = new Map(
         (scanManifest.initial_rows || []).map((row) => [row.symbol, row])
@@ -116,7 +129,7 @@ function StaticHomePage() {
           && rowsBySymbol.size >= rowsTotal,
       };
     },
-    enabled: Boolean(marketEntry.pages?.scan?.path),
+    enabled: Boolean(homeScanPath || marketEntry.pages?.scan?.path),
     gcTime: Infinity,
   }));
   const chartIndexQuery = useStaticChartIndex(marketEntry.assets?.charts?.path);

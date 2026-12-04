@@ -391,6 +391,33 @@ describe('StaticHomePage', () => {
     });
   });
 
+  it('reads the home tables from home_rows.json without loading the scan bundle', async () => {
+    manifest.markets.US.pages.home_scan = { path: 'markets/us/scan/home_rows.json' };
+    const defaultImpl = fetchStaticJson.getMockImplementation();
+    fetchStaticJson.mockImplementation((path, ...rest) => (
+      path === 'markets/us/scan/home_rows.json'
+        ? Promise.resolve({
+          default_filters: scanManifestPayload.default_filters,
+          preset_screens: [makeLeadersPresetScreen()],
+          rows: [...scanChunkPayload.rows, makeLeaderRow(1)],
+        })
+        : defaultImpl(path, ...rest)
+    ));
+
+    try {
+      renderWithProviders(<StaticHomePage />);
+
+      const top = await screen.findByTestId('top-scan-candidates-section');
+      expect(within(top).getByText('0700.HK')).toBeInTheDocument();
+      expect(within(top).getByText('AAPL')).toBeInTheDocument();
+      expect(screen.getAllByText('LEAD01').length).toBeGreaterThan(0);
+      expect(fetchStaticJson).not.toHaveBeenCalledWith('markets/us/scan/manifest.json', '');
+      expect(fetchStaticJson).not.toHaveBeenCalledWith('markets/us/scan/chunks/chunk-0001.json', '');
+    } finally {
+      delete manifest.markets.US.pages.home_scan;
+    }
+  });
+
   it('uses the static scan manifest default volume for Daily top candidates', async () => {
     scanManifestPayload.default_filters = { minVolume: 1_300_000 };
     scanManifestPayload.preset_screens = [makeLeadersPresetScreen(1_300_000)];
