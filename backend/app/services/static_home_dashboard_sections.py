@@ -49,8 +49,6 @@ def _compare_values(left: Any, right: Any) -> int:
     if right is None:
         return -1
     if isinstance(left, str) or isinstance(right, str):
-        # ponytail: code-point order, not JS localeCompare; differs only for
-        # punctuation in exact-score ties.
         left, right = str(left), str(right)
     return (left > right) - (left < right)
 

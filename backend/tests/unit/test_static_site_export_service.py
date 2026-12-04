@@ -4764,3 +4764,30 @@ def test_build_groups_payload_rejects_market_rs_run_date_mismatch(
             _build_balanced_groups_payload(service, db, latest_run)
 
     assert exc_info.value.section == "groups"
+
+
+def test_build_dashboard_sections_breaks_symbol_ties_in_code_point_order_at_cutoff():
+    from app.services.static_home_dashboard_sections import build_dashboard_sections
+
+    lead_rows = [
+        {
+            "symbol": f"A{i:02d}",
+            "composite_score": 99.0 - i * 0.1,
+            "minervini_score": 80.0,
+            "volume": 200_000_000,
+        }
+        for i in range(19)
+    ]
+    tied_rows = [
+        {"symbol": "BRK_B", "composite_score": 90.0, "minervini_score": 80.0, "volume": 200_000_000},
+        {"symbol": "BRK.B", "composite_score": 90.0, "minervini_score": 80.0, "volume": 200_000_000},
+        {"symbol": "BRK-B", "composite_score": 90.0, "minervini_score": 80.0, "volume": 200_000_000},
+    ]
+
+    sections = build_dashboard_sections(
+        serialized_rows=[*lead_rows, *tied_rows],
+        scan_manifest={"default_filters": {"minVolume": 100_000_000}, "preset_screens": []},
+    )
+
+    assert len(sections["top_candidates"]["default"]) == 20
+    assert sections["top_candidates"]["default"][-1] == "BRK-B"

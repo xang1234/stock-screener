@@ -27,34 +27,49 @@ function RSSparkline({ data, trend, width = 60, height = 20 }) {
     }
 
     const values = data;
-    const minVal = Math.min(...values);
-    const maxVal = Math.max(...values);
+    let minVal = Infinity;
+    let maxVal = -Infinity;
+    let minIndex = -1;
+    let maxIndex = -1;
+    for (let i = 0; i < values.length; i += 1) {
+      const value = values[i];
+      if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+      if (value < minVal) {
+        minVal = value;
+        minIndex = i;
+      }
+      if (value > maxVal) {
+        maxVal = value;
+        maxIndex = i;
+      }
+    }
+    if (maxIndex === -1) {
+      return { normalPath: '', maxPath: '', minPath: '' };
+    }
 
-    // Find indices of max and min values for color highlighting
-    const maxIndex = values.indexOf(maxVal);
-    const minIndex = values.indexOf(minVal);
-
-    // Add padding to domain for better visualization
     const range = maxVal - minVal || 0.01;
     const padding = range * 0.1;
 
-    const bars = barRects(values, {
+    const safeValues = values.map((value) => (
+      typeof value === 'number' && Number.isFinite(value) ? value : minVal
+    ));
+    const bars = barRects(safeValues, {
       width,
       height,
       margin: 1,
       domain: [minVal - padding, maxVal + padding],
       maxBarSize: 3,
     });
-    // Max wins when every value is equal (maxIndex === minIndex). Either index
-    // is -1 when the data holds null/NaN, leaving every bar normal.
     const normal = [];
     bars.forEach((rect, index) => {
+      const value = values[index];
+      if (typeof value !== 'number' || !Number.isFinite(value)) return;
       if (index !== maxIndex && index !== minIndex) normal.push(roundedTopRectPath(rect, 1));
     });
     return {
       normalPath: normal.join(' '),
-      maxPath: maxIndex >= 0 ? roundedTopRectPath(bars[maxIndex], 1) : '',
-      minPath: minIndex >= 0 && minIndex !== maxIndex ? roundedTopRectPath(bars[minIndex], 1) : '',
+      maxPath: roundedTopRectPath(bars[maxIndex], 1),
+      minPath: minIndex !== maxIndex ? roundedTopRectPath(bars[minIndex], 1) : '',
     };
   }, [data, hasData, width, height]);
 

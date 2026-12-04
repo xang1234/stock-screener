@@ -501,15 +501,23 @@ class UISnapshotService:
         cached = self._current_cache.get(key)
         if cached is not None:
             return cached
-        payload = (
-            db.query(UIViewSnapshot.payload_json)
+        row = (
+            db.query(
+                UIViewSnapshot.source_revision,
+                UIViewSnapshot.published_at,
+                UIViewSnapshot.payload_json,
+            )
             .filter(UIViewSnapshot.id == snapshot_id)
-            .scalar()
+            .first()
         )
+        if row is None:
+            return None
+        row_source_revision, row_published_at, payload = row
+        key = (view_key, variant_key, snapshot_id, row_source_revision, row_published_at)
         result = SnapshotResult(
             snapshot_revision=str(snapshot_id),
-            source_revision=source_revision,
-            published_at=published_at,
+            source_revision=row_source_revision,
+            published_at=row_published_at,
             is_stale=False,
             payload=payload or {},
         )

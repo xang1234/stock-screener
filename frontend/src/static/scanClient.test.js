@@ -366,4 +366,14 @@ describe('static scan client', () => {
 
     expect(sorted.map((row) => row.symbol)).toEqual(['AIPO', 'ZFULL']);
   });
+
+  it('breaks equal-score symbol ties in code-point order matching static export', () => {
+    const sorted = sortStaticScanRows([
+      { symbol: 'BRK_B', composite_score: 90, minervini_score: 80 },
+      { symbol: 'BRK.B', composite_score: 90, minervini_score: 80 },
+      { symbol: 'BRK-B', composite_score: 90, minervini_score: 80 },
+    ], 'composite_score', 'desc');
+
+    expect(sorted.map((row) => row.symbol)).toEqual(['BRK-B', 'BRK.B', 'BRK_B']);
+  });
 });

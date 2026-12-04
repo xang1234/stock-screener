@@ -1037,3 +1037,55 @@ def test_snapshot_reads_skip_the_payload_until_a_republish():
     assert republished.snapshot_revision == first.snapshot_revision
     assert republished.payload == {"value": 2}
     assert republished.etag != first.etag
+
+
+def test_snapshot_cache_miss_keys_entry_by_payload_row_timestamp():
+    """A same-revision republish between header read and payload read must not
+    cache the newer payload under the older published_at key."""
+    engine = create_engine("sqlite:///:memory:")
+    Session = sessionmaker(bind=engine)
+    Base.metadata.create_all(engine)
+    service = UISnapshotService(Session)
+
+    t1 = datetime(2026, 4, 1, 10, 0, 0)
+    t2 = datetime(2026, 4, 1, 10, 1, 0)
+    with Session() as db:
+        first = service._publish(  # noqa: SLF001
+            db=db,
+            view_key="test_view",
+            variant_key="default",
+            source_revision="rev-1",
+            payload={"value": 1},
+        )
+        row = db.get(UIViewSnapshot, int(first.snapshot_revision))
+        row.published_at = t1
+        db.commit()
+
+        # Simulate a concurrent republish occurring right after the header query.
+        original_query = db.query
+        mutated = {"done": False}
+
+        def query_with_concurrent_republish(*entities, **kwargs):
+            if (
+                not mutated["done"]
+                and len(entities) == 3
+                and entities[2] is UIViewSnapshot.payload_json
+            ):
+                mutated["done"] = True
+                with Session() as other:
+                    target = other.get(UIViewSnapshot, int(first.snapshot_revision))
+                    target.payload_json = {"value": 2}
+                    target.published_at = t2
+                    other.commit()
+            return original_query(*entities, **kwargs)
+
+        db.query = query_with_concurrent_republish  # type: ignore[method-assign]
+        result = service._get_current(db, view_key="test_view", variant_key="default")  # noqa: SLF001
+
+    assert result is not None
+    assert result.payload == {"value": 2}
+    assert result.published_at == t2
+    old_key = ("test_view", "default", int(first.snapshot_revision), "rev-1", t1)
+    new_key = ("test_view", "default", int(first.snapshot_revision), "rev-1", t2)
+    assert old_key not in service._current_cache  # noqa: SLF001
+    assert service._current_cache[new_key] is result  # noqa: SLF001

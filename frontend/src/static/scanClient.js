@@ -17,6 +17,17 @@ const RATING_SORT_ORDER = {
 
 const SCORE_SORT_FIELDS = new Set(['composite_score', 'resilience_score']);
 
+const compareSymbols = (left, right) => {
+  if (left == null && right == null) return 0;
+  if (left == null) return 1;
+  if (right == null) return -1;
+  const a = String(left);
+  const b = String(right);
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+};
+
 const compareValues = (left, right) => {
   if (left == null && right == null) return 0;
   if (left == null) return 1;
@@ -55,7 +66,7 @@ export const sortStaticScanRows = (
     const rightValue = getSortValue(right, sortBy);
     if (SCORE_SORT_FIELDS.has(sortBy)) {
       if (leftValue == null && rightValue == null) {
-        return compareValues(left.symbol, right.symbol);
+        return compareSymbols(left.symbol, right.symbol);
       }
       if (leftValue == null && rightValue != null) {
         return 1;
@@ -70,7 +81,7 @@ export const sortStaticScanRows = (
     if (comparison !== 0) {
       return comparison * direction;
     }
-    return compareValues(left.symbol, right.symbol);
+    return compareSymbols(left.symbol, right.symbol);
   });
 };
 

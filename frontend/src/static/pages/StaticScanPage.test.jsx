@@ -974,4 +974,39 @@ describe('StaticScanPage', () => {
       expect(screen.getByTestId('results-table-total')).toHaveTextContent('4');
     });
   });
+
+  it('surfaces a hydration error when a chunk payload has a non-array rows field', async () => {
+    globalThis.fetch = vi.fn(async (url) => {
+      const path = String(url).split('/static-data/')[1];
+      if (path === 'manifest.json') {
+        return { ok: true, status: 200, json: async () => ({ pages: { scan: { path: 'scan/manifest.json' } } }) };
+      }
+      if (path === 'scan/manifest.json') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            as_of_date: '2026-03-31',
+            run_id: 9,
+            sort: { field: 'composite_score', order: 'desc' },
+            default_page_size: 50,
+            rows_total: 2,
+            filter_options: {},
+            initial_rows: [{ symbol: 'NVDA', composite_score: 97.5 }],
+            chunks: [{ path: 'scan/chunks/chunk-0001.json', count: 2 }],
+          }),
+        };
+      }
+      if (path === 'scan/chunks/chunk-0001.json') {
+        return { ok: true, status: 200, json: async () => ({ rows: {} }) };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    });
+
+    renderPage();
+
+    expect(await screen.findByText(/Background hydration failed/i)).toBeInTheDocument();
+    expect(screen.queryByTestId('filter-panel')).not.toBeInTheDocument();
+    expect(screen.getByTestId('results-table-rows')).toHaveTextContent('NVDA');
+  });
 });

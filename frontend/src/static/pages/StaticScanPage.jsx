@@ -187,7 +187,11 @@ function StaticScanPage() {
         nextChunk += 1;
         try {
           const payload = await fetchStaticJson(chunks[index].path, dataRoot);
-          chunkRows[index] = payload.rows || [];
+          const rows = payload?.rows === undefined ? [] : payload.rows;
+          if (!Array.isArray(rows)) {
+            throw new Error('Invalid scan chunk payload');
+          }
+          chunkRows[index] = rows;
         } catch (error) {
           failure ??= error;
           return;

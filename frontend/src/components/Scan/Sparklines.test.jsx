@@ -76,4 +76,16 @@ describe('RSSparkline', () => {
     expect(max.getAttribute('fill-opacity')).toBe('1');
     expect(max.getAttribute('fill')).not.toBe(normal.getAttribute('fill'));
   });
+
+  it('ignores non-finite values without emitting NaN coordinates', () => {
+    const { container } = renderWithProviders(
+      <RSSparkline data={[1.0, null, Number.NaN, 1.4, 1.2]} trend={1} />,
+    );
+    const paths = [...container.querySelectorAll('svg path')];
+
+    expect(paths).toHaveLength(3);
+    paths.forEach((p) => {
+      expect(p.getAttribute('d')).not.toContain('NaN');
+    });
+  });
 });

@@ -90,9 +90,11 @@ function StaticHomePage() {
   const dashboardSections = homeQuery.data?.dashboard_sections?.rows_by_symbol
     ? homeQuery.data.dashboard_sections
     : null;
-  // Wait for home.json: when it carries the dashboard sections, the scan
-  // bundle and chart index are never downloaded.
-  const needsScanBundle = Boolean(homeQuery.data) && !dashboardSections;
+  // Wait for current-generation home.json: when it carries dashboard_sections,
+  // the scan bundle and chart index are never downloaded.
+  const needsScanBundle = Boolean(homeQuery.data)
+    && !homeQuery.isPlaceholderData
+    && !dashboardSections;
   const scanBundleQuery = useQuery(staticQueryOptions({
     key: ['staticHomeScanRows', marketEntry.pages?.scan?.path],
     generation,
