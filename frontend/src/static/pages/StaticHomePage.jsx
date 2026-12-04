@@ -27,7 +27,7 @@ import {
 import { TableSkeleton } from '../../components/common/LoadingSkeletons';
 import { useStaticChartIndex } from '../chartClient';
 import KeyMarketCard from '../../components/MarketScan/KeyMarketCard';
-import StaticChartViewerModal from '../StaticChartViewerModal';
+import StaticChartViewerModal from '../StaticChartViewerModalLazy';
 import RankChangeCell from '../../components/shared/RankChangeCell';
 import TickerCell from '../../components/common/TickerCell';
 import { useStaticMarket } from '../StaticMarketContext';

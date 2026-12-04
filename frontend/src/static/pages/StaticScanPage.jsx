@@ -23,7 +23,7 @@ import {
 } from '../../features/scan/defaultFilters';
 import { normalizeScanFilterOptions } from '../../features/scan/filterOptions';
 import { paginateStaticScanRows, sortStaticScanRows } from '../scanClient';
-import StaticChartViewerModal from '../StaticChartViewerModal';
+import StaticChartViewerModal from '../StaticChartViewerModalLazy';
 import ScreenSelector from '../components/ScreenSelector';
 import { usePresetScreens, buildFiltersFromPreset } from '../hooks/usePresetScreens';
 import { useStaticMarket } from '../StaticMarketContext';
