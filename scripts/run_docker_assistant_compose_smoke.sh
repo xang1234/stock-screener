@@ -162,17 +162,22 @@ PY
 # A key changed in the env file must reach Hermes on a plain `docker compose up`,
 # without rerunning start_docker_assistant_stack.sh (#839). Ask Hermes's own
 # dotenv loader, since it applies /opt/data/.env over the container environment.
-sed -i.bak 's/^FIRECRAWL_API_KEY=.*/FIRECRAWL_API_KEY=smoke-firecrawl-rotated/' "$ENV_FILE"
+for key in FIRECRAWL_API_KEY MINIMAX_API_KEY; do
+  sed -i.bak "s/^${key}=.*/${key}=smoke-rotated-${key}/" "$ENV_FILE"
+done
 # Compose prefers an exported shell value over --env-file, so drop any inherited one.
-env -u FIRECRAWL_API_KEY docker compose --env-file "$ENV_FILE" --profile assistant up -d hermes
+env -u FIRECRAWL_API_KEY -u MINIMAX_API_KEY \
+  docker compose --env-file "$ENV_FILE" --profile assistant up -d hermes
+wait_for_assistant_available
 docker compose --env-file "$ENV_FILE" --profile assistant exec -T hermes sh -lc '
   cd /opt/hermes && /opt/hermes/.venv/bin/python -c "
 import os
 from hermes_cli.env_loader import load_hermes_dotenv
 load_hermes_dotenv(hermes_home=\"/opt/data\", load_external_secrets=False)
-value = os.environ.get(\"FIRECRAWL_API_KEY\", \"\")
-assert value == \"smoke-firecrawl-rotated\", f\"Hermes sees FIRECRAWL_API_KEY={value!r}\"
-print(\"rotated FIRECRAWL_API_KEY reached Hermes\")
+for key in (\"FIRECRAWL_API_KEY\", \"MINIMAX_API_KEY\"):
+    value = os.environ.get(key, \"\")
+    assert value == f\"smoke-rotated-{key}\", f\"Hermes sees {key}={value!r}\"
+print(\"rotated keys reached Hermes\")
 "'
 
 echo "Assistant compose smoke check passed."
