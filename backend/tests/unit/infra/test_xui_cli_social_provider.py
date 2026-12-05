@@ -414,3 +414,15 @@ def test_incremental_read_filled_to_its_limit_reports_the_unread_gap(limit, wind
 
     assert batch.outcome.known_gap_intervals == expected_gaps
     assert ("incremental_gap_suspected" in batch.outcome.coverage_reason_codes) == bool(expected_gaps)
+
+
+def test_a_skipped_media_only_post_still_counts_toward_the_read_limit_gap():
+    payload = json.loads(FIXTURE.read_text())
+    payload["items"][0]["text"] = None
+    start = datetime(2026, 8, 24, tzinfo=timezone.utc)
+
+    batch = provider(SyntheticRunner(auth(), completed(payload))).read_source(
+        request(limit=2, target_published_after=start))
+
+    assert batch.outcome.known_gap_intervals == ((start, datetime(2026, 9, 5, 1, tzinfo=timezone.utc)),)
+    assert len(batch.posts) == 1
