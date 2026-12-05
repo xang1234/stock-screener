@@ -11,6 +11,7 @@ from app.services.live_attachment_eligibility import (
     attachment_eligibility,
     authorize_attachment,
 )
+from app.tasks.opt_in_features import live_attachment_preparation_enabled
 
 
 @celery_app.task(name="app.tasks.live_attachment_tasks.refresh_attachment_themes")
@@ -47,11 +48,7 @@ def prepare_live_attachments():
     from app.services.live_attachment_service import reconcile_attachment_revisions
     from app.services.live_attachment_worker import prepare_pending_attachment
 
-    if os.environ.get("LIVE_ATTACHMENT_PREPARATION_ENABLED", "false").lower() not in {
-        "1",
-        "true",
-        "yes",
-    }:
+    if not live_attachment_preparation_enabled():
         return {"status": "disabled", "processed": 0}
     key = os.environ.get("OPENCODE_GO_API_KEY", "").strip()
     if not key:

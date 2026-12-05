@@ -496,9 +496,10 @@ def test_deferred_unauthorized_parent_does_not_block_later_attachment(sessions):
         assert attachment_snapshot(db, second)["status"] == "complete"
 
 
-def test_attachment_sweep_uses_standard_worker_queue():
+def test_attachment_sweep_uses_standard_worker_queue(monkeypatch):
     from app.celery_app import _build_cache_warmup_beat_schedule
 
+    monkeypatch.setenv("LIVE_ATTACHMENT_PREPARATION_ENABLED", "true")
     entry = _build_cache_warmup_beat_schedule(["US"])["live-attachment-preparation"]
     assert entry["options"]["queue"] == "celery"
 

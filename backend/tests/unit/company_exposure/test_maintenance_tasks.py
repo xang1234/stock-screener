@@ -11,7 +11,7 @@ import httpx
 import pytest
 from sqlalchemy import func, select
 
-from app.celery_app import celery_app
+from app.celery_app import _build_cache_warmup_beat_schedule
 from app.models.company_exposure import (
     EvidenceTombstoneEvent,
     ExposureClaimRevision,
@@ -50,13 +50,18 @@ PAST = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
         ("company-exposure-evidence-gc", "collect_exposure_evidence"),
     ],
 )
-def test_beat_entries_target_the_research_queue_and_expire(entry, task):
-    schedule = celery_app.conf.beat_schedule[entry]
+def test_beat_entries_target_the_research_queue_and_expire(entry, task, monkeypatch):
+    monkeypatch.setenv("EXPOSURE_RESEARCH_MODE", "shadow")
+    schedule = _build_cache_warmup_beat_schedule([])[entry]
     assert schedule["task"] == PREFIX + task
     assert schedule["options"]["queue"] == "exposure_research"
-    # Messages expire instead of piling up when the opt-in worker is absent.
+    # A message the worker reaches late is dropped instead of run stale.
     assert 0 < schedule["options"]["expires"] <= 3600
     assert f"`{entry}`" in RUNBOOK.read_text("utf-8")
+    # Redis keeps expired messages until a consumer reads them, so with
+    # research disabled (and usually no worker) Beat must not publish at all.
+    monkeypatch.setenv("EXPOSURE_RESEARCH_MODE", "disabled")
+    assert entry not in _build_cache_warmup_beat_schedule([])
 
 
 @pytest.mark.case("R12")
