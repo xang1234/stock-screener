@@ -752,15 +752,15 @@
 
       <article class="panel">
         <h3>Worker containers</h3>
-        <p class="sub">From <code>docker-compose.yml</code>; market workers are profile-gated.</p>
+        <p class="sub">From <code>docker-compose.yml</code>; market workers subscribe to every market in <code>ENABLED_MARKETS</code>.</p>
         <table>
           <thead><tr><th>Container</th><th>Queue</th><th>Concurrency</th></tr></thead>
           <tbody>
             <tr><td><code>celery-beat</code></td><td>scheduler</td><td>—</td></tr>
             <tr><td><code>celery-general</code></td><td><code>celery</code></td><td>2</td></tr>
             <tr><td><code>celery-datafetch</code></td><td><code>data_fetch_*</code></td><td>1 (global)</td></tr>
-            <tr><td><code>celery-marketjobs-{market}</code></td><td><code>market_jobs_{market}</code></td><td>1</td></tr>
-            <tr><td><code>celery-userscans[-{market}]</code></td><td><code>user_scans_*</code></td><td>—</td></tr>
+            <tr><td><code>celery-marketjobs</code></td><td><code>market_jobs_*</code></td><td>1 (global)</td></tr>
+            <tr><td><code>celery-userscans</code></td><td><code>user_scans_*</code></td><td>1 (global)</td></tr>
             <tr><td><code>db-backup</code> (profile <code>backup</code>)</td><td><code>pg_dump</code> daily</td><td>—</td></tr>
           </tbody>
         </table>

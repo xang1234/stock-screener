@@ -128,7 +128,7 @@ Key frontend conventions:
 | `docker-compose.release.yml` | GHCR image deployment overlay. |
 | `docker-compose.https.yml` | Caddy TLS overlay for standalone VPS deployments. |
 
-Enabled markets are configured through `ENABLED_MARKETS` and Compose profiles. The helper `scripts/docker-compose-enabled-markets.sh` expands market profiles and queue subscriptions for the selected deployment.
+Enabled markets are configured through `ENABLED_MARKETS`. The always-on `celery-datafetch`, `celery-marketjobs` and `celery-userscans` workers derive their queue subscriptions from it at startup (`backend/scripts/compose_enabled_markets.py`). `scripts/docker-compose-enabled-markets.sh` is an optional wrapper that picks the env file and validates the market list.
 
 ## Design Rules
 

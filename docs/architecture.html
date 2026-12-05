@@ -534,7 +534,7 @@ flowchart LR
             <tr><td><strong>backend</strong></td><td>FastAPI · uvicorn</td><td>Runs migrations on startup; <code>/readyz</code> probe</td></tr>
             <tr><td><strong>frontend</strong></td><td>nginx:alpine</td><td>Serves Vite build; proxies <code>/api</code> → backend with 600s timeouts</td></tr>
             <tr><td><strong>celery-general / -datafetch / -beat</strong></td><td>Celery workers</td><td>Datafetch worker's queues built dynamically from enabled markets</td></tr>
-            <tr><td><strong>celery-marketjobs-* / -userscans-*</strong></td><td>per-market workers</td><td>Enabled via Compose profile <code>market-&lt;mkt&gt;</code></td></tr>
+            <tr><td><strong>celery-marketjobs / -userscans</strong></td><td>market workers</td><td>One worker each for every enabled market; queues built from <code>ENABLED_MARKETS</code>, no Compose profile</td></tr>
             <tr><td><strong>hermes</strong></td><td>nousresearch/hermes-agent</td><td>Optional <code>assistant</code> profile; LLM gateway for the chatbot</td></tr>
           </tbody>
         </table>

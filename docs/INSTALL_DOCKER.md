@@ -8,7 +8,7 @@ Docker deployments use **PostgreSQL** as the application database. The shared `.
 
 - Docker Engine 20.10+
 - Docker Compose v2.18 or newer (`docker compose`); `docker-compose.release.yml` uses the `!reset` tag, which older Compose cannot parse
-- Python 3.11+ on the host for `scripts/docker-compose-enabled-markets.sh`; set `STOCKSCREEN_PYTHON=/path/to/python3.11` if your default `python3` is older.
+- Python 3.11+ on the host for `scripts/docker-compose-enabled-markets.sh` (an optional wrapper; plain `docker compose` starts the same services); set `STOCKSCREEN_PYTHON=/path/to/python3.11` if your default `python3` is older.
 
 ## One-Command Install (Recommended)
 
@@ -46,7 +46,7 @@ cp .env.docker.example .env
 scripts/docker-compose-enabled-markets.sh up
 ```
 
-This starts PostgreSQL, Redis, the Backend API, the shared Celery workers, the market workers selected by `ENABLED_MARKETS`, and the Frontend. Access at **http://localhost**.
+This starts PostgreSQL, Redis, the Backend API, the Celery workers, and the Frontend. The market-job, user-scan and data-fetch workers consume the queues of every market in `ENABLED_MARKETS`, with no Compose profile, so plain `docker compose up` starts the same stack. Access at **http://localhost**.
 
 > **Note:** Local backups are now opt-in so the default laptop stack stays lighter. Start `db-backup` with `COMPOSE_PROFILES=backup scripts/docker-compose-enabled-markets.sh up -d db-backup` (or add the profile in a local override) when you want local `pg_dump` snapshots under `./data/backups`.
 
@@ -140,11 +140,10 @@ The HTTPS overlay sets `SERVER_AUTH_SECURE_COOKIE=true` on the backend automatic
 | `redis` | Celery broker (DB 0) and result backend (DB 1) |
 | `postgres` | Application database |
 | `backend` | FastAPI API server |
-| `celery-worker` | General compute queue (2 workers) |
+| `celery-general` | General compute queue (2 workers) |
 | `celery-datafetch` | Data fetch queue (1 worker, serialized for rate limits; listens only to enabled-market queues) |
-| `celery-userscans` | Shared user scan queue |
-| `celery-marketjobs-*` | Enabled-market compute queues, selected through Compose profiles |
-| `celery-userscans-*` | Enabled-market user scan queues, selected through Compose profiles |
+| `celery-marketjobs` | Market compute queues (`market_jobs_*`) of every enabled market |
+| `celery-userscans` | User scan queues: `user_scans_shared` plus `user_scans_*` of every enabled market |
 | `celery-beat` | Celery Beat scheduler |
 | `db-backup` | Automated PostgreSQL backups to `./data/backups` |
 | `frontend` | React app served via nginx |
