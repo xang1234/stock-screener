@@ -337,6 +337,32 @@ def test_load_leaves_never_priced_symbols_out_of_coverage(db_session):
     assert inputs.current_price_coverage == pytest.approx(93 / 98)
 
 
+def test_load_counts_symbols_with_only_invalid_stored_prices(db_session):
+    # Rows without a usable adjusted close are a data problem, not a delisting:
+    # those symbols keep counting as missing current prices.
+    current = [f"S{index}" for index in range(86)]
+    behind = [f"B{index}" for index in range(8)]
+    invalid = [f"X{index}" for index in range(6)]
+    db_session.add_all(
+        [
+            *[_price(symbol, 0, adjusted=100.0) for symbol in current],
+            *[_price(symbol, 1, adjusted=100.0) for symbol in behind],
+            *[_price(symbol, 0, adjusted=None, close=100.0) for symbol in invalid],
+            *_complete_rows("SPY", {offset: 100.0 for offset in ANCHORS}),
+        ]
+    )
+    db_session.commit()
+
+    with pytest.raises(MarketRsInputUnavailable) as exc_info:
+        _loader((*current, *behind, *invalid)).load(
+            db_session, market="US", as_of_date=ANCHORS[0]
+        )
+
+    diagnostics = exc_info.value.diagnostics
+    assert diagnostics["current_price_coverage"] == pytest.approx(0.86)
+    assert diagnostics["never_priced_symbol_count"] == 0
+
+
 def test_load_counts_never_priced_symbols_beyond_the_share_cap(db_session):
     # A fifth of the universe without a single row is a failed fetch or a lost
     # bundle, not delistings: those symbols keep counting as missing.

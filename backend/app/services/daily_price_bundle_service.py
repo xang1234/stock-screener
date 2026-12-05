@@ -363,14 +363,30 @@ class DailyPriceBundleService:
         )
         covered_symbol_count = len(all_symbols) - len(missing_symbols)
         # Like the Market RS gate (which also drops dormant symbols): symbols
-        # with no exportable rows (CN's long-delisted codes) leave the
-        # denominator while they stay under the cap.
+        # with no stored rows at all through the as-of date (CN's long-delisted
+        # codes) leave the denominator while they stay under the cap. Rows that
+        # are invalid or older than the export window still count as priced.
+        stored_symbols: set[str] = set()
+        for chunk_start in range(0, len(missing_price_symbols), 500):
+            chunk_symbols = missing_price_symbols[chunk_start:chunk_start + 500]
+            stored_symbols.update(
+                symbol
+                for (symbol,) in db.query(StockPrice.symbol)
+                .filter(
+                    StockPrice.symbol.in_(chunk_symbols),
+                    StockPrice.date <= bundle_as_of_date,
+                )
+                .distinct()
+            )
+        never_priced_symbols = [
+            symbol for symbol in missing_price_symbols if symbol not in stored_symbols
+        ]
         never_priced_excluded = (
-            len(missing_price_symbols)
+            len(never_priced_symbols)
             <= MAX_NEVER_PRICED_COVERAGE_SHARE * len(all_symbols)
         )
         coverage_symbol_count = len(all_symbols) - (
-            len(missing_price_symbols) if never_priced_excluded else 0
+            len(never_priced_symbols) if never_priced_excluded else 0
         )
         symbol_coverage = (
             covered_symbol_count / coverage_symbol_count
@@ -401,7 +417,7 @@ class DailyPriceBundleService:
             "covered_symbol_count": covered_symbol_count,
             "symbol_coverage": round(symbol_coverage, 6),
             "min_symbol_coverage": coverage_floor if min_symbol_coverage is not None else None,
-            "never_priced_symbol_count": len(missing_price_symbols),
+            "never_priced_symbol_count": len(never_priced_symbols),
         }
         bundle_payload = {
             "schema_version": self.DAILY_PRICE_BUNDLE_SCHEMA_VERSION,

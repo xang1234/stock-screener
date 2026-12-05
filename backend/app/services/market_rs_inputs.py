@@ -263,9 +263,20 @@ class MarketRsInputLoader:
             if latest_by_symbol.get(symbol) is not None
             and latest_by_symbol[symbol] < week_ago
         }
-        never_priced = {
-            symbol for symbol in missing_current if symbol not in latest_by_symbol
-        }
+        # Any stored row, valid or not: rows without a usable adjusted close
+        # are a data problem, so those symbols keep counting as missing.
+        unpriced = [s for s in missing_current if s not in latest_by_symbol]
+        stored = (
+            {
+                symbol
+                for (symbol,) in db.query(StockPrice.symbol)
+                .filter(StockPrice.symbol.in_(unpriced), StockPrice.date <= current_date)
+                .distinct()
+            }
+            if unpriced
+            else set()
+        )
+        never_priced = set(unpriced) - stored
         # ponytail: a share cap, not a delisting feed. More dormant symbols than
         # this looks like an outage or a stale price bundle, so none are excluded.
         dormant_excluded = len(dormant) <= MAX_DORMANT_COVERAGE_SHARE * len(universe.symbols)
