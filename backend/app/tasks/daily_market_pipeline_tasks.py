@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -712,8 +713,15 @@ def _renew_pipeline_chain_claims(claims: Any, heartbeat: str) -> dict[str, str]:
     # reads as a miss at worst, which the next heartbeat must confirm.
     held: set[str] | None = set()
     if any(verdict == "alive" for _token, _task_ids, verdict in checks.values()):
+        # Only workers on the chains' queues can hold their stages, so a busy
+        # worker elsewhere (social, general) cannot leave the answer unknown.
+        queues = {
+            queue
+            for market in checks
+            for queue in (data_fetch_queue_for_market(market), market_jobs_queue_for_market(market))
+        }
         try:
-            held = held_task_ids()
+            held = held_task_ids(queues=queues)
         except Exception:
             logger.warning("Could not read what the workers hold", exc_info=True)
             held = None
@@ -880,13 +888,28 @@ def _local_runtime_bootstrap_blocker(market: str) -> dict | None:
     }
 
 
+def _refund_catch_up_if_needed(
+    market_code: str, rerun_as_of_date: str | None, is_catch_up: bool
+) -> None:
+    if not is_catch_up or not rerun_as_of_date:
+        return
+    try:
+        _pipeline_chain_claims().refund_pipeline_catch_up(market_code, rerun_as_of_date)
+    except Exception:
+        logger.warning("Could not refund the %s catch-up", market_code, exc_info=True)
+
+
 @celery_app.task(
     bind=True,
     name="app.tasks.daily_market_pipeline_tasks.queue_daily_market_pipeline",
     queue="celery",
 )
 def queue_daily_market_pipeline(
-    self, market: str, rerun_attempt: int = 0, rerun_as_of_date: str | None = None
+    self,
+    market: str,
+    rerun_attempt: int = 0,
+    rerun_as_of_date: str | None = None,
+    is_catch_up: bool = False,
 ) -> dict:
     """Dispatch the market's daily chain for its last completed session.
 
@@ -899,108 +922,123 @@ def queue_daily_market_pipeline(
     from app.services.runtime_preferences_service import is_market_enabled_now
 
     market_code = _normalize_pipeline_market(market)
-    bootstrap_blocker = _local_runtime_bootstrap_blocker(market_code)
-    if bootstrap_blocker is not None:
-        return bootstrap_blocker
-
-    if not is_market_enabled_now(market_code):
-        return {
-            "status": "skipped",
-            "reason": f"market {market_code} is disabled in local runtime preferences",
-            "market": market_code,
-            "timestamp": datetime.now().isoformat(),
-        }
-
-    holder = _market_pipeline_active(market_code)
-    if holder:
-        return {
-            "status": "skipped",
-            "reason": "market_pipeline_already_active",
-            "market": market_code,
-            "active_task_name": holder.get("task_name"),
-            "active_task_id": holder.get("task_id"),
-            "timestamp": datetime.now().isoformat(),
-        }
-
-    calendar = MarketCalendarService()
-    today = calendar.market_now(market_code).date()
-    if rerun_as_of_date is None and not calendar.is_trading_day(market_code, today):
-        return {
-            "status": "skipped",
-            "reason": "not_trading_day",
-            "market": market_code,
-            "as_of_date": today.isoformat(),
-            "timestamp": datetime.now().isoformat(),
-        }
-
-    trading_day = calendar.last_completed_trading_day(market_code)
-    if rerun_as_of_date is not None:
-        if trading_day.isoformat() != rerun_as_of_date:
-            return {
-                "status": "skipped",
-                "reason": "rerun_session_advanced",
-                "market": market_code,
-                "as_of_date": trading_day.isoformat(),
-                "rerun_as_of_date": rerun_as_of_date,
-                "timestamp": datetime.now().isoformat(),
-            }
-        if _session_open_or_due(calendar, market_code, trading_day):
-            return {
-                "status": "skipped",
-                "reason": "market_open",
-                "market": market_code,
-                "as_of_date": trading_day.isoformat(),
-                "timestamp": datetime.now().isoformat(),
-            }
-    signatures = _build_daily_market_pipeline_signatures(
-        market_code, trading_day, rerun_attempt=rerun_attempt
-    )
-    token = uuid4().hex
-    # Built before claiming, so nothing between the claim and the publish's
-    # try can raise and leak the claim.
-    release = release_daily_market_pipeline_claim.si(market=market_code, token=token).set(
-        queue=market_jobs_queue_for_market(market_code)
-    )
-    # Frozen before claiming, so the claim records the ids it will publish
-    # with; the heartbeat reads them to tell whether the chain is alive.
-    tracked = chain(*signatures, release)
-    task_ids = _chain_task_ids(tracked)
-    claims, claimed = _claim_pipeline_chain(market_code, token, task_ids)
-    chain_holder = None
-    if claimed is False:
-        chain_holder = _pipeline_chain_holder(claims, market_code)
-        if chain_holder is None:
-            # Freed between SET NX and GET: nothing is running, so try once more.
-            claims, claimed = _claim_pipeline_chain(market_code, token, task_ids)
-            if claimed is False:
-                chain_holder = _pipeline_chain_holder(claims, market_code) or {}
-    if claimed is False:
-        return {
-            "status": "skipped",
-            "reason": "market_pipeline_already_active",
-            "market": market_code,
-            # The claim token, not a Celery task id.
-            "active_chain_token": chain_holder.get("task_id"),
-            "active_since": chain_holder.get("started_at"),
-            "timestamp": datetime.now().isoformat(),
-        }
-    publish_options: dict = {}
-    workflow = tracked if claimed else chain(*signatures)
-    if claimed:
-        publish_options["link_error"] = release
-
+    dispatched = False
     try:
-        task = workflow.apply_async(**publish_options)
-    except Exception:
+        bootstrap_blocker = _local_runtime_bootstrap_blocker(market_code)
+        if bootstrap_blocker is not None:
+            return bootstrap_blocker
+
+        if not is_market_enabled_now(market_code):
+            return {
+                "status": "skipped",
+                "reason": f"market {market_code} is disabled in local runtime preferences",
+                "market": market_code,
+                "timestamp": datetime.now().isoformat(),
+            }
+
+        holder = _market_pipeline_active(market_code)
+        if holder:
+            return {
+                "status": "skipped",
+                "reason": "market_pipeline_already_active",
+                "market": market_code,
+                "active_task_name": holder.get("task_name"),
+                "active_task_id": holder.get("task_id"),
+                "timestamp": datetime.now().isoformat(),
+            }
+
+        calendar = MarketCalendarService()
+        today = calendar.market_now(market_code).date()
+        if rerun_as_of_date is None and not calendar.is_trading_day(market_code, today):
+            return {
+                "status": "skipped",
+                "reason": "not_trading_day",
+                "market": market_code,
+                "as_of_date": today.isoformat(),
+                "timestamp": datetime.now().isoformat(),
+            }
+
+        trading_day = calendar.last_completed_trading_day(market_code)
+        if rerun_as_of_date is not None:
+            if trading_day.isoformat() != rerun_as_of_date:
+                return {
+                    "status": "skipped",
+                    "reason": "rerun_session_advanced",
+                    "market": market_code,
+                    "as_of_date": trading_day.isoformat(),
+                    "rerun_as_of_date": rerun_as_of_date,
+                    "timestamp": datetime.now().isoformat(),
+                }
+            if _session_open_or_due(calendar, market_code, trading_day):
+                return {
+                    "status": "skipped",
+                    "reason": "market_open",
+                    "market": market_code,
+                    "as_of_date": trading_day.isoformat(),
+                    "timestamp": datetime.now().isoformat(),
+                }
+        signatures = _build_daily_market_pipeline_signatures(
+            market_code, trading_day, rerun_attempt=rerun_attempt
+        )
+        token = uuid4().hex
+        # Built before claiming, so nothing between the claim and the publish's
+        # try can raise and leak the claim.
+        release = release_daily_market_pipeline_claim.si(market=market_code, token=token).set(
+            queue=market_jobs_queue_for_market(market_code)
+        )
+        # Frozen before claiming, so the claim records the ids it will publish
+        # with; the heartbeat reads them to tell whether the chain is alive.
+        tracked = chain(*signatures, release)
+        task_ids = _chain_task_ids(tracked)
+        claims, claimed = _claim_pipeline_chain(market_code, token, task_ids)
+        chain_holder = None
+        if claimed is False:
+            chain_holder = _pipeline_chain_holder(claims, market_code)
+            if chain_holder is None:
+                # Freed between SET NX and GET: nothing is running, so try once more.
+                claims, claimed = _claim_pipeline_chain(market_code, token, task_ids)
+                if claimed is False:
+                    chain_holder = _pipeline_chain_holder(claims, market_code) or {}
+        if claimed is False:
+            return {
+                "status": "skipped",
+                "reason": "market_pipeline_already_active",
+                "market": market_code,
+                # The claim token, not a Celery task id.
+                "active_chain_token": chain_holder.get("task_id"),
+                "active_since": chain_holder.get("started_at"),
+                "timestamp": datetime.now().isoformat(),
+            }
+        publish_options: dict = {}
+        workflow = tracked if claimed else chain(*signatures)
         if claimed:
-            try:
-                claims.release_pipeline_chain(token, market=market_code)
-            except Exception:
-                # Keep the publish error; the claim's TTL frees it regardless.
+            publish_options["link_error"] = release
+
+        try:
+            task = workflow.apply_async(**publish_options)
+        except Exception:
+            if _task_ids_confirmed_absent_from_broker(task_ids):
+                if claimed:
+                    try:
+                        claims.release_pipeline_chain(token, market=market_code)
+                    except Exception:
+                        # Keep the publish error; the claim's TTL frees it regardless.
+                        logger.warning(
+                            "Could not release the %s pipeline chain claim", market_code, exc_info=True
+                        )
+            else:
+                # Ambiguous publish (e.g. lost reply after LPUSH): keep the claim
+                # and catch-up count so a queued chain cannot be overlapped.
+                dispatched = True
                 logger.warning(
-                    "Could not release the %s pipeline chain claim", market_code, exc_info=True
+                    "Pipeline publish for %s failed ambiguously; keeping claim and catch-up count",
+                    market_code,
                 )
-        raise
+            raise
+        dispatched = True
+    finally:
+        if not dispatched:
+            _refund_catch_up_if_needed(market_code, rerun_as_of_date, is_catch_up)
     logger.info(
         "Queued daily market pipeline",
         extra={"market": market_code, "task_id": task.id, "as_of_date": trading_day.isoformat()},
@@ -1012,6 +1050,22 @@ def queue_daily_market_pipeline(
         "task_id": task.id,
         "timestamp": datetime.now().isoformat(),
     }
+
+
+def _task_ids_confirmed_absent_from_broker(task_ids: Sequence[str]) -> bool:
+    """True only when the broker confirms none of ``task_ids`` is stored.
+
+    A publish exception (e.g. a lost reply after Redis LPUSH) can still leave
+    a queued message behind; treating unknown/present as stored avoids
+    releasing a live claim or double-spending a session's catch-up quota.
+    """
+    from app.services.task_registry_service import still_in_broker
+
+    ids = [task_id for task_id in task_ids if task_id]
+    if not ids:
+        return False
+    in_broker = still_in_broker(ids, cache=False)
+    return all(in_broker.get(task_id) is False for task_id in ids)
 
 
 def _published_session(market: str) -> date | None:
@@ -1074,9 +1128,12 @@ def catch_up_daily_market_pipeline(*, market: str) -> dict:
         reason = "market_pipeline_already_active"
     else:
         reason = None
-    # Counted last, once every check the dispatcher repeats has passed.
+    # Counted atomically up to _MAX_CATCH_UPS once every check the dispatcher
+    # repeats has passed; over-cap checks never increment Redis.
     if reason is None and (
-        _pipeline_chain_claims().count_pipeline_catch_up(market_code, session.isoformat())
+        _pipeline_chain_claims().count_pipeline_catch_up(
+            market_code, session.isoformat(), limit=_MAX_CATCH_UPS
+        )
         > _MAX_CATCH_UPS
     ):
         reason = "exhausted"
@@ -1088,14 +1145,32 @@ def catch_up_daily_market_pipeline(*, market: str) -> dict:
     }
     if reason is not None:
         return {"status": "skipped", "reason": reason, **outcome}
-    task = queue_daily_market_pipeline.apply_async(
-        kwargs={
-            "market": market_code,
-            "rerun_as_of_date": session.isoformat(),
-            "rerun_attempt": _MAX_BENCHMARK_RERUNS,
-        },
-        queue=market_jobs_queue_for_market(market_code),
-    )
+    dispatch_task_id = str(uuid4())
+    try:
+        task = queue_daily_market_pipeline.apply_async(
+            task_id=dispatch_task_id,
+            kwargs={
+                "market": market_code,
+                "rerun_as_of_date": session.isoformat(),
+                "rerun_attempt": _MAX_BENCHMARK_RERUNS,
+                "is_catch_up": True,
+            },
+            queue=market_jobs_queue_for_market(market_code),
+        )
+    except Exception:
+        # Refund only when the broker confirms no dispatch message was stored;
+        # an ambiguous publish (e.g. lost reply after LPUSH) can still execute.
+        if _task_ids_confirmed_absent_from_broker([dispatch_task_id]):
+            try:
+                _pipeline_chain_claims().refund_pipeline_catch_up(market_code, session.isoformat())
+            except Exception:
+                logger.warning("Could not refund the %s catch-up", market_code, exc_info=True)
+        else:
+            logger.warning(
+                "Catch-up publish for %s failed ambiguously; keeping catch-up count consumed",
+                market_code,
+            )
+        raise
     logger.warning(
         "Catching up the %s pipeline for %s (published features cover %s)",
         market_code, session, published,

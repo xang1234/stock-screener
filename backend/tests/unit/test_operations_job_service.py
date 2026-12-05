@@ -243,6 +243,37 @@ def _list_jobs_with_market_holders(service, market_holders):
 
 
 @pytest.mark.parametrize(
+    ("stage_key", "task_name"),
+    [
+        ("scan", "app.interfaces.tasks.feature_store_tasks.build_daily_snapshot"),
+        ("market_rs", "app.tasks.market_rs_tasks.bootstrap_balanced_market_rs"),
+    ],
+)
+def test_orphaned_market_job_stage_lists_on_its_market_jobs_queue(stage_key, task_name):
+    """Break caught: a stuck scan or Market RS row listed on data_fetch_us,
+    sending the operator to the wrong worker."""
+    service = OperationsJobService()
+    service._broker = lambda: _FakeBroker({})
+    service._inspect = lambda: _FakeInspect()
+    service._runtime_activity_records = lambda _db: [
+        {
+            "market": "US",
+            "stage_key": stage_key,
+            "status": "running",
+            "task_name": task_name,
+            "task_id": f"{stage_key}-us",
+            "updated_at": _minutes_ago(45),
+        }
+    ]
+    service._job_backend.get_status = MagicMock(return_value=None)
+
+    payload = _list_jobs_with_market_holders(service, {})
+
+    job = next(job for job in payload["jobs"] if job["task_id"] == f"{stage_key}-us")
+    assert (job["state"], job["queue"]) == ("stale", "market_jobs_us")
+
+
+@pytest.mark.parametrize(
     ("market", "task_id", "task_name", "minutes_ago", "ttl_seconds", "expected"),
     [
         pytest.param(
@@ -1249,9 +1280,10 @@ def test_a_corrupt_roster_entry_is_ignored():
 
 
 class _RosterRedis:
-    def __init__(self, *, since, roster):
+    def __init__(self, *, since, roster, worker_queues=None):
         self.since = since
         self.roster = roster
+        self.worker_queues = worker_queues or {}
 
     def set(self, key, value, nx=False):
         return None
@@ -1261,7 +1293,10 @@ class _RosterRedis:
 
     def hgetall(self, key):
         return {
-            name.encode(): json.dumps({"queues": ["q"], "seen_at": seen_at.isoformat()}).encode()
+            name.encode(): json.dumps({
+                "queues": self.worker_queues.get(name, ["q"]),
+                "seen_at": seen_at.isoformat(),
+            }).encode()
             for name, seen_at in self.roster.items()
         }
 
@@ -1277,6 +1312,9 @@ def _held(
     roster=None,
     roster_age_minutes=10,
     client=None,
+    worker_queues=None,
+    queues=None,
+    ignore_workers=None,
 ):
     now = datetime.now(timezone.utc)
     answered = {} if active is None else {worker: [] for worker in active}
@@ -1290,11 +1328,14 @@ def _held(
             name: now - timedelta(seconds=age)
             for name, age in ({} if roster is None else roster).items()
         },
+        worker_queues=worker_queues,
     )
     with patch(
         "app.services.operations_job_service.celery_app.control.inspect", return_value=inspect
     ), patch("app.services.operations_job_service.get_redis_client", return_value=client):
-        return operations_job_service.held_task_ids()
+        return operations_job_service.held_task_ids(
+            queues=queues, ignore_workers=ignore_workers
+        )
 
 
 def test_held_task_ids_reads_running_reserved_and_scheduled_tasks():
@@ -1352,3 +1393,54 @@ def test_held_task_ids_is_unknown_when_the_roster_cannot_be_read():
     client.hgetall = MagicMock(side_effect=redis.ConnectionError("down"))
 
     assert _held(active={"a@1": []}, client=client) is None
+
+
+def test_held_task_ids_for_some_queues_ignores_a_silent_worker_on_other_queues():
+    """Break caught: a busy social or general worker that skips inspect making
+    every pipeline-stage liveness check unknown, so a dead chain is never freed."""
+    busy_elsewhere = dict(
+        active={"pipeline@1": [{"id": "stage"}]},
+        roster={"pipeline@1": 10, "social@2": 10},
+        worker_queues={"pipeline@1": ["market_jobs_us", "data_fetch_us"], "social@2": ["social_ingestion"]},
+    )
+
+    assert _held(**busy_elsewhere, queues={"market_jobs_us", "data_fetch_us"}) == {"stage"}
+    assert _held(**busy_elsewhere) is None
+
+
+def test_held_task_ids_for_some_queues_is_unknown_while_their_worker_is_silent():
+    assert _held(
+        active={"social@2": []},
+        roster={"pipeline@1": 10, "social@2": 10},
+        worker_queues={"pipeline@1": ["market_jobs_us"], "social@2": ["social_ingestion"]},
+        queues={"market_jobs_us"},
+    ) is None
+
+
+def test_held_task_ids_ignores_silent_solo_reconciler_while_requiring_other_workers():
+    """Break caught: a solo general worker executing reconcile_task_runs cannot
+    answer its own inspect, which otherwise makes every pass return None."""
+    # Other workers answered; only the executing solo reconciler is silent.
+    assert _held(
+        active={"datafetch@1": [{"id": "live-fetch"}]},
+        roster={"general@1": 10, "datafetch@1": 10},
+        ignore_workers={"general@1"},
+    ) == {"live-fetch"}
+
+    # Solo reconciler is the only live worker left (others stopped beating).
+    assert _held(
+        active=None,
+        reserved=None,
+        scheduled=None,
+        roster={"general@1": 10, "killed@2": 301},
+        ignore_workers={"general@1"},
+    ) == set()
+
+    # Another live worker is also silent -> still fails closed (None).
+    assert _held(
+        active=None,
+        reserved=None,
+        scheduled=None,
+        roster={"general@1": 10, "busy-datafetch@2": 10},
+        ignore_workers={"general@1"},
+    ) is None

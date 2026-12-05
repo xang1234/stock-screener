@@ -20,7 +20,7 @@ PROD = yaml.safe_load((ROOT / "docker-compose.prod.yml").read_text(encoding="utf
 
 # Workers whose daily pipeline stages are CPU-bound. A cap below one core
 # throttles a single-threaded Python process to a fraction of its speed.
-PIPELINE_WORKER = re.compile(r"celery-(marketjobs-[a-z]+|datafetch)$")
+PIPELINE_WORKER = re.compile(r"celery-(marketjobs|datafetch)$")
 
 
 def _celery_workers() -> dict[str, dict]:
@@ -38,9 +38,13 @@ def _node_name(command: str) -> str:
 
 
 def test_every_base_worker_has_prod_limits():
-    # 12 markets x (market jobs + user scans), plus general, data fetch,
-    # social and shared user scans; fewer means the filter stopped matching.
-    assert len(_celery_workers()) >= 28
+    # Missing names mean the filter stopped matching.
+    assert {
+        "celery-general",
+        "celery-datafetch",
+        "celery-marketjobs",
+        "celery-userscans",
+    } <= set(_celery_workers())
     missing = [name for name in _celery_workers() if name not in PROD["services"]]
     assert not missing, f"workers without a docker-compose.prod.yml entry: {missing}"
     for name in _celery_workers():
@@ -58,6 +62,15 @@ def test_prod_healthcheck_pings_the_workers_own_node():
             f"{name}: health check {test!r} (WORKER_NODE_NAME={node!r}) does not ping "
             f"node {_node_name(service['command'])!r}"
         )
+
+
+def test_prod_redis_limit_holds_the_price_cache():
+    # Redis runs without maxmemory, so a limit below its data set gets the
+    # broker OOM-killed and every worker loses its queues. A live install held
+    # 1.05 GiB (DB2 price cache) on 2026-12-05; the AOF rewrite forks on top.
+    limit = PROD["services"]["redis"]["deploy"]["resources"]["limits"]["memory"]
+    mebibytes = float(limit[:-1]) * {"M": 1, "G": 1024}[limit[-1].upper()]
+    assert mebibytes >= 2048, f"redis memory limit {limit} is below the measured cache"
 
 
 def test_pipeline_workers_get_at_least_one_cpu():

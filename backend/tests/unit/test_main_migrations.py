@@ -13,6 +13,7 @@ from app.infra.db.migrations import (
     migrate_database_to_head,
 )
 from sqlalchemy import create_engine
+from sqlalchemy.exc import OperationalError
 
 
 def test_engine_database_url_preserves_password_for_alembic_config():
@@ -130,6 +131,69 @@ def test_migrate_database_to_head_releases_lock_when_upgrade_fails():
         migrate_database_to_head(engine)
 
     assert calls == ["lock", "unlock"]
+
+
+def _recovering_database_error():
+    return OperationalError(
+        "connect",
+        {},
+        Exception(
+            "FATAL: the database system is not yet accepting connections\n"
+            "DETAIL: Consistent recovery state has not been yet reached."
+        ),
+    )
+
+
+def _upgrade_with_connect_failures(failures, **kwargs):
+    """Run the migration against an engine whose first connects raise ``failures``."""
+    calls: list[str] = []
+    engine = _stub_engine("sqlite", calls)
+    conn = engine.connect.return_value
+    engine.connect = MagicMock(side_effect=[*failures, conn])
+    clock = {"now": 0.0}
+
+    def fake_sleep(seconds):
+        clock["now"] += seconds
+
+    with patch("app.infra.db.migrations._has_alembic_version_table", return_value=True), patch(
+        "app.infra.db.migrations._has_user_tables", return_value=True
+    ), patch("app.infra.db.migrations._alembic_config", return_value=object()), patch(
+        "app.infra.db.migrations.command.upgrade"
+    ) as upgrade, patch("app.infra.db.migrations.sleep", side_effect=fake_sleep), patch(
+        "app.infra.db.migrations.monotonic", side_effect=lambda: clock["now"]
+    ):
+        try:
+            migrate_database_to_head(engine, **kwargs)
+        finally:
+            waited = clock["now"]
+    return engine, upgrade, waited
+
+
+def test_migration_waits_for_a_database_still_recovering_after_a_crash():
+    """Break caught: backend crash-looping when Docker restarts it beside a
+    Postgres container that is still replaying WAL after a host crash."""
+    engine, upgrade, waited = _upgrade_with_connect_failures(
+        [_recovering_database_error(), _recovering_database_error()]
+    )
+
+    assert engine.connect.call_count == 3
+    upgrade.assert_called_once()
+    assert waited == 3.0  # 1s, then 2s: exponential backoff
+
+
+def test_migration_gives_up_on_a_database_that_never_recovers():
+    with pytest.raises(OperationalError):
+        _upgrade_with_connect_failures(
+            [_recovering_database_error()] * 100, max_wait_seconds=10.0
+        )
+
+
+def test_migration_does_not_retry_a_permanent_connection_error():
+    bad_password = OperationalError(
+        "connect", {}, Exception('FATAL: password authentication failed for user "x"')
+    )
+    with pytest.raises(OperationalError):
+        _upgrade_with_connect_failures([bad_password])
 
 
 def test_single_connection_serves_lock_and_inspection():

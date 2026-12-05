@@ -42,10 +42,12 @@ x-worker-prod: &worker-prod
   logging: *worker-logging
 
 # Daily pipeline stages (Market RS, group ranks, snapshot, breadth) are
-# CPU-bound and single-threaded here: a 0.5 cap ran them at half speed. Markets
-# run at different hours, so these caps rarely contend. One core keeps the
-# snapshot in-process (utils/parallelism.py floors the quota); raise cpus past
-# 1 only with memory headroom for each extra compute process.
+# CPU-bound and single-threaded here: a 0.5 cap ran them at half speed. One
+# worker runs every market's stages, one at a time; markets run at different
+# hours, so they rarely queue behind each other. One core keeps the snapshot
+# in-process (utils/parallelism.py floors the quota); raise cpus or
+# CELERY_MARKETJOBS_CONCURRENCY only with memory headroom for each extra
+# compute process.
 x-market-jobs-prod: &market-jobs-prod
   <<: *worker-prod
   deploy:
@@ -80,7 +82,10 @@ services:
       resources:
         limits:
           cpus: '0.5'
-          memory: 256M
+          # No maxmemory: the DB2 price cache grows with the enabled markets
+          # (1.05 GiB measured on a live install). Hitting this limit kills the
+          # broker and stalls every worker; 2G leaves room for the AOF rewrite.
+          memory: 2G
         reservations:
           memory: 64M
     logging:
@@ -148,105 +153,13 @@ services:
         reservations:
           memory: 256M
 
-  celery-marketjobs-us:
+  celery-marketjobs:
     <<: *market-jobs-prod
-    environment: {WORKER_NODE_NAME: marketjobs-us}
-
-  celery-marketjobs-hk:
-    <<: *market-jobs-prod
-    environment: {WORKER_NODE_NAME: marketjobs-hk}
-
-  celery-marketjobs-in:
-    <<: *market-jobs-prod
-    environment: {WORKER_NODE_NAME: marketjobs-in}
-
-  celery-marketjobs-jp:
-    <<: *market-jobs-prod
-    environment: {WORKER_NODE_NAME: marketjobs-jp}
-
-  celery-marketjobs-kr:
-    <<: *market-jobs-prod
-    environment: {WORKER_NODE_NAME: marketjobs-kr}
-
-  celery-marketjobs-tw:
-    <<: *market-jobs-prod
-    environment: {WORKER_NODE_NAME: marketjobs-tw}
-
-  celery-marketjobs-cn:
-    <<: *market-jobs-prod
-    environment: {WORKER_NODE_NAME: marketjobs-cn}
-
-  celery-marketjobs-sg:
-    <<: *market-jobs-prod
-    environment: {WORKER_NODE_NAME: marketjobs-sg}
-
-  celery-marketjobs-ca:
-    <<: *market-jobs-prod
-    environment: {WORKER_NODE_NAME: marketjobs-ca}
-
-  celery-marketjobs-de:
-    <<: *market-jobs-prod
-    environment: {WORKER_NODE_NAME: marketjobs-de}
-
-  celery-marketjobs-au:
-    <<: *market-jobs-prod
-    environment: {WORKER_NODE_NAME: marketjobs-au}
-
-  celery-marketjobs-my:
-    <<: *market-jobs-prod
-    environment: {WORKER_NODE_NAME: marketjobs-my}
+    environment: {WORKER_NODE_NAME: marketjobs-global}
 
   celery-userscans:
     <<: *worker-prod
-    environment: {WORKER_NODE_NAME: userscans-shared}
-
-  celery-userscans-us:
-    <<: *worker-prod
-    environment: {WORKER_NODE_NAME: userscans-us}
-
-  celery-userscans-hk:
-    <<: *worker-prod
-    environment: {WORKER_NODE_NAME: userscans-hk}
-
-  celery-userscans-in:
-    <<: *worker-prod
-    environment: {WORKER_NODE_NAME: userscans-in}
-
-  celery-userscans-jp:
-    <<: *worker-prod
-    environment: {WORKER_NODE_NAME: userscans-jp}
-
-  celery-userscans-kr:
-    <<: *worker-prod
-    environment: {WORKER_NODE_NAME: userscans-kr}
-
-  celery-userscans-tw:
-    <<: *worker-prod
-    environment: {WORKER_NODE_NAME: userscans-tw}
-
-  celery-userscans-cn:
-    <<: *worker-prod
-    environment: {WORKER_NODE_NAME: userscans-cn}
-
-  celery-userscans-sg:
-    <<: *worker-prod
-    environment: {WORKER_NODE_NAME: userscans-sg}
-
-  celery-userscans-ca:
-    <<: *worker-prod
-    environment: {WORKER_NODE_NAME: userscans-ca}
-
-  celery-userscans-de:
-    <<: *worker-prod
-    environment: {WORKER_NODE_NAME: userscans-de}
-
-  celery-userscans-au:
-    <<: *worker-prod
-    environment: {WORKER_NODE_NAME: userscans-au}
-
-  celery-userscans-my:
-    <<: *worker-prod
-    environment: {WORKER_NODE_NAME: userscans-my}
+    environment: {WORKER_NODE_NAME: userscans-global}
 
   celery-beat:
     env_file:

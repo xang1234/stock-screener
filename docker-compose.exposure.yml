@@ -28,6 +28,10 @@ services:
       # The API only serves authorized excerpts/originals; it never writes blobs.
       - ./data/exposure-evidence:/app/data/exposure-evidence:ro
 
+  celery-beat:
+    environment:
+      EXPOSURE_RESEARCH_MODE: ${EXPOSURE_RESEARCH_MODE:-disabled}
+
   celery-exposure-research:
     profiles: ["exposure-research"]
     build:

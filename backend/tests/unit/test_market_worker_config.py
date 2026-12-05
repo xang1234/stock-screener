@@ -3,55 +3,103 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import subprocess
 import sys
 from pathlib import Path
 
-from app.tasks.market_queues import SUPPORTED_MARKETS
+import yaml
+
+from app.tasks.market_queues import (
+    SUPPORTED_MARKETS,
+    all_data_fetch_queues,
+    all_market_job_queues,
+    all_user_scans_queues,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
+BASE = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
 
 
-def test_docker_compose_profiles_every_market_worker():
-    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-
-    for market in SUPPORTED_MARKETS:
-        suffix = market.lower()
-        assert f"market_jobs_{suffix}" in compose
-        assert f"user_scans_{suffix}" in compose
-        assert f'profiles: ["market-{suffix}"]' in compose
-
-
-def test_docker_compose_datafetch_queues_are_derived_from_enabled_markets():
-    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-
-    assert "compose_enabled_markets.py queues" in compose
-    assert '-Q "$$QUEUES"' in compose
+def _always_on_workers() -> dict[str, dict]:
+    """Workers a plain `docker compose up -d` starts: no profile to forget."""
+    return {
+        name: service
+        for name, service in BASE["services"].items()
+        if name.startswith("celery-")
+        and "profiles" not in service
+        and " worker " in str(service.get("command", ""))
+    }
 
 
-def test_release_overlay_uses_release_image_for_every_market_worker():
+def _interpolate(command: str) -> str:
+    """Compose interpolation with every host variable unset."""
+    return "$".join(
+        re.sub(r"\$\{\w+:-([^}]*)\}", r"\1", part) for part in command.split("$$")
+    )
+
+
+def _consumed_queues(tmp_path: Path, enabled_markets: str) -> set[str]:
+    """Run each always-on worker command against a fake celery; collect its -Q queues."""
+    bin_dir = tmp_path / "worker-bin"
+    bin_dir.mkdir()
+    (bin_dir / "celery").write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n', encoding="utf-8")
+    (bin_dir / "python").write_text(
+        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n', encoding="utf-8"
+    )
+    for path in bin_dir.iterdir():
+        path.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', os.defpath)}",
+        "ENABLED_MARKETS": enabled_markets,
+    }
+
+    queues: set[str] = set()
+    for name, service in _always_on_workers().items():
+        argv = shlex.split(_interpolate(service["command"]))
+        result = subprocess.run(
+            argv, cwd=ROOT / "backend", env=env, capture_output=True, text=True, timeout=60
+        )
+        assert result.returncode == 0, f"{name}: {result.stderr}"
+        args = result.stdout.splitlines()
+        queues.update(args[args.index("-Q") + 1].split(","))
+    return queues
+
+
+def test_plain_compose_up_consumes_every_routed_queue(tmp_path):
+    queues = _consumed_queues(tmp_path, ",".join(SUPPORTED_MARKETS))
+
+    routed = {"celery", *all_data_fetch_queues(), *all_market_job_queues(), *all_user_scans_queues()}
+    assert routed - queues == set()
+
+
+def test_worker_queues_follow_enabled_markets(tmp_path):
+    queues = _consumed_queues(tmp_path, "hk,JP")
+
+    assert {"market_jobs_hk", "market_jobs_jp", "user_scans_hk", "user_scans_jp"} <= queues
+    assert {"user_scans_shared", "data_fetch_shared"} <= queues
+    assert not {"market_jobs_us", "user_scans_us", "data_fetch_us"} & queues
+
+
+def test_release_overlay_uses_release_image_for_every_backend_service():
     release = (ROOT / "docker-compose.release.yml").read_text(encoding="utf-8")
+    backend_built = [
+        name
+        for name, service in BASE["services"].items()
+        if "profiles" not in service
+        and isinstance(service.get("build"), dict)
+        and service["build"].get("dockerfile") == "backend/Dockerfile"
+    ]
 
-    for service in ("backend", "celery-general", "celery-datafetch", "celery-userscans", "celery-beat"):
+    assert {"backend", "celery-marketjobs", "celery-userscans", "celery-beat"} <= set(backend_built)
+    for service in backend_built:
         assert (
             f"  {service}:\n"
             "    build: !reset null\n"
             "    <<: *backend-release-service"
-        ) in release
-
-    for market in SUPPORTED_MARKETS:
-        suffix = market.lower()
-        assert (
-            f"  celery-marketjobs-{suffix}:\n"
-            "    build: !reset null\n"
-            "    <<: *backend-release-service"
-        ) in release
-        assert (
-            f"  celery-userscans-{suffix}:\n"
-            "    build: !reset null\n"
-            "    <<: *backend-release-service"
-        ) in release
+        ) in release, service
 
 
 def test_docker_compose_forwards_opendart_api_key_to_app_env():
@@ -215,16 +263,33 @@ def test_enabled_market_compose_wrapper_uses_last_env_file_values(tmp_path):
         text=True,
     )
 
-    assert "ENABLED_MARKETS=HK,CN" in result.stdout
-    assert "COMPOSE_PROFILES=debug,market-hk,market-cn" in result.stdout
+    lines = result.stdout.splitlines()
+    assert "DOCKER_ENABLED_MARKETS=HK,CN" in lines
+    assert "DOCKER_COMPOSE_PROFILES=debug" in lines
     assert (
         f"DOCKER_ARGS|compose|--env-file|{base_env}|--env-file|{override_env}|config"
-        in result.stdout
+        in lines
     )
 
 
-def test_enabled_market_compose_wrapper_down_enables_all_market_profiles(tmp_path):
-    expected_market_profiles = ",".join(f"market-{market.lower()}" for market in SUPPORTED_MARKETS)
+def test_enabled_market_compose_wrapper_rejects_unsupported_market(tmp_path):
+    result = subprocess.run(
+        [str(ROOT / "scripts" / "docker-compose-enabled-markets.sh"), "up", "-d"],
+        cwd=ROOT,
+        env={**_wrapper_env(tmp_path), "ENABLED_MARKETS": "US,ZZ"},
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode != 0
+    assert "Unsupported market" in result.stderr
+    assert "DOCKER_ARGS" not in result.stdout
+
+
+def test_enabled_market_compose_wrapper_down_removes_orphans(tmp_path):
+    # Older installs ran per-market celery-marketjobs-<m> / celery-userscans-<m>
+    # services; the compose files no longer define them, so they are orphans.
     env_file = tmp_path / "empty.env"
     env_file.write_text("", encoding="utf-8")
 
@@ -243,8 +308,7 @@ def test_enabled_market_compose_wrapper_down_enables_all_market_profiles(tmp_pat
     )
 
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
-    assert f"COMPOSE_PROFILES={expected_market_profiles}" in result.stdout
-    assert f"DOCKER_ARGS|compose|--env-file|{env_file}|down|--remove-orphans" in result.stdout
+    assert f"DOCKER_ARGS|compose|--env-file|{env_file}|down|--remove-orphans" in result.stdout.splitlines()
 
 
 def test_enabled_market_compose_wrapper_prefers_python311_over_old_python3(tmp_path):
@@ -284,9 +348,60 @@ def test_enabled_market_compose_wrapper_prefers_python311_over_old_python3(tmp_p
 
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     assert "ENABLED_MARKETS=US,HK" in result.stdout
-    assert "COMPOSE_PROFILES=market-us,market-hk" in result.stdout
     assert "DOCKER_ARGS|compose|" in result.stdout
     assert result.stdout.splitlines()[2].endswith("|config")
     assert str(ROOT / "backend" / "scripts" / "compose_enabled_markets.py") in marker.read_text(
         encoding="utf-8"
     )
+
+
+def test_exposure_overlay_forwards_research_mode_to_beat():
+    overlay = yaml.safe_load((ROOT / "docker-compose.exposure.yml").read_text(encoding="utf-8"))
+
+    beat_env = overlay["services"]["celery-beat"]["environment"]
+    assert beat_env["EXPOSURE_RESEARCH_MODE"] == "${EXPOSURE_RESEARCH_MODE:-disabled}"
+
+
+def test_dynamic_worker_commands_fall_back_when_helper_lacks_new_subcommands(tmp_path):
+    """Older main images used in PR quickstart smoke lack market-job-queues/user-scan-queues."""
+    fake_backend = tmp_path / "backend"
+    (fake_backend / "scripts").mkdir(parents=True)
+    (fake_backend / "app").symlink_to(ROOT / "backend" / "app")
+    (fake_backend / "scripts" / "compose_enabled_markets.py").write_text(
+        "import sys\nsys.exit(2)\n", encoding="utf-8"
+    )
+
+    bin_dir = tmp_path / "worker-bin"
+    bin_dir.mkdir()
+    (bin_dir / "celery").write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n', encoding="utf-8")
+    (bin_dir / "python").write_text(
+        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n', encoding="utf-8"
+    )
+    for path in bin_dir.iterdir():
+        path.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', os.defpath)}",
+        "ENABLED_MARKETS": "hk,JP",
+        "PYTHONPATH": str(fake_backend),
+    }
+
+    for name, expected in (
+        ("celery-marketjobs", ["market_jobs_hk", "market_jobs_jp"]),
+        ("celery-userscans", ["user_scans_shared", "user_scans_hk", "user_scans_jp"]),
+    ):
+        argv = shlex.split(_interpolate(BASE["services"][name]["command"]))
+        result = subprocess.run(
+            argv, cwd=fake_backend, env=env, capture_output=True, text=True, timeout=60
+        )
+        assert result.returncode == 0, f"{name}: {result.stderr}"
+        args = result.stdout.splitlines()
+        assert args[args.index("-Q") + 1].split(",") == expected
+
+    bad_env = {**env, "ENABLED_MARKETS": "US,ZZ"}
+    argv = shlex.split(_interpolate(BASE["services"]["celery-marketjobs"]["command"]))
+    bad = subprocess.run(
+        argv, cwd=fake_backend, env=bad_env, capture_output=True, text=True, timeout=60
+    )
+    assert bad.returncode != 0
+    assert "Unsupported market" in bad.stderr

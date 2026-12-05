@@ -49,6 +49,7 @@ def reduce_market_activity(
     incoming_payload: RuntimeActivityRecord | RuntimeActivityUpdate | Mapping[str, Any],
     *,
     allow_running_owner_override: bool = False,
+    allow_reconciled_retry_override: bool = False,
 ) -> RuntimeActivityTransition:
     """Return the activity payload that should win this state transition."""
     existing = _coerce_activity_record(existing_payload)
@@ -86,6 +87,13 @@ def reduce_market_activity(
             if not incoming_new_cycle:
                 return RuntimeActivityTransition(should_persist=False, record=existing)
     elif existing_status == "failed":
+        if (
+            allow_reconciled_retry_override
+            and same_owner
+            and incoming_has_owner
+            and payload_status == "running"
+        ):
+            return RuntimeActivityTransition(should_persist=True, record=incoming)
         if _should_supersede_failed_activity(existing, incoming):
             return RuntimeActivityTransition(should_persist=True, record=incoming)
         if payload_status == "failed" and same_owner:

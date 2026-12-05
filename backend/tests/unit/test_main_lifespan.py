@@ -177,3 +177,100 @@ def test_failed_feature_enqueue_releases_its_guard_and_continues(monkeypatch, tm
     social.delay.assert_called_once_with(origin="startup")
     # The COT guard is released so the next worker or restart retries it.
     assert guard_keys == {"startup_refresh:social"}
+
+
+def _recovery_publishers(monkeypatch, *, markets="US,HK", warmup=True, redis_up=True):
+    """Stub the broker and Redis for _publish_startup_recovery; return
+    (reconcile, catch_up, guard_keys)."""
+    from app import main as module
+
+    monkeypatch.setattr(module.settings, "cache_warmup_enabled", warmup)
+    monkeypatch.setattr(module.settings, "enabled_markets", markets)
+    guard_keys = set()
+    redis = Mock()
+    redis.set.side_effect = lambda key, value, nx, ex: (
+        key not in guard_keys and not guard_keys.add(key)
+    )
+    redis.delete.side_effect = guard_keys.discard
+    monkeypatch.setattr(
+        "app.services.redis_pool.get_redis_client", lambda: redis if redis_up else None
+    )
+    reconcile = Mock()
+    catch_up = Mock()
+    monkeypatch.setattr("app.tasks.task_history_tasks.reconcile_task_runs", reconcile)
+    monkeypatch.setattr(
+        "app.tasks.daily_market_pipeline_tasks.catch_up_daily_market_pipeline", catch_up
+    )
+    return reconcile, catch_up, guard_keys
+
+
+def test_startup_recovery_is_published_once_across_workers(monkeypatch):
+    """Break caught: after a crash or wake, missed pipelines waited up to an
+    hour for Beat's catch-up slot and dead runs for the next reconcile."""
+    from unittest.mock import call
+
+    from app import main as module
+
+    reconcile, catch_up, _guard_keys = _recovery_publishers(monkeypatch)
+    monkeypatch.setattr(module, "_publish_group_history_reconciliation", lambda: None)
+    monkeypatch.setattr(module, "_publish_missing_feature_refreshes", lambda: None)
+
+    module._publish_startup_work()
+    module._publish_startup_recovery()  # another API worker booting alongside
+
+    reconcile.delay.assert_called_once_with()
+    assert catch_up.apply_async.call_args_list == [
+        call(kwargs={"market": "US"}, queue="market_jobs_us", expires=300),
+        call(kwargs={"market": "HK"}, queue="market_jobs_hk", expires=300),
+    ]
+
+
+def test_startup_recovery_skips_catch_ups_when_cache_warming_is_off(monkeypatch):
+    from app import main as module
+
+    reconcile, catch_up, _guard_keys = _recovery_publishers(monkeypatch, warmup=False)
+
+    module._publish_startup_recovery()
+
+    reconcile.delay.assert_called_once_with()
+    catch_up.apply_async.assert_not_called()
+
+
+def test_startup_recovery_keeps_publishing_past_a_broker_error(monkeypatch):
+    from app import main as module
+
+    reconcile, catch_up, guard_keys = _recovery_publishers(monkeypatch)
+    catch_up.apply_async.side_effect = [ConnectionError("broker unavailable"), Mock()]
+
+    module._publish_startup_recovery()
+
+    reconcile.delay.assert_called_once_with()
+    assert [c.kwargs["kwargs"] for c in catch_up.apply_async.call_args_list] == [
+        {"market": "US"},
+        {"market": "HK"},
+    ]
+    assert guard_keys == {"startup_recovery:reconcile"}
+
+
+def test_startup_recovery_that_published_nothing_releases_its_guard(monkeypatch):
+    from app import main as module
+
+    reconcile, catch_up, guard_keys = _recovery_publishers(monkeypatch)
+    reconcile.delay.side_effect = ConnectionError("broker unavailable")
+    catch_up.apply_async.side_effect = ConnectionError("broker unavailable")
+
+    module._publish_startup_recovery()
+
+    # The next worker or restart retries.
+    assert guard_keys == set()
+
+
+def test_startup_recovery_without_redis_publishes_nothing(monkeypatch):
+    from app import main as module
+
+    reconcile, catch_up, _guard_keys = _recovery_publishers(monkeypatch, redis_up=False)
+
+    module._publish_startup_recovery()
+
+    reconcile.delay.assert_not_called()
+    catch_up.apply_async.assert_not_called()

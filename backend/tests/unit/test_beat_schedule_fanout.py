@@ -51,9 +51,29 @@ def _deployment_enabled_markets():
 
 
 class TestBeatScheduleFanout:
-    def test_development_model_work_uses_shared_data_fetch_queue(self):
-        entry = celery_app.conf.beat_schedule["theme-development-preparation"]
+    def test_development_model_work_uses_shared_data_fetch_queue(self, monkeypatch):
+        monkeypatch.setenv("THEME_DEVELOPMENT_TRACKING_ENABLED", "true")
+        entry = _build_cache_warmup_beat_schedule([])["theme-development-preparation"]
         assert entry["options"]["queue"] == SHARED_DATA_FETCH_QUEUE
+
+    def test_disabled_optional_work_is_not_scheduled(self, monkeypatch):
+        """Break caught: Beat waking the data-fetch worker every minute to
+        answer "disabled", and filling a queue no worker consumes."""
+        for flag in ("THEME_DEVELOPMENT_TRACKING_ENABLED", "LIVE_ATTACHMENT_PREPARATION_ENABLED"):
+            monkeypatch.setenv(flag, "false")
+        monkeypatch.setenv("EXPOSURE_RESEARCH_MODE", "disabled")
+
+        schedule = _build_cache_warmup_beat_schedule(["US"])
+
+        assert not {
+            "theme-development-preparation",
+            "live-attachment-preparation",
+            "company-exposure-work",
+            "company-exposure-holds",
+            "company-exposure-evidence-gc",
+        } & set(schedule)
+        # Social reads its mode from the database, so Beat keeps its slot.
+        assert "social-signal-refresh-six-hourly" in schedule
 
     def test_each_external_fetch_entry_has_market_kwarg(self):
         for name, entry, expected_market in _market_entries(EXTERNAL_FETCH_PREFIXES):

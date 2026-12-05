@@ -15,13 +15,18 @@ The UI surfaces this through the header status chip and `/operations`.
 
 ## Starting the Stack
 
-All start/stop goes through `scripts/docker-compose-enabled-markets.sh` — a thin wrapper around `docker compose` that derives the right Compose **profiles** from `ENABLED_MARKETS` and forwards every other argument unchanged.
+Plain `docker compose up -d` starts every worker the enabled markets need. `celery-marketjobs`, `celery-userscans` and `celery-datafetch` each subscribe to the queues of every market in `ENABLED_MARKETS`, and none of them sits behind a Compose profile. After a Docker Desktop crash, a reboot, or a bare `up -d`, every `market_jobs_*`, `user_scans_*` and `data_fetch_*` queue of an enabled market has a consumer again.
 
-**Prerequisites:** Docker (with Compose v2), Python 3.11+ on `PATH` (the wrapper uses it to compute profiles), and a `.env` (or `.env.docker`) holding at least `SERVER_AUTH_PASSWORD` and `ENABLED_MARKETS`.
+`scripts/docker-compose-enabled-markets.sh` is an optional wrapper around `docker compose`. When you pass no `--env-file` it uses `.env`, else `.env.docker`. It rejects an unsupported `ENABLED_MARKETS` before anything starts and adds `--remove-orphans` to `down`. Every other argument passes through unchanged.
+
+**Prerequisites:** Docker (with Compose v2) and a `.env` (or `.env.docker`) holding at least `SERVER_AUTH_PASSWORD` and `ENABLED_MARKETS`. The wrapper also needs Python 3.11+ on `PATH`.
 
 ```bash
 # Start (detached), enabling US + four Asian markets
 ENABLED_MARKETS=US,HK,JP,TW,KR scripts/docker-compose-enabled-markets.sh up -d
+
+# Equivalent plain Compose command (pass ENABLED_MARKETS here, or set it in .env)
+ENABLED_MARKETS=US,HK,JP,TW,KR docker compose up -d
 
 # Foreground (watch logs); Ctrl-C stops
 ENABLED_MARKETS=US,HK,JP,TW,KR scripts/docker-compose-enabled-markets.sh up
@@ -40,14 +45,13 @@ Open the app at the deployment URL and sign in with `SERVER_AUTH_PASSWORD`. The 
 | Any Compose subcommand | Forwarded verbatim: `up`, `up -d`, `down`, `pull`, `ps`, `logs -f`, `restart <service>`. |
 | Compose overlays | Append `-f docker-compose.yml -f docker-compose.prod.yml …` for prod/HTTPS/release layers. |
 | Env file | Auto-uses `.env`, then `.env.docker`; override with `--env-file <path>`. |
-| Extra profiles | `COMPOSE_PROFILES=…` is merged with the derived market profiles. |
+| Extra profiles | `COMPOSE_PROFILES=…` (shell or env file) is forwarded to Compose, e.g. `backup` or `assistant`. |
+| Worker concurrency | `CELERY_MARKETJOBS_CONCURRENCY` and `CELERY_USERSCANS_CONCURRENCY` (default `1`). Each extra process needs its own memory under the prod limits. |
 | Python interpreter | Pin with `STOCKSCREEN_PYTHON=/path/to/python3.11+` if the default isn't 3.11+. |
 
 ### Selecting enabled markets
 
-The base Compose file defines workers for every supported market, but market-specific workers sit behind Compose profiles. The wrapper starts only the profiles required by `ENABLED_MARKETS`.
-
-For `ENABLED_MARKETS=US,HK,JP,TW,KR`, Docker starts the US/HK/JP/TW/KR market-job and user-scan workers; CN/IN/DE/CA/SG/MY/AU containers are not created, and the global data-fetch worker listens only to those markets' `data_fetch_*` queues.
+Each worker reads `ENABLED_MARKETS` when its container starts and subscribes to those markets' queues (`backend/scripts/compose_enabled_markets.py`). For `ENABLED_MARKETS=US,HK,JP,TW,KR`, `celery-marketjobs` consumes `market_jobs_us` … `market_jobs_kr`, `celery-userscans` consumes `user_scans_shared` plus the five `user_scans_*` queues, and `celery-datafetch` consumes `data_fetch_shared` plus the five `data_fetch_*` queues. CN/IN/DE/CA/SG/MY/AU queues get no consumer. With the default concurrency of 1, `celery-marketjobs` runs one market's stage at a time (markets run at different hours, so they rarely wait on each other) and `celery-userscans` runs one manual scan at a time across markets unless you raise `CELERY_USERSCANS_CONCURRENCY`.
 
 Keep the first-run wizard's enabled markets within the deployment `ENABLED_MARKETS` set. To add a market later, update `ENABLED_MARKETS` and recreate:
 
@@ -55,7 +59,9 @@ Keep the first-run wizard's enabled markets within the deployment `ENABLED_MARKE
 ENABLED_MARKETS=US,HK,JP,TW,KR,CN scripts/docker-compose-enabled-markets.sh up -d
 ```
 
-> **Note:** `down` always tears down **all** market profiles (not just the enabled ones) and auto-adds `--remove-orphans`, so it fully stops the stack regardless of the `ENABLED_MARKETS` value on that line.
+> **Note:** the wrapper's `down` auto-adds `--remove-orphans`, so it fully stops the stack regardless of the `ENABLED_MARKETS` value on that line.
+
+**Upgrading from per-market workers.** Earlier versions ran one `celery-marketjobs-<m>` and one `celery-userscans-<m>` container per market behind `market-<m>` profiles. The compose files no longer define them. `up -d` only prints a "Found orphan containers" warning and leaves them running on the old image, still consuming queues. Remove them once with the `-f` files you normally pass: the wrapper's `down` then `up -d`, or `docker compose up -d --remove-orphans`. `scripts/quickstart.sh` removes them for you.
 
 ## First-Run Bootstrap
 

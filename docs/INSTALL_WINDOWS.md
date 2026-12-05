@@ -42,7 +42,7 @@ If Python is installed under a different command or path, set `STOCKSCREEN_PYTHO
 
 Open [http://localhost](http://localhost) and sign in with `SERVER_AUTH_PASSWORD`.
 
-The wrapper starts only the market workers selected by `ENABLED_MARKETS`. For example, changing the value to `US,HK` and running the command again creates the US and Hong Kong market workers while retaining the shared services.
+The market workers consume the queues of every market in `ENABLED_MARKETS`. For example, changing the value to `US,HK` and running the command again recreates them with the US and Hong Kong queues while retaining the shared services.
 
 ### Common Docker Commands
 

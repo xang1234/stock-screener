@@ -1,17 +1,10 @@
 """Opt-in background preparation of source-bound development history."""
 
-import os
-
 from app.celery_app import celery_app
 from app.services.legacy_theme_write_guard import skip_in_economic_authority
-
-
-def tracking_enabled():
-    return os.environ.get("THEME_DEVELOPMENT_TRACKING_ENABLED", "false").lower() in {
-        "1",
-        "true",
-        "yes",
-    }
+from app.tasks.opt_in_features import (
+    theme_development_tracking_enabled as tracking_enabled,
+)
 
 
 def _prepare_developments(*, require_legacy_sources=True):

@@ -5,12 +5,14 @@ from __future__ import annotations
 import logging
 from contextlib import contextmanager
 from pathlib import Path
-from time import sleep
+from time import monotonic, sleep
 
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Connection, Engine
+
+from app.tasks.transient_database import is_transient_database_error
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +24,11 @@ _BASELINE_REVISION = "20260408_0001"
 # Serializes startup migrations across uvicorn workers booting concurrently.
 _MIGRATION_ADVISORY_LOCK_KEY = 0x5343414E  # "SCAN"
 _MIGRATION_LOCK_POLL_SECONDS = 0.1
+# After a host crash Docker restarts containers in parallel, so the API can
+# boot while Postgres still replays WAL ("not yet accepting connections").
+_STARTUP_CONNECT_MAX_WAIT_SECONDS = 60.0
+_STARTUP_CONNECT_FIRST_DELAY_SECONDS = 1.0
+_STARTUP_CONNECT_MAX_DELAY_SECONDS = 5.0
 
 
 def _alembic_config(database_url: str) -> Config:
@@ -36,6 +43,25 @@ def _engine_database_url(engine: Engine) -> str:
     if hasattr(url, "render_as_string"):
         return url.render_as_string(hide_password=False)
     return str(url)
+
+
+def _connect_when_ready(engine: Engine, max_wait_seconds: float) -> Connection:
+    """Connect, waiting out a database that is starting or recovering.
+
+    Only transient errors are retried; bad credentials, a missing database
+    and the like raise at once.
+    """
+    deadline = monotonic() + max_wait_seconds
+    delay = _STARTUP_CONNECT_FIRST_DELAY_SECONDS
+    while True:
+        try:
+            return engine.connect()
+        except Exception as exc:
+            if not is_transient_database_error(exc) or monotonic() + delay > deadline:
+                raise
+            logger.warning("Database not ready (%s); retrying in %.0fs", exc, delay)
+            sleep(delay)
+            delay = min(delay * 2, _STARTUP_CONNECT_MAX_DELAY_SECONDS)
 
 
 def _has_user_tables(conn: Connection) -> bool:
@@ -70,7 +96,12 @@ def _migration_lock(conn: Connection):
         )
 
 
-def migrate_database_to_head(engine: Engine, revision: str = "head") -> None:
+def migrate_database_to_head(
+    engine: Engine,
+    revision: str = "head",
+    *,
+    max_wait_seconds: float = _STARTUP_CONNECT_MAX_WAIT_SECONDS,
+) -> None:
     """Upgrade the database to ``revision``, refusing a pre-Alembic schema.
 
     One AUTOCOMMIT connection serves the lock and the schema inspection.
@@ -78,10 +109,12 @@ def migrate_database_to_head(engine: Engine, revision: str = "head") -> None:
     lock connection would sit idle-in-transaction for the whole upgrade —
     servers with idle_in_transaction_session_timeout would kill the session
     and release the lock mid-migration. Alembic itself connects separately
-    (env.py builds its own engine from the config URL).
+    (env.py builds its own engine from the config URL). The first connect
+    waits up to ``max_wait_seconds`` for a database still starting up.
     """
     config = _alembic_config(_engine_database_url(engine))
-    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn, _migration_lock(conn):
+    connection = _connect_when_ready(engine, max_wait_seconds)
+    with connection.execution_options(isolation_level="AUTOCOMMIT") as conn, _migration_lock(conn):
         has_version_table = _has_alembic_version_table(conn)
         has_user_tables = _has_user_tables(conn)
 

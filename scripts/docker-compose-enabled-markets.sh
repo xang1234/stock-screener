@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Optional wrapper around `docker compose`: uses .env, else .env.docker, when no
+# --env-file is given, rejects an unsupported ENABLED_MARKETS, and adds
+# --remove-orphans to `down`. Plain `docker compose` starts the same workers.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -189,39 +192,21 @@ if [[ -z "$MARKETS" ]]; then
   fi
 fi
 
-MARKET_PROFILES="$("$BACKEND_PYTHON_BIN" "$ROOT_DIR/backend/scripts/compose_enabled_markets.py" profiles --markets "$MARKETS")"
-if is_down_command "$@"; then
-  ALL_MARKET_PROFILES="$("$BACKEND_PYTHON_BIN" "$ROOT_DIR/backend/scripts/compose_enabled_markets.py" profiles --markets "$("$BACKEND_PYTHON_BIN" - "$ROOT_DIR" <<'PY'
-from __future__ import annotations
+# Reject an unsupported market here rather than in a crash-looping worker.
+"$BACKEND_PYTHON_BIN" "$ROOT_DIR/backend/scripts/compose_enabled_markets.py" queues --markets "$MARKETS" >/dev/null
 
-import sys
-from pathlib import Path
-
-root = Path(sys.argv[1])
-backend_root = root / "backend"
-sys.path.insert(0, str(backend_root))
-
-from app.domain.markets import market_registry
-
-print(",".join(market_registry.supported_market_codes()))
-PY
-)")"
-  MARKET_PROFILES="$ALL_MARKET_PROFILES"
-fi
-
-if [[ -n "${COMPOSE_PROFILES:-}" ]]; then
-  PROFILES="$COMPOSE_PROFILES,$MARKET_PROFILES"
-elif [[ "${#RESOLVED_ENV_FILES[@]}" -gt 0 ]] && read_env_value_from_files COMPOSE_PROFILES "${RESOLVED_ENV_FILES[@]}"; then
-  PROFILES="$RESULT,$MARKET_PROFILES"
-else
-  PROFILES="$MARKET_PROFILES"
+PROFILES="${COMPOSE_PROFILES:-}"
+if [[ -z "$PROFILES" && "${#RESOLVED_ENV_FILES[@]}" -gt 0 ]] && read_env_value_from_files COMPOSE_PROFILES "${RESOLVED_ENV_FILES[@]}"; then
+  PROFILES="$RESULT"
 fi
 
 export ENABLED_MARKETS="$MARKETS"
-export COMPOSE_PROFILES="$PROFILES"
+if [[ -n "$PROFILES" ]]; then
+  export COMPOSE_PROFILES="$PROFILES"
+fi
 
 echo "ENABLED_MARKETS=$ENABLED_MARKETS"
-echo "COMPOSE_PROFILES=$COMPOSE_PROFILES"
+echo "COMPOSE_PROFILES=$PROFILES"
 
 COMPOSE_ARGS=()
 if [[ -n "$ENV_FILE_TO_FORWARD" ]]; then

@@ -198,9 +198,71 @@ def _publish_missing_feature_refreshes() -> None:
         logger.warning("Initial feature refresh publication failed", exc_info=True)
 
 
+# Covers the API workers of one boot; the queued tasks are idempotent anyway.
+STARTUP_RECOVERY_GUARD_SECONDS = 120
+STARTUP_RECOVERY_GUARD_KEY = "startup_recovery:reconcile"
+
+
+def _publish_startup_recovery() -> None:
+    """Repair what a crash, restart or sleep left behind now, not at Beat's
+    next slot: close dead runs and activity rows (Beat: every 5 minutes) and
+    catch up each market's missed pipeline (Beat: hourly). The catch-up skips
+    a current, disabled, bootstrapping, open or already running market.
+
+    A Redis NX key lets every API worker call this while one publishes.
+    Without Redis, the broker on the same server is likely down too, so
+    nothing is published and Beat recovers as before.
+    """
+    from .services.redis_pool import get_redis_client
+    from .tasks.daily_market_pipeline_tasks import catch_up_daily_market_pipeline
+    from .tasks.market_queues import market_jobs_queue_for_market
+    from .tasks.task_history_tasks import reconcile_task_runs
+
+    try:
+        redis = get_redis_client()
+        if redis is None or not redis.set(
+            STARTUP_RECOVERY_GUARD_KEY, "1", nx=True, ex=STARTUP_RECOVERY_GUARD_SECONDS
+        ):
+            return
+    except Exception:
+        logger.warning("Startup recovery guard unavailable", exc_info=True)
+        return
+
+    publishes = [("task reconcile", reconcile_task_runs.delay)]
+    if settings.cache_warmup_enabled:
+        publishes += [
+            (
+                f"{market} pipeline catch-up",
+                lambda market=market: catch_up_daily_market_pipeline.apply_async(
+                    kwargs={"market": market},
+                    queue=market_jobs_queue_for_market(market),
+                    expires=300,
+                ),
+            )
+            for market in settings.enabled_markets_list
+        ]
+    published = 0
+    for name, publish in publishes:
+        try:
+            publish()
+            published += 1
+        except Exception:
+            # One broker failure must not skip the rest.
+            logger.warning("Startup %s publication failed", name, exc_info=True)
+    if not published:
+        # Release the guard so another worker or restart retries.
+        try:
+            redis.delete(STARTUP_RECOVERY_GUARD_KEY)
+        except Exception:
+            logger.warning("Could not release the startup recovery guard", exc_info=True)
+    else:
+        logger.info("Startup recovery queued", extra={"published": published})
+
+
 def _publish_startup_work() -> None:
     _publish_group_history_reconciliation()
     _publish_missing_feature_refreshes()
+    _publish_startup_recovery()
 
 
 def trigger_group_history_reconciliation_on_startup() -> dict[str, str]:

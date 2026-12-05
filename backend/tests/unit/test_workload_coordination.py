@@ -477,12 +477,62 @@ def test_pipeline_chain_starts_read_every_market_in_one_mget():
 
 
 def test_pipeline_catch_up_count_is_per_market_session_and_outlives_a_weekend():
-    coordination, mock_redis, _ = _make_coordination()
-    pipe = mock_redis.pipeline.return_value
-    pipe.execute.return_value = [3, True]
+    coordination, _mock_redis, mock_script = _make_coordination()
+    mock_script.return_value = 2
 
-    count = coordination.count_pipeline_catch_up("US", "2026-10-28")
+    count = coordination.count_pipeline_catch_up("US", "2026-10-28", limit=2)
 
-    assert count == 3
-    pipe.incr.assert_called_once_with("pipeline_catch_up:us:2026-10-28")
-    pipe.expire.assert_called_once_with("pipeline_catch_up:us:2026-10-28", 14 * 24 * 3600)
+    assert count == 2
+    mock_script.assert_called_once_with(
+        keys=["pipeline_catch_up:us:2026-10-28"],
+        args=[14 * 24 * 3600, 2],
+    )
+
+
+def test_refunding_a_catch_up_takes_back_its_count():
+    coordination, _mock_redis, mock_script = _make_coordination()
+
+    coordination.refund_pipeline_catch_up("US", "2026-10-28")
+
+    mock_script.assert_called_once_with(keys=["pipeline_catch_up:us:2026-10-28"], args=[])
+
+
+def test_catch_up_count_and_refund_lua_against_real_redis():
+    import redis as redis_lib
+
+    from app.tasks.workload_coordination import (
+        _COUNT_CATCH_UP_LUA,
+        _REFUND_CATCH_UP_LUA,
+        WorkloadCoordination,
+    )
+
+    client = redis_lib.Redis(port=6379, db=15, socket_connect_timeout=1, socket_timeout=1)
+    try:
+        client.ping()
+    except redis_lib.exceptions.RedisError:
+        pytest.skip("no local Redis")
+    coordination = object.__new__(WorkloadCoordination)
+    coordination.redis = client
+    coordination._count_catch_up_script = client.register_script(_COUNT_CATCH_UP_LUA)
+    coordination._refund_catch_up_script = client.register_script(_REFUND_CATCH_UP_LUA)
+    session = "1999-01-01"
+    key = f"pipeline_catch_up:us:{session}"
+    try:
+        client.delete(key)
+        assert coordination.count_pipeline_catch_up("US", session, limit=2) == 1
+        assert coordination.count_pipeline_catch_up("US", session, limit=2) == 2
+        # Over cap: reports 3 without incrementing Redis past 2.
+        assert coordination.count_pipeline_catch_up("US", session, limit=2) == 3
+        assert int(client.get(key)) == 2
+        assert client.ttl(key) > 0
+        # Refund returns to 1 and clamps at 0.
+        coordination.refund_pipeline_catch_up("US", session)
+        assert int(client.get(key)) == 1
+        assert coordination.count_pipeline_catch_up("US", session, limit=2) == 2
+        coordination.refund_pipeline_catch_up("US", session)
+        coordination.refund_pipeline_catch_up("US", session)
+        coordination.refund_pipeline_catch_up("US", session)
+        assert int(client.get(key)) == 0
+    finally:
+        client.delete(key)
+        client.close()

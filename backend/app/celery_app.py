@@ -495,7 +495,18 @@ celery_app.conf.task_routes['app.tasks.scan_tasks.run_bulk_scan'] = {
 celery_app.conf.result_expires = 86400  # Results expire after 24 hours
 
 def _build_cache_warmup_beat_schedule(enabled_markets: list[str]) -> dict:
-    """Build cache warmup Beat entries for the explicitly enabled markets."""
+    """Build cache warmup Beat entries for the explicitly enabled markets.
+
+    Optional features switched off by environment get no entries: Redis keeps
+    an expired message until a consumer reads it, so publishing to a queue
+    no worker serves piles messages up, and a served one only answers
+    "disabled".
+    """
+    from .tasks.opt_in_features import (
+        exposure_research_enabled,
+        live_attachment_preparation_enabled,
+        theme_development_tracking_enabled,
+    )
     from .tasks.workload_coordination import PIPELINE_CHAIN_HEARTBEAT_SECONDS
 
     beat_schedule: dict = {}
@@ -612,16 +623,20 @@ def _build_cache_warmup_beat_schedule(enabled_markets: list[str]) -> dict:
             'schedule': 60.0,
             'options': {'queue': 'celery', 'expires': 55},
         },
-        'theme-development-preparation': {
-            'task': 'app.tasks.theme_intelligence_tasks.prepare_developments',
-            'schedule': crontab(minute='*'),
-            'options': {'queue': SHARED_DATA_FETCH_QUEUE, 'expires': 55},
-        },
-        'live-attachment-preparation': {
-            'task': 'app.tasks.live_attachment_tasks.prepare_live_attachments',
-            'schedule': crontab(minute='*'),
-            'options': {'queue': 'celery', 'expires': 55},
-        },
+        **({
+            'theme-development-preparation': {
+                'task': 'app.tasks.theme_intelligence_tasks.prepare_developments',
+                'schedule': crontab(minute='*'),
+                'options': {'queue': SHARED_DATA_FETCH_QUEUE, 'expires': 55},
+            },
+        } if theme_development_tracking_enabled() else {}),
+        **({
+            'live-attachment-preparation': {
+                'task': 'app.tasks.live_attachment_tasks.prepare_live_attachments',
+                'schedule': crontab(minute='*'),
+                'options': {'queue': 'celery', 'expires': 55},
+            },
+        } if live_attachment_preparation_enabled() else {}),
         # Delivery performs the DB-authoritative mode/provider check. Keeping
         # the clock entry stable lets an admin enable Social without restarting Beat.
         'social-signal-refresh-six-hourly': {
@@ -652,26 +667,29 @@ def _build_cache_warmup_beat_schedule(enabled_markets: list[str]) -> dict:
             },
         } if settings.static_export_enabled else {}),
 
-        # Company exposure research (dedicated queue). Work dispatch no-ops
-        # unless research is in shadow mode and a stage is due; hold refresh,
-        # period close and evidence GC are provider-free and always run.
-        # Messages expire so nothing piles up where the worker isn't deployed.
-        'company-exposure-work': {
-            'task': 'app.tasks.company_exposure_tasks.process_exposure_work',
-            'schedule': crontab(minute='*/5'),
-            'options': {'queue': 'exposure_research', 'expires': 290},
-            'kwargs': {'max_steps': 3},
-        },
-        'company-exposure-holds': {
-            'task': 'app.tasks.company_exposure_tasks.refresh_exposure_holds',
-            'schedule': crontab(minute=23),
-            'options': {'queue': 'exposure_research', 'expires': 3500},
-        },
-        'company-exposure-evidence-gc': {
-            'task': 'app.tasks.company_exposure_tasks.collect_exposure_evidence',
-            'schedule': crontab(hour=3, minute=41),
-            'options': {'queue': 'exposure_research', 'expires': 3600},
-        },
+        # Company exposure research (dedicated, opt-in worker), scheduled only
+        # while research is enabled; disabled is the default and the worker
+        # is usually absent. Work dispatch no-ops unless a stage is due; hold
+        # refresh, period close and evidence GC are provider-free. Expiry
+        # drops a message the worker reaches late.
+        **({
+            'company-exposure-work': {
+                'task': 'app.tasks.company_exposure_tasks.process_exposure_work',
+                'schedule': crontab(minute='*/5'),
+                'options': {'queue': 'exposure_research', 'expires': 290},
+                'kwargs': {'max_steps': 3},
+            },
+            'company-exposure-holds': {
+                'task': 'app.tasks.company_exposure_tasks.refresh_exposure_holds',
+                'schedule': crontab(minute=23),
+                'options': {'queue': 'exposure_research', 'expires': 3500},
+            },
+            'company-exposure-evidence-gc': {
+                'task': 'app.tasks.company_exposure_tasks.collect_exposure_evidence',
+                'schedule': crontab(hour=3, minute=41),
+                'options': {'queue': 'exposure_research', 'expires': 3600},
+            },
+        } if exposure_research_enabled() else {}),
 
         # Weekly cleanup of orphaned scans (cancelled, stale running/queued,
         # daily scans of deleted watchlists) and of `scan:<id>` snapshot rows

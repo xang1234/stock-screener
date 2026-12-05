@@ -398,15 +398,17 @@ flowchart LR
       <div class="sec-head"><span class="sec-num" style="--accent:var(--ext)">03</span><h2>The async backbone</h2></div>
       <p class="sec-desc">
         Celery is split into a general compute queue plus three families of <strong>per-market</strong> queues. A single global
-        <code>data_fetch</code> worker (concurrency 1) serializes all external API calls to respect rate limits, while
-        market-scoped <code>user_scans</code> and <code>market_jobs</code> workers run in parallel across markets.
+        <code>data_fetch</code> worker (concurrency 1) serializes all external API calls to respect rate limits. In Docker Compose,
+        one <code>celery-userscans</code> worker and one <code>celery-marketjobs</code> worker each subscribe to every enabled market's
+        queues (default concurrency 1; raise concurrency or run per-market workers locally via <code>start_celery.sh</code> for
+        cross-market parallelism).
       </p>
 
       <div class="grid g4">
         <div class="card animate" style="--i:1; --accent:var(--ext)"><div class="ttl">celery</div><div class="meta">concurrency 2</div><p>General-purpose compute — finalization, cleanup, misc tasks.</p></div>
         <div class="card animate" style="--i:2; --accent:var(--ext)"><div class="ttl">data_fetch_*</div><div class="meta">1 global worker · conc. 1</div><p>All external fetches (yfinance, fundamentals, universe). Serialized so providers are never hammered.</p></div>
-        <div class="card animate" style="--i:3; --accent:var(--ext)"><div class="ttl">user_scans_*</div><div class="meta">per-market · conc. 1</div><p>User-initiated bulk scans. US runs while HK runs — independent workers, no contention.</p></div>
-        <div class="card animate" style="--i:4; --accent:var(--ext)"><div class="ttl">market_jobs_*</div><div class="meta">per-market · conc. 1</div><p>Breadth, group rankings, feature snapshots — the scheduled per-market compute.</p></div>
+        <div class="card animate" style="--i:3; --accent:var(--ext)"><div class="ttl">user_scans_*</div><div class="meta">1 worker · default conc. 1</div><p>User-initiated bulk scans across enabled markets; serialized in Docker at default concurrency 1 (parallel per market locally or with higher concurrency).</p></div>
+        <div class="card animate" style="--i:4; --accent:var(--ext)"><div class="ttl">market_jobs_*</div><div class="meta">1 worker · default conc. 1</div><p>Breadth, group rankings, feature snapshots — scheduled per-market compute, served sequentially in Docker at default concurrency 1.</p></div>
       </div>
 
       <h3 class="mt-lg"><span class="dot" style="background:var(--ext)"></span>What Celery Beat drives</h3>
@@ -534,7 +536,7 @@ flowchart LR
             <tr><td><strong>backend</strong></td><td>FastAPI · uvicorn</td><td>Runs migrations on startup; <code>/readyz</code> probe</td></tr>
             <tr><td><strong>frontend</strong></td><td>nginx:alpine</td><td>Serves Vite build; proxies <code>/api</code> → backend with 600s timeouts</td></tr>
             <tr><td><strong>celery-general / -datafetch / -beat</strong></td><td>Celery workers</td><td>Datafetch worker's queues built dynamically from enabled markets</td></tr>
-            <tr><td><strong>celery-marketjobs-* / -userscans-*</strong></td><td>per-market workers</td><td>Enabled via Compose profile <code>market-&lt;mkt&gt;</code></td></tr>
+            <tr><td><strong>celery-marketjobs / -userscans</strong></td><td>market workers</td><td>One worker per queue family serving all enabled markets (default concurrency 1); queues built from <code>ENABLED_MARKETS</code>, no Compose profile</td></tr>
             <tr><td><strong>hermes</strong></td><td>nousresearch/hermes-agent</td><td>Optional <code>assistant</code> profile; LLM gateway for the chatbot</td></tr>
           </tbody>
         </table>
@@ -555,7 +557,7 @@ flowchart LR
         <div class="card animate" style="--i:1; --accent:var(--dom)"><h3><span class="dot" style="background:var(--dom)"></span>Depend on ports, not frameworks</h3>
           <p>The domain core imports no SQLAlchemy, Redis, or Celery. Use cases speak only to abstract ports, so logic is testable and the same code runs under HTTP or Celery — only the injected adapter changes.</p></div>
         <div class="card animate" style="--i:2; --accent:var(--ext)"><h3><span class="dot" style="background:var(--ext)"></span>Partition by market</h3>
-          <p>Queues, Redis locks, cache keys, RS universes, freshness checks, Beat schedules, even Compose profiles are market-scoped. One market's slowness never blocks another.</p></div>
+          <p>Queues, Redis locks, cache keys, RS universes, freshness checks, and Beat schedules are market-scoped, so each market's state and workload leases stay isolated.</p></div>
         <div class="card animate" style="--i:3; --accent:var(--app)"><h3><span class="dot" style="background:var(--app)"></span>One composition root</h3>
           <p><code>RuntimeServices</code> is the single, lazily-initialized place adapters bind to ports. Routes and tasks pull fully-wired use cases from it — no hidden globals scattered through the code.</p></div>
         <div class="card animate" style="--i:4; --accent:var(--fe)"><h3><span class="dot" style="background:var(--fe)"></span>Server state is React Query's job</h3>
