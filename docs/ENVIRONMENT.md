@@ -41,7 +41,7 @@ The Hermes assistant sidecar (the `hermes` service in `docker-compose.yml`) read
 
 Set `HERMES_WEB_BACKEND` (for example `firecrawl`) to pick Hermes's web backend. `scripts/start_docker_assistant_stack.sh` writes it to `web.backend` in `data/hermes/config.yaml` on every run; leave it empty to let Hermes choose.
 
-The same script also copies these keys into `data/hermes/.env`, which Hermes loads over the container environment. After changing a key or `HERMES_WEB_BACKEND` in `.env.docker`, rerun `scripts/start_docker_assistant_stack.sh`; a plain `docker compose up` keeps the old values.
+Compose passes these keys to Hermes, so a changed key takes effect on the next `docker compose up`. Rerun the script after changing `SERVER_AUTH_PASSWORD`, `HERMES_WEB_BACKEND`, `HERMES_INFERENCE_PROVIDER` or `HERMES_DEFAULT_MODEL`, which it writes into `data/hermes/`. Installs set up before this change still have keys in `data/hermes/.env`; rerun the script once to remove them.
 
 ## Database
 
