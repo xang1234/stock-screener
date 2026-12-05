@@ -384,6 +384,10 @@ def _ready_to_dispatch(monkeypatch, module, claims, published, *, market_open=Fa
     )
     monkeypatch.setattr(module, "chain", lambda *signatures: _FakeChain(list(signatures)))
     monkeypatch.setattr(module, "_pipeline_chain_claims", lambda: claims)
+    monkeypatch.setattr(
+        "app.services.task_registry_service.still_in_broker",
+        lambda task_ids, *, cache=True: {task_id: False for task_id in task_ids},
+    )
 
 
 def test_dispatch_holds_the_chain_until_its_last_stage_or_first_failure(monkeypatch):
@@ -1718,6 +1722,10 @@ def _catch_up_ready(
         "apply_async",
         lambda **options: queued.append(options) or SimpleNamespace(id="dispatch-1"),
     )
+    monkeypatch.setattr(
+        "app.services.task_registry_service.still_in_broker",
+        lambda task_ids, *, cache=True: {task_id: False for task_id in task_ids},
+    )
     return queued
 
 
@@ -1737,15 +1745,15 @@ def test_a_catch_up_dispatches_a_session_whose_slot_the_stack_missed(monkeypatch
         "published_as_of_date": "2026-10-27",
         "task_id": "dispatch-1",
     }
-    assert queued == [{
-        "kwargs": {
-            "market": "US",
-            "rerun_as_of_date": "2026-10-28",
-            "rerun_attempt": 2,
-            "is_catch_up": True,
-        },
-        "queue": "market_jobs_us",
-    }]
+    assert len(queued) == 1
+    assert queued[0]["kwargs"] == {
+        "market": "US",
+        "rerun_as_of_date": "2026-10-28",
+        "rerun_attempt": 2,
+        "is_catch_up": True,
+    }
+    assert queued[0]["queue"] == "market_jobs_us"
+    assert isinstance(queued[0]["task_id"], str) and queued[0]["task_id"]
 
 
 @pytest.mark.parametrize(
@@ -1914,6 +1922,63 @@ def test_rejected_catch_up_and_preflight_db_error_do_not_exhaust_remaining_quota
     monkeypatch.setattr(module, "_local_runtime_bootstrap_blocker", lambda _market: None)
     retry = module.catch_up_daily_market_pipeline.run(market="US")
     assert retry["status"] == "queued"
+
+
+@pytest.mark.parametrize("broker_answer", [True, None], ids=["stored", "ambiguous"])
+def test_ambiguous_publish_failure_keeps_catch_up_count_and_chain_claim(
+    monkeypatch, broker_answer
+):
+    """If apply_async raises after Redis may have stored the message, do not
+    refund the catch-up count or release the chain claim."""
+    from app.tasks import daily_market_pipeline_tasks as module
+
+    claims = _ChainClaims()
+    _catch_up_ready(
+        monkeypatch,
+        module,
+        now=datetime(2026, 10, 29, 2, 30, tzinfo=_ET),
+        published=date(2026, 10, 27),
+        claims=claims,
+    )
+    monkeypatch.setattr(
+        "app.services.task_registry_service.still_in_broker",
+        lambda task_ids, *, cache=True: {task_id: broker_answer for task_id in task_ids},
+    )
+    monkeypatch.setattr(
+        module.queue_daily_market_pipeline,
+        "apply_async",
+        lambda **_options: (_ for _ in ()).throw(TimeoutError("reply lost after LPUSH")),
+    )
+
+    with pytest.raises(TimeoutError):
+        module.catch_up_daily_market_pipeline.run(market="US")
+    assert claims.catch_ups == {("US", "2026-10-28"): 1}
+
+    # Same for the chain publish path inside queue_daily_market_pipeline.
+    chain_claims, published = _ChainClaims(), []
+    chain_claims.catch_ups[("US", "2026-03-16")] = 1
+    _ready_to_dispatch(monkeypatch, module, chain_claims, published)
+    monkeypatch.setattr(module, "_session_open_or_due", lambda *_a, **_kw: False)
+    monkeypatch.setattr(
+        "app.services.task_registry_service.still_in_broker",
+        lambda task_ids, *, cache=True: {task_id: broker_answer for task_id in task_ids},
+    )
+
+    class _TimeoutChain:
+        def freeze(self):
+            return SimpleNamespace(id="stage-0", parent=None)
+
+        def apply_async(self, **_options):
+            raise TimeoutError("reply lost after LPUSH")
+
+    monkeypatch.setattr(module, "chain", lambda *_signatures: _TimeoutChain())
+
+    with pytest.raises(TimeoutError):
+        module.queue_daily_market_pipeline.run(
+            "US", rerun_as_of_date="2026-03-16", is_catch_up=True
+        )
+    assert "US" in chain_claims.holders
+    assert chain_claims.catch_ups == {("US", "2026-03-16"): 1}
 
 
 def test_the_published_session_is_read_from_the_market_pointer(monkeypatch):

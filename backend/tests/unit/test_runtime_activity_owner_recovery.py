@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -516,13 +517,162 @@ def test_reconcile_keeps_live_official_universe_refresh_holding_data_fetch_lock(
         "get_data_fetch_lock",
         lambda: _FakeLock({"HK": {"task_id": "hk-universe-1"}}),
     )
-    monkeypatch.setattr(module, "get_workload_coordination", lambda: _FakeCoordination({}))
-    monkeypatch.setattr(module, "_utcnow_iso", lambda: "2026-06-23T06:00:00+00:00")
+    monkeypatch.setattr(module, "get_workload_coordination", lambda: _FakeWorkload({}))
+    monkeypatch.setattr(
+        "app.services.task_registry_service.still_in_broker",
+        lambda task_ids, *, cache=True: {task_id: False for task_id in task_ids},
+    )
+    stale_now = datetime(2026, 6, 23, 6, 0, tzinfo=timezone.utc)
 
-    assert module.reconcile_stale_market_activities(db_session) == 0
+    assert module.reconcile_stale_market_activities(db_session, now=stale_now) == 0
     stored = module._load_market_activity(db_session, "HK")
     assert stored["status"] == "running"
     assert stored["task_id"] == "hk-universe-1"
+
+
+def test_reconcile_keeps_unscoped_fundamentals_refresh_holding_shared_lease_on_non_us_primary(
+    db_session, monkeypatch
+):
+    """Unscoped refresh_all_fundamentals holds the shared (None) workload lease
+    while recording activity under the installation's primary market (e.g. HK)."""
+    from app.services import market_activity_service as module
+
+    _persist_activity_row(
+        db_session,
+        {
+            **_persisted_running_record(
+                stage_key="fundamentals",
+                task_name="app.tasks.fundamentals_tasks.refresh_all_fundamentals",
+                task_id="shared-fundamentals-1",
+                message="Refreshing fundamentals",
+            ),
+            "market": "HK",
+        },
+    )
+    monkeypatch.setattr(
+        module,
+        "get_workload_coordination",
+        lambda: _FakeWorkload({None: {"task_id": "shared-fundamentals-1"}}),
+    )
+    monkeypatch.setattr(
+        "app.services.task_registry_service.still_in_broker",
+        lambda task_ids, *, cache=True: {task_id: False for task_id in task_ids},
+    )
+    stale_now = datetime(2026, 6, 23, 6, 0, tzinfo=timezone.utc)
+
+    assert module.reconcile_stale_market_activities(db_session, now=stale_now) == 0
+    assert module._load_market_activity(db_session, "HK")["status"] == "running"
+
+    # A different task holding the shared lease must not keep this row alive.
+    monkeypatch.setattr(
+        module,
+        "get_workload_coordination",
+        lambda: _FakeWorkload({None: {"task_id": "other-task"}}),
+    )
+    assert module.reconcile_stale_market_activities(db_session, now=stale_now) == 1
+    assert module._load_market_activity(db_session, "HK")["status"] == "failed"
+
+
+def test_reconcile_preserves_stale_activity_with_same_id_retry_in_broker(
+    db_session, monkeypatch
+):
+    """An official universe refresh waiting on a Celery retry releases its lock
+    while its retry message stays in the broker."""
+    from app.services import market_activity_service as module
+
+    _persist_activity_row(
+        db_session,
+        {
+            **_persisted_running_record(
+                stage_key="universe",
+                task_name="app.tasks.universe_tasks.refresh_official_market_universe",
+                task_id="hk-universe-retry-1",
+                message="Refreshing HK universe",
+            ),
+            "market": "HK",
+        },
+    )
+    monkeypatch.setattr(module, "get_data_fetch_lock", lambda: _FakeLock({}))
+    monkeypatch.setattr(
+        "app.services.task_registry_service.still_in_broker",
+        lambda task_ids, *, cache=True: {task_id: True for task_id in task_ids},
+    )
+    stale_now = datetime(2026, 6, 23, 6, 0, tzinfo=timezone.utc)
+
+    assert module.reconcile_stale_market_activities(db_session, now=stale_now) == 0
+    assert module._load_market_activity(db_session, "HK")["status"] == "running"
+
+
+def test_verified_live_same_id_retry_resumes_after_reconciliation_only_failure(
+    db_session, monkeypatch
+):
+    """Even if reconciliation marked a stale row failed during a retry gap, a
+    verified live retry with the same task_id can resume and complete it; a
+    genuine task failure or an unowned retry cannot."""
+    from app.services import market_activity_service as module
+
+    _persist_activity_row(
+        db_session,
+        {
+            **_persisted_running_record(
+                stage_key="universe",
+                task_name="app.tasks.universe_tasks.refresh_official_market_universe",
+                task_id="hk-universe-retry-2",
+                message="Refreshing HK universe",
+            ),
+            "market": "HK",
+        },
+    )
+    monkeypatch.setattr(module, "get_data_fetch_lock", lambda: _FakeLock({}))
+    monkeypatch.setattr(
+        "app.services.task_registry_service.still_in_broker",
+        lambda task_ids, *, cache=True: {task_id: False for task_id in task_ids},
+    )
+    stale_now = datetime(2026, 6, 23, 6, 0, tzinfo=timezone.utc)
+    assert module.reconcile_stale_market_activities(db_session, now=stale_now) == 1
+    assert module._load_market_activity(db_session, "HK")["status"] == "failed"
+
+    # Without holding the lock, the same task_id cannot overwrite the failure.
+    module.mark_market_activity_started(
+        db_session,
+        market="HK",
+        stage_key="universe",
+        lifecycle="weekly_refresh",
+        task_name="app.tasks.universe_tasks.refresh_official_market_universe",
+        task_id="hk-universe-retry-2",
+        message="Unowned retry",
+    )
+    assert module._load_market_activity(db_session, "HK")["status"] == "failed"
+
+    # Once the retry acquires the lock, it cleanly resumes running and completes.
+    monkeypatch.setattr(
+        module,
+        "get_data_fetch_lock",
+        lambda: _FakeLock({"HK": {"task_id": "hk-universe-retry-2"}}),
+    )
+    module.mark_market_activity_started(
+        db_session,
+        market="HK",
+        stage_key="universe",
+        lifecycle="weekly_refresh",
+        task_name="app.tasks.universe_tasks.refresh_official_market_universe",
+        task_id="hk-universe-retry-2",
+        message="Retrying HK universe",
+    )
+    assert module._load_market_activity(db_session, "HK")["status"] == "running"
+
+    module.mark_market_activity_completed(
+        db_session,
+        market="HK",
+        stage_key="universe",
+        lifecycle="weekly_refresh",
+        task_name="app.tasks.universe_tasks.refresh_official_market_universe",
+        task_id="hk-universe-retry-2",
+        message="HK universe refreshed",
+    )
+    stored = module._load_market_activity(db_session, "HK")
+    assert stored["status"] == "completed"
+    assert stored["message"] == "HK universe refreshed"
 
 
 def test_reconcile_does_not_overwrite_a_completion_committed_mid_pass(

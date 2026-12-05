@@ -447,7 +447,9 @@ def _leased_task_ids() -> set:
     return {holder.get('task_id') for holder in holders if holder}
 
 
-def _dead_running_task_ids(task_ids: List[str]) -> List[str]:
+def _dead_running_task_ids(
+    task_ids: List[str], *, ignore_worker: Optional[str] = None
+) -> List[str]:
     """The ids no worker holds, no lease names and no queue carries.
 
     Fails closed: anything unreadable proves nothing gone. Workers are read
@@ -457,7 +459,7 @@ def _dead_running_task_ids(task_ids: List[str]) -> List[str]:
     from .operations_job_service import held_task_ids
 
     try:
-        held = held_task_ids()
+        held = held_task_ids(ignore_workers=(ignore_worker,)) if ignore_worker else held_task_ids()
         if held is None:
             return []
         candidates = [task_id for task_id in task_ids if task_id not in held]
@@ -897,7 +899,9 @@ class TaskRegistryService:
 
         return result
 
-    def reconcile_open_runs(self, db: Session) -> int:
+    def reconcile_open_runs(
+        self, db: Session, *, ignore_worker: Optional[str] = None
+    ) -> int:
         """Close open runs no signal closed, and return how many.
 
         A hard time limit or a lost worker kills the child before
@@ -963,7 +967,12 @@ class TaskRegistryService:
                 for task_id in gone
             )
         if stale_running:
-            for task_id in _dead_running_task_ids(stale_running):
+            dead_running = (
+                _dead_running_task_ids(stale_running, ignore_worker=ignore_worker)
+                if ignore_worker
+                else _dead_running_task_ids(stale_running)
+            )
+            for task_id in dead_running:
                 # Re-check Celery after worker/broker inspection: a task that
                 # finished mid-pass now has a terminal outcome, and one whose
                 # state moved (e.g. RETRY -> STARTED) was just taken by a live worker.

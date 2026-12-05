@@ -952,6 +952,56 @@ def test_the_reconcile_task_closes_lost_runs_and_orphaned_activity(db_session, m
     assert json.loads(stored.value)["status"] == "failed"
 
 
+def test_reconcile_task_passes_solo_worker_hostname_to_ignore_self_inspect(
+    db_session, monkeypatch
+):
+    """When reconcile_task_runs runs inline on a solo worker, its own hostname
+    is forwarded to held_task_ids(ignore_workers=...) so it does not deadlock
+    waiting for its own inspect reply."""
+    from app.services import market_activity_service
+    from app.tasks import task_history_tasks
+
+    run_id = _open_cleanup_run(db_session, age=timedelta(hours=2))
+    seen_ignore_workers = []
+
+    def fake_held_task_ids(queues=None, *, timeout=2.0, ignore_workers=None):
+        seen_ignore_workers.append(ignore_workers)
+        return set()
+
+    monkeypatch.setattr(market_activity_service, "reconcile_stale_market_activities", lambda _db: 0)
+    task_history_tasks.reconcile_task_runs.push_request(hostname="general@solo")
+    try:
+        with patch("app.services.task_registry_service.AsyncResult") as async_result, patch(
+            "app.services.task_registry_service.still_in_broker",
+            side_effect=lambda task_ids, *, cache=True: {task_id: False for task_id in task_ids},
+        ), patch(
+            "app.services.operations_job_service.held_task_ids", side_effect=fake_held_task_ids
+        ), patch("app.wiring.bootstrap.get_data_fetch_lock", return_value=_NoLeases()), patch(
+            "app.wiring.bootstrap.get_workload_coordination", return_value=_NoLeases()
+        ):
+            async_result.return_value = SimpleNamespace(state="STARTED", result=None)
+            result = task_history_tasks.reconcile_task_runs.run()
+    finally:
+        task_history_tasks.reconcile_task_runs.pop_request()
+
+    assert result == {"closed": 1, "reconciled_activities": 0}
+    assert seen_ignore_workers == [("general@solo",)]
+    assert _status_and_error(db_session, run_id)[0] == "failed"
+
+    # Under a prefork child process (non-MainProcess), do NOT ignore the worker.
+    monkeypatch.setattr(
+        task_history_tasks.multiprocessing,
+        "current_process",
+        lambda: SimpleNamespace(name="ForkPoolWorker-1"),
+    )
+    assert (
+        task_history_tasks._solo_executing_worker(
+            SimpleNamespace(request=SimpleNamespace(hostname="general@prefork"))
+        )
+        is None
+    )
+
+
 def test_reconcile_does_not_overwrite_run_completed_during_worker_check(tmp_path):
     """A worker that commits completed after reconcile reads Celery STARTED
     must not be overwritten with failed."""

@@ -148,7 +148,10 @@ def run_worker_queue_heartbeat(worker: str, queues: list[str], stop: threading.E
 
 
 def held_task_ids(
-    queues: Iterable[str] | None = None, *, timeout: float = 2.0
+    queues: Iterable[str] | None = None,
+    *,
+    timeout: float = 2.0,
+    ignore_workers: Iterable[str] | None = None,
 ) -> set[str] | None:
     """Ids of every task a worker is running or holding, or None when that
     cannot be known: the inspect replies are missing, the roster is unreadable
@@ -159,15 +162,26 @@ def held_task_ids(
     With ``queues``, only workers consuming one of them must answer: a worker
     on other queues cannot hold their tasks, so its silence proves nothing.
 
+    With ``ignore_workers``, silence from those exact workers (for example,
+    the solo worker currently running reconciliation) does not make the
+    lookup unknown; every other matching worker in the roster must still
+    answer.
+
     A worker killed with its task stops beating, so it stops counting after
     WORKER_QUEUES_MEMORY. A worker frozen for longer than that reads as gone
     while its task may still resume.
     """
     wanted = None if queues is None else set(queues)
+    ignored = {worker for worker in (ignore_workers or ()) if worker}
     inspect = celery_app.control.inspect(timeout=timeout)
     active, reserved, scheduled = inspect.active(), inspect.reserved(), inspect.scheduled()
-    if not active or reserved is None or scheduled is None:
+    if not ignored and (not active or reserved is None or scheduled is None):
         return None
+    if ignored and active and (reserved is None or scheduled is None):
+        return None
+    active_map = active or {}
+    reserved_map = reserved or {}
+    scheduled_map = scheduled or {}
     client = get_redis_client()
     if client is None:
         return None
@@ -182,9 +196,11 @@ def held_task_ids(
     since = _parse_iso(since_raw.decode()) if since_raw else None
     if since is None or now - since < WORKER_QUEUES_COMPLETE_AFTER:
         return None
-    answered = active.keys() & reserved.keys() & scheduled.keys()
+    answered = active_map.keys() & reserved_map.keys() & scheduled_map.keys()
+    saw_ignored_in_roster = False
     for raw_name, raw_entry in stored.items():
         try:
+            name = raw_name.decode()
             entry = json.loads(raw_entry)
             seen_at = _parse_iso(entry["seen_at"])
             worker_queues = set(entry.get("queues") or ())
@@ -192,13 +208,18 @@ def held_task_ids(
             return None
         if seen_at is None:
             return None
+        if name in ignored:
+            saw_ignored_in_roster = True
+            continue
         if wanted is not None and worker_queues and not worker_queues & wanted:
             continue
-        if now - seen_at <= WORKER_QUEUES_MEMORY and raw_name.decode() not in answered:
+        if now - seen_at <= WORKER_QUEUES_MEMORY and name not in answered:
             return None
-    held = {task["id"] for reply in (active, reserved) for tasks in reply.values() for task in tasks}
+    if not active_map and not saw_ignored_in_roster:
+        return None
+    held = {task["id"] for reply in (active_map, reserved_map) for tasks in reply.values() for task in tasks}
     held.update(
-        entry["request"]["id"] for entries in scheduled.values() for entry in entries
+        entry["request"]["id"] for entries in scheduled_map.values() for entry in entries
     )
     return held
 

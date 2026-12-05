@@ -25,8 +25,8 @@ Plain `docker compose up -d` starts every worker the enabled markets need. `cele
 # Start (detached), enabling US + four Asian markets
 ENABLED_MARKETS=US,HK,JP,TW,KR scripts/docker-compose-enabled-markets.sh up -d
 
-# Plain Compose starts the same workers (ENABLED_MARKETS from the shell or .env)
-docker compose up -d
+# Equivalent plain Compose command (pass ENABLED_MARKETS here, or set it in .env)
+ENABLED_MARKETS=US,HK,JP,TW,KR docker compose up -d
 
 # Foreground (watch logs); Ctrl-C stops
 ENABLED_MARKETS=US,HK,JP,TW,KR scripts/docker-compose-enabled-markets.sh up

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -1016,14 +1017,23 @@ def queue_daily_market_pipeline(
         try:
             task = workflow.apply_async(**publish_options)
         except Exception:
-            if claimed:
-                try:
-                    claims.release_pipeline_chain(token, market=market_code)
-                except Exception:
-                    # Keep the publish error; the claim's TTL frees it regardless.
-                    logger.warning(
-                        "Could not release the %s pipeline chain claim", market_code, exc_info=True
-                    )
+            if _task_ids_confirmed_absent_from_broker(task_ids):
+                if claimed:
+                    try:
+                        claims.release_pipeline_chain(token, market=market_code)
+                    except Exception:
+                        # Keep the publish error; the claim's TTL frees it regardless.
+                        logger.warning(
+                            "Could not release the %s pipeline chain claim", market_code, exc_info=True
+                        )
+            else:
+                # Ambiguous publish (e.g. lost reply after LPUSH): keep the claim
+                # and catch-up count so a queued chain cannot be overlapped.
+                dispatched = True
+                logger.warning(
+                    "Pipeline publish for %s failed ambiguously; keeping claim and catch-up count",
+                    market_code,
+                )
             raise
         dispatched = True
     finally:
@@ -1040,6 +1050,22 @@ def queue_daily_market_pipeline(
         "task_id": task.id,
         "timestamp": datetime.now().isoformat(),
     }
+
+
+def _task_ids_confirmed_absent_from_broker(task_ids: Sequence[str]) -> bool:
+    """True only when the broker confirms none of ``task_ids`` is stored.
+
+    A publish exception (e.g. a lost reply after Redis LPUSH) can still leave
+    a queued message behind; treating unknown/present as stored avoids
+    releasing a live claim or double-spending a session's catch-up quota.
+    """
+    from app.services.task_registry_service import still_in_broker
+
+    ids = [task_id for task_id in task_ids if task_id]
+    if not ids:
+        return False
+    in_broker = still_in_broker(ids, cache=False)
+    return all(in_broker.get(task_id) is False for task_id in ids)
 
 
 def _published_session(market: str) -> date | None:
@@ -1119,8 +1145,10 @@ def catch_up_daily_market_pipeline(*, market: str) -> dict:
     }
     if reason is not None:
         return {"status": "skipped", "reason": reason, **outcome}
+    dispatch_task_id = str(uuid4())
     try:
         task = queue_daily_market_pipeline.apply_async(
+            task_id=dispatch_task_id,
             kwargs={
                 "market": market_code,
                 "rerun_as_of_date": session.isoformat(),
@@ -1130,12 +1158,18 @@ def catch_up_daily_market_pipeline(*, market: str) -> dict:
             queue=market_jobs_queue_for_market(market_code),
         )
     except Exception:
-        # A broker not yet back after a wake or restart must not spend one of
-        # the session's catch-ups: nothing was dispatched.
-        try:
-            _pipeline_chain_claims().refund_pipeline_catch_up(market_code, session.isoformat())
-        except Exception:
-            logger.warning("Could not refund the %s catch-up", market_code, exc_info=True)
+        # Refund only when the broker confirms no dispatch message was stored;
+        # an ambiguous publish (e.g. lost reply after LPUSH) can still execute.
+        if _task_ids_confirmed_absent_from_broker([dispatch_task_id]):
+            try:
+                _pipeline_chain_claims().refund_pipeline_catch_up(market_code, session.isoformat())
+            except Exception:
+                logger.warning("Could not refund the %s catch-up", market_code, exc_info=True)
+        else:
+            logger.warning(
+                "Catch-up publish for %s failed ambiguously; keeping catch-up count consumed",
+                market_code,
+            )
         raise
     logger.warning(
         "Catching up the %s pipeline for %s (published features cover %s)",

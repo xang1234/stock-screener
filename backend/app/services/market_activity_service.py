@@ -112,6 +112,9 @@ def _incoming_owner(
     return payload.get("task_id"), payload.get("stage_key"), payload.get("status")
 
 
+_RECONCILED_INTERRUPTED_MARKER = " - interrupted: no live worker lease owns task "
+
+
 def _live_runtime_activity_task(
     record: RuntimeActivityRecord,
 ) -> dict[str, Any] | None | object:
@@ -122,7 +125,12 @@ def _live_runtime_activity_task(
             holder = get_data_fetch_lock().get_current_task
         else:
             holder = get_workload_coordination().get_market_workload_holder
-        for lock_market in lock_markets_for_runtime_activity(record.market):
+        lock_markets = lock_markets_for_runtime_activity(record.market)
+        if record.stage_key == "fundamentals" and None not in lock_markets:
+            # Unscoped refresh_all_fundamentals holds the shared workload lease
+            # while recording activity under the installation's primary market.
+            lock_markets = (*lock_markets, None)
+        for lock_market in lock_markets:
             current_task = holder(market=lock_market)
             if (
                 isinstance(current_task, dict)
@@ -192,6 +200,37 @@ def _should_override_stale_running_owner(
     return now is not None and _is_orphaned_running_activity(existing, now=now)
 
 
+def _should_override_reconciled_failure(
+    existing: RuntimeActivityRecord | None,
+    incoming_payload: RuntimeActivityUpdate | RuntimeActivityRecord | dict[str, Any],
+) -> bool:
+    """Allow a verified live same-ID retry to resume an activity row that
+    reconciliation previously marked failed during a retry gap."""
+    if existing is None or existing.status != "failed":
+        return False
+    if _RECONCILED_INTERRUPTED_MARKER not in (existing.message or ""):
+        return False
+    incoming_task_id, incoming_stage_key, incoming_status = _incoming_owner(
+        incoming_payload
+    )
+    if (
+        incoming_status != "running"
+        or not incoming_task_id
+        or incoming_task_id != existing.task_id
+        or incoming_stage_key != existing.stage_key
+    ):
+        return False
+    probe = RuntimeActivityRecord.create(
+        market=existing.market,
+        stage_key=incoming_stage_key,
+        lifecycle=existing.lifecycle,
+        status="running",
+        task_name=existing.task_name,
+        task_id=incoming_task_id,
+    )
+    return isinstance(_live_runtime_activity_task(probe), dict)
+
+
 def _load_runtime_bootstrap_run(db: Session) -> dict[str, Any] | None:
     manifest = BootstrapRunManifestRepository().load(db)
     if manifest is None:
@@ -225,10 +264,15 @@ def _stage_market_activity(
         existing_record,
         payload,
     )
+    allow_reconciled_retry_override = _should_override_reconciled_failure(
+        existing_record,
+        payload,
+    )
     transition = reduce_market_activity(
         existing_payload if isinstance(existing_payload, dict) else None,
         payload,
         allow_running_owner_override=allow_running_owner_override,
+        allow_reconciled_retry_override=allow_reconciled_retry_override,
     )
     if not transition.should_persist:
         return transition.payload
@@ -579,8 +623,16 @@ def reconcile_stale_market_activities(db: Session, *, now: datetime | None = Non
             continue
         if record is not None and _is_orphaned_running_activity(record, now=now):
             orphaned.append((row_key, raw_value, existing_payload, record))
+    pending_in_broker: dict[str, bool | None] = {}
+    orphan_task_ids = [record.task_id for _, _, _, record in orphaned if record.task_id]
+    if orphan_task_ids:
+        from .task_registry_service import still_in_broker
+
+        pending_in_broker = still_in_broker(orphan_task_ids, cache=False)
     reconciled = 0
     for row_key, raw_value, existing_payload, record in orphaned:
+        if record.task_id and pending_in_broker.get(record.task_id) is True:
+            continue
         failed_update = _activity_payload(
             market=record.market,
             stage_key=record.stage_key,
@@ -592,8 +644,9 @@ def reconcile_stale_market_activities(db: Session, *, now: datetime | None = Non
             current=record.current,
             total=record.total,
             message=(
-                f"{record.message or 'Runtime activity'} - interrupted: no live "
-                f"worker lease owns task {record.task_id or 'unknown'}."
+                f"{record.message or 'Runtime activity'}"
+                f"{_RECONCILED_INTERRUPTED_MARKER}"
+                f"{record.task_id or 'unknown'}."
             ),
         )
         transition = reduce_market_activity(existing_payload, failed_update)

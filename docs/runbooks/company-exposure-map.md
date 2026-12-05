@@ -50,7 +50,13 @@ classifier grounding are later stages, and no setting enables them.
 ## 2. Configure the shadow slice
 
 Set in `.env.docker` (or `backend/.env`). Starting the worker or setting a
-key does **not** enable research; each item below is explicit.
+key does **not** enable research; each item below is explicit. Because Beat
+builds its schedule only at startup, recreate `celery-beat` after changing
+`EXPOSURE_RESEARCH_MODE` (in Docker, run `docker compose -f docker-compose.yml -f docker-compose.exposure.yml up -d`
+with your deployment's `--env-file` and overlays so both `celery-beat` and
+`celery-exposure-research` receive the updated environment). Enabling research
+mode without deploying `celery-exposure-research` causes Beat to publish
+`company-exposure-*` tasks into Redis with no consumer.
 
 | Variable | S1 value | Why |
 |---|---|---|
@@ -205,11 +211,15 @@ a skipped or failing required PostgreSQL gate test
 
 ## 8. Disable and roll back
 
-- **Disable**: set `EXPOSURE_RESEARCH_MODE=disabled` (and optionally stop the
-  `celery-exposure-research` service). New requests return
-  `409 research_disabled`; queued stages pause with `research_disabled`, and
-  Beat stops scheduling the `company-exposure-*` maintenance tasks until
-  research is re-enabled.
+- **Disable**: set `EXPOSURE_RESEARCH_MODE=disabled`, recreate `celery-beat`
+  (in Docker, run `docker compose -f docker-compose.yml -f docker-compose.exposure.yml up -d`
+  with your deployment's `--env-file` and overlays, or stop
+  `celery-exposure-research` and recreate `celery-beat` with your base Compose
+  files) so Beat reloads its startup-built schedule with the new mode. New
+  requests return `409 research_disabled`; queued stages pause with
+  `research_disabled`, and once recreated Beat stops scheduling the
+  `company-exposure-*` maintenance tasks until research is re-enabled and Beat
+  is recreated again.
   Dossiers, holds, job history and every referenced original are retained. Source and Social
   behaviour are unaffected — S1 never writes membership.
 - **Rollback**: the S1 tables are additive. Because nothing in this slice is

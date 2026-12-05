@@ -1314,6 +1314,7 @@ def _held(
     client=None,
     worker_queues=None,
     queues=None,
+    ignore_workers=None,
 ):
     now = datetime.now(timezone.utc)
     answered = {} if active is None else {worker: [] for worker in active}
@@ -1332,7 +1333,9 @@ def _held(
     with patch(
         "app.services.operations_job_service.celery_app.control.inspect", return_value=inspect
     ), patch("app.services.operations_job_service.get_redis_client", return_value=client):
-        return operations_job_service.held_task_ids(queues=queues)
+        return operations_job_service.held_task_ids(
+            queues=queues, ignore_workers=ignore_workers
+        )
 
 
 def test_held_task_ids_reads_running_reserved_and_scheduled_tasks():
@@ -1411,4 +1414,33 @@ def test_held_task_ids_for_some_queues_is_unknown_while_their_worker_is_silent()
         roster={"pipeline@1": 10, "social@2": 10},
         worker_queues={"pipeline@1": ["market_jobs_us"], "social@2": ["social_ingestion"]},
         queues={"market_jobs_us"},
+    ) is None
+
+
+def test_held_task_ids_ignores_silent_solo_reconciler_while_requiring_other_workers():
+    """Break caught: a solo general worker executing reconcile_task_runs cannot
+    answer its own inspect, which otherwise makes every pass return None."""
+    # Other workers answered; only the executing solo reconciler is silent.
+    assert _held(
+        active={"datafetch@1": [{"id": "live-fetch"}]},
+        roster={"general@1": 10, "datafetch@1": 10},
+        ignore_workers={"general@1"},
+    ) == {"live-fetch"}
+
+    # Solo reconciler is the only live worker left (others stopped beating).
+    assert _held(
+        active=None,
+        reserved=None,
+        scheduled=None,
+        roster={"general@1": 10, "killed@2": 301},
+        ignore_workers={"general@1"},
+    ) == set()
+
+    # Another live worker is also silent -> still fails closed (None).
+    assert _held(
+        active=None,
+        reserved=None,
+        scheduled=None,
+        roster={"general@1": 10, "busy-datafetch@2": 10},
+        ignore_workers={"general@1"},
     ) is None
