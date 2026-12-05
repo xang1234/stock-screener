@@ -27,6 +27,7 @@ from app.services.point_in_time_universe_service import (
     PointInTimeUniverseUnavailable,
 )
 from app.services.static_market_coverage_policy import (
+    MAX_NEVER_PRICED_COVERAGE_SHARE,
     market_current_price_min_coverage,
 )
 
@@ -225,12 +226,17 @@ class MarketRsInputLoader:
         # A dormant symbol's stored history ends before the week-ago session
         # (delisted, long halted): it is not a missing current price, and
         # counting it cost US about 3 points of coverage on 2026-10-02 (#478).
-        # A symbol with no rows at all may be a failed fetch, so it still counts.
+        # A never-priced symbol has no rows at all (CN lists long-delisted
+        # codes); it leaves too, under its own share cap in case it is a
+        # failed fetch.
         week_ago = anchors[HORIZON_SESSIONS["1w"]]
         recent_dates = {current_date, anchors[HORIZON_SESSIONS["1d"]], week_ago}
+        missing_current = [
+            symbol for symbol in universe.symbols if (symbol, current_date) not in prices
+        ]
         candidates = [
             symbol
-            for symbol in universe.symbols
+            for symbol in missing_current
             if not any((symbol, recent) in prices for recent in recent_dates)
             and any((symbol, anchor) in prices for anchor in anchor_dates)
         ]
@@ -240,7 +246,7 @@ class MarketRsInputLoader:
             dict(
                 db.query(StockPrice.symbol, func.max(StockPrice.date))
                 .filter(
-                    StockPrice.symbol.in_(candidates),
+                    StockPrice.symbol.in_(missing_current),
                     StockPrice.date <= current_date,
                     StockPrice.adj_close.isnot(None),
                     StockPrice.adj_close > 0,
@@ -248,7 +254,7 @@ class MarketRsInputLoader:
                 .group_by(StockPrice.symbol)
                 .all()
             )
-            if candidates
+            if missing_current
             else {}
         )
         dormant = {
@@ -257,13 +263,31 @@ class MarketRsInputLoader:
             if latest_by_symbol.get(symbol) is not None
             and latest_by_symbol[symbol] < week_ago
         }
+        # Any stored row, valid or not: rows without a usable adjusted close
+        # are a data problem, so those symbols keep counting as missing.
+        unpriced = [s for s in missing_current if s not in latest_by_symbol]
+        stored = (
+            {
+                symbol
+                for (symbol,) in db.query(StockPrice.symbol)
+                .filter(StockPrice.symbol.in_(unpriced), StockPrice.date <= current_date)
+                .distinct()
+            }
+            if unpriced
+            else set()
+        )
+        never_priced = set(unpriced) - stored
         # ponytail: a share cap, not a delisting feed. More dormant symbols than
         # this looks like an outage or a stale price bundle, so none are excluded.
         dormant_excluded = len(dormant) <= MAX_DORMANT_COVERAGE_SHARE * len(universe.symbols)
+        never_priced_excluded = (
+            len(never_priced) <= MAX_NEVER_PRICED_COVERAGE_SHARE * len(universe.symbols)
+        )
         coverage_symbols = [
             symbol
             for symbol in universe.symbols
             if not (dormant_excluded and symbol in dormant)
+            and not (never_priced_excluded and symbol in never_priced)
         ]
         current_available = sum(
             (symbol, current_date) in prices for symbol in coverage_symbols
@@ -289,6 +313,8 @@ class MarketRsInputLoader:
                     "coverage_symbol_count": len(coverage_symbols),
                     "dormant_symbol_count": len(dormant),
                     "dormant_excluded": dormant_excluded,
+                    "never_priced_symbol_count": len(never_priced),
+                    "never_priced_excluded": never_priced_excluded,
                     "expected_symbol_count": len(universe.symbols),
                 },
                 **context,

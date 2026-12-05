@@ -273,6 +273,7 @@ def test_export_daily_price_bundle_allows_missing_rows_at_coverage_threshold(tmp
             _price_row(symbol, date(2026, 5, 8), 10.0 + index)
             for index, symbol in enumerate(symbols[:-1])
         ]
+        + [_price_row(symbols[-1], date(2026, 5, 7), 10.0)]
     )
     db.commit()
 
@@ -288,7 +289,6 @@ def test_export_daily_price_bundle_allows_missing_rows_at_coverage_threshold(tmp
         latest_manifest_path=manifest_path,
         as_of_date=date(2026, 5, 8),
         require_complete=True,
-        allow_stale_complete=True,
         min_symbol_coverage=0.9,
     )
 
@@ -301,6 +301,73 @@ def test_export_daily_price_bundle_allows_missing_rows_at_coverage_threshold(tmp
     assert stats["min_symbol_coverage"] == 0.9
     assert payload["symbol_coverage"] == 0.9
     assert manifest["symbol_coverage"] == 0.9
+
+    db.close()
+
+
+def test_export_daily_price_bundle_leaves_never_priced_symbols_out_of_coverage(tmp_path):
+    # CN lists long-delisted codes that never get a price row (~5% on
+    # 2026-12-04); they must not push a 93%-current market under 90%.
+    session_factory = _make_session()
+    db = session_factory()
+    symbols = [f"{index:06d}.SZ" for index in range(100)]
+    db.add_all(
+        [_stock_row(symbol, "CN", "SZSE", 1000.0 - index) for index, symbol in enumerate(symbols)]
+        + [_price_row(symbol, date(2026, 5, 8), 10.0) for symbol in symbols[:86]]
+        + [_price_row(symbol, date(2026, 5, 7), 10.0) for symbol in symbols[86:94]]
+    )
+    db.commit()
+
+    service = _make_service(session_factory)
+    bundle_path = tmp_path / "daily-price-cn-20260508.json.gz"
+
+    stats = service.export_daily_price_bundle(
+        db,
+        market="CN",
+        output_path=bundle_path,
+        bundle_asset_name=bundle_path.name,
+        latest_manifest_path=tmp_path / "daily-price-latest-cn.json",
+        as_of_date=date(2026, 5, 8),
+        require_complete=True,
+        min_symbol_coverage=0.9,
+    )
+
+    # 86 of 94 priced symbols, not 86 of 100.
+    assert stats["symbol_coverage"] == round(86 / 94, 6)
+    assert stats["never_priced_symbol_count"] == 6
+
+    db.close()
+
+
+def test_export_daily_price_bundle_counts_symbols_with_history_outside_the_window(
+    tmp_path,
+):
+    # Rows older than the 730-day export window still mean the symbol was
+    # priced: it stays in the denominator as missing.
+    session_factory = _make_session()
+    db = session_factory()
+    symbols = [f"{index:06d}.SZ" for index in range(100)]
+    db.add_all(
+        [_stock_row(symbol, "CN", "SZSE", 1000.0 - index) for index, symbol in enumerate(symbols)]
+        + [_price_row(symbol, date(2026, 5, 8), 10.0) for symbol in symbols[:86]]
+        + [_price_row(symbol, date(2026, 5, 7), 10.0) for symbol in symbols[86:94]]
+        + [_price_row(symbol, date(2023, 1, 9), 10.0) for symbol in symbols[94:]]
+    )
+    db.commit()
+
+    service = _make_service(session_factory)
+
+    with pytest.raises(ValueError, match="coverage 86.00% is below required 90.00%"):
+        service.export_daily_price_bundle(
+            db,
+            market="CN",
+            output_path=tmp_path / "daily-price-cn-20260508.json.gz",
+            bundle_asset_name="daily-price-cn-20260508.json.gz",
+            latest_manifest_path=tmp_path / "daily-price-latest-cn.json",
+            as_of_date=date(2026, 5, 8),
+            require_complete=True,
+            min_symbol_coverage=0.9,
+        )
 
     db.close()
 

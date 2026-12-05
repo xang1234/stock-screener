@@ -290,8 +290,8 @@ def test_load_fails_when_current_price_coverage_is_below_ninety_percent(db_sessi
 
 def test_load_leaves_dormant_symbols_out_of_coverage(db_session):
     # 89 current, 1 one session behind, 3 dormant (history ends a month ago),
-    # 1 never priced (may be a failed fetch, so it still counts), and 1 priced
-    # three sessions ago, between the sampled anchors (a short gap still counts).
+    # 1 never priced (a small share, so it leaves too), and 1 priced three
+    # sessions ago, between the sampled anchors (a short gap still counts).
     current = [f"S{index}" for index in range(89)]
     dormant = ["D0", "D1", "D2"]
     symbols = (*current, "BEHIND", *dormant, "NEVER", "GAP")
@@ -309,8 +309,79 @@ def test_load_leaves_dormant_symbols_out_of_coverage(db_session):
 
     inputs = _loader(symbols).load(db_session, market="US", as_of_date=ANCHORS[0])
 
-    # 89 of 92 (BEHIND, NEVER and GAP missing), not 89 of 95.
-    assert inputs.current_price_coverage == pytest.approx(89 / 92)
+    # 89 of 91 (BEHIND and GAP missing), not 89 of 95.
+    assert inputs.current_price_coverage == pytest.approx(89 / 91)
+
+
+def test_load_leaves_never_priced_symbols_out_of_coverage(db_session):
+    # CN on 2026-12-04: ~5% of the universe are delisted codes with no price
+    # rows at all, and a BJSE outage cost another ~6%; together they sank
+    # coverage to 88.6% although 93% of priceable symbols were current.
+    current = [f"S{index}" for index in range(93)]
+    behind = [f"B{index}" for index in range(5)]
+    never = ["N0", "N1", "N2", "N3"]
+    db_session.add_all(
+        [
+            *[_price(symbol, 0, adjusted=100.0) for symbol in current],
+            *[_price(symbol, 1, adjusted=100.0) for symbol in behind],
+            *_complete_rows("SPY", {offset: 100.0 for offset in ANCHORS}),
+        ]
+    )
+    db_session.commit()
+
+    inputs = _loader((*current, *behind, *never)).load(
+        db_session, market="US", as_of_date=ANCHORS[0]
+    )
+
+    # 93 of 98, not 93 of 102.
+    assert inputs.current_price_coverage == pytest.approx(93 / 98)
+
+
+def test_load_counts_symbols_with_only_invalid_stored_prices(db_session):
+    # Rows without a usable adjusted close are a data problem, not a delisting:
+    # those symbols keep counting as missing current prices.
+    current = [f"S{index}" for index in range(86)]
+    behind = [f"B{index}" for index in range(8)]
+    invalid = [f"X{index}" for index in range(6)]
+    db_session.add_all(
+        [
+            *[_price(symbol, 0, adjusted=100.0) for symbol in current],
+            *[_price(symbol, 1, adjusted=100.0) for symbol in behind],
+            *[_price(symbol, 0, adjusted=None, close=100.0) for symbol in invalid],
+            *_complete_rows("SPY", {offset: 100.0 for offset in ANCHORS}),
+        ]
+    )
+    db_session.commit()
+
+    with pytest.raises(MarketRsInputUnavailable) as exc_info:
+        _loader((*current, *behind, *invalid)).load(
+            db_session, market="US", as_of_date=ANCHORS[0]
+        )
+
+    diagnostics = exc_info.value.diagnostics
+    assert diagnostics["current_price_coverage"] == pytest.approx(0.86)
+    assert diagnostics["never_priced_symbol_count"] == 0
+
+
+def test_load_counts_never_priced_symbols_beyond_the_share_cap(db_session):
+    # A fifth of the universe without a single row is a failed fetch or a lost
+    # bundle, not delistings: those symbols keep counting as missing.
+    symbols = tuple(f"S{index}" for index in range(10))
+    db_session.add_all(
+        [
+            *[_price(symbol, 0, adjusted=100.0) for symbol in symbols[:8]],
+            *_complete_rows("SPY", {offset: 100.0 for offset in ANCHORS}),
+        ]
+    )
+    db_session.commit()
+
+    with pytest.raises(MarketRsInputUnavailable) as exc_info:
+        _loader(symbols).load(db_session, market="US", as_of_date=ANCHORS[0])
+
+    diagnostics = exc_info.value.diagnostics
+    assert diagnostics["current_price_coverage"] == pytest.approx(0.8)
+    assert diagnostics["never_priced_symbol_count"] == 2
+    assert diagnostics["never_priced_excluded"] is False
 
 
 def test_load_counts_dormant_symbols_beyond_the_share_cap(db_session):
