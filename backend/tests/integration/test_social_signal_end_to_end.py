@@ -118,7 +118,7 @@ async def test_fixture_providers_source_lifecycle_atomic_publish_and_rank_modes(
     official_posts, _ = OfficialXSocialProvider._normalize(
         official_payload, read_request(seeds[0].source_id, seeds[0].list_id)
     )
-    xui_posts = XuiCliSocialProvider._normalize(
+    xui_posts, _ = XuiCliSocialProvider._normalize(
         xui_payload, read_request(seeds[1].source_id, seeds[0].list_id), 5
     )
     assert all(isinstance(post, SocialPostRecord) for post in official_posts + xui_posts)

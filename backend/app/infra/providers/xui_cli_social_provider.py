@@ -7,7 +7,7 @@ import logging
 import re
 import subprocess
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Callable
 from urllib.parse import urlparse
 
@@ -117,17 +117,25 @@ class XuiCliSocialProvider:
                     cooldown=code not in {"provider_network_error", "provider_timeout"},
                 )
             try:
-                posts = self._normalize(payload, request, effective_limit)
+                posts, read_times = self._normalize(payload, request, effective_limit)
             except (TypeError, ValueError, KeyError) as exc:
                 logger.warning("xui read failed the schema check: %s", exc)
                 return self._failed(request, "invalid_provider_schema")
+            # xui returns a list's newest posts whatever the window, so an empty
+            # result means the reader broke (X serves blocked browsers an empty
+            # page), not a quiet list.
+            if not payload["items"]:
+                logger.warning("xui read succeeded but rendered zero items")
+                return self._failed(request, "provider_error", cooldown=True)
             break
 
         timestamps = [post.created_at for post in posts]
         # Every item the limit allowed fell inside the window, so older ones may be unread.
-        gaps = (((request.target_published_after, min(timestamps)),)
-                if (request.intent == "incremental" and posts and len(posts) >= effective_limit
-                    and min(timestamps) > request.target_published_after)
+        # read_times also covers skipped media-only posts, which used a limit slot.
+        gaps = (((request.target_published_after, min(read_times)),)
+                if (request.intent == "incremental" and read_times
+                    and len(read_times) >= effective_limit
+                    and min(read_times) > request.target_published_after)
                 else ())
         return SocialSourceBatch(request, tuple(posts), SocialSourceOutcome(
             read_status="success", processing_status="pending",
@@ -208,7 +216,7 @@ class XuiCliSocialProvider:
             return []
         if outcome.get("item_count") != len(items):
             raise ValueError("item_count")
-        posts = []
+        posts, read_times = [], []
         for raw in items[:limit]:
             if not isinstance(raw, dict) or raw.get("source_id", expected_source) != expected_source:
                 raise ValueError("item")
@@ -218,6 +226,12 @@ class XuiCliSocialProvider:
                 and not isinstance(raw["is_repost"], bool)
             ):
                 raise ValueError("is_repost")
+            if not isinstance(raw.get("text"), str) or not raw["text"].strip():
+                # Media-only post: nothing to extract themes from, but it was read.
+                created = datetime.fromisoformat(str(raw.get("created_at")).replace("Z", "+00:00"))
+                if created >= request.target_published_after:
+                    read_times.append(created)
+                continue
             url = raw.get("tweet_url")
             normalized = {
                 "tweet_id": raw.get("tweet_id"), "text": raw.get("text"),
@@ -234,7 +248,8 @@ class XuiCliSocialProvider:
             )
             if post.created_at >= request.target_published_after:
                 posts.append(post)
-        return posts
+                read_times.append(post.created_at)
+        return posts, read_times
 
     @staticmethod
     def _failure_code(payload):

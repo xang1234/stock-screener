@@ -47,6 +47,20 @@ def test_public_social_worker_is_opt_in_fail_closed_and_queue_is_isolated():
     assert all("xui-reader" not in str(service.get("volumes", [])) for service in base["services"].values())
 
 
+def test_private_worker_runs_the_base_command_under_a_virtual_display():
+    base_command = _yaml(BASE_COMPOSE)["services"]["celery-social"]["command"]
+    xui_command = _yaml(XUI_COMPOSE)["services"]["celery-social"]["command"]
+
+    assert xui_command == (
+        "sh -c 'rm -f /tmp/.X99-lock /tmp/.X11-unix/X99; "
+        "Xvfb :99 -screen 0 1280x900x24 -nolisten tcp & "
+        "for i in 1 2 3 4 5 6 7 8 9 10; do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.5; done; "
+        "[ -e /tmp/.X11-unix/X99 ] || exit 1; export DISPLAY=:99 "
+        f"&& exec {base_command}'"
+    )
+    assert re.search(r"FROM runtime-base AS social-xui[\s\S]*libatomic1 xvfb", DOCKERFILE.read_text())
+
+
 def test_dockerfile_keeps_private_install_out_of_default_public_target():
     dockerfile = DOCKERFILE.read_text(encoding="utf-8")
 

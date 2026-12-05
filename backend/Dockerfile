@@ -78,7 +78,8 @@ USER root
 COPY --from=social-xui-builder /opt/venv /opt/venv
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/stockscanner/playwright
 # Playwright's bundled node driver links libatomic, which python:3.11-slim lacks.
-RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
+# X blocks headless Chromium, so xui runs headful on an Xvfb display.
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 xvfb \
     && python -m playwright install --with-deps chromium \
     && chmod -R a+rX /opt/stockscanner/playwright \
     && rm -rf /var/lib/apt/lists/*

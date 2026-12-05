@@ -38,6 +38,15 @@ xui auth login --path "$XUI_PROFILE_DIR/config.toml" --profile automation
 xui auth status --path "$XUI_PROFILE_DIR/config.toml" --profile automation --json
 ```
 
+X blocks headless browsers, so set this in `config.toml` before the first read:
+
+```toml
+[browser]
+headless = false
+```
+
+The `celery-social` service in `docker-compose.social-xui.yml` starts an Xvfb virtual display and then `exec`s the worker, so the headful browser has a display and celery stays PID 1. A read that succeeds but renders zero items fails as `provider_error` and starts the provider cooldown.
+
 If the container cannot update the session, change ownership of this dedicated directory to uid/gid 1000. Never broaden permissions on a home directory or unrelated data. When authentication expires, stop the Social worker, repeat `xui auth login` on the host, confirm `auth status`, and restart only that worker.
 
 The profile is mounted read/write only at `/app/data/xui-reader` in `celery-social`. It is not mounted into the backend, scheduler, or general/data workers.
