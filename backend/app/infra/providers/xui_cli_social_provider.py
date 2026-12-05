@@ -121,9 +121,10 @@ class XuiCliSocialProvider:
             except (TypeError, ValueError, KeyError) as exc:
                 logger.warning("xui read failed the schema check: %s", exc)
                 return self._failed(request, "invalid_provider_schema")
-            # A list page always renders posts, so zero seen means the reader
-            # broke (X serves blocked browsers an empty page), not a quiet list.
-            if payload["seen_items"] == 0 and not payload["items"]:
+            # xui returns a list's newest posts whatever the window, so an empty
+            # result means the reader broke (X serves blocked browsers an empty
+            # page), not a quiet list.
+            if not payload["items"]:
                 logger.warning("xui read succeeded but rendered zero items")
                 return self._failed(request, "provider_error", cooldown=True)
             break

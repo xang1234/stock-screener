@@ -426,3 +426,13 @@ def test_a_skipped_media_only_post_still_counts_toward_the_read_limit_gap():
 
     assert batch.outcome.known_gap_intervals == ((start, datetime(2026, 9, 5, 1, tzinfo=timezone.utc)),)
     assert len(batch.posts) == 1
+
+
+def test_a_read_that_returned_no_items_fails_even_if_the_dom_counted_some():
+    payload = json.loads(FIXTURE.read_text())
+    payload.update(seen_items=3, items=[])
+    payload["outcomes"][0].update(item_count=0, observed_ids=3)
+
+    batch = provider(SyntheticRunner(auth(), completed(payload))).read_source(request())
+
+    assert (batch.outcome.read_status, batch.outcome.error_code) == ("failed", "provider_error")
