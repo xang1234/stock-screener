@@ -294,6 +294,10 @@ _FINISHED_STATUSES = frozenset(_CELERY_STATE_FOR)
 # outcome (or ran under --pool=solo, where time limits are not enforced), so
 # its result is unknown.
 RUN_LOST_AFTER = timedelta(seconds=celery_app.conf.task_time_limit) + timedelta(hours=1)
+# A run still "running" this long after it started is checked for a dead
+# worker (OOM, SIGKILL, a host that slept or crashed): no stored outcome
+# ever comes for it.
+STALE_RUNNING_RECONCILE_AFTER = timedelta(minutes=30)
 # Callers that tag the origin kwarg outside these dispatch the task ad hoc
 # (e.g. per-attachment social refreshes), not as the scheduled job.
 _TRACKED_ORIGINS = frozenset({'manual', 'scheduled'})
@@ -428,6 +432,43 @@ def still_in_broker(
             _broker_checks[task_id] = (now, answer)
         answers[task_id] = answer
     return answers
+
+
+def _leased_task_ids() -> set:
+    """Task ids holding a data-fetch lock, a market workload lease or the
+    external-fetch lease. Raises when a lease cannot be read."""
+    from ..wiring.bootstrap import get_data_fetch_lock, get_workload_coordination
+
+    lock, coordination = get_data_fetch_lock(), get_workload_coordination()
+    holders = [coordination.get_external_fetch_holder()]
+    for market in (*SUPPORTED_MARKETS, None):
+        holders.append(lock.get_current_holder(market=market))
+        holders.append(coordination.get_market_workload_holder(market))
+    return {holder.get('task_id') for holder in holders if holder}
+
+
+def _dead_running_task_ids(task_ids: List[str]) -> List[str]:
+    """The ids no worker holds, no lease names and no queue carries.
+
+    Fails closed: anything unreadable proves nothing gone. Workers are read
+    before the broker, so a retry moving from queue to worker in between can
+    read as gone; its worker's next signal then rewrites the row.
+    """
+    from .operations_job_service import held_task_ids
+
+    try:
+        held = held_task_ids()
+        if held is None:
+            return []
+        candidates = [task_id for task_id in task_ids if task_id not in held]
+        if candidates:
+            leased = _leased_task_ids()
+            candidates = [task_id for task_id in candidates if task_id not in leased]
+    except Exception:
+        logger.warning("Could not check %d stale running runs", len(task_ids), exc_info=True)
+        return []
+    in_broker = still_in_broker(candidates, cache=False) if candidates else {}
+    return [task_id for task_id in candidates if in_broker.get(task_id) is False]
 
 
 def _run_blockers(entries: Dict[str, Dict[str, Any]]) -> Dict[str, Optional[Dict[str, Any]]]:
@@ -855,39 +896,84 @@ class TaskRegistryService:
         return result
 
     def reconcile_open_runs(self, db: Session) -> int:
-        """Close open runs from Celery's stored outcome when no signal did.
+        """Close open runs no signal closed, and return how many.
 
         A hard time limit or a lost worker kills the child before
         task_postrun, and revokes are announced in the worker's parent
-        process; Celery still stores FAILURE/REVOKED in the result backend.
-        Runs in a worker (see task_history_tasks) because the result backend
-        retries for minutes while Redis is down. Returns the number closed.
+        process; Celery still stores FAILURE/REVOKED in the result backend,
+        which is read first. A worker killed outright stores nothing, so a
+        run with no stored outcome is closed as failed once lost: running
+        past RUN_LOST_AFTER, queued past it with its message gone, or running
+        past STALE_RUNNING_RECONCILE_AFTER with no worker, lease or queue
+        holding it. Runs in a worker (see task_history_tasks) because the
+        result backend retries for minutes while Redis is down.
         """
-        cutoff = datetime.now(timezone.utc) - RUN_LOST_AFTER
+        now = datetime.now(timezone.utc)
         open_runs = db.query(TaskExecutionHistory).filter(
             TaskExecutionHistory.status.in_(('queued', 'running')),
             TaskExecutionHistory.task_id.isnot(None),
-            TaskExecutionHistory.started_at >= cutoff,
         ).all()
         closed = 0
+        lost_queued: List[str] = []
+        lost_running: List[str] = []
+        stale_running: List[str] = []
         for run in open_runs:
-            task_id = run.task_id
+            task_id, run_status = run.task_id, run.status
+            started_at = _coerce_utc_datetime(run.started_at)
             try:
                 outcome = AsyncResult(task_id)
                 status = _STATUS_FOR_CELERY_STATE.get(outcome.state)
-                if status is None:
+                if status is not None:
+                    self._update_execution_completed(
+                        db,
+                        task_id,
+                        status,
+                        result=outcome.result if status == 'completed' else None,
+                        error=str(outcome.result) if status == 'failed' else None,
+                    )
+                    closed += 1
                     continue
-                self._update_execution_completed(
-                    db,
-                    task_id,
-                    status,
-                    result=outcome.result if status == 'completed' else None,
-                    error=str(outcome.result) if status == 'failed' else None,
-                )
-                closed += 1
             except Exception:
                 db.rollback()
                 logger.warning("Could not read Celery state for run %s", task_id, exc_info=True)
+                continue
+            age = now - started_at if started_at else timedelta(0)
+            if age > RUN_LOST_AFTER:
+                (lost_queued if run_status == 'queued' else lost_running).append(task_id)
+            elif run_status == 'running' and age > STALE_RUNNING_RECONCILE_AFTER:
+                stale_running.append(task_id)
+
+        lost = {
+            task_id: 'Run lost: exceeded maximum task duration without reporting completion'
+            for task_id in lost_running
+        }
+        if lost_queued:
+            in_broker = still_in_broker(lost_queued, cache=False)
+            gone = [task_id for task_id in lost_queued if in_broker.get(task_id) is False]
+            # A worker may have taken the message during the search; its row
+            # is running now, not lost.
+            still_queued = {
+                task_id for (task_id,) in db.query(TaskExecutionHistory.task_id).filter(
+                    TaskExecutionHistory.task_id.in_(gone),
+                    TaskExecutionHistory.status == 'queued',
+                )
+            } if gone else set()
+            lost.update(
+                (task_id, 'Run lost: queued task is no longer in broker after timeout')
+                for task_id in gone if task_id in still_queued
+            )
+        if stale_running:
+            lost.update(
+                (task_id, 'Run lost: worker stopped before completing task')
+                for task_id in _dead_running_task_ids(stale_running)
+            )
+        for task_id, error in lost.items():
+            try:
+                self._update_execution_completed(db, task_id, 'failed', error=error)
+                closed += 1
+            except Exception:
+                db.rollback()
+                logger.warning("Could not close lost run %s", task_id, exc_info=True)
         return closed
 
     def trigger_task(self, task_name: str, db: Session) -> Dict:

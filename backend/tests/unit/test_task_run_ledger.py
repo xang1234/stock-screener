@@ -713,9 +713,207 @@ def test_run_open_past_the_hard_time_limit_and_margin_reads_as_lost(db_session):
     _open_cleanup_run(db_session, age=timedelta(hours=26))
 
     assert _last_run(db_session, "monthly-price-data-cleanup")["status"] == "lost"
+
+
+class _NoLeases:
+    def get_current_holder(self, market=None):
+        return None
+
+    def get_market_workload_holder(self, market):
+        return None
+
+    def get_external_fetch_holder(self):
+        return None
+
+
+def _reconcile(db_session, *, state="PENDING", held=frozenset(), leases=None, in_broker=False):
+    """Reconcile with Celery reporting ``state`` for every run (PENDING: the
+    result expired or was never stored), workers holding ``held`` (None:
+    unreadable), ``leases`` naming task ids, and ``in_broker`` for every id."""
+    leases = _NoLeases() if leases is None else leases
+    searches = []
+
+    def still_in_broker(task_ids, *, cache=True):
+        searches.append((list(task_ids), cache))
+        return {task_id: in_broker for task_id in task_ids}
+
+    held_reads = []
+
+    def held_task_ids(queues=None):
+        held_reads.append(queues)
+        return None if held is None else set(held)
+
+    with patch("app.services.task_registry_service.AsyncResult") as async_result, patch(
+        "app.services.task_registry_service.still_in_broker", side_effect=still_in_broker
+    ), patch(
+        "app.services.operations_job_service.held_task_ids", side_effect=held_task_ids
+    ), patch("app.wiring.bootstrap.get_data_fetch_lock", return_value=leases), patch(
+        "app.wiring.bootstrap.get_workload_coordination", return_value=leases
+    ):
+        async_result.return_value = SimpleNamespace(state=state, result=None)
+        closed = TaskRegistryService().reconcile_open_runs(db_session)
+    return closed, searches, held_reads
+
+
+def _status_and_error(db_session, task_id):
+    [row] = _rows(db_session, task_id)
+    return row.status, row.error_message
+
+
+def test_a_running_run_past_the_hard_time_limit_is_closed_as_lost(db_session):
+    """Break caught: weekly refreshes killed with their worker staying
+    "running" in the Schedules history forever."""
+    task_id = _open_cleanup_run(db_session, age=timedelta(hours=26))
+
+    closed, searches, held_reads = _reconcile(db_session)
+
+    assert closed == 1
+    assert _status_and_error(db_session, task_id) == (
+        "failed",
+        "Run lost: exceeded maximum task duration without reporting completion",
+    )
+    assert (searches, held_reads) == ([], [])
+
+
+def test_an_old_run_closes_with_the_outcome_celery_stored(db_session):
+    task_id = _open_cleanup_run(db_session, age=timedelta(hours=30))
+
+    closed, _searches, _held_reads = _reconcile(db_session, state="REVOKED")
+
+    assert closed == 1
+    assert _status_and_error(db_session, task_id)[0] == "cancelled"
+
+
+@pytest.mark.parametrize(
+    ("in_broker", "expected"),
+    [
+        (False, ("failed", "Run lost: queued task is no longer in broker after timeout")),
+        (True, ("queued", None)),
+        (None, ("queued", None)),
+    ],
+    ids=["message-gone", "still-queued", "broker-unreadable"],
+)
+def test_an_old_queued_run_closes_only_once_its_message_is_gone(db_session, in_broker, expected):
+    task_id = _open_cleanup_run(db_session, age=timedelta(hours=26), status="queued")
+
+    closed, searches, _held_reads = _reconcile(db_session, in_broker=in_broker)
+
+    assert closed == (1 if expected[0] == "failed" else 0)
+    assert _status_and_error(db_session, task_id) == expected
+    # Fresh: a cached answer from the Schedules poll could be minutes old.
+    assert searches == [([task_id], False)]
+
+
+def test_old_queued_runs_share_one_broker_search(db_session):
+    first = _open_cleanup_run(db_session, age=timedelta(hours=26), status="queued")
+    second = _open_cleanup_run(db_session, age=timedelta(hours=40), status="queued")
+
+    closed, searches, _held_reads = _reconcile(db_session)
+
+    assert closed == 2
+    assert [sorted(ids) for ids, _cache in searches] == [sorted([first, second])]
+
+
+class _LeaseHolding(_NoLeases):
+    def __init__(self, task_id):
+        self.task_id = task_id
+
+    def get_market_workload_holder(self, market):
+        return {"task_id": self.task_id} if market == "US" else None
+
+
+class _UnreadableLeases(_NoLeases):
+    def get_current_holder(self, market=None):
+        raise ConnectionError("redis down")
+
+
+@pytest.mark.parametrize(
+    ("liveness", "expected_status"),
+    [
+        ({}, "failed"),
+        ({"held": "self"}, "running"),
+        ({"held": None}, "running"),
+        ({"leases": "self"}, "running"),
+        ({"leases": _UnreadableLeases()}, "running"),
+        ({"in_broker": True}, "running"),
+        ({"in_broker": None}, "running"),
+    ],
+    ids=[
+        "worker-gone", "worker-holds-it", "workers-unreadable", "holds-a-lease",
+        "leases-unreadable", "retry-message-queued", "broker-unreadable",
+    ],
+)
+def test_a_stale_running_run_closes_early_only_when_every_check_finds_it_gone(
+    db_session, liveness, expected_status
+):
+    task_id = _open_cleanup_run(db_session, age=timedelta(minutes=45))
+    if liveness.get("held") == "self":
+        liveness["held"] = {task_id}
+    if liveness.get("leases") == "self":
+        liveness["leases"] = _LeaseHolding(task_id)
+
+    closed, _searches, _held_reads = _reconcile(db_session, state="STARTED", **liveness)
+
+    assert closed == (1 if expected_status == "failed" else 0)
+    status, error = _status_and_error(db_session, task_id)
+    assert status == expected_status
+    if status == "failed":
+        assert error == "Run lost: worker stopped before completing task"
+
+
+def test_a_recent_running_run_is_not_checked_against_workers(db_session):
+    task_id = _open_cleanup_run(db_session, age=timedelta(minutes=10))
+
+    closed, searches, held_reads = _reconcile(db_session, state="STARTED")
+
+    assert closed == 0
+    assert _status_and_error(db_session, task_id)[0] == "running"
+    assert (searches, held_reads) == ([], [])
+
+
+def test_stale_running_runs_share_one_worker_read(db_session):
+    for minutes in (45, 90, 300):
+        _open_cleanup_run(db_session, age=timedelta(minutes=minutes))
+
+    closed, _searches, held_reads = _reconcile(db_session, state="STARTED")
+
+    assert closed == 3
+    assert len(held_reads) == 1
+
+
+def test_the_reconcile_task_closes_lost_runs_and_orphaned_activity(db_session, monkeypatch):
+    from app.models.app_settings import AppSetting
+    from app.services import market_activity_service
+    from app.services.runtime_activity_contract import (
+        PersistedRuntimeActivity,
+        RuntimeActivityRecord,
+    )
+    from app.tasks.task_history_tasks import reconcile_task_runs
+
+    run_id = _open_cleanup_run(db_session, age=timedelta(hours=26))
+    record = RuntimeActivityRecord.create(
+        market="US", lifecycle="daily_refresh", stage_key="scan", status="running",
+        task_name="build_daily_snapshot", task_id="dead-scan", message="Building snapshot",
+        updated_at="2026-10-16T21:00:00+00:00",
+    )
+    db_session.add(AppSetting(
+        key=f"{market_activity_service.MARKET_ACTIVITY_KEY_PREFIX}US",
+        value=json.dumps(PersistedRuntimeActivity.from_record(record).to_payload()),
+        category=market_activity_service.RUNTIME_ACTIVITY_CATEGORY,
+    ))
+    db_session.commit()
+    monkeypatch.setattr(market_activity_service, "get_workload_coordination", lambda: _NoLeases())
+
     with patch("app.services.task_registry_service.AsyncResult") as async_result:
-        assert TaskRegistryService().reconcile_open_runs(db_session) == 0
-    async_result.assert_not_called()
+        async_result.return_value = SimpleNamespace(state="PENDING", result=None)
+        assert reconcile_task_runs.run() == {"closed": 1, "reconciled_activities": 1}
+
+    assert _status_and_error(db_session, run_id)[0] == "failed"
+    db_session.expire_all()
+    stored = db_session.query(AppSetting).filter_by(
+        key=f"{market_activity_service.MARKET_ACTIVITY_KEY_PREFIX}US"
+    ).one()
+    assert json.loads(stored.value)["status"] == "failed"
 
 
 def test_status_endpoint_falls_back_to_celery_when_the_ledger_lost_the_result(db_session):
