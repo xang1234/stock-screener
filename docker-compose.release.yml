@@ -48,107 +48,15 @@ services:
     build: !reset null
     <<: *backend-release-service
 
+  celery-marketjobs:
+    build: !reset null
+    <<: *backend-release-service
+
   celery-userscans:
     build: !reset null
     <<: *backend-release-service
 
   celery-beat:
-    build: !reset null
-    <<: *backend-release-service
-
-  celery-marketjobs-us:
-    build: !reset null
-    <<: *backend-release-service
-
-  celery-marketjobs-hk:
-    build: !reset null
-    <<: *backend-release-service
-
-  celery-marketjobs-in:
-    build: !reset null
-    <<: *backend-release-service
-
-  celery-marketjobs-jp:
-    build: !reset null
-    <<: *backend-release-service
-
-  celery-marketjobs-kr:
-    build: !reset null
-    <<: *backend-release-service
-
-  celery-marketjobs-tw:
-    build: !reset null
-    <<: *backend-release-service
-
-  celery-marketjobs-cn:
-    build: !reset null
-    <<: *backend-release-service
-
-  celery-marketjobs-sg:
-    build: !reset null
-    <<: *backend-release-service
-
-  celery-marketjobs-ca:
-    build: !reset null
-    <<: *backend-release-service
-
-  celery-marketjobs-de:
-    build: !reset null
-    <<: *backend-release-service
-
-  celery-marketjobs-au:
-    build: !reset null
-    <<: *backend-release-service
-
-  celery-marketjobs-my:
-    build: !reset null
-    <<: *backend-release-service
-
-  celery-userscans-us:
-    build: !reset null
-    <<: *backend-release-service
-
-  celery-userscans-hk:
-    build: !reset null
-    <<: *backend-release-service
-
-  celery-userscans-in:
-    build: !reset null
-    <<: *backend-release-service
-
-  celery-userscans-jp:
-    build: !reset null
-    <<: *backend-release-service
-
-  celery-userscans-kr:
-    build: !reset null
-    <<: *backend-release-service
-
-  celery-userscans-tw:
-    build: !reset null
-    <<: *backend-release-service
-
-  celery-userscans-cn:
-    build: !reset null
-    <<: *backend-release-service
-
-  celery-userscans-sg:
-    build: !reset null
-    <<: *backend-release-service
-
-  celery-userscans-ca:
-    build: !reset null
-    <<: *backend-release-service
-
-  celery-userscans-de:
-    build: !reset null
-    <<: *backend-release-service
-
-  celery-userscans-au:
-    build: !reset null
-    <<: *backend-release-service
-
-  celery-userscans-my:
     build: !reset null
     <<: *backend-release-service
 

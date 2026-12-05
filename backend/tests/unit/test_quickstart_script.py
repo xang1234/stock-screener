@@ -174,14 +174,14 @@ def test_env_file_is_private_before_secrets_are_written(run):
     assert oct(run.env_file.stat().st_mode & 0o777) == "0o600"
 
 
-def test_rerun_removes_workers_for_markets_no_longer_enabled(run):
-    # Compose keeps containers of now-inactive profiles running, even with
-    # --remove-orphans, so narrowing ENABLED_MARKETS left the old workers up.
+def test_upgrade_removes_per_market_workers_from_an_earlier_install(run):
+    # Earlier installs ran one worker per market. `up` only warns about the
+    # orphans, which keep consuming queues on the old image.
     _, _, calls = run(
-        FAKE_SERVICES="backend\\ncelery-userscans\\ncelery-marketjobs-us\\ncelery-userscans-us",
+        FAKE_SERVICES="backend\\ncelery-marketjobs\\ncelery-userscans",
         FAKE_CONTAINERS=(
             "c1 backend\\nc2 celery-marketjobs-us\\nc3 celery-marketjobs-hk\\n"
-            "c4 celery-userscans-hk\\nc5 db-backup\\nc6 celery-userscans"
+            "c4 celery-userscans-hk\\nc5 db-backup\\nc6 celery-userscans\\nc7 celery-marketjobs"
         ),
     )
 
@@ -189,17 +189,17 @@ def test_rerun_removes_workers_for_markets_no_longer_enabled(run):
     # `docker stop` honours the stop_grace_period compose stores as StopTimeout,
     # so a worker mid-task gets its warm shutdown; `rm -f` would SIGKILL it.
     lines = calls.splitlines()
-    assert "docker stop c3 c4" in lines
-    assert "docker rm c3 c4" in lines
+    assert "docker stop c2 c3 c4" in lines
+    assert "docker rm c2 c3 c4" in lines
     assert not any(line.startswith("docker rm -f") for line in lines)
-    assert lines.index("docker stop c3 c4") < lines.index("docker rm c3 c4")
-    assert calls.index("docker rm c3 c4") < calls.index(" up -d ")
+    assert lines.index("docker stop c2 c3 c4") < lines.index("docker rm c2 c3 c4")
+    assert calls.index("docker rm c2 c3 c4") < calls.index(" up -d ")
 
 
-def test_rerun_with_the_same_markets_removes_nothing(run):
+def test_rerun_keeps_the_current_workers(run):
     _, _, calls = run(
-        FAKE_SERVICES="backend\\ncelery-marketjobs-us",
-        FAKE_CONTAINERS="c1 backend\\nc2 celery-marketjobs-us",
+        FAKE_SERVICES="backend\\ncelery-marketjobs\\ncelery-userscans",
+        FAKE_CONTAINERS="c1 backend\\nc2 celery-marketjobs\\nc3 celery-userscans",
     )
 
     assert "docker rm " not in calls

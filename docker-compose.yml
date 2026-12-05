@@ -212,129 +212,24 @@ services:
     user: "1000:1000"
     command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q social_ingestion -n social@%h
 
-  celery-marketjobs-us:
+  # One worker per family serves every enabled market. Neither has a Compose
+  # profile, so a plain `docker compose up -d` always gives each
+  # market_jobs_<m> and user_scans_<m> queue a consumer.
+  celery-marketjobs:
     <<: *worker-common
-    profiles: ["market-us"]
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q market_jobs_us -n marketjobs-us@%h
-
-  celery-marketjobs-hk:
-    <<: *worker-common
-    profiles: ["market-hk"]
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q market_jobs_hk -n marketjobs-hk@%h
-
-  celery-marketjobs-in:
-    <<: *worker-common
-    profiles: ["market-in"]
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q market_jobs_in -n marketjobs-in@%h
-
-  celery-marketjobs-jp:
-    <<: *worker-common
-    profiles: ["market-jp"]
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q market_jobs_jp -n marketjobs-jp@%h
-
-  celery-marketjobs-kr:
-    <<: *worker-common
-    profiles: ["market-kr"]
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q market_jobs_kr -n marketjobs-kr@%h
-
-  celery-marketjobs-tw:
-    <<: *worker-common
-    profiles: ["market-tw"]
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q market_jobs_tw -n marketjobs-tw@%h
-
-  celery-marketjobs-cn:
-    <<: *worker-common
-    profiles: ["market-cn"]
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q market_jobs_cn -n marketjobs-cn@%h
-
-  celery-marketjobs-sg:
-    <<: *worker-common
-    profiles: ["market-sg"]
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q market_jobs_sg -n marketjobs-sg@%h
-
-  celery-marketjobs-ca:
-    <<: *worker-common
-    profiles: ["market-ca"]
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q market_jobs_ca -n marketjobs-ca@%h
-
-  celery-marketjobs-de:
-    <<: *worker-common
-    profiles: ["market-de"]
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q market_jobs_de -n marketjobs-de@%h
-
-  celery-marketjobs-au:
-    <<: *worker-common
-    profiles: ["market-au"]
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q market_jobs_au -n marketjobs-au@%h
-
-  celery-marketjobs-my:
-    <<: *worker-common
-    profiles: ["market-my"]
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q market_jobs_my -n marketjobs-my@%h
+    command: >
+      sh -c 'QUEUES="$$(python scripts/compose_enabled_markets.py market-job-queues --markets "$${ENABLED_MARKETS:-US}")" &&
+      exec celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=${CELERY_MARKETJOBS_CONCURRENCY:-1}
+      --max-tasks-per-child=${CELERY_MARKETJOBS_MAX_TASKS_PER_CHILD:-10}
+      --without-mingle --without-gossip -Q "$$QUEUES" -n marketjobs-global@%h'
 
   celery-userscans:
     <<: *worker-common
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q user_scans_shared -n userscans-shared@%h
-
-  celery-userscans-us:
-    <<: *worker-common
-    profiles: ["market-us"]
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q user_scans_us -n userscans-us@%h
-
-  celery-userscans-hk:
-    <<: *worker-common
-    profiles: ["market-hk"]
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q user_scans_hk -n userscans-hk@%h
-
-  celery-userscans-in:
-    <<: *worker-common
-    profiles: ["market-in"]
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q user_scans_in -n userscans-in@%h
-
-  celery-userscans-jp:
-    <<: *worker-common
-    profiles: ["market-jp"]
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q user_scans_jp -n userscans-jp@%h
-
-  celery-userscans-kr:
-    <<: *worker-common
-    profiles: ["market-kr"]
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q user_scans_kr -n userscans-kr@%h
-
-  celery-userscans-tw:
-    <<: *worker-common
-    profiles: ["market-tw"]
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q user_scans_tw -n userscans-tw@%h
-
-  celery-userscans-cn:
-    <<: *worker-common
-    profiles: ["market-cn"]
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q user_scans_cn -n userscans-cn@%h
-
-  celery-userscans-sg:
-    <<: *worker-common
-    profiles: ["market-sg"]
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q user_scans_sg -n userscans-sg@%h
-
-  celery-userscans-ca:
-    <<: *worker-common
-    profiles: ["market-ca"]
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q user_scans_ca -n userscans-ca@%h
-
-  celery-userscans-de:
-    <<: *worker-common
-    profiles: ["market-de"]
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q user_scans_de -n userscans-de@%h
-
-  celery-userscans-au:
-    <<: *worker-common
-    profiles: ["market-au"]
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q user_scans_au -n userscans-au@%h
-
-  celery-userscans-my:
-    <<: *worker-common
-    profiles: ["market-my"]
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q user_scans_my -n userscans-my@%h
+    command: >
+      sh -c 'QUEUES="$$(python scripts/compose_enabled_markets.py user-scan-queues --markets "$${ENABLED_MARKETS:-US}")" &&
+      exec celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=${CELERY_USERSCANS_CONCURRENCY:-1}
+      --max-tasks-per-child=${CELERY_USERSCANS_MAX_TASKS_PER_CHILD:-25}
+      --without-mingle --without-gossip -Q "$$QUEUES" -n userscans-global@%h'
 
   celery-beat:
     build: *backend-build

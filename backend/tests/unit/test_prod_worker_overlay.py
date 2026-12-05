@@ -20,7 +20,7 @@ PROD = yaml.safe_load((ROOT / "docker-compose.prod.yml").read_text(encoding="utf
 
 # Workers whose daily pipeline stages are CPU-bound. A cap below one core
 # throttles a single-threaded Python process to a fraction of its speed.
-PIPELINE_WORKER = re.compile(r"celery-(marketjobs-[a-z]+|datafetch)$")
+PIPELINE_WORKER = re.compile(r"celery-(marketjobs|datafetch)$")
 
 
 def _celery_workers() -> dict[str, dict]:
@@ -38,9 +38,13 @@ def _node_name(command: str) -> str:
 
 
 def test_every_base_worker_has_prod_limits():
-    # 12 markets x (market jobs + user scans), plus general, data fetch,
-    # social and shared user scans; fewer means the filter stopped matching.
-    assert len(_celery_workers()) >= 28
+    # Missing names mean the filter stopped matching.
+    assert {
+        "celery-general",
+        "celery-datafetch",
+        "celery-marketjobs",
+        "celery-userscans",
+    } <= set(_celery_workers())
     missing = [name for name in _celery_workers() if name not in PROD["services"]]
     assert not missing, f"workers without a docker-compose.prod.yml entry: {missing}"
     for name in _celery_workers():

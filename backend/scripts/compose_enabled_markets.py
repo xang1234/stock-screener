@@ -19,6 +19,11 @@ from app.deployment.enabled_markets import (  # noqa: E402
     normalize_deployment_enabled_markets,
 )
 from app.domain.markets import market_registry  # noqa: E402
+from app.tasks.market_queues import (  # noqa: E402
+    SHARED_USER_SCANS_QUEUE,
+    market_jobs_queue_for_market,
+    user_scans_queue_for_market,
+)
 
 
 SUPPORTED_MARKETS: tuple[str, ...] = market_registry.supported_market_codes()
@@ -38,12 +43,23 @@ def datafetch_queues_for_markets(markets: Sequence[str]) -> list[str]:
     return queues
 
 
+def market_job_queues_for_markets(markets: Sequence[str]) -> list[str]:
+    return [market_jobs_queue_for_market(market) for market in markets]
+
+
+def user_scan_queues_for_markets(markets: Sequence[str]) -> list[str]:
+    return [SHARED_USER_SCANS_QUEUE, *(user_scans_queue_for_market(m) for m in markets)]
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=("profiles", "queues", "env"),
-        help="Output Compose profiles, data-fetch queues, or shell env assignments.",
+        choices=("profiles", "queues", "market-job-queues", "user-scan-queues", "env"),
+        help=(
+            "Output Compose profiles, data-fetch queues, market-job queues, "
+            "user-scan queues, or shell env assignments."
+        ),
     )
     parser.add_argument(
         "--markets",
@@ -71,6 +87,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(profiles)
     elif args.command == "queues":
         print(queues)
+    elif args.command == "market-job-queues":
+        print(",".join(market_job_queues_for_markets(markets)))
+    elif args.command == "user-scan-queues":
+        print(",".join(user_scan_queues_for_markets(markets)))
     else:
         print(f"COMPOSE_PROFILES={profiles}")
         print(f"DATAFETCH_QUEUES={queues}")

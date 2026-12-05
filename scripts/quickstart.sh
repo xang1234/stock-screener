@@ -148,9 +148,10 @@ cd "$ROOT_DIR"
 echo "Pulling images ($TAG)..."
 "${COMPOSE[@]}" pull
 
-# Compose leaves containers of now-inactive profiles running (even with
-# --remove-orphans), so remove per-market workers for markets dropped from
-# ENABLED_MARKETS. Other services, e.g. a manually started db-backup, stay.
+# Earlier installs ran one celery-marketjobs-<m> / celery-userscans-<m>
+# container per market. `up` only warns about such orphans and leaves them
+# consuming queues on the old image, so remove any the compose files no longer
+# define. Other services, e.g. a manually started db-backup, stay.
 enabled_services="$("${COMPOSE[@]}" config --services | grep -v '=' || true)"
 stale=()
 while read -r container service; do
@@ -159,7 +160,7 @@ while read -r container service; do
 done < <(docker ps -a --filter "label=com.docker.compose.project.working_dir=$ROOT_DIR" \
   --format '{{.ID}} {{.Label "com.docker.compose.service"}}')
 if (( ${#stale[@]} > 0 )); then
-  echo "Stopping workers for markets no longer in ENABLED_MARKETS..."
+  echo "Removing per-market workers from an earlier install..."
   # `stop` honours each worker's stop_grace_period (Celery warm shutdown);
   # `rm -f` would SIGKILL a task mid-run.
   docker stop "${stale[@]}" >/dev/null

@@ -66,6 +66,54 @@ def test_datafetch_queues_for_markets_include_shared_first():
     ]
 
 
+def test_market_job_queues_for_markets():
+    module = load_module()
+
+    assert module.market_job_queues_for_markets(["US", "HK", "CN"]) == [
+        "market_jobs_us",
+        "market_jobs_hk",
+        "market_jobs_cn",
+    ]
+
+
+def test_user_scan_queues_for_markets_include_shared_first():
+    module = load_module()
+
+    assert module.user_scan_queues_for_markets(["US", "HK", "CN"]) == [
+        "user_scans_shared",
+        "user_scans_us",
+        "user_scans_hk",
+        "user_scans_cn",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("market-job-queues", "market_jobs_us,market_jobs_hk"),
+        ("user-scan-queues", "user_scans_shared,user_scans_us,user_scans_hk"),
+    ],
+)
+def test_cli_worker_queue_output_normalizes_markets(capsys, command, expected):
+    module = load_module()
+
+    exit_code = module.main([command, "--markets", " us,hk,US "])
+
+    assert exit_code == 0
+    assert capsys.readouterr().out.strip() == expected
+
+
+def test_cli_rejects_unsupported_market_without_output(capsys):
+    module = load_module()
+
+    exit_code = module.main(["market-job-queues", "--markets", "US,ZZ"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 2
+    assert captured.out == ""
+    assert "Unsupported market" in captured.err
+
+
 def test_cli_profiles_output(capsys):
     module = load_module()
 
