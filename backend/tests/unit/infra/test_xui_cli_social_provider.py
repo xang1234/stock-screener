@@ -361,6 +361,25 @@ def test_failed_list_outcome_starts_cooldown_and_cannot_be_complete(error_text, 
     assert batch.outcome.rate_limit_reset_at == NOW + timedelta(minutes=10)
 
 
+def test_a_succeeded_read_that_rendered_no_items_fails_with_cooldown():
+    # X serves an empty page to blocked browsers; a list page always shows posts.
+    payload = json.loads(FIXTURE.read_text())
+    payload.update(seen_items=0, items=[])
+    payload["outcomes"][0].update(item_count=0, observed_ids=0)
+
+    batch = provider(SyntheticRunner(auth(), completed(payload))).read_source(request())
+
+    assert (batch.outcome.read_status, batch.outcome.error_code) == ("failed", "provider_error")
+    assert batch.outcome.rate_limit_reset_at == NOW + timedelta(minutes=10)
+
+
+def test_a_read_with_no_posts_inside_the_window_still_succeeds():
+    batch = provider(SyntheticRunner(auth(), completed(json.loads(FIXTURE.read_text())))).read_source(
+        request(target_published_after=datetime(2026, 9, 6, tzinfo=timezone.utc)))
+
+    assert (batch.outcome.read_status, batch.posts) == ("success", ())
+
+
 @pytest.mark.parametrize("limit,window_start,expected_gaps", [
     (2, datetime(2026, 8, 24, tzinfo=timezone.utc),
      ((datetime(2026, 8, 24, tzinfo=timezone.utc), datetime(2026, 9, 5, 1, tzinfo=timezone.utc)),)),

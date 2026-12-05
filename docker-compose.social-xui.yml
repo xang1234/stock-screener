@@ -2,6 +2,8 @@ services:
   celery-social:
     image: ${SOCIAL_WORKER_IMAGE:-stock-screener-social-xui:dev}
     shm_size: "1gb"
+    # X blocks headless browsers, so xui runs headful on a virtual display.
+    command: xvfb-run -a -s "-screen 0 1280x900x24" celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q social_ingestion -n social@%h
     build:
       context: .
       dockerfile: backend/Dockerfile
