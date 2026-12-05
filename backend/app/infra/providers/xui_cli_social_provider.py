@@ -123,7 +123,7 @@ class XuiCliSocialProvider:
                 return self._failed(request, "invalid_provider_schema")
             # A list page always renders posts, so zero seen means the reader
             # broke (X serves blocked browsers an empty page), not a quiet list.
-            if payload["seen_items"] == 0:
+            if payload["seen_items"] == 0 and not payload["items"]:
                 logger.warning("xui read succeeded but rendered zero items")
                 return self._failed(request, "provider_error", cooldown=True)
             break
@@ -223,6 +223,8 @@ class XuiCliSocialProvider:
                 and not isinstance(raw["is_repost"], bool)
             ):
                 raise ValueError("is_repost")
+            if not isinstance(raw.get("text"), str) or not raw["text"].strip():
+                continue  # media-only post: nothing to extract themes from
             url = raw.get("tweet_url")
             normalized = {
                 "tweet_id": raw.get("tweet_id"), "text": raw.get("text"),
