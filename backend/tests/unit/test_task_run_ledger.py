@@ -772,7 +772,36 @@ def test_a_running_run_past_the_hard_time_limit_is_closed_as_lost(db_session):
         "failed",
         "Run lost: exceeded maximum task duration without reporting completion",
     )
-    assert (searches, held_reads) == ([], [])
+    assert held_reads == [None]
+    assert searches == [([task_id], False)]
+
+
+@pytest.mark.parametrize(
+    "liveness",
+    [
+        {"held": "self"},
+        {"leases": "self"},
+        {"in_broker": True},
+        {"held": None},
+    ],
+    ids=["worker-holds-it", "holds-a-lease", "retry-message-queued", "workers-unreadable"],
+)
+def test_a_running_run_past_the_hard_time_limit_stays_open_while_still_alive(
+    db_session, liveness
+):
+    """A coordination-retrying run keeps its initial started_at past 25h;
+    reconcile must not mark it failed while it is still live or unverifiable."""
+    task_id = _open_cleanup_run(db_session, age=timedelta(hours=26))
+    liveness = dict(liveness)
+    if liveness.get("held") == "self":
+        liveness["held"] = {task_id}
+    if liveness.get("leases") == "self":
+        liveness["leases"] = _LeaseHolding(task_id)
+
+    closed, _searches, _held_reads = _reconcile(db_session, state="STARTED", **liveness)
+
+    assert closed == 0
+    assert _status_and_error(db_session, task_id) == ("running", None)
 
 
 def test_an_old_run_closes_with_the_outcome_celery_stored(db_session):
@@ -904,7 +933,14 @@ def test_the_reconcile_task_closes_lost_runs_and_orphaned_activity(db_session, m
     db_session.commit()
     monkeypatch.setattr(market_activity_service, "get_workload_coordination", lambda: _NoLeases())
 
-    with patch("app.services.task_registry_service.AsyncResult") as async_result:
+    with patch("app.services.task_registry_service.AsyncResult") as async_result, patch(
+        "app.services.task_registry_service.still_in_broker",
+        side_effect=lambda task_ids, *, cache=True: {task_id: False for task_id in task_ids},
+    ), patch(
+        "app.services.operations_job_service.held_task_ids", return_value=set()
+    ), patch("app.wiring.bootstrap.get_data_fetch_lock", return_value=_NoLeases()), patch(
+        "app.wiring.bootstrap.get_workload_coordination", return_value=_NoLeases()
+    ):
         async_result.return_value = SimpleNamespace(state="PENDING", result=None)
         assert reconcile_task_runs.run() == {"closed": 1, "reconciled_activities": 1}
 

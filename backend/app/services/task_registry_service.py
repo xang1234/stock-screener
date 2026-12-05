@@ -904,11 +904,13 @@ class TaskRegistryService:
         task_postrun, and revokes are announced in the worker's parent
         process; Celery still stores FAILURE/REVOKED in the result backend,
         which is read first. A worker killed outright stores nothing, so a
-        run with no stored outcome is closed as failed once lost: running
-        past RUN_LOST_AFTER, queued past it with its message gone, or running
-        past STALE_RUNNING_RECONCILE_AFTER with no worker, lease or queue
-        holding it. Runs in a worker (see task_history_tasks) because the
-        result backend retries for minutes while Redis is down.
+        run with no stored outcome is closed as failed once lost: queued
+        past RUN_LOST_AFTER with its message gone, or running past
+        STALE_RUNNING_RECONCILE_AFTER with no worker, lease or queue holding
+        it (including runs past RUN_LOST_AFTER, so a task still retrying
+        under coordination is not closed while alive). Runs in a worker (see
+        task_history_tasks) because the result backend retries for minutes
+        while Redis is down.
         """
         now = datetime.now(timezone.utc)
         open_runs = db.query(TaskExecutionHistory).filter(
@@ -919,7 +921,7 @@ class TaskRegistryService:
         initial_states: Dict[str, str] = {}
         closed = 0
         lost_queued: List[str] = []
-        lost_running: List[str] = []
+        over_limit_running: set[str] = set()
         stale_running: List[str] = []
         for run in open_runs:
             task_id, run_status = run.task_id, run.status
@@ -944,15 +946,15 @@ class TaskRegistryService:
                 logger.warning("Could not read Celery state for run %s", task_id, exc_info=True)
                 continue
             age = now - started_at if started_at else timedelta(0)
-            if age > RUN_LOST_AFTER:
-                (lost_queued if run_status == 'queued' else lost_running).append(task_id)
-            elif run_status == 'running' and age > STALE_RUNNING_RECONCILE_AFTER:
+            if run_status == 'queued':
+                if age > RUN_LOST_AFTER:
+                    lost_queued.append(task_id)
+            elif age > STALE_RUNNING_RECONCILE_AFTER:
                 stale_running.append(task_id)
+                if age > RUN_LOST_AFTER:
+                    over_limit_running.add(task_id)
 
-        lost: Dict[str, tuple[tuple[str, ...], str]] = {
-            task_id: (('running',), 'Run lost: exceeded maximum task duration without reporting completion')
-            for task_id in lost_running
-        }
+        lost: Dict[str, tuple[tuple[str, ...], str]] = {}
         if lost_queued:
             in_broker = still_in_broker(lost_queued, cache=False)
             gone = [task_id for task_id in lost_queued if in_broker.get(task_id) is False]
@@ -989,7 +991,12 @@ class TaskRegistryService:
                     continue
                 if rechecked_state != initial_states.get(task_id):
                     continue
-                lost[task_id] = (('running',), 'Run lost: worker stopped before completing task')
+                error = (
+                    'Run lost: exceeded maximum task duration without reporting completion'
+                    if task_id in over_limit_running
+                    else 'Run lost: worker stopped before completing task'
+                )
+                lost[task_id] = (('running',), error)
         for task_id, (expected_statuses, error) in lost.items():
             try:
                 closed += int(self._close_open_execution(

@@ -51,7 +51,7 @@ Open the app at the deployment URL and sign in with `SERVER_AUTH_PASSWORD`. The 
 
 ### Selecting enabled markets
 
-Each worker reads `ENABLED_MARKETS` when its container starts and subscribes to those markets' queues (`backend/scripts/compose_enabled_markets.py`). For `ENABLED_MARKETS=US,HK,JP,TW,KR`, `celery-marketjobs` consumes `market_jobs_us` … `market_jobs_kr`, `celery-userscans` consumes `user_scans_shared` plus the five `user_scans_*` queues, and `celery-datafetch` consumes `data_fetch_shared` plus the five `data_fetch_*` queues. CN/IN/DE/CA/SG/MY/AU queues get no consumer. The one market-jobs worker runs one market's stage at a time. Markets run at different hours, so they rarely wait on each other.
+Each worker reads `ENABLED_MARKETS` when its container starts and subscribes to those markets' queues (`backend/scripts/compose_enabled_markets.py`). For `ENABLED_MARKETS=US,HK,JP,TW,KR`, `celery-marketjobs` consumes `market_jobs_us` … `market_jobs_kr`, `celery-userscans` consumes `user_scans_shared` plus the five `user_scans_*` queues, and `celery-datafetch` consumes `data_fetch_shared` plus the five `data_fetch_*` queues. CN/IN/DE/CA/SG/MY/AU queues get no consumer. With the default concurrency of 1, `celery-marketjobs` runs one market's stage at a time (markets run at different hours, so they rarely wait on each other) and `celery-userscans` runs one manual scan at a time across markets unless you raise `CELERY_USERSCANS_CONCURRENCY`.
 
 Keep the first-run wizard's enabled markets within the deployment `ENABLED_MARKETS` set. To add a market later, update `ENABLED_MARKETS` and recreate:
 
