@@ -263,59 +263,42 @@ def test_runtime_activity_status_marks_orphaned_running_row_stale(
     assert payload["summary"]["active_market_count"] == 0
 
 
-def test_runtime_activity_status_does_not_mark_workload_stage_stale_without_data_fetch_lock(
-    db_session,
-    monkeypatch,
-):
+class _FakeWorkload:
+    def __init__(self, holders=None, *, error=None):
+        self._holders = holders or {}
+        self._error = error
+
+    def get_market_workload_holder(self, market):
+        if self._error is not None:
+            raise self._error
+        return self._holders.get(market)
+
+
+def _persisted_running_group_record(task_id="old-group-task"):
+    return _persisted_running_record(
+        stage_key="groups",
+        task_name="app.tasks.group_rank_tasks.calculate_daily_group_rankings",
+        task_id=task_id,
+        message="Calculating group rankings",
+    )
+
+
+def _us_status(db_session, monkeypatch):
     from app.services import market_activity_service as module
 
-    _persist_activity_row(
-        db_session,
-        _persisted_running_record(
-            stage_key="groups",
-            task_name="app.tasks.group_rank_tasks.calculate_daily_group_rankings",
-            task_id="group-task",
-            message="Calculating group rankings",
-        ),
-    )
-    monkeypatch.setattr(module, "get_data_fetch_lock", lambda: _FakeLock())
     monkeypatch.setattr(
         module,
         "get_runtime_bootstrap_status",
         lambda _db: _bootstrap_status(required=False, enabled=["US"], state="ready"),
     )
-
     payload = module.get_runtime_activity_status(db_session)
-
-    us_market = next(item for item in payload["markets"] if item["market"] == "US")
-    assert us_market["status"] == "running"
-    assert us_market["stage_key"] == "groups"
-    assert us_market["message"] == "Calculating group rankings"
+    return next(item for item in payload["markets"] if item["market"] == "US")
 
 
-def test_stale_workload_stage_does_not_allow_new_owner_override_from_data_fetch_lock(
-    db_session,
-    monkeypatch,
-):
+def _start_new_group_owner(db_session):
     from app.services import market_activity_service as module
 
-    _persist_activity_row(
-        db_session,
-        _persisted_running_record(
-            stage_key="groups",
-            task_name="app.tasks.group_rank_tasks.calculate_daily_group_rankings",
-            task_id="old-group-task",
-            message="Calculating group rankings",
-        ),
-    )
-    monkeypatch.setattr(module, "get_data_fetch_lock", lambda: _FakeLock())
-    monkeypatch.setattr(
-        module,
-        "_utcnow_iso",
-        lambda: "2026-06-23T06:00:00+00:00",
-    )
-
-    result = module.mark_market_activity_started(
+    return module.mark_market_activity_started(
         db_session,
         market="US",
         stage_key="groups",
@@ -325,8 +308,117 @@ def test_stale_workload_stage_does_not_allow_new_owner_override_from_data_fetch_
         message="Calculating group rankings",
     )
 
-    assert result["status"] == "running"
-    assert result["task_id"] == "old-group-task"
+
+def test_workload_stage_whose_lease_is_live_is_not_stale_or_replaced(db_session, monkeypatch):
+    from app.services import market_activity_service as module
+
+    _persist_activity_row(db_session, _persisted_running_group_record())
+    monkeypatch.setattr(module, "get_data_fetch_lock", lambda: _FakeLock())
+    monkeypatch.setattr(
+        module,
+        "get_workload_coordination",
+        lambda: _FakeWorkload({"US": {"task_id": "old-group-task"}}),
+    )
+    monkeypatch.setattr(module, "_utcnow_iso", lambda: "2026-06-23T06:00:00+00:00")
+
+    assert _us_status(db_session, monkeypatch)["status"] == "running"
+    assert module.reconcile_stale_market_activities(db_session) == 0
+    assert _start_new_group_owner(db_session)["task_id"] == "old-group-task"
+
+
+def test_workload_stage_without_a_live_lease_is_stale_replaceable_and_reconciled(
+    db_session, monkeypatch
+):
+    """Break caught: every market's row stuck at running/scan for weeks after
+    its worker died, because only prices/options rows were ever checked."""
+    from app.services import market_activity_service as module
+
+    _persist_activity_row(db_session, _persisted_running_group_record())
+    monkeypatch.setattr(module, "get_data_fetch_lock", lambda: _FakeLock())
+    monkeypatch.setattr(module, "get_workload_coordination", lambda: _FakeWorkload())
+    monkeypatch.setattr(module, "_utcnow_iso", lambda: "2026-06-23T06:00:00+00:00")
+    now = module.parse_activity_timestamp("2026-06-23T06:00:00+00:00")
+
+    us_market = _us_status(db_session, monkeypatch)
+    assert us_market["status"] == "stale"
+    assert "No live market workload lease owns task old-group-task" in us_market["message"]
+
+    assert module.reconcile_stale_market_activities(db_session, now=now) == 1
+    us_market = _us_status(db_session, monkeypatch)
+    assert (us_market["status"], us_market["stage_key"], us_market["task_id"]) == (
+        "failed",
+        "groups",
+        "old-group-task",
+    )
+    assert us_market["message"] == (
+        "Calculating group rankings - interrupted: "
+        "no live worker lease owns task old-group-task."
+    )
+    assert module.reconcile_stale_market_activities(db_session, now=now) == 0
+
+
+def test_stale_workload_stage_without_a_live_lease_allows_a_new_owner(db_session, monkeypatch):
+    from app.services import market_activity_service as module
+
+    _persist_activity_row(db_session, _persisted_running_group_record())
+    monkeypatch.setattr(module, "get_data_fetch_lock", lambda: _FakeLock())
+    monkeypatch.setattr(module, "get_workload_coordination", lambda: _FakeWorkload())
+    monkeypatch.setattr(module, "_utcnow_iso", lambda: "2026-06-23T06:00:00+00:00")
+
+    assert _start_new_group_owner(db_session)["task_id"] == "new-group-task"
+
+
+def test_unreadable_workload_leases_never_close_a_running_stage(db_session, monkeypatch):
+    from app.services import market_activity_service as module
+
+    _persist_activity_row(db_session, _persisted_running_group_record())
+    monkeypatch.setattr(
+        module,
+        "get_workload_coordination",
+        lambda: _FakeWorkload(error=ConnectionError("redis down")),
+    )
+
+    assert _us_status(db_session, monkeypatch)["status"] == "running"
+    assert module.reconcile_stale_market_activities(db_session) == 0
+    assert _us_status(db_session, monkeypatch)["status"] == "running"
+
+
+@pytest.mark.parametrize(
+    ("stage_key", "lock_tasks", "workload_holders", "closed"),
+    [
+        ("scan", {}, {}, 1),
+        ("prices", {}, {}, 1),
+        ("prices", {"US": {"task_id": "old-task"}}, {}, 0),
+        # Market RS holds no lease, so a long activation cannot be told from a dead one.
+        ("market_rs", {}, {}, 0),
+    ],
+    ids=["dead-scan", "dead-prices", "live-prices", "market-rs-has-no-lease"],
+)
+def test_reconcile_closes_only_stale_rows_no_lease_holds(
+    db_session, monkeypatch, stage_key, lock_tasks, workload_holders, closed
+):
+    from app.services import market_activity_service as module
+
+    _persist_activity_row(
+        db_session,
+        _persisted_running_record(
+            stage_key=stage_key, task_name=f"{stage_key}_task", task_id="old-task", message="Working"
+        ),
+    )
+    monkeypatch.setattr(module, "get_data_fetch_lock", lambda: _FakeLock(lock_tasks))
+    monkeypatch.setattr(module, "get_workload_coordination", lambda: _FakeWorkload(workload_holders))
+
+    assert module.reconcile_stale_market_activities(db_session) == closed
+
+
+def test_reconcile_leaves_a_recently_updated_running_row(db_session, monkeypatch):
+    from app.services import market_activity_service as module
+
+    _persist_activity_row(db_session, _persisted_running_group_record())
+    monkeypatch.setattr(module, "get_workload_coordination", lambda: _FakeWorkload())
+    just_after = module.parse_activity_timestamp("2026-06-23T05:10:00+00:00")
+
+    assert module.reconcile_stale_market_activities(db_session, now=just_after) == 0
 
 
 def test_runtime_activity_status_logs_lock_lookup_failure(

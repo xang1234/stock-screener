@@ -30,14 +30,21 @@ from ..services.runtime_activity_staleness import (
     stale_runtime_activity_payload,
 )
 from ..services.runtime_preferences_service import get_runtime_bootstrap_status
-from ..wiring.bootstrap import get_data_fetch_lock
+from ..wiring.bootstrap import get_data_fetch_lock, get_workload_coordination
 
 RUNTIME_ACTIVITY_CATEGORY = "runtime_activity"
 MARKET_ACTIVITY_KEY_PREFIX = "runtime.activity.market."
-# Stages whose tasks hold the data-fetch lock (Options runs under
-# serialized_data_fetch_task), so an orphaned running record can be told from
-# a live one and replaced once stale.
+# Stages whose tasks hold a lease, so an orphaned running record can be told
+# from a live one and replaced once stale. Prices and Options are checked
+# against the data-fetch lock (it carries the price heartbeat); the rest run
+# under serialized_market_workload or as a serialized data-fetch task, which
+# both hold the market workload lease. Market RS holds no lease: a long
+# activation could not be told from a dead one, so it is left out.
 DATA_FETCH_RUNTIME_STAGE_KEYS = frozenset({"prices", "options"})
+MARKET_WORKLOAD_RUNTIME_STAGE_KEYS = frozenset(
+    {"universe", "fundamentals", "groups", "snapshot", "scan", "breadth"}
+)
+LEASE_BACKED_RUNTIME_STAGE_KEYS = DATA_FETCH_RUNTIME_STAGE_KEYS | MARKET_WORKLOAD_RUNTIME_STAGE_KEYS
 _LIVE_RUNTIME_TASK_LOOKUP_FAILED = object()
 logger = logging.getLogger(__name__)
 
@@ -110,9 +117,12 @@ def _live_runtime_activity_task(
     if not record.task_id:
         return None
     try:
-        lock = get_data_fetch_lock()
+        if record.stage_key in DATA_FETCH_RUNTIME_STAGE_KEYS:
+            holder = get_data_fetch_lock().get_current_task
+        else:
+            holder = get_workload_coordination().get_market_workload_holder
         for lock_market in lock_markets_for_runtime_activity(record.market):
-            current_task = lock.get_current_task(market=lock_market)
+            current_task = holder(market=lock_market)
             if (
                 isinstance(current_task, dict)
                 and current_task.get("task_id") == record.task_id
@@ -136,13 +146,32 @@ def _running_activity_has_live_owner(record: RuntimeActivityRecord) -> bool:
     )
 
 
+def _no_live_owner_reason(record: RuntimeActivityRecord) -> str:
+    owner = (
+        "data-fetch lock"
+        if record.stage_key in DATA_FETCH_RUNTIME_STAGE_KEYS
+        else "market workload lease"
+    )
+    return f"No live {owner} owns task {record.task_id or 'unknown'}."
+
+
+def _is_orphaned_running_activity(
+    record: RuntimeActivityRecord, now: datetime | None = None
+) -> bool:
+    """Running past the stale age with no live lease holding its task. A lease
+    lookup that fails counts as live, so a Redis blip never orphans a stage."""
+    return (
+        record.stage_key in LEASE_BACKED_RUNTIME_STAGE_KEYS
+        and is_stale_running_activity(record, now=now)
+        and not _running_activity_has_live_owner(record)
+    )
+
+
 def _should_override_stale_running_owner(
     existing: RuntimeActivityRecord | None,
     incoming_payload: RuntimeActivityUpdate | RuntimeActivityRecord | dict[str, Any],
 ) -> bool:
     if existing is None or existing.status != "running":
-        return False
-    if existing.stage_key not in DATA_FETCH_RUNTIME_STAGE_KEYS:
         return False
 
     incoming_task_id, incoming_stage_key, incoming_status = _incoming_owner(
@@ -159,10 +188,7 @@ def _should_override_stale_running_owner(
         return False
 
     now = parse_activity_timestamp(_utcnow_iso())
-    if now is None or not is_stale_running_activity(existing, now=now):
-        return False
-
-    return not _running_activity_has_live_owner(existing)
+    return now is not None and _is_orphaned_running_activity(existing, now=now)
 
 
 def _load_runtime_bootstrap_run(db: Session) -> dict[str, Any] | None:
@@ -523,14 +549,58 @@ def _overlay_stale_runtime_activity(record: dict[str, Any]) -> dict[str, Any]:
         typed_record = RuntimeActivityRecord.from_payload(record)
     except ValueError:
         return record
-    if not is_stale_running_activity(typed_record):
+    if not _is_orphaned_running_activity(typed_record):
         return record
-    if typed_record.stage_key not in DATA_FETCH_RUNTIME_STAGE_KEYS:
-        return record
-    if _running_activity_has_live_owner(typed_record):
-        return record
-    reason = f"No live data-fetch lock owns task {typed_record.task_id or 'unknown'}."
-    return stale_runtime_activity_payload(typed_record, reason)
+    return stale_runtime_activity_payload(typed_record, _no_live_owner_reason(typed_record))
+
+
+def reconcile_stale_market_activities(db: Session, *, now: datetime | None = None) -> int:
+    """Fail every running record whose worker died, and return how many.
+
+    Reading a stale row only labels it; this persists the outcome, so a
+    market's row stops reading as running without waiting for its next stage
+    to replace it. Writes go through the reducer, so a new owner that took the
+    row meanwhile keeps it.
+    """
+    rows = (
+        db.query(AppSetting)
+        .filter(AppSetting.category == RUNTIME_ACTIVITY_CATEGORY)
+        .filter(AppSetting.key.startswith(MARKET_ACTIVITY_KEY_PREFIX))
+        .all()
+    )
+    orphaned = []
+    for row in rows:
+        try:
+            record = _record_from_payload(json.loads(row.value))
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if record is not None and _is_orphaned_running_activity(record, now=now):
+            orphaned.append(record)
+    reconciled = 0
+    for record in orphaned:
+        result = _stage_market_activity(
+            db,
+            record.market,
+            _activity_payload(
+                market=record.market,
+                stage_key=record.stage_key,
+                lifecycle=record.lifecycle,
+                status="failed",
+                task_name=record.task_name,
+                task_id=record.task_id,
+                percent=record.percent,
+                current=record.current,
+                total=record.total,
+                message=(
+                    f"{record.message or 'Runtime activity'} - interrupted: no live "
+                    f"worker lease owns task {record.task_id or 'unknown'}."
+                ),
+            ),
+        )
+        reconciled += result.get("status") == "failed"
+    if orphaned:
+        db.commit()
+    return reconciled
 
 
 def _queued_bootstrap_market_payload(
