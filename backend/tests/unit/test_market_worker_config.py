@@ -353,3 +353,55 @@ def test_enabled_market_compose_wrapper_prefers_python311_over_old_python3(tmp_p
     assert str(ROOT / "backend" / "scripts" / "compose_enabled_markets.py") in marker.read_text(
         encoding="utf-8"
     )
+
+
+def test_exposure_overlay_forwards_research_mode_to_beat():
+    overlay = yaml.safe_load((ROOT / "docker-compose.exposure.yml").read_text(encoding="utf-8"))
+
+    beat_env = overlay["services"]["celery-beat"]["environment"]
+    assert beat_env["EXPOSURE_RESEARCH_MODE"] == "${EXPOSURE_RESEARCH_MODE:-disabled}"
+
+
+def test_dynamic_worker_commands_fall_back_when_helper_lacks_new_subcommands(tmp_path):
+    """Older main images used in PR quickstart smoke lack market-job-queues/user-scan-queues."""
+    fake_backend = tmp_path / "backend"
+    (fake_backend / "scripts").mkdir(parents=True)
+    (fake_backend / "app").symlink_to(ROOT / "backend" / "app")
+    (fake_backend / "scripts" / "compose_enabled_markets.py").write_text(
+        "import sys\nsys.exit(2)\n", encoding="utf-8"
+    )
+
+    bin_dir = tmp_path / "worker-bin"
+    bin_dir.mkdir()
+    (bin_dir / "celery").write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n', encoding="utf-8")
+    (bin_dir / "python").write_text(
+        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n', encoding="utf-8"
+    )
+    for path in bin_dir.iterdir():
+        path.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', os.defpath)}",
+        "ENABLED_MARKETS": "hk,JP",
+        "PYTHONPATH": str(fake_backend),
+    }
+
+    for name, expected in (
+        ("celery-marketjobs", ["market_jobs_hk", "market_jobs_jp"]),
+        ("celery-userscans", ["user_scans_shared", "user_scans_hk", "user_scans_jp"]),
+    ):
+        argv = shlex.split(_interpolate(BASE["services"][name]["command"]))
+        result = subprocess.run(
+            argv, cwd=fake_backend, env=env, capture_output=True, text=True, timeout=60
+        )
+        assert result.returncode == 0, f"{name}: {result.stderr}"
+        args = result.stdout.splitlines()
+        assert args[args.index("-Q") + 1].split(",") == expected
+
+    bad_env = {**env, "ENABLED_MARKETS": "US,ZZ"}
+    argv = shlex.split(_interpolate(BASE["services"]["celery-marketjobs"]["command"]))
+    bad = subprocess.run(
+        argv, cwd=fake_backend, env=bad_env, capture_output=True, text=True, timeout=60
+    )
+    assert bad.returncode != 0
+    assert "Unsupported market" in bad.stderr

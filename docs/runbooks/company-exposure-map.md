@@ -182,15 +182,16 @@ budgets. With nothing paused it changes nothing and reports `not_paused`
 
 ### Scheduled maintenance
 
-Celery beat sends these to the `exposure_research` queue. Each message
-expires before the next run, so nothing piles up while the
-`celery-exposure-research` worker is not deployed.
+Celery beat installs these `exposure_research` entries only when
+`EXPOSURE_RESEARCH_MODE` is not `disabled`, so deployments without the
+`celery-exposure-research` worker do not accumulate unconsumed messages in
+Redis (Redis retains expired Celery list entries until a worker pops them).
 
-| Beat entry | Schedule | Task | Research mode |
+| Beat entry | Schedule | Task | When scheduled |
 |---|---|---|---|
-| `company-exposure-work` | every 5 min | advance up to 3 queued stages | skipped with `research_disabled` |
-| `company-exposure-holds` | hourly | record `stale`/`undated` holds; close ended allocation periods; settle storage tickets a crashed worker left open for over an hour | runs in every mode (provider-free) |
-| `company-exposure-evidence-gc` | daily 03:41 (beat timezone) | remove unreferenced originals and abandoned temp files | runs in every mode (provider-free) |
+| `company-exposure-work` | every 5 min | advance up to 3 queued stages | `EXPOSURE_RESEARCH_MODE != disabled` |
+| `company-exposure-holds` | hourly | record `stale`/`undated` holds; close ended allocation periods; settle storage tickets a crashed worker left open for over an hour | `EXPOSURE_RESEARCH_MODE != disabled` (provider-free) |
+| `company-exposure-evidence-gc` | daily 03:41 (beat timezone) | remove unreferenced originals and abandoned temp files | `EXPOSURE_RESEARCH_MODE != disabled` (provider-free) |
 
 The hold and GC tasks make no network or model call.
 
@@ -206,9 +207,9 @@ a skipped or failing required PostgreSQL gate test
 
 - **Disable**: set `EXPOSURE_RESEARCH_MODE=disabled` (and optionally stop the
   `celery-exposure-research` service). New requests return
-  `409 research_disabled`; queued stages pause with `research_disabled`.
-  Hold refresh, period close and evidence GC keep running while the worker
-  runs, since they call no provider; stop the worker to stop them too.
+  `409 research_disabled`; queued stages pause with `research_disabled`, and
+  Beat stops scheduling the `company-exposure-*` maintenance tasks until
+  research is re-enabled.
   Dossiers, holds, job history and every referenced original are retained. Source and Social
   behaviour are unaffected — S1 never writes membership.
 - **Rollback**: the S1 tables are additive. Because nothing in this slice is

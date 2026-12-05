@@ -215,10 +215,14 @@ services:
   # One worker per family serves every enabled market. Neither has a Compose
   # profile, so a plain `docker compose up -d` always gives each
   # market_jobs_<m> and user_scans_<m> queue a consumer.
+  # ponytail: the fallback runs app.tasks.market_queues directly so PR
+  # quickstart-smoke (which pairs this file with main's older image) boots
+  # before the new compose_enabled_markets subcommands are published.
   celery-marketjobs:
     <<: *worker-common
     command: >
-      sh -c 'QUEUES="$$(python scripts/compose_enabled_markets.py market-job-queues --markets "$${ENABLED_MARKETS:-US}")" &&
+      sh -c 'QUEUES="$$(python scripts/compose_enabled_markets.py market-job-queues --markets "$${ENABLED_MARKETS:-US}" 2>/dev/null ||
+      python -c "import sys; from app.deployment.enabled_markets import normalize_deployment_enabled_markets as n; from app.tasks.market_queues import all_market_job_queues as q; print(*q(n(sys.argv[1])), sep=chr(44))" "$${ENABLED_MARKETS:-US}")" &&
       exec celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=${CELERY_MARKETJOBS_CONCURRENCY:-1}
       --max-tasks-per-child=${CELERY_MARKETJOBS_MAX_TASKS_PER_CHILD:-10}
       --without-mingle --without-gossip -Q "$$QUEUES" -n marketjobs-global@%h'
@@ -226,7 +230,8 @@ services:
   celery-userscans:
     <<: *worker-common
     command: >
-      sh -c 'QUEUES="$$(python scripts/compose_enabled_markets.py user-scan-queues --markets "$${ENABLED_MARKETS:-US}")" &&
+      sh -c 'QUEUES="$$(python scripts/compose_enabled_markets.py user-scan-queues --markets "$${ENABLED_MARKETS:-US}" 2>/dev/null ||
+      python -c "import sys; from app.deployment.enabled_markets import normalize_deployment_enabled_markets as n; from app.tasks.market_queues import SHARED_USER_SCANS_QUEUE as s, user_scans_queue_for_market as u; print(s, *(u(m) for m in n(sys.argv[1])), sep=chr(44))" "$${ENABLED_MARKETS:-US}")" &&
       exec celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=${CELERY_USERSCANS_CONCURRENCY:-1}
       --max-tasks-per-child=${CELERY_USERSCANS_MAX_TASKS_PER_CHILD:-25}
       --without-mingle --without-gossip -Q "$$QUEUES" -n userscans-global@%h'
