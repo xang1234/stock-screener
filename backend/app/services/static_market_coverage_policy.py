@@ -4,6 +4,13 @@ from __future__ import annotations
 
 from app.config import settings
 
+# Universe symbols with no price rows at all leave the current-session coverage
+# denominator only while they are at most this share of the universe. CN keeps
+# ~5% long-delisted codes in its listing (2026-12); a larger share looks like a
+# failed fetch or a lost price bundle, so then they all count as missing.
+# ponytail: a share cap, not a delisting feed.
+MAX_NEVER_PRICED_COVERAGE_SHARE = 0.10
+
 
 def market_current_price_min_coverage(market: str) -> float:
     """Return the canonical Market RS current-price coverage floor."""
