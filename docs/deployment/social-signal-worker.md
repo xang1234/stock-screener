@@ -45,7 +45,7 @@ X blocks headless browsers, so set this in `config.toml` before the first read:
 headless = false
 ```
 
-The `celery-social` service in `docker-compose.social-xui.yml` runs the worker under `xvfb-run`, which gives the headful browser a virtual display. A read that succeeds but renders zero items fails as `provider_error` and starts the provider cooldown.
+The `celery-social` service in `docker-compose.social-xui.yml` starts an Xvfb virtual display and then `exec`s the worker, so the headful browser has a display and celery stays PID 1. A read that succeeds but renders zero items fails as `provider_error` and starts the provider cooldown.
 
 If the container cannot update the session, change ownership of this dedicated directory to uid/gid 1000. Never broaden permissions on a home directory or unrelated data. When authentication expires, stop the Social worker, repeat `xui auth login` on the host, confirm `auth status`, and restart only that worker.
 

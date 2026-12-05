@@ -51,8 +51,11 @@ def test_private_worker_runs_the_base_command_under_a_virtual_display():
     base_command = _yaml(BASE_COMPOSE)["services"]["celery-social"]["command"]
     xui_command = _yaml(XUI_COMPOSE)["services"]["celery-social"]["command"]
 
-    assert xui_command == f'xvfb-run -a -s "-screen 0 1280x900x24" {base_command}'
-    assert re.search(r"FROM runtime-base AS social-xui[\s\S]*xvfb xauth", DOCKERFILE.read_text())
+    assert xui_command == (
+        "sh -c 'Xvfb :99 -screen 0 1280x900x24 -nolisten tcp & export DISPLAY=:99 "
+        f"&& exec {base_command}'"
+    )
+    assert re.search(r"FROM runtime-base AS social-xui[\s\S]*libatomic1 xvfb", DOCKERFILE.read_text())
 
 
 def test_dockerfile_keeps_private_install_out_of_default_public_target():
