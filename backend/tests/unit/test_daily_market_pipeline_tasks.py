@@ -270,12 +270,17 @@ class _ChainClaims:
         self.heartbeat_holder: str | None = None
         self.catch_ups: dict[tuple[str, str], int] = {}
 
-    def count_pipeline_catch_up(self, market, session):
-        self.catch_ups[(market, session)] = self.catch_ups.get((market, session), 0) + 1
+    def count_pipeline_catch_up(self, market, session, *, limit=None):
+        current = self.catch_ups.get((market, session), 0)
+        if limit is not None and current >= limit:
+            return current + 1
+        self.catch_ups[(market, session)] = current + 1
         return self.catch_ups[(market, session)]
 
     def refund_pipeline_catch_up(self, market, session):
-        self.catch_ups[(market, session)] -= 1
+        current = self.catch_ups.get((market, session), 0)
+        if current > 0:
+            self.catch_ups[(market, session)] = current - 1
 
     def claim_pipeline_chain(self, token, *, market, task_ids):
         if self.fail_claim:

@@ -1102,14 +1102,14 @@ def catch_up_daily_market_pipeline(*, market: str) -> dict:
         reason = "market_pipeline_already_active"
     else:
         reason = None
-    # Counted last, once every check the dispatcher repeats has passed.
-    # Refund immediately when over the cap so rejected checks never inflate
-    # the counter above _MAX_CATCH_UPS and defeat later refunds.
+    # Counted atomically up to _MAX_CATCH_UPS once every check the dispatcher
+    # repeats has passed; over-cap checks never increment Redis.
     if reason is None and (
-        _pipeline_chain_claims().count_pipeline_catch_up(market_code, session.isoformat())
+        _pipeline_chain_claims().count_pipeline_catch_up(
+            market_code, session.isoformat(), limit=_MAX_CATCH_UPS
+        )
         > _MAX_CATCH_UPS
     ):
-        _refund_catch_up_if_needed(market_code, session.isoformat(), True)
         reason = "exhausted"
 
     outcome = {

@@ -107,6 +107,17 @@ return redis.call('del', KEYS[1])
 """
 
 
+_COUNT_CATCH_UP_LUA = """
+local cur = tonumber(redis.call('get', KEYS[1]) or '0')
+local limit = tonumber(ARGV[2])
+if limit and limit > 0 and cur >= limit then
+    return cur + 1
+end
+local next_val = redis.call('incr', KEYS[1])
+redis.call('expire', KEYS[1], tonumber(ARGV[1]))
+return next_val
+"""
+
 _REFUND_CATCH_UP_LUA = """
 local val = tonumber(redis.call('get', KEYS[1]) or '0')
 if val and val > 0 then
@@ -182,6 +193,7 @@ class WorkloadCoordination:
         self._release_missing_chain_script = self.redis.register_script(
             _RELEASE_MISSING_PIPELINE_CHAIN_LUA
         )
+        self._count_catch_up_script = self.redis.register_script(_COUNT_CATCH_UP_LUA)
         self._refund_catch_up_script = self.redis.register_script(_REFUND_CATCH_UP_LUA)
 
     def _acquire(self, key: str, task_name: str, task_id: str) -> Tuple[bool, bool]:
@@ -282,13 +294,16 @@ class WorkloadCoordination:
             self.redis.expire(_pipeline_chain_tasks_key(token), PIPELINE_CHAIN_TTL_SECONDS)
         return renewed
 
-    def count_pipeline_catch_up(self, market: Optional[str], session: str) -> int:
-        """Record one catch-up dispatch of the market's session and return how
-        many it has had."""
-        pipe = self.redis.pipeline()
-        pipe.incr(_pipeline_catch_up_key(market, session))
-        pipe.expire(_pipeline_catch_up_key(market, session), PIPELINE_CATCH_UP_TTL_SECONDS)
-        count, _ = pipe.execute()
+    def count_pipeline_catch_up(
+        self, market: Optional[str], session: str, *, limit: Optional[int] = None
+    ) -> int:
+        """Atomically record one catch-up dispatch up to ``limit`` and return
+        the post-check count. When already at ``limit``, leaves the counter
+        unchanged and returns ``limit + 1``."""
+        count = self._count_catch_up_script(
+            keys=[_pipeline_catch_up_key(market, session)],
+            args=[PIPELINE_CATCH_UP_TTL_SECONDS, limit or 0],
+        )
         return int(count)
 
     def refund_pipeline_catch_up(self, market: Optional[str], session: str) -> None:
