@@ -82,7 +82,10 @@ services:
       resources:
         limits:
           cpus: '0.5'
-          memory: 256M
+          # No maxmemory: the DB2 price cache grows with the enabled markets
+          # (1.05 GiB measured on a live install). Hitting this limit kills the
+          # broker and stalls every worker; 2G leaves room for the AOF rewrite.
+          memory: 2G
         reservations:
           memory: 64M
     logging:

@@ -64,6 +64,15 @@ def test_prod_healthcheck_pings_the_workers_own_node():
         )
 
 
+def test_prod_redis_limit_holds_the_price_cache():
+    # Redis runs without maxmemory, so a limit below its data set gets the
+    # broker OOM-killed and every worker loses its queues. A live install held
+    # 1.05 GiB (DB2 price cache) on 2026-12-05; the AOF rewrite forks on top.
+    limit = PROD["services"]["redis"]["deploy"]["resources"]["limits"]["memory"]
+    mebibytes = float(limit[:-1]) * {"M": 1, "G": 1024}[limit[-1].upper()]
+    assert mebibytes >= 2048, f"redis memory limit {limit} is below the measured cache"
+
+
 def test_pipeline_workers_get_at_least_one_cpu():
     for name in _celery_workers():
         if PIPELINE_WORKER.match(name):
