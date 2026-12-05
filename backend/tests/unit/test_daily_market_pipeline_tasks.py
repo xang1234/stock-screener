@@ -274,6 +274,9 @@ class _ChainClaims:
         self.catch_ups[(market, session)] = self.catch_ups.get((market, session), 0) + 1
         return self.catch_ups[(market, session)]
 
+    def refund_pipeline_catch_up(self, market, session):
+        self.catch_ups[(market, session)] -= 1
+
     def claim_pipeline_chain(self, token, *, market, task_ids):
         if self.fail_claim:
             raise ConnectionError("redis down")
@@ -620,7 +623,7 @@ def _dispatched_chain(monkeypatch, states, live_ids=(), held_ids=()):
     )
     monkeypatch.setattr(
         "app.services.operations_job_service.held_task_ids",
-        lambda: None if held_ids is None else {stage_ids[index] for index in held_ids},
+        lambda queues=None: None if held_ids is None else {stage_ids[index] for index in held_ids},
     )
     return module, claims, token, (live, searches)
 
@@ -714,7 +717,7 @@ def test_a_failed_worker_read_keeps_a_running_stage_and_acts_on_other_markets(mo
         else real_async_result(task_id),
     )
 
-    def broken():
+    def broken(queues=None):
         raise TimeoutError("broker stalled")
 
     monkeypatch.setattr("app.services.operations_job_service.held_task_ids", broken)
@@ -724,6 +727,46 @@ def test_a_failed_worker_read_keeps_a_running_stage_and_acts_on_other_markets(mo
         "HK": "released_dead",
     }
     assert claims.holders["US"]["task_id"] == token
+
+
+def test_a_silent_worker_on_other_queues_does_not_keep_a_dead_chain_claimed(monkeypatch):
+    """Break caught: a busy social worker that skips inspect leaving a chain
+    whose stage died with its worker claimed until the claim's TTL."""
+    import json
+    from datetime import timedelta, timezone
+
+    from app.services import operations_job_service
+    from app.tasks.workload_coordination import PIPELINE_CHAIN_HEARTBEAT_SECONDS
+
+    real_held_task_ids = operations_job_service.held_task_ids
+    module, claims, _token, _ = _dispatched_chain(
+        monkeypatch, states={0: "SUCCESS", 1: "STARTED"}
+    )
+    monkeypatch.setattr(operations_job_service, "held_task_ids", real_held_task_ids)
+    now = datetime.now(timezone.utc)
+    roster = {
+        b"pipeline@1": json.dumps({"queues": ["data_fetch_us", "market_jobs_us"], "seen_at": now.isoformat()}),
+        b"social@2": json.dumps({"queues": ["social_ingestion"], "seen_at": now.isoformat()}),
+    }
+    redis_client = SimpleNamespace(
+        set=lambda *_args, **_kwargs: None,
+        get=lambda _key: (now - timedelta(minutes=10)).isoformat().encode(),
+        hgetall=lambda _key: roster,
+    )
+    # Only the pipeline worker answers inspect, and it holds nothing.
+    replies = SimpleNamespace(
+        active=lambda: {"pipeline@1": []},
+        reserved=lambda: {"pipeline@1": []},
+        scheduled=lambda: {"pipeline@1": []},
+    )
+    monkeypatch.setattr(
+        operations_job_service.celery_app.control, "inspect", lambda **_kwargs: replies
+    )
+    monkeypatch.setattr(operations_job_service, "get_redis_client", lambda: redis_client)
+
+    assert module.renew_daily_market_pipeline_claims.run()["claims"] == {"US": "missing"}
+    claims.clock += PIPELINE_CHAIN_HEARTBEAT_SECONDS
+    assert module.renew_daily_market_pipeline_claims.run()["claims"] == {"US": "released_missing"}
 
 
 def test_an_unreadable_broker_keeps_a_running_stage_no_worker_holds(monkeypatch):
@@ -1751,6 +1794,33 @@ def test_catch_ups_of_a_chain_that_keeps_failing_stop_after_two(monkeypatch):
     assert outcomes[2]["reason"] == "exhausted"
     assert len(queued) == 2
     assert claims.catch_ups == {("US", "2026-10-28"): 3}
+
+
+def test_a_catch_up_the_broker_refused_does_not_spend_the_session_quota(monkeypatch):
+    """Break caught: a broker hiccup right after a laptop wakes burning one of
+    the session's two catch-ups, leaving the missed session unrepaired."""
+    from app.tasks import daily_market_pipeline_tasks as module
+
+    claims = _ChainClaims()
+    queued = _catch_up_ready(
+        monkeypatch, module, now=datetime(2026, 10, 29, 2, 30, tzinfo=_ET),
+        published=date(2026, 10, 27), claims=claims,
+    )
+    working_publish = module.queue_daily_market_pipeline.apply_async
+
+    def refused(**_options):
+        raise ConnectionError("broker not reachable yet")
+
+    monkeypatch.setattr(module.queue_daily_market_pipeline, "apply_async", refused)
+    for _wake in range(3):
+        with pytest.raises(ConnectionError):
+            module.catch_up_daily_market_pipeline.run(market="US")
+    monkeypatch.setattr(module.queue_daily_market_pipeline, "apply_async", working_publish)
+
+    outcomes = [module.catch_up_daily_market_pipeline.run(market="US") for _ in range(3)]
+
+    assert [outcome["status"] for outcome in outcomes] == ["queued", "queued", "skipped"]
+    assert len(queued) == 2
 
 
 def test_the_published_session_is_read_from_the_market_pointer(monkeypatch):

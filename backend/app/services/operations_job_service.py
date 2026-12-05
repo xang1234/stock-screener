@@ -147,18 +147,24 @@ def run_worker_queue_heartbeat(worker: str, queues: list[str], stop: threading.E
             return
 
 
-def held_task_ids() -> set[str] | None:
+def held_task_ids(
+    queues: Iterable[str] | None = None, *, timeout: float = 2.0
+) -> set[str] | None:
     """Ids of every task a worker is running or holding, or None when that
     cannot be known: the inspect replies are missing, the roster is unreadable
     or younger than one round of heartbeats, or a worker the roster has not
     yet forgotten did not answer. A busy solo-pool worker answers nothing, so
     on a solo pool this is usually None.
 
+    With ``queues``, only workers consuming one of them must answer: a worker
+    on other queues cannot hold their tasks, so its silence proves nothing.
+
     A worker killed with its task stops beating, so it stops counting after
     WORKER_QUEUES_MEMORY. A worker frozen for longer than that reads as gone
     while its task may still resume.
     """
-    inspect = celery_app.control.inspect(timeout=1.0)
+    wanted = None if queues is None else set(queues)
+    inspect = celery_app.control.inspect(timeout=timeout)
     active, reserved, scheduled = inspect.active(), inspect.reserved(), inspect.scheduled()
     if not active or reserved is None or scheduled is None:
         return None
@@ -179,11 +185,15 @@ def held_task_ids() -> set[str] | None:
     answered = active.keys() & reserved.keys() & scheduled.keys()
     for raw_name, raw_entry in stored.items():
         try:
-            seen_at = _parse_iso(json.loads(raw_entry)["seen_at"])
-        except (ValueError, TypeError, KeyError):
+            entry = json.loads(raw_entry)
+            seen_at = _parse_iso(entry["seen_at"])
+            worker_queues = set(entry.get("queues") or ())
+        except (ValueError, TypeError, KeyError, AttributeError):
             return None
         if seen_at is None:
             return None
+        if wanted is not None and worker_queues and not worker_queues & wanted:
+            continue
         if now - seen_at <= WORKER_QUEUES_MEMORY and raw_name.decode() not in answered:
             return None
     held = {task["id"] for reply in (active, reserved) for tasks in reply.values() for task in tasks}
@@ -846,7 +856,7 @@ class OperationsJobService:
                 queue_name = f"user_scans_{str(market).lower()}"
             elif market:
                 stage_key = runtime_record.get("stage_key")
-                if stage_key in {"breadth", "groups", "snapshot"}:
+                if stage_key in {"breadth", "groups", "snapshot", "scan", "market_rs"}:
                     queue_name = market_jobs_queue_for_market(market)
                 else:
                     queue_name = f"data_fetch_{str(market).lower()}"

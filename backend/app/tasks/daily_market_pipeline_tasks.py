@@ -712,8 +712,15 @@ def _renew_pipeline_chain_claims(claims: Any, heartbeat: str) -> dict[str, str]:
     # reads as a miss at worst, which the next heartbeat must confirm.
     held: set[str] | None = set()
     if any(verdict == "alive" for _token, _task_ids, verdict in checks.values()):
+        # Only workers on the chains' queues can hold their stages, so a busy
+        # worker elsewhere (social, general) cannot leave the answer unknown.
+        queues = {
+            queue
+            for market in checks
+            for queue in (data_fetch_queue_for_market(market), market_jobs_queue_for_market(market))
+        }
         try:
-            held = held_task_ids()
+            held = held_task_ids(queues=queues)
         except Exception:
             logger.warning("Could not read what the workers hold", exc_info=True)
             held = None
@@ -1088,14 +1095,23 @@ def catch_up_daily_market_pipeline(*, market: str) -> dict:
     }
     if reason is not None:
         return {"status": "skipped", "reason": reason, **outcome}
-    task = queue_daily_market_pipeline.apply_async(
-        kwargs={
-            "market": market_code,
-            "rerun_as_of_date": session.isoformat(),
-            "rerun_attempt": _MAX_BENCHMARK_RERUNS,
-        },
-        queue=market_jobs_queue_for_market(market_code),
-    )
+    try:
+        task = queue_daily_market_pipeline.apply_async(
+            kwargs={
+                "market": market_code,
+                "rerun_as_of_date": session.isoformat(),
+                "rerun_attempt": _MAX_BENCHMARK_RERUNS,
+            },
+            queue=market_jobs_queue_for_market(market_code),
+        )
+    except Exception:
+        # A broker not yet back after a wake or restart must not spend one of
+        # the session's catch-ups: nothing was dispatched.
+        try:
+            _pipeline_chain_claims().refund_pipeline_catch_up(market_code, session.isoformat())
+        except Exception:
+            logger.warning("Could not refund the %s catch-up", market_code, exc_info=True)
+        raise
     logger.warning(
         "Catching up the %s pipeline for %s (published features cover %s)",
         market_code, session, published,

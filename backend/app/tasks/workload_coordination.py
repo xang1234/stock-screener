@@ -281,6 +281,11 @@ class WorkloadCoordination:
         count, _ = pipe.execute()
         return int(count)
 
+    def refund_pipeline_catch_up(self, market: Optional[str], session: str) -> None:
+        """Take back a count whose dispatch never reached the broker."""
+        # ponytail: unclamped; it follows its own INCR, under a 14-day TTL.
+        self.redis.decr(_pipeline_catch_up_key(market, session))
+
     def get_pipeline_chain_task_ids(self, token: str) -> Optional[list[str]]:
         """The chain's stage ids in order; None for a claim taken before #605."""
         raw = self.redis.get(_pipeline_chain_tasks_key(token))
