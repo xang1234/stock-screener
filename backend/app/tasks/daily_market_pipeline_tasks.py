@@ -887,13 +887,28 @@ def _local_runtime_bootstrap_blocker(market: str) -> dict | None:
     }
 
 
+def _refund_catch_up_if_needed(
+    market_code: str, rerun_as_of_date: str | None, is_catch_up: bool
+) -> None:
+    if not is_catch_up or not rerun_as_of_date:
+        return
+    try:
+        _pipeline_chain_claims().refund_pipeline_catch_up(market_code, rerun_as_of_date)
+    except Exception:
+        logger.warning("Could not refund the %s catch-up", market_code, exc_info=True)
+
+
 @celery_app.task(
     bind=True,
     name="app.tasks.daily_market_pipeline_tasks.queue_daily_market_pipeline",
     queue="celery",
 )
 def queue_daily_market_pipeline(
-    self, market: str, rerun_attempt: int = 0, rerun_as_of_date: str | None = None
+    self,
+    market: str,
+    rerun_attempt: int = 0,
+    rerun_as_of_date: str | None = None,
+    is_catch_up: bool = False,
 ) -> dict:
     """Dispatch the market's daily chain for its last completed session.
 
@@ -908,9 +923,11 @@ def queue_daily_market_pipeline(
     market_code = _normalize_pipeline_market(market)
     bootstrap_blocker = _local_runtime_bootstrap_blocker(market_code)
     if bootstrap_blocker is not None:
+        _refund_catch_up_if_needed(market_code, rerun_as_of_date, is_catch_up)
         return bootstrap_blocker
 
     if not is_market_enabled_now(market_code):
+        _refund_catch_up_if_needed(market_code, rerun_as_of_date, is_catch_up)
         return {
             "status": "skipped",
             "reason": f"market {market_code} is disabled in local runtime preferences",
@@ -920,6 +937,7 @@ def queue_daily_market_pipeline(
 
     holder = _market_pipeline_active(market_code)
     if holder:
+        _refund_catch_up_if_needed(market_code, rerun_as_of_date, is_catch_up)
         return {
             "status": "skipped",
             "reason": "market_pipeline_already_active",
@@ -943,6 +961,7 @@ def queue_daily_market_pipeline(
     trading_day = calendar.last_completed_trading_day(market_code)
     if rerun_as_of_date is not None:
         if trading_day.isoformat() != rerun_as_of_date:
+            _refund_catch_up_if_needed(market_code, rerun_as_of_date, is_catch_up)
             return {
                 "status": "skipped",
                 "reason": "rerun_session_advanced",
@@ -952,6 +971,7 @@ def queue_daily_market_pipeline(
                 "timestamp": datetime.now().isoformat(),
             }
         if _session_open_or_due(calendar, market_code, trading_day):
+            _refund_catch_up_if_needed(market_code, rerun_as_of_date, is_catch_up)
             return {
                 "status": "skipped",
                 "reason": "market_open",
@@ -982,6 +1002,7 @@ def queue_daily_market_pipeline(
             if claimed is False:
                 chain_holder = _pipeline_chain_holder(claims, market_code) or {}
     if claimed is False:
+        _refund_catch_up_if_needed(market_code, rerun_as_of_date, is_catch_up)
         return {
             "status": "skipped",
             "reason": "market_pipeline_already_active",
@@ -1007,6 +1028,7 @@ def queue_daily_market_pipeline(
                 logger.warning(
                     "Could not release the %s pipeline chain claim", market_code, exc_info=True
                 )
+        _refund_catch_up_if_needed(market_code, rerun_as_of_date, is_catch_up)
         raise
     logger.info(
         "Queued daily market pipeline",
@@ -1101,6 +1123,7 @@ def catch_up_daily_market_pipeline(*, market: str) -> dict:
                 "market": market_code,
                 "rerun_as_of_date": session.isoformat(),
                 "rerun_attempt": _MAX_BENCHMARK_RERUNS,
+                "is_catch_up": True,
             },
             queue=market_jobs_queue_for_market(market_code),
         )

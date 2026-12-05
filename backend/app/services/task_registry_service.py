@@ -913,25 +913,27 @@ class TaskRegistryService:
             TaskExecutionHistory.status.in_(('queued', 'running')),
             TaskExecutionHistory.task_id.isnot(None),
         ).all()
+        started_by_id = {run.task_id: _coerce_utc_datetime(run.started_at) for run in open_runs}
         closed = 0
         lost_queued: List[str] = []
         lost_running: List[str] = []
         stale_running: List[str] = []
         for run in open_runs:
             task_id, run_status = run.task_id, run.status
-            started_at = _coerce_utc_datetime(run.started_at)
+            started_at = started_by_id.get(task_id)
             try:
                 outcome = AsyncResult(task_id)
                 status = _STATUS_FOR_CELERY_STATE.get(outcome.state)
                 if status is not None:
-                    self._update_execution_completed(
+                    closed += int(self._close_open_execution(
                         db,
                         task_id,
                         status,
+                        expected_statuses=('queued', 'running'),
+                        started_at=started_at,
                         result=outcome.result if status == 'completed' else None,
                         error=str(outcome.result) if status == 'failed' else None,
-                    )
-                    closed += 1
+                    ))
                     continue
             except Exception:
                 db.rollback()
@@ -943,34 +945,53 @@ class TaskRegistryService:
             elif run_status == 'running' and age > STALE_RUNNING_RECONCILE_AFTER:
                 stale_running.append(task_id)
 
-        lost = {
-            task_id: 'Run lost: exceeded maximum task duration without reporting completion'
+        lost: Dict[str, tuple[tuple[str, ...], str]] = {
+            task_id: (('running',), 'Run lost: exceeded maximum task duration without reporting completion')
             for task_id in lost_running
         }
         if lost_queued:
             in_broker = still_in_broker(lost_queued, cache=False)
             gone = [task_id for task_id in lost_queued if in_broker.get(task_id) is False]
-            # A worker may have taken the message during the search; its row
-            # is running now, not lost.
-            still_queued = {
-                task_id for (task_id,) in db.query(TaskExecutionHistory.task_id).filter(
-                    TaskExecutionHistory.task_id.in_(gone),
-                    TaskExecutionHistory.status == 'queued',
-                )
-            } if gone else set()
             lost.update(
-                (task_id, 'Run lost: queued task is no longer in broker after timeout')
-                for task_id in gone if task_id in still_queued
+                (task_id, (('queued',), 'Run lost: queued task is no longer in broker after timeout'))
+                for task_id in gone
             )
         if stale_running:
-            lost.update(
-                (task_id, 'Run lost: worker stopped before completing task')
-                for task_id in _dead_running_task_ids(stale_running)
-            )
-        for task_id, error in lost.items():
+            for task_id in _dead_running_task_ids(stale_running):
+                # Re-check Celery after worker/broker inspection: a task that
+                # finished mid-pass now has a terminal outcome in the backend.
+                try:
+                    outcome = AsyncResult(task_id)
+                    terminal = _STATUS_FOR_CELERY_STATE.get(outcome.state)
+                except Exception:
+                    logger.warning("Could not re-check Celery state for run %s", task_id, exc_info=True)
+                    continue
+                if terminal is not None:
+                    try:
+                        closed += int(self._close_open_execution(
+                            db,
+                            task_id,
+                            terminal,
+                            expected_statuses=('queued', 'running'),
+                            started_at=started_by_id.get(task_id),
+                            result=outcome.result if terminal == 'completed' else None,
+                            error=str(outcome.result) if terminal == 'failed' else None,
+                        ))
+                    except Exception:
+                        db.rollback()
+                        logger.warning("Could not close finished run %s", task_id, exc_info=True)
+                    continue
+                lost[task_id] = (('running',), 'Run lost: worker stopped before completing task')
+        for task_id, (expected_statuses, error) in lost.items():
             try:
-                self._update_execution_completed(db, task_id, 'failed', error=error)
-                closed += 1
+                closed += int(self._close_open_execution(
+                    db,
+                    task_id,
+                    'failed',
+                    expected_statuses=expected_statuses,
+                    started_at=started_by_id.get(task_id),
+                    error=error,
+                ))
             except Exception:
                 db.rollback()
                 logger.warning("Could not close lost run %s", task_id, exc_info=True)
@@ -1160,6 +1181,42 @@ class TaskRegistryService:
         except Exception:
             logger.warning("Could not read Celery result for run %s", task_id, exc_info=True)
             return None
+
+    def _close_open_execution(
+        self,
+        db: Session,
+        task_id: str,
+        status: str,
+        *,
+        expected_statuses: tuple[str, ...],
+        started_at: Optional[datetime] = None,
+        result: Dict = None,
+        error: str = None,
+    ) -> bool:
+        """Atomically close an open execution row only while it still holds an
+        expected open status, so a concurrent worker completion is never clobbered."""
+        status, error = _outcome(status, result, error)
+        completed_at = datetime.now(timezone.utc)
+        values: Dict[str, Any] = {
+            'status': status,
+            'completed_at': completed_at,
+        }
+        if started_at is not None:
+            values['duration_seconds'] = (completed_at - started_at).total_seconds()
+        if result:
+            values['result_summary'] = _result_summary(result, task_id)
+        if error:
+            values['error_message'] = error
+        updated = (
+            db.query(TaskExecutionHistory)
+            .filter(
+                TaskExecutionHistory.task_id == task_id,
+                TaskExecutionHistory.status.in_(expected_statuses),
+            )
+            .update(values, synchronize_session=False)
+        )
+        db.commit()
+        return updated > 0
 
     def _update_execution_completed(
         self,

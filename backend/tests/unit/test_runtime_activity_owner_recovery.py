@@ -491,3 +491,88 @@ def test_stale_options_side_record_recovers_only_without_a_live_owner(
     )
 
     assert result["task_id"] == expected_owner
+
+
+def test_reconcile_keeps_live_official_universe_refresh_holding_data_fetch_lock(
+    db_session, monkeypatch
+):
+    """Official non-US universe refreshes hold DataFetchLock, not market_workload."""
+    from app.services import market_activity_service as module
+
+    _persist_activity_row(
+        db_session,
+        {
+            **_persisted_running_record(
+                stage_key="universe",
+                task_name="app.tasks.universe_tasks.refresh_official_market_universe",
+                task_id="hk-universe-1",
+                message="Refreshing HK universe",
+            ),
+            "market": "HK",
+        },
+    )
+    monkeypatch.setattr(
+        module,
+        "get_data_fetch_lock",
+        lambda: _FakeLock({"HK": {"task_id": "hk-universe-1"}}),
+    )
+    monkeypatch.setattr(module, "get_workload_coordination", lambda: _FakeCoordination({}))
+    monkeypatch.setattr(module, "_utcnow_iso", lambda: "2026-06-23T06:00:00+00:00")
+
+    assert module.reconcile_stale_market_activities(db_session) == 0
+    stored = module._load_market_activity(db_session, "HK")
+    assert stored["status"] == "running"
+    assert stored["task_id"] == "hk-universe-1"
+
+
+def test_reconcile_does_not_overwrite_a_completion_committed_mid_pass(
+    tmp_path, monkeypatch
+):
+    """Two-session race: a worker that commits completed while reconcile checks
+    Redis must keep its committed completion."""
+    from app.services import market_activity_service as module
+
+    db_url = f"sqlite:///{tmp_path / 'activity_race.db'}"
+    engine = create_engine(db_url)
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    reconciler_db = factory()
+    worker_db = factory()
+    try:
+        _persist_activity_row(
+            reconciler_db,
+            _persisted_running_record(
+                stage_key="scan",
+                task_name="app.interfaces.tasks.feature_store_tasks.build_daily_snapshot",
+                task_id="scan-race-1",
+                message="Running market scan",
+            ),
+        )
+
+        class _RacingCoordination:
+            def get_market_workload_holder(self, market=None):
+                module.mark_market_activity_completed(
+                    worker_db,
+                    market="US",
+                    stage_key="scan",
+                    lifecycle="daily_refresh",
+                    task_name="app.interfaces.tasks.feature_store_tasks.build_daily_snapshot",
+                    task_id="scan-race-1",
+                    message="Scan completed",
+                )
+                return None
+
+        monkeypatch.setattr(
+            module, "get_workload_coordination", lambda: _RacingCoordination()
+        )
+        monkeypatch.setattr(module, "_utcnow_iso", lambda: "2026-06-23T06:00:00+00:00")
+
+        assert module.reconcile_stale_market_activities(reconciler_db) == 0
+        worker_db.expire_all()
+        stored = module._load_market_activity(worker_db, "US")
+        assert stored["status"] == "completed"
+        assert stored["message"] == "Scan completed"
+    finally:
+        reconciler_db.close()
+        worker_db.close()
+        engine.dispose()

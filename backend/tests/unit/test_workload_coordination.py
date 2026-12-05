@@ -489,8 +489,8 @@ def test_pipeline_catch_up_count_is_per_market_session_and_outlives_a_weekend():
 
 
 def test_refunding_a_catch_up_takes_back_its_count():
-    coordination, mock_redis, _ = _make_coordination()
+    coordination, _mock_redis, mock_script = _make_coordination()
 
     coordination.refund_pipeline_catch_up("US", "2026-10-28")
 
-    mock_redis.decr.assert_called_once_with("pipeline_catch_up:us:2026-10-28")
+    mock_script.assert_called_once_with(keys=["pipeline_catch_up:us:2026-10-28"], args=[])

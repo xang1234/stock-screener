@@ -35,14 +35,15 @@ from ..wiring.bootstrap import get_data_fetch_lock, get_workload_coordination
 RUNTIME_ACTIVITY_CATEGORY = "runtime_activity"
 MARKET_ACTIVITY_KEY_PREFIX = "runtime.activity.market."
 # Stages whose tasks hold a lease, so an orphaned running record can be told
-# from a live one and replaced once stale. Prices and Options are checked
-# against the data-fetch lock (it carries the price heartbeat); the rest run
-# under serialized_market_workload or as a serialized data-fetch task, which
-# both hold the market workload lease. Market RS holds no lease: a long
-# activation could not be told from a dead one, so it is left out.
-DATA_FETCH_RUNTIME_STAGE_KEYS = frozenset({"prices", "options"})
+# from a live one and replaced once stale. Prices, Options, and Universe
+# refreshes hold the data-fetch lock (official non-US universe refreshes take
+# only that lock, not a market-workload lease); the rest run under
+# serialized_market_workload or serialized_data_fetch_task, which hold the
+# market workload lease. Market RS holds no lease: a long activation could not
+# be told from a dead one, so it is left out.
+DATA_FETCH_RUNTIME_STAGE_KEYS = frozenset({"prices", "options", "universe"})
 MARKET_WORKLOAD_RUNTIME_STAGE_KEYS = frozenset(
-    {"universe", "fundamentals", "groups", "snapshot", "scan", "breadth"}
+    {"fundamentals", "groups", "snapshot", "scan", "breadth"}
 )
 LEASE_BACKED_RUNTIME_STAGE_KEYS = DATA_FETCH_RUNTIME_STAGE_KEYS | MARKET_WORKLOAD_RUNTIME_STAGE_KEYS
 _LIVE_RUNTIME_TASK_LOOKUP_FAILED = object()
@@ -559,46 +560,55 @@ def reconcile_stale_market_activities(db: Session, *, now: datetime | None = Non
 
     Reading a stale row only labels it; this persists the outcome, so a
     market's row stops reading as running without waiting for its next stage
-    to replace it. Writes go through the reducer, so a new owner that took the
-    row meanwhile keeps it.
+    to replace it. Each write is a compare-and-swap on the serialized value
+    read before checking Redis, so a worker that completes and releases its
+    lease mid-pass keeps its committed state.
     """
     rows = (
-        db.query(AppSetting)
+        db.query(AppSetting.key, AppSetting.value)
         .filter(AppSetting.category == RUNTIME_ACTIVITY_CATEGORY)
         .filter(AppSetting.key.startswith(MARKET_ACTIVITY_KEY_PREFIX))
         .all()
     )
-    orphaned = []
-    for row in rows:
+    orphaned: list[tuple[str, str, dict[str, Any], RuntimeActivityRecord]] = []
+    for row_key, raw_value in rows:
         try:
-            record = _record_from_payload(json.loads(row.value))
+            existing_payload = json.loads(raw_value)
+            record = _record_from_payload(existing_payload)
         except (json.JSONDecodeError, TypeError):
             continue
         if record is not None and _is_orphaned_running_activity(record, now=now):
-            orphaned.append(record)
+            orphaned.append((row_key, raw_value, existing_payload, record))
     reconciled = 0
-    for record in orphaned:
-        result = _stage_market_activity(
-            db,
-            record.market,
-            _activity_payload(
-                market=record.market,
-                stage_key=record.stage_key,
-                lifecycle=record.lifecycle,
-                status="failed",
-                task_name=record.task_name,
-                task_id=record.task_id,
-                percent=record.percent,
-                current=record.current,
-                total=record.total,
-                message=(
-                    f"{record.message or 'Runtime activity'} - interrupted: no live "
-                    f"worker lease owns task {record.task_id or 'unknown'}."
-                ),
+    for row_key, raw_value, existing_payload, record in orphaned:
+        failed_update = _activity_payload(
+            market=record.market,
+            stage_key=record.stage_key,
+            lifecycle=record.lifecycle,
+            status="failed",
+            task_name=record.task_name,
+            task_id=record.task_id,
+            percent=record.percent,
+            current=record.current,
+            total=record.total,
+            message=(
+                f"{record.message or 'Runtime activity'} - interrupted: no live "
+                f"worker lease owns task {record.task_id or 'unknown'}."
             ),
         )
-        reconciled += result.get("status") == "failed"
-    if orphaned:
+        transition = reduce_market_activity(existing_payload, failed_update)
+        if not transition.should_persist or transition.record.status != "failed":
+            continue
+        encoded = json.dumps(
+            PersistedRuntimeActivity.from_record(transition.record).to_payload()
+        )
+        updated = (
+            db.query(AppSetting)
+            .filter(AppSetting.key == row_key, AppSetting.value == raw_value)
+            .update({"value": encoded}, synchronize_session=False)
+        )
+        reconciled += int(updated == 1)
+    if reconciled:
         db.commit()
     return reconciled
 

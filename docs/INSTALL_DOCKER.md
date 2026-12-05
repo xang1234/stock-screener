@@ -87,21 +87,21 @@ cp .env.docker.example .env.docker
 # 2. Pull the tagged release images
 ENABLED_MARKETS=US,HK,CN scripts/docker-compose-enabled-markets.sh --env-file .env.docker -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.release.yml pull
 
-# 3. Deploy without rebuilding locally
-ENABLED_MARKETS=US,HK,CN scripts/docker-compose-enabled-markets.sh --env-file .env.docker -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.release.yml up -d --no-build
+# 3. Deploy without rebuilding locally (--remove-orphans clears legacy per-market containers)
+ENABLED_MARKETS=US,HK,CN scripts/docker-compose-enabled-markets.sh --env-file .env.docker -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.release.yml up -d --no-build --remove-orphans
 ```
 
 For HTTPS on a standalone VPS, add the Caddy overlay:
 ```bash
 ENABLED_MARKETS=US,HK,CN scripts/docker-compose-enabled-markets.sh --env-file .env.docker -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.release.yml -f docker-compose.https.yml pull
-ENABLED_MARKETS=US,HK,CN scripts/docker-compose-enabled-markets.sh --env-file .env.docker -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.release.yml -f docker-compose.https.yml up -d --no-build
+ENABLED_MARKETS=US,HK,CN scripts/docker-compose-enabled-markets.sh --env-file .env.docker -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.release.yml -f docker-compose.https.yml up -d --no-build --remove-orphans
 ```
 
 ### Release and Rollback
 
 - Push to `main` to publish rolling `main`, `sha-*`, and `latest` image tags to GHCR
 - Push a git tag like `v1.3.0` to publish immutable release tags
-- **Deploy:** Set `APP_IMAGE_TAG=v1.3.0` in `.env.docker`, run `pull` + `up -d --no-build`
+- **Deploy:** Set `APP_IMAGE_TAG=v1.3.0` in `.env.docker`, run `pull` + `up -d --no-build --remove-orphans`
 - **Roll back:** Change `APP_IMAGE_TAG` to the previous tag and redeploy
 
 If the repository or package is private, authenticate first:

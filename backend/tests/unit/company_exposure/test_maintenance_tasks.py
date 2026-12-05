@@ -64,6 +64,14 @@ def test_beat_entries_target_the_research_queue_and_expire(entry, task, monkeypa
     assert entry not in _build_cache_warmup_beat_schedule([])
 
 
+def test_invalid_optional_exposure_knobs_do_not_block_beat_schedule_when_disabled(monkeypatch):
+    monkeypatch.setenv("EXPOSURE_RESEARCH_MODE", "disabled")
+    monkeypatch.setenv("EXPOSURE_LLM_DAILY_REQUEST_LIMIT", "not-an-int")
+
+    schedule = _build_cache_warmup_beat_schedule([])
+    assert "company-exposure-work" not in schedule
+
+
 @pytest.mark.case("R12")
 @pytest.mark.exposure_layer("unit")
 def test_hold_refresh_runs_with_research_disabled_and_calls_no_provider(dossier):

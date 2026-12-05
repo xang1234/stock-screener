@@ -916,6 +916,72 @@ def test_the_reconcile_task_closes_lost_runs_and_orphaned_activity(db_session, m
     assert json.loads(stored.value)["status"] == "failed"
 
 
+def test_reconcile_does_not_overwrite_run_completed_during_worker_check(tmp_path):
+    """A worker that commits completed after reconcile reads Celery STARTED
+    must not be overwritten with failed."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.database import Base
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'ledger_race.db'}")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    reconciler_db = factory()
+    worker_db = factory()
+    try:
+        task_id = _open_cleanup_run(reconciler_db, age=timedelta(minutes=45))
+
+        def racing_dead_check(ids):
+            worker_db.query(TaskExecutionHistory).filter_by(task_id=task_id).update(
+                {"status": "completed", "completed_at": datetime.now(timezone.utc)}
+            )
+            worker_db.commit()
+            return list(ids)
+
+        with (
+            patch("app.services.task_registry_service.AsyncResult") as async_result,
+            patch(
+                "app.services.task_registry_service._dead_running_task_ids",
+                side_effect=racing_dead_check,
+            ),
+        ):
+            async_result.return_value = SimpleNamespace(state="STARTED", result=None)
+            closed = TaskRegistryService().reconcile_open_runs(reconciler_db)
+
+        assert closed == 0
+        worker_db.expire_all()
+        row = worker_db.query(TaskExecutionHistory).filter_by(task_id=task_id).one()
+        assert row.status == "completed"
+        assert row.error_message is None
+    finally:
+        reconciler_db.close()
+        worker_db.close()
+        engine.dispose()
+
+
+def test_reconcile_records_success_if_celery_finishes_during_worker_check(db_session):
+    task_id = _open_cleanup_run(db_session, age=timedelta(minutes=45))
+    states = iter([
+        SimpleNamespace(state="STARTED", result=None),
+        SimpleNamespace(state="SUCCESS", result={"status": "ok"}),
+    ])
+
+    with (
+        patch(
+            "app.services.task_registry_service.AsyncResult",
+            side_effect=lambda _tid: next(states),
+        ),
+        patch(
+            "app.services.task_registry_service._dead_running_task_ids",
+            return_value=[task_id],
+        ),
+    ):
+        closed = TaskRegistryService().reconcile_open_runs(db_session)
+
+    assert closed == 1
+    assert _status_and_error(db_session, task_id) == ("completed", None)
+
+
 def test_status_endpoint_falls_back_to_celery_when_the_ledger_lost_the_result(db_session):
     # The Options page needs result.status; a NaN-bearing result is stored
     # without its summary, so the status endpoint must still return it.

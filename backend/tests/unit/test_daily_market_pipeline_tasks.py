@@ -1733,7 +1733,12 @@ def test_a_catch_up_dispatches_a_session_whose_slot_the_stack_missed(monkeypatch
         "task_id": "dispatch-1",
     }
     assert queued == [{
-        "kwargs": {"market": "US", "rerun_as_of_date": "2026-10-28", "rerun_attempt": 2},
+        "kwargs": {
+            "market": "US",
+            "rerun_as_of_date": "2026-10-28",
+            "rerun_attempt": 2,
+            "is_catch_up": True,
+        },
         "queue": "market_jobs_us",
     }]
 
@@ -1821,6 +1826,52 @@ def test_a_catch_up_the_broker_refused_does_not_spend_the_session_quota(monkeypa
 
     assert [outcome["status"] for outcome in outcomes] == ["queued", "queued", "skipped"]
     assert len(queued) == 2
+
+
+def test_overlapping_startup_and_beat_catch_ups_do_not_exhaust_session_quota(monkeypatch):
+    """Startup and Beat can both queue catch_up before either dispatcher claims
+    the chain. The duplicate dispatcher skips and refunds its count so a failed
+    first chain still gets its second retry."""
+    from app.tasks import daily_market_pipeline_tasks as module
+
+    claims = _ChainClaims()
+    published_chains = []
+    dispatched = _catch_up_ready(
+        monkeypatch,
+        module,
+        now=datetime(2026, 10, 29, 2, 30, tzinfo=_ET),
+        published=date(2026, 10, 27),
+        claims=claims,
+    )
+    monkeypatch.setattr(module, "_build_daily_market_pipeline_signatures", lambda *_a, **_kw: [])
+    monkeypatch.setattr(module, "_chain_task_ids", lambda _w: ["stage-1"])
+
+    class _FakeChain:
+        def apply_async(self, **options):
+            published_chains.append(options)
+            return SimpleNamespace(id=f"chain-{len(published_chains)}")
+
+    monkeypatch.setattr(module, "chain", lambda *_args: _FakeChain())
+
+    # Both startup and Beat catch-ups run before either dispatcher executes.
+    first = module.catch_up_daily_market_pipeline.run(market="US")
+    second = module.catch_up_daily_market_pipeline.run(market="US")
+    assert first["status"] == "queued"
+    assert second["status"] == "queued"
+    assert len(dispatched) == 2
+
+    # First dispatcher claims the chain; second skips and refunds its catch-up count.
+    run1 = module.queue_daily_market_pipeline.run(**dispatched[0]["kwargs"])
+    run2 = module.queue_daily_market_pipeline.run(**dispatched[1]["kwargs"])
+    assert run1["status"] == "queued"
+    assert run2["status"] == "skipped"
+    assert run2["reason"] == "market_pipeline_already_active"
+    assert claims.catch_ups == {("US", "2026-10-28"): 1}
+
+    # If the first chain fails and releases its claim, the next hourly catch-up still runs.
+    claims.holders.clear()
+    third = module.catch_up_daily_market_pipeline.run(market="US")
+    assert third["status"] == "queued"
 
 
 def test_the_published_session_is_read_from_the_market_pointer(monkeypatch):

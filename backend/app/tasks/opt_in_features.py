@@ -16,3 +16,10 @@ def theme_development_tracking_enabled() -> bool:
 
 def live_attachment_preparation_enabled() -> bool:
     return _enabled("LIVE_ATTACHMENT_PREPARATION_ENABLED")
+
+
+def exposure_research_enabled() -> bool:
+    """Read only EXPOSURE_RESEARCH_MODE so invalid optional research knobs
+    never prevent Celery workers from importing app.celery_app."""
+    mode = os.environ.get("EXPOSURE_RESEARCH_MODE", "disabled").strip().lower()
+    return bool(mode) and mode != "disabled"

@@ -502,9 +502,8 @@ def _build_cache_warmup_beat_schedule(enabled_markets: list[str]) -> dict:
     no worker serves piles messages up, and a served one only answers
     "disabled".
     """
-    from .config.exposure_settings import ExposureSettings
-    from .domain.company_exposure.contracts import ResearchMode
     from .tasks.opt_in_features import (
+        exposure_research_enabled,
         live_attachment_preparation_enabled,
         theme_development_tracking_enabled,
     )
@@ -690,7 +689,7 @@ def _build_cache_warmup_beat_schedule(enabled_markets: list[str]) -> dict:
                 'schedule': crontab(hour=3, minute=41),
                 'options': {'queue': 'exposure_research', 'expires': 3600},
             },
-        } if ExposureSettings().research_mode != ResearchMode.DISABLED else {}),
+        } if exposure_research_enabled() else {}),
 
         # Weekly cleanup of orphaned scans (cancelled, stale running/queued,
         # daily scans of deleted watchlists) and of `scan:<id>` snapshot rows

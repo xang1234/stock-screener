@@ -107,6 +107,15 @@ return redis.call('del', KEYS[1])
 """
 
 
+_REFUND_CATCH_UP_LUA = """
+local val = tonumber(redis.call('get', KEYS[1]) or '0')
+if val and val > 0 then
+    return redis.call('decr', KEYS[1])
+end
+return 0
+"""
+
+
 # Keyed by token, not market, and left to expire after release: a heartbeat
 # that read an old holder still finds that chain's ids, and its owner-checked
 # renew or release then leaves the newer claim alone.
@@ -173,6 +182,7 @@ class WorkloadCoordination:
         self._release_missing_chain_script = self.redis.register_script(
             _RELEASE_MISSING_PIPELINE_CHAIN_LUA
         )
+        self._refund_catch_up_script = self.redis.register_script(_REFUND_CATCH_UP_LUA)
 
     def _acquire(self, key: str, task_name: str, task_id: str) -> Tuple[bool, bool]:
         if task_id != "unknown":
@@ -282,9 +292,8 @@ class WorkloadCoordination:
         return int(count)
 
     def refund_pipeline_catch_up(self, market: Optional[str], session: str) -> None:
-        """Take back a count whose dispatch never reached the broker."""
-        # ponytail: unclamped; it follows its own INCR, under a 14-day TTL.
-        self.redis.decr(_pipeline_catch_up_key(market, session))
+        """Take back a catch-up count that never launched a chain, clamped at 0."""
+        self._refund_catch_up_script(keys=[_pipeline_catch_up_key(market, session)], args=[])
 
     def get_pipeline_chain_task_ids(self, token: str) -> Optional[list[str]]:
         """The chain's stage ids in order; None for a claim taken before #605."""
