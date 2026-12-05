@@ -72,6 +72,16 @@ def test_invalid_optional_exposure_knobs_do_not_block_beat_schedule_when_disable
     assert "company-exposure-work" not in schedule
 
 
+def test_beat_schedule_reads_exposure_research_mode_from_dotenv(tmp_path, monkeypatch):
+    monkeypatch.delenv("EXPOSURE_RESEARCH_MODE", raising=False)
+    monkeypatch.setenv("EXPOSURE_LLM_DAILY_REQUEST_LIMIT", "not-an-int")
+    (tmp_path / ".env").write_text("EXPOSURE_RESEARCH_MODE=shadow\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    schedule = _build_cache_warmup_beat_schedule([])
+    assert "company-exposure-work" in schedule
+
+
 @pytest.mark.case("R12")
 @pytest.mark.exposure_layer("unit")
 def test_hold_refresh_runs_with_research_disabled_and_calls_no_provider(dossier):

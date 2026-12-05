@@ -1798,7 +1798,7 @@ def test_catch_ups_of_a_chain_that_keeps_failing_stop_after_two(monkeypatch):
     assert [outcome["status"] for outcome in outcomes] == ["queued", "queued", "skipped"]
     assert outcomes[2]["reason"] == "exhausted"
     assert len(queued) == 2
-    assert claims.catch_ups == {("US", "2026-10-28"): 3}
+    assert claims.catch_ups == {("US", "2026-10-28"): 2}
 
 
 def test_a_catch_up_the_broker_refused_does_not_spend_the_session_quota(monkeypatch):
@@ -1872,6 +1872,43 @@ def test_overlapping_startup_and_beat_catch_ups_do_not_exhaust_session_quota(mon
     claims.holders.clear()
     third = module.catch_up_daily_market_pipeline.run(market="US")
     assert third["status"] == "queued"
+
+
+def test_rejected_catch_up_and_preflight_db_error_do_not_exhaust_remaining_quota(monkeypatch):
+    """With 1 attempt used, an overlapping rejected catch-up must not inflate
+    the counter past 2, and a DB failure during dispatcher preflight must
+    refund its reservation so the second retry still runs."""
+    from app.tasks import daily_market_pipeline_tasks as module
+
+    claims = _ChainClaims()
+    claims.catch_ups[("US", "2026-10-28")] = 1
+    dispatched = _catch_up_ready(
+        monkeypatch,
+        module,
+        now=datetime(2026, 10, 29, 2, 30, tzinfo=_ET),
+        published=date(2026, 10, 27),
+        claims=claims,
+    )
+
+    admitted = module.catch_up_daily_market_pipeline.run(market="US")
+    rejected = module.catch_up_daily_market_pipeline.run(market="US")
+    assert admitted["status"] == "queued"
+    assert rejected["status"] == "skipped"
+    assert rejected["reason"] == "exhausted"
+    assert claims.catch_ups == {("US", "2026-10-28"): 2}
+
+    # Preflight DB failure on the admitted dispatcher refunds the reservation back to 1.
+    def failing_bootstrap(_market):
+        raise RuntimeError("db temporarily unavailable")
+
+    monkeypatch.setattr(module, "_local_runtime_bootstrap_blocker", failing_bootstrap)
+    with pytest.raises(RuntimeError, match="db temporarily unavailable"):
+        module.queue_daily_market_pipeline.run(**dispatched[0]["kwargs"])
+    assert claims.catch_ups == {("US", "2026-10-28"): 1}
+
+    monkeypatch.setattr(module, "_local_runtime_bootstrap_blocker", lambda _market: None)
+    retry = module.catch_up_daily_market_pipeline.run(market="US")
+    assert retry["status"] == "queued"
 
 
 def test_the_published_session_is_read_from_the_market_pointer(monkeypatch):

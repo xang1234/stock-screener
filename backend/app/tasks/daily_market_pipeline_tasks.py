@@ -921,115 +921,114 @@ def queue_daily_market_pipeline(
     from app.services.runtime_preferences_service import is_market_enabled_now
 
     market_code = _normalize_pipeline_market(market)
-    bootstrap_blocker = _local_runtime_bootstrap_blocker(market_code)
-    if bootstrap_blocker is not None:
-        _refund_catch_up_if_needed(market_code, rerun_as_of_date, is_catch_up)
-        return bootstrap_blocker
-
-    if not is_market_enabled_now(market_code):
-        _refund_catch_up_if_needed(market_code, rerun_as_of_date, is_catch_up)
-        return {
-            "status": "skipped",
-            "reason": f"market {market_code} is disabled in local runtime preferences",
-            "market": market_code,
-            "timestamp": datetime.now().isoformat(),
-        }
-
-    holder = _market_pipeline_active(market_code)
-    if holder:
-        _refund_catch_up_if_needed(market_code, rerun_as_of_date, is_catch_up)
-        return {
-            "status": "skipped",
-            "reason": "market_pipeline_already_active",
-            "market": market_code,
-            "active_task_name": holder.get("task_name"),
-            "active_task_id": holder.get("task_id"),
-            "timestamp": datetime.now().isoformat(),
-        }
-
-    calendar = MarketCalendarService()
-    today = calendar.market_now(market_code).date()
-    if rerun_as_of_date is None and not calendar.is_trading_day(market_code, today):
-        return {
-            "status": "skipped",
-            "reason": "not_trading_day",
-            "market": market_code,
-            "as_of_date": today.isoformat(),
-            "timestamp": datetime.now().isoformat(),
-        }
-
-    trading_day = calendar.last_completed_trading_day(market_code)
-    if rerun_as_of_date is not None:
-        if trading_day.isoformat() != rerun_as_of_date:
-            _refund_catch_up_if_needed(market_code, rerun_as_of_date, is_catch_up)
-            return {
-                "status": "skipped",
-                "reason": "rerun_session_advanced",
-                "market": market_code,
-                "as_of_date": trading_day.isoformat(),
-                "rerun_as_of_date": rerun_as_of_date,
-                "timestamp": datetime.now().isoformat(),
-            }
-        if _session_open_or_due(calendar, market_code, trading_day):
-            _refund_catch_up_if_needed(market_code, rerun_as_of_date, is_catch_up)
-            return {
-                "status": "skipped",
-                "reason": "market_open",
-                "market": market_code,
-                "as_of_date": trading_day.isoformat(),
-                "timestamp": datetime.now().isoformat(),
-            }
-    signatures = _build_daily_market_pipeline_signatures(
-        market_code, trading_day, rerun_attempt=rerun_attempt
-    )
-    token = uuid4().hex
-    # Built before claiming, so nothing between the claim and the publish's
-    # try can raise and leak the claim.
-    release = release_daily_market_pipeline_claim.si(market=market_code, token=token).set(
-        queue=market_jobs_queue_for_market(market_code)
-    )
-    # Frozen before claiming, so the claim records the ids it will publish
-    # with; the heartbeat reads them to tell whether the chain is alive.
-    tracked = chain(*signatures, release)
-    task_ids = _chain_task_ids(tracked)
-    claims, claimed = _claim_pipeline_chain(market_code, token, task_ids)
-    chain_holder = None
-    if claimed is False:
-        chain_holder = _pipeline_chain_holder(claims, market_code)
-        if chain_holder is None:
-            # Freed between SET NX and GET: nothing is running, so try once more.
-            claims, claimed = _claim_pipeline_chain(market_code, token, task_ids)
-            if claimed is False:
-                chain_holder = _pipeline_chain_holder(claims, market_code) or {}
-    if claimed is False:
-        _refund_catch_up_if_needed(market_code, rerun_as_of_date, is_catch_up)
-        return {
-            "status": "skipped",
-            "reason": "market_pipeline_already_active",
-            "market": market_code,
-            # The claim token, not a Celery task id.
-            "active_chain_token": chain_holder.get("task_id"),
-            "active_since": chain_holder.get("started_at"),
-            "timestamp": datetime.now().isoformat(),
-        }
-    publish_options: dict = {}
-    workflow = tracked if claimed else chain(*signatures)
-    if claimed:
-        publish_options["link_error"] = release
-
+    dispatched = False
     try:
-        task = workflow.apply_async(**publish_options)
-    except Exception:
+        bootstrap_blocker = _local_runtime_bootstrap_blocker(market_code)
+        if bootstrap_blocker is not None:
+            return bootstrap_blocker
+
+        if not is_market_enabled_now(market_code):
+            return {
+                "status": "skipped",
+                "reason": f"market {market_code} is disabled in local runtime preferences",
+                "market": market_code,
+                "timestamp": datetime.now().isoformat(),
+            }
+
+        holder = _market_pipeline_active(market_code)
+        if holder:
+            return {
+                "status": "skipped",
+                "reason": "market_pipeline_already_active",
+                "market": market_code,
+                "active_task_name": holder.get("task_name"),
+                "active_task_id": holder.get("task_id"),
+                "timestamp": datetime.now().isoformat(),
+            }
+
+        calendar = MarketCalendarService()
+        today = calendar.market_now(market_code).date()
+        if rerun_as_of_date is None and not calendar.is_trading_day(market_code, today):
+            return {
+                "status": "skipped",
+                "reason": "not_trading_day",
+                "market": market_code,
+                "as_of_date": today.isoformat(),
+                "timestamp": datetime.now().isoformat(),
+            }
+
+        trading_day = calendar.last_completed_trading_day(market_code)
+        if rerun_as_of_date is not None:
+            if trading_day.isoformat() != rerun_as_of_date:
+                return {
+                    "status": "skipped",
+                    "reason": "rerun_session_advanced",
+                    "market": market_code,
+                    "as_of_date": trading_day.isoformat(),
+                    "rerun_as_of_date": rerun_as_of_date,
+                    "timestamp": datetime.now().isoformat(),
+                }
+            if _session_open_or_due(calendar, market_code, trading_day):
+                return {
+                    "status": "skipped",
+                    "reason": "market_open",
+                    "market": market_code,
+                    "as_of_date": trading_day.isoformat(),
+                    "timestamp": datetime.now().isoformat(),
+                }
+        signatures = _build_daily_market_pipeline_signatures(
+            market_code, trading_day, rerun_attempt=rerun_attempt
+        )
+        token = uuid4().hex
+        # Built before claiming, so nothing between the claim and the publish's
+        # try can raise and leak the claim.
+        release = release_daily_market_pipeline_claim.si(market=market_code, token=token).set(
+            queue=market_jobs_queue_for_market(market_code)
+        )
+        # Frozen before claiming, so the claim records the ids it will publish
+        # with; the heartbeat reads them to tell whether the chain is alive.
+        tracked = chain(*signatures, release)
+        task_ids = _chain_task_ids(tracked)
+        claims, claimed = _claim_pipeline_chain(market_code, token, task_ids)
+        chain_holder = None
+        if claimed is False:
+            chain_holder = _pipeline_chain_holder(claims, market_code)
+            if chain_holder is None:
+                # Freed between SET NX and GET: nothing is running, so try once more.
+                claims, claimed = _claim_pipeline_chain(market_code, token, task_ids)
+                if claimed is False:
+                    chain_holder = _pipeline_chain_holder(claims, market_code) or {}
+        if claimed is False:
+            return {
+                "status": "skipped",
+                "reason": "market_pipeline_already_active",
+                "market": market_code,
+                # The claim token, not a Celery task id.
+                "active_chain_token": chain_holder.get("task_id"),
+                "active_since": chain_holder.get("started_at"),
+                "timestamp": datetime.now().isoformat(),
+            }
+        publish_options: dict = {}
+        workflow = tracked if claimed else chain(*signatures)
         if claimed:
-            try:
-                claims.release_pipeline_chain(token, market=market_code)
-            except Exception:
-                # Keep the publish error; the claim's TTL frees it regardless.
-                logger.warning(
-                    "Could not release the %s pipeline chain claim", market_code, exc_info=True
-                )
-        _refund_catch_up_if_needed(market_code, rerun_as_of_date, is_catch_up)
-        raise
+            publish_options["link_error"] = release
+
+        try:
+            task = workflow.apply_async(**publish_options)
+        except Exception:
+            if claimed:
+                try:
+                    claims.release_pipeline_chain(token, market=market_code)
+                except Exception:
+                    # Keep the publish error; the claim's TTL frees it regardless.
+                    logger.warning(
+                        "Could not release the %s pipeline chain claim", market_code, exc_info=True
+                    )
+            raise
+        dispatched = True
+    finally:
+        if not dispatched:
+            _refund_catch_up_if_needed(market_code, rerun_as_of_date, is_catch_up)
     logger.info(
         "Queued daily market pipeline",
         extra={"market": market_code, "task_id": task.id, "as_of_date": trading_day.isoformat()},
@@ -1104,10 +1103,13 @@ def catch_up_daily_market_pipeline(*, market: str) -> dict:
     else:
         reason = None
     # Counted last, once every check the dispatcher repeats has passed.
+    # Refund immediately when over the cap so rejected checks never inflate
+    # the counter above _MAX_CATCH_UPS and defeat later refunds.
     if reason is None and (
         _pipeline_chain_claims().count_pipeline_catch_up(market_code, session.isoformat())
         > _MAX_CATCH_UPS
     ):
+        _refund_catch_up_if_needed(market_code, session.isoformat(), True)
         reason = "exhausted"
 
     outcome = {

@@ -982,6 +982,41 @@ def test_reconcile_records_success_if_celery_finishes_during_worker_check(db_ses
     assert _status_and_error(db_session, task_id) == ("completed", None)
 
 
+def test_reconcile_leaves_live_retry_open_when_celery_moves_retry_to_started(db_session):
+    task_id = _open_cleanup_run(db_session, age=timedelta(minutes=45))
+    states = iter([
+        SimpleNamespace(state="RETRY", result=None),
+        SimpleNamespace(state="STARTED", result=None),
+    ])
+
+    with (
+        patch(
+            "app.services.task_registry_service.AsyncResult",
+            side_effect=lambda _tid: next(states),
+        ),
+        patch(
+            "app.services.task_registry_service._dead_running_task_ids",
+            return_value=[task_id],
+        ),
+    ):
+        closed = TaskRegistryService().reconcile_open_runs(db_session)
+
+    assert closed == 0
+    assert _status_and_error(db_session, task_id) == ("running", None)
+
+
+def test_record_task_run_clears_stale_error_message_on_later_completion(db_session):
+    task_id = _open_cleanup_run(db_session, age=timedelta(minutes=45))
+    db_session.query(TaskExecutionHistory).filter_by(task_id=task_id).update(
+        {"status": "failed", "error_message": "Run lost: stale"}
+    )
+    db_session.commit()
+
+    _finish(CLEANUP, task_id, {}, state="SUCCESS", retval={"status": "ok"})
+
+    assert _status_and_error(db_session, task_id) == ("completed", None)
+
+
 def test_status_endpoint_falls_back_to_celery_when_the_ledger_lost_the_result(db_session):
     # The Options page needs result.status; a NaN-bearing result is stored
     # without its summary, so the status endpoint must still return it.

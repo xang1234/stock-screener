@@ -731,6 +731,8 @@ def record_task_run(
                 row.result_summary = _result_summary(result, task_id)
                 if error:
                     row.error_message = error
+                elif status == 'completed':
+                    row.error_message = None
             db.commit()
     except Exception:
         logger.warning("Failed to record %s run %s as %s", task_name, task_id, status, exc_info=True)
@@ -914,6 +916,7 @@ class TaskRegistryService:
             TaskExecutionHistory.task_id.isnot(None),
         ).all()
         started_by_id = {run.task_id: _coerce_utc_datetime(run.started_at) for run in open_runs}
+        initial_states: Dict[str, str] = {}
         closed = 0
         lost_queued: List[str] = []
         lost_running: List[str] = []
@@ -923,6 +926,7 @@ class TaskRegistryService:
             started_at = started_by_id.get(task_id)
             try:
                 outcome = AsyncResult(task_id)
+                initial_states[task_id] = outcome.state
                 status = _STATUS_FOR_CELERY_STATE.get(outcome.state)
                 if status is not None:
                     closed += int(self._close_open_execution(
@@ -959,10 +963,12 @@ class TaskRegistryService:
         if stale_running:
             for task_id in _dead_running_task_ids(stale_running):
                 # Re-check Celery after worker/broker inspection: a task that
-                # finished mid-pass now has a terminal outcome in the backend.
+                # finished mid-pass now has a terminal outcome, and one whose
+                # state moved (e.g. RETRY -> STARTED) was just taken by a live worker.
                 try:
                     outcome = AsyncResult(task_id)
-                    terminal = _STATUS_FOR_CELERY_STATE.get(outcome.state)
+                    rechecked_state = outcome.state
+                    terminal = _STATUS_FOR_CELERY_STATE.get(rechecked_state)
                 except Exception:
                     logger.warning("Could not re-check Celery state for run %s", task_id, exc_info=True)
                     continue
@@ -980,6 +986,8 @@ class TaskRegistryService:
                     except Exception:
                         db.rollback()
                         logger.warning("Could not close finished run %s", task_id, exc_info=True)
+                    continue
+                if rechecked_state != initial_states.get(task_id):
                     continue
                 lost[task_id] = (('running',), 'Run lost: worker stopped before completing task')
         for task_id, (expected_statuses, error) in lost.items():
