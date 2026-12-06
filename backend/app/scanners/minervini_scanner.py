@@ -544,10 +544,9 @@ class MinerviniScanner(BaseStockScreener):
         Scoring weights:
         - RS Rating: 20 points
         - Stage 2: 20 points
-        - MA Alignment: 15 points
-        - 200-day MA Trend: 10 points (included in MA score)
+        - MA Alignment, including the 200-day MA trend: 25 points
         - 52-week Position: 15 points
-        - VCP Pattern: 20 points (optional)
+        - VCP Pattern: 20 points (optional; without it the other 80 scale to 100)
         """
         score = 0
         breakdown = {}
@@ -588,9 +587,9 @@ class MinerviniScanner(BaseStockScreener):
             "passes": stage == 2,
         }
 
-        # 3. MA Alignment (15 points)
+        # 3. MA Alignment (25 points)
         ma_score = ma_analysis["minervini_ma_score"]
-        ma_points = (ma_score / 100) * 15
+        ma_points = (ma_score / 100) * 25
 
         score += ma_points
         breakdown["ma_alignment"] = {
