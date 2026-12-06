@@ -556,3 +556,136 @@ def test_bootstrap_balanced_market_rs_retries_transient_database_error(monkeypat
     retry.assert_called_once_with(module.bootstrap_balanced_market_rs, error)
     failed.assert_not_called()
     db.close.assert_called_once_with()
+
+
+def test_bootstrap_balanced_market_rs_nested_build_daily_snapshot_reenters_market_lease(
+    monkeypatch,
+):
+    from app.tasks import workload_coordination as coord_module
+    from app.interfaces.tasks import feature_store_tasks
+
+    module, _db, _calendar, executor, _started, completed, failed = (
+        _patch_bootstrap_rollout_dependencies(monkeypatch)
+    )
+    # Use a non-reentrant-on-unknown lock store matching real WorkloadCoordination._acquire.
+    held: dict[str, str] = {}
+
+    class _RealLikeCoord:
+        def acquire_market_workload(self, task_name, task_id, *, market=None):
+            key = coord_module._market_workload_key(market)
+            if task_id != "unknown" and held.get(key) == task_id:
+                return True, True
+            if key in held:
+                return False, False
+            held[key] = task_id
+            return True, False
+
+        def release_market_workload(self, task_id, *, market=None):
+            key = coord_module._market_workload_key(market)
+            if held.get(key) == task_id:
+                held.pop(key, None)
+            return True
+
+        def renew_market_workload(self, task_id, *, market=None):
+            return held.get(coord_module._market_workload_key(market)) == task_id
+
+        def get_market_workload_holder(self, market=None):
+            key = coord_module._market_workload_key(market)
+            return {"task_name": "bootstrap_balanced_market_rs", "task_id": held[key]} if key in held else None
+
+    monkeypatch.setattr("app.wiring.bootstrap.get_workload_coordination", lambda: _RealLikeCoord())
+    inner_reached = []
+    monkeypatch.setattr(
+        feature_store_tasks,
+        "build_daily_snapshot",
+        coord_module.serialized_market_workload("build_daily_snapshot")(
+            lambda *, market: inner_reached.append(market) or {"status": "published", "run_id": 7}
+        ),
+    )
+
+    def run_executor(*_args, **_kwargs):
+        # Mirrors build_balanced_feature_snapshot calling build_daily_snapshot.run(market="US").
+        res = feature_store_tasks.build_daily_snapshot(market="US")
+        assert res["status"] == "published"
+        return executor.execute.return_value
+
+    executor.execute.side_effect = run_executor
+    result = module.bootstrap_balanced_market_rs.run(market="US")
+
+    assert result["status"] == "activated"
+    assert inner_reached == ["US"]
+    assert held == {}
+    completed.assert_called_once()
+    failed.assert_not_called()
+
+
+def test_calculate_market_rs_snapshot_invalid_market_returns_structured_error(monkeypatch):
+    from app.tasks import market_rs_tasks as module
+    from app.tasks import workload_coordination as coord_module
+
+    class _StrictCoord:
+        def acquire_market_workload(self, task_name, task_id, *, market=None):
+            coord_module._market_workload_key(market)
+            return True, False
+
+        def release_market_workload(self, task_id, *, market=None):
+            return True
+
+        def renew_market_workload(self, task_id, *, market=None):
+            return True
+
+    monkeypatch.setattr("app.wiring.bootstrap.get_workload_coordination", lambda: _StrictCoord())
+
+    result = module.calculate_market_rs_snapshot.run(market="ZZ", calculation_date="2026-04-10")
+
+    assert result["status"] == "failed"
+    assert result["reason_code"] == "invalid_market"
+
+
+def test_bootstrap_balanced_market_rs_transient_retry_survives_prior_lease_waits(monkeypatch):
+    module, _db, _calendar, executor, _started, _completed, failed = (
+        _patch_bootstrap_rollout_dependencies(monkeypatch)
+    )
+    executor.execute.side_effect = ConnectionError("transient blip")
+    retry_calls = []
+
+    def fake_retry(*, exc, countdown, max_retries):
+        retry_calls.append((exc, countdown, max_retries))
+        if retries_seen >= max_retries:
+            raise RuntimeError("max retries exceeded")
+        raise RuntimeError("scheduled retry")
+
+    retries_seen = 2
+    monkeypatch.setattr(module.bootstrap_balanced_market_rs, "retry", fake_retry)
+    module.bootstrap_balanced_market_rs.push_request(id="task-rs-1", retries=retries_seen)
+    try:
+        with pytest.raises(RuntimeError, match="scheduled retry"):
+            module.bootstrap_balanced_market_rs.run(market="US")
+    finally:
+        module.bootstrap_balanced_market_rs.pop_request()
+
+    assert len(retry_calls) == 1
+    assert retry_calls[0][2] > 2
+    failed.assert_not_called()
+
+
+def test_bootstrap_balanced_market_rs_marks_activity_failed_when_retries_exhausted(
+    monkeypatch,
+):
+    from celery.exceptions import MaxRetriesExceededError
+
+    module, _db, _calendar, executor, _started, _completed, failed = (
+        _patch_bootstrap_rollout_dependencies(monkeypatch)
+    )
+    executor.execute.side_effect = ConnectionError("still down")
+    monkeypatch.setattr(
+        module.bootstrap_balanced_market_rs,
+        "retry",
+        MagicMock(side_effect=MaxRetriesExceededError("exhausted")),
+    )
+
+    with pytest.raises(ConnectionError, match="still down"):
+        module.bootstrap_balanced_market_rs.run(market="US")
+
+    failed.assert_called_once()
+    assert "still down" in failed.call_args.kwargs["message"]

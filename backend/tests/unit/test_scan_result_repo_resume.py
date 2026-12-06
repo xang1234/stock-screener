@@ -136,3 +136,50 @@ def test_rs_audits_come_from_sql_without_loading_details(db_session, repo):
     (select,) = [sql for sql in statements if "scan_results" in sql]
     # Only JSON paths into details are read; the whole blob never leaves the DB.
     assert re.search(r"scan_results\.details(?!\s*->)", select) is None
+
+
+def test_list_symbols_by_scan_id_uppercases_stored_symbols(db_session, repo):
+    db_session.add(
+        ScanResult(
+            scan_id="s-lower",
+            symbol="aapl",
+            composite_score=80.0,
+            details={"passes_template": True},
+        )
+    )
+    db_session.commit()
+
+    assert repo.list_symbols_by_scan_id("s-lower") == frozenset({"AAPL"})
+
+
+def test_sqlalchemy_per_chunk_passed_stocks_update_preserves_concurrent_cancel(tmp_path):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.database import Base
+    from app.models.scan_result import Scan
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'cancel.db'}")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    db1, db2 = Session(), Session()
+    try:
+        scan = Scan(scan_id="scan-cancel", status="running", total_stocks=4, passed_stocks=0)
+        db1.add(scan)
+        db1.commit()
+
+        # Simulate another connection cancelling the scan mid-chunk.
+        db2.query(Scan).filter_by(scan_id="scan-cancel").update({"status": "cancelled"})
+        db2.commit()
+
+        # Setting only passed_stocks must not overwrite status back to "running".
+        scan.passed_stocks = 2
+        db1.commit()
+
+        db2.expire_all()
+        reloaded = db2.query(Scan).filter_by(scan_id="scan-cancel").one()
+        assert reloaded.status == "cancelled"
+        assert reloaded.passed_stocks == 2
+    finally:
+        db1.close()
+        db2.close()
+        engine.dispose()

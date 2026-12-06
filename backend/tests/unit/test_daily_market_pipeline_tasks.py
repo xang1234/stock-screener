@@ -1555,6 +1555,34 @@ def test_ensure_benchmark_prices_waits_while_another_task_holds_the_market(monke
     assert fetches == []
 
 
+def test_ensure_benchmark_prices_retries_when_data_fetch_lock_is_busy(monkeypatch):
+    from app.tasks import daily_market_pipeline_tasks as module
+
+    _price_rows(monkeypatch, module, [])
+
+    class _BusyDataFetchLock:
+        def acquire(self, _task_name, _task_id, *, market=None):
+            return False, False
+
+        def get_current_task(self, *, market=None):
+            return {"task_name": "smart_refresh_cache", "task_id": "other-task"}
+
+        def get_current_holder(self, *, market=None):
+            return {"task_name": "smart_refresh_cache", "task_id": "other-task"}
+
+    monkeypatch.setattr("app.wiring.bootstrap.get_data_fetch_lock", lambda: _BusyDataFetchLock())
+    fetches = []
+    monkeypatch.setattr(module, "_refetch_prices", lambda market, symbols: fetches.append(symbols))
+
+    # Must retry rather than returning already_running (which would make guard_price_refresh abort the pipeline).
+    with pytest.raises(RuntimeError, match="waiting_for_data_fetch_lock:us"):
+        module.ensure_benchmark_prices.run(
+            {"status": "completed", "refreshed": 10, "total": 10}, market="US", as_of_date="2026-03-16",
+        )
+
+    assert fetches == []
+
+
 def test_refetch_prices_runs_the_candidates_through_the_bulk_price_path(monkeypatch):
     import pandas as pd
 

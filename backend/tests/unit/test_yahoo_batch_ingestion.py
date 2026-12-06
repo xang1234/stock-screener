@@ -1348,6 +1348,23 @@ def test_track_symbol_failures_isolates_a_row_the_database_cannot_update(monkeyp
     }
 
 
+def test_track_symbol_failures_normalizes_lowercase_symbols(monkeypatch):
+    _engine, session_factory = _universe_rows(monkeypatch, [("AAPL", 2), ("DEAD", 4), ("SICK", 1)])
+
+    _track_symbol_failures(
+        _ThresholdOnlyPriceCache(),
+        successes=[" aapl "],
+        failures=["dead", "sick"],
+        failure_details={"dead": _NO_DATA, "sick": "HTTP Error 500"},
+    )
+
+    assert _universe_state(session_factory) == {
+        "AAPL": (0, UNIVERSE_STATUS_ACTIVE, True),
+        "DEAD": (5, UNIVERSE_STATUS_INACTIVE_NO_DATA, False),
+        "SICK": (2, UNIVERSE_STATUS_ACTIVE, False),
+    }
+
+
 def test_get_many_without_redis_uses_bulk_database_fallback(monkeypatch):
     service = PriceCacheService(redis_client=None, session_factory=lambda: MagicMock())
     service._redis_client = None
