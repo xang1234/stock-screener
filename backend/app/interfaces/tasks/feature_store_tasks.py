@@ -1024,6 +1024,9 @@ def build_daily_snapshot(
                 "status": "skipped",
                 "reason": "deferred",
             }
+        elif result.group_metadata is not None:
+            # The rows were inserted with their group fields before publication.
+            metadata_refresh_stats = result.group_metadata
         else:
             metadata_refresh_stats = _enrich_feature_run_with_ibd_metadata(
                 feature_run_id=result.run_id,
