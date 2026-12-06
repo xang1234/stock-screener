@@ -55,3 +55,20 @@ def test_zero_beta_and_zero_rs_still_produce_adjusted_rs():
     assert metrics["beta"] == 0.0
     assert metrics["beta_adj_rs"] == 80.0
     assert metrics["beta_adj_rs_1m"] == 0.0
+
+
+def test_mixed_timezone_indexes_still_align_by_trading_date():
+    benchmark = _benchmark()
+    stock = _stock_with_beta(benchmark, 1.5)
+    stock.index = stock.index.tz_localize("America/New_York")
+
+    assert BetaCalculator().calculate_beta(stock, benchmark) == pytest.approx(1.5, abs=0.01)
+
+
+def test_duplicate_dates_keep_latest_close_without_failing():
+    benchmark = _benchmark()
+    stock = _stock_with_beta(benchmark, 1.5)
+    dup = pd.Series([stock.iloc[-1]], index=[stock.index[-1]])
+    stock_with_dup = pd.concat([stock, dup])
+
+    assert BetaCalculator().calculate_beta(stock_with_dup, benchmark) == pytest.approx(1.5, abs=0.01)
