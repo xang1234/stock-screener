@@ -110,16 +110,11 @@ class CANSLIMScanner(BaseStockScreener):
                 else float(prices_chrono.iloc[-1])
             )
 
-            # Reverse for calculations expecting most recent first
+            # Most recent first, for the 52-week high lookup
             prices = (
                 precomputed.close_rev
                 if precomputed is not None and precomputed.close_rev is not None
                 else prices_chrono[::-1].reset_index(drop=True)
-            )
-            volumes = (
-                precomputed.volume_rev
-                if precomputed is not None and precomputed.volume_rev is not None
-                else volumes_chrono[::-1].reset_index(drop=True)
             )
             rs_ratings = (
                 precomputed.rs_ratings
