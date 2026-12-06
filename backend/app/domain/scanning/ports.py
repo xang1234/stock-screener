@@ -114,6 +114,7 @@ class ScanResultRepository(abc.ABC):
 
     @abc.abstractmethod
     def bulk_insert(self, rows: list[dict]) -> int:
+        """Write rows, replacing any stored row with the same (scan_id, symbol)."""
         ...
 
     @abc.abstractmethod
@@ -122,18 +123,31 @@ class ScanResultRepository(abc.ABC):
     ) -> int:
         """Persist raw orchestrator output, handling field mapping internally.
 
+        A symbol already stored for *scan_id*, or repeated in *results*, keeps
+        one row holding its last result.
+
         Args:
             scan_id: Scan identifier.
             results: ``[(symbol, result_dict), ...]`` pairs from orchestrator.
 
         Returns:
-            Number of results persisted.
+            Number of rows written.
         """
         ...
 
     @abc.abstractmethod
     def count_by_scan_id(self, scan_id: str) -> int:
         """Return the number of results already stored for *scan_id*."""
+        ...
+
+    @abc.abstractmethod
+    def list_symbols_by_scan_id(self, scan_id: str) -> frozenset[str]:
+        """Return the upper-case symbols already stored for *scan_id*."""
+        ...
+
+    @abc.abstractmethod
+    def count_passed_by_scan_id(self, scan_id: str) -> int:
+        """Return how many stored results for *scan_id* pass the template."""
         ...
 
     @abc.abstractmethod

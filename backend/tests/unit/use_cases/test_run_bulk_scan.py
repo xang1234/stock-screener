@@ -6,8 +6,6 @@ No DB, no Redis, no Celery — pure domain logic testing.
 from __future__ import annotations
 
 from datetime import date
-import time
-from threading import Lock
 
 import pytest
 
@@ -741,65 +739,29 @@ class TestRunBulkScanHappyPath:
             (4, 2, 1),
         ]
 
-    @pytest.mark.parametrize("parallel_workers", [1, 4])
-    def test_duplicate_symbols_are_accounted_per_input_position(
-        self, parallel_workers
-    ):
+    def test_duplicate_input_symbols_are_scanned_once(self):
+        """A scan holds one row per symbol, so a repeated input is one stock."""
         scan_repo = FakeScanRepository()
         scan_repo.scans["s1"] = _make_scan("s1")
         result_repo = FakeScanResultRepository()
         uow = FakeUnitOfWork(scans=scan_repo, scan_results=result_repo)
-        progress = FakeProgressSink()
+        scanner = FakeScanner()
 
-        class DuplicateAwareScanner:
-            def __init__(self):
-                self._lock = Lock()
-                self._aapl_calls = 0
-
-            def get_merged_requirements(self, screener_names, criteria=None):
-                return {"needs": "price+fundamentals"}
-
-            def scan_stock_multi(self, symbol, screener_names, **_):
-                if symbol == "AAPL":
-                    with self._lock:
-                        self._aapl_calls += 1
-                        call_number = self._aapl_calls
-                    if parallel_workers > 1 and call_number == 1:
-                        time.sleep(0.05)
-                    if call_number == 2:
-                        return {"error": "duplicate failed independently"}
-                return {
-                    "composite_score": 80,
-                    "rating": "Buy",
-                    "passes_template": True,
-                }
-
-        result = RunBulkScanUseCase(
-            scanner=DuplicateAwareScanner(),
-            data_provider=FakeStockDataProvider(),
-        ).execute(
+        result = _make_use_case(scanner).execute(
             uow,
             RunBulkScanCommand(
-                scan_id="s1",
-                symbols=["AAPL", "aapl", "MSFT"],
-                chunk_size=3,
-                cache_only=True,
-                parallel_workers=parallel_workers,
+                scan_id="s1", symbols=["AAA", "BBB", "aaa"], chunk_size=2
             ),
-            progress,
+            FakeProgressSink(),
             FakeCancellationToken(),
         )
 
-        assert result.total_scanned == 3
-        assert result.passed == 2
-        assert result.failed == 1
-        assert [
-            symbol for _scan_id, symbol, _result in result_repo._persisted_results
-        ] == ["AAPL", "MSFT"]
-        assert [
-            (event.current, event.passed, event.failed)
-            for event in progress.events
-        ] == [(3, 2, 1)]
+        assert scanner.calls == ["AAA", "BBB"]
+        assert [symbol for _, symbol, _ in result_repo._persisted_results] == [
+            "AAA", "BBB",
+        ]
+        assert (result.total_scanned, result.passed) == (2, 2)
+        assert scan_repo.scans["s1"].total_stocks == 2
 
     def test_parallel_workers_open_one_compute_runner_per_scan(self):
         scan_repo = FakeScanRepository()
@@ -1207,29 +1169,6 @@ class TestResume:
         ]
         assert (result.total_scanned, result.passed) == (4, 4)
         assert [(event.current, event.total) for event in progress.events] == [(4, 4)]
-
-    def test_duplicate_input_symbols_are_scanned_once(self):
-        scan_repo = FakeScanRepository()
-        scan_repo.scans["s1"] = _make_scan("s1")
-        result_repo = FakeScanResultRepository()
-        uow = FakeUnitOfWork(scans=scan_repo, scan_results=result_repo)
-        scanner = FakeScanner()
-
-        result = _make_use_case(scanner).execute(
-            uow,
-            RunBulkScanCommand(
-                scan_id="s1", symbols=["AAA", "BBB", "aaa"], chunk_size=2
-            ),
-            FakeProgressSink(),
-            FakeCancellationToken(),
-        )
-
-        assert scanner.calls == ["AAA", "BBB"]
-        assert [symbol for _, symbol, _ in result_repo._persisted_results] == [
-            "AAA", "BBB",
-        ]
-        assert (result.total_scanned, result.passed) == (2, 2)
-        assert scan_repo.scans["s1"].total_stocks == 2
 
     def test_crash_then_resume_finishes_with_the_true_passed_count(self):
         scan_repo = FakeScanRepository()
