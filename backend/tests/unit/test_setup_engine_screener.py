@@ -184,6 +184,85 @@ class TestScanWithSyntheticData:
         assert isinstance(payload["candidates"], list)
 
 
+def _make_nr7_setup_data(last_bar_volume: float) -> StockData:
+    """Steady Stage 2 uptrend ending in an NR7 + inside-day trigger bar."""
+    n = 350
+    index = pd.bdate_range(end=pd.Timestamp("2023-06-16"), periods=n)
+    close = np.linspace(60.0, 120.0, n)
+    high = close * 1.015
+    low = close * 0.985
+    for i in range(340, 349):
+        spread = 0.5 + (i - 340) * 0.3
+        high[i] = close[i] + spread
+        low[i] = close[i] - spread
+    high[348] = close[348] + 3.0
+    low[348] = close[348] - 3.0
+    high[349] = close[349] + 0.15
+    low[349] = close[349] - 0.15
+    volume = np.full(n, 1_000_000.0)
+    volume[-1] = last_bar_volume
+    benchmark_close = np.linspace(400.0, 530.0, n)
+    return StockData(
+        symbol="NR7",
+        price_data=pd.DataFrame(
+            {"Open": close * 0.995, "High": high, "Low": low, "Close": close, "Volume": volume},
+            index=index,
+        ),
+        benchmark_data=pd.DataFrame(
+            {
+                "Open": benchmark_close * 0.995,
+                "High": benchmark_close * 1.01,
+                "Low": benchmark_close * 0.99,
+                "Close": benchmark_close,
+                "Volume": np.full(n, 1_000_000.0),
+            },
+            index=index,
+        ),
+    )
+
+
+class TestSetupReadyWithDefaultDetectors:
+    """Detectors that find nothing must not veto a primary pattern that passes every gate."""
+
+    def test_ready_setup_passes(self):
+        result = SetupEngineScanner().scan_stock("NR7", _make_nr7_setup_data(last_bar_volume=500_000.0))
+
+        payload = result.details["setup_engine"]
+        assert payload["pattern_primary"] == "nr7_inside_day"
+        assert payload["explain"]["failed_checks"] == []
+        assert payload["setup_ready"] is True
+        assert result.passes is True
+        assert result.rating in ("Buy", "Strong Buy")
+
+    def test_gate_failure_blocks_ready(self):
+        result = SetupEngineScanner().scan_stock("NR7", _make_nr7_setup_data(last_bar_volume=1_000_000.0))
+
+        payload = result.details["setup_engine"]
+        assert payload["pattern_primary"] == "nr7_inside_day"
+        assert "volume_below_minimum" in payload["explain"]["failed_checks"]
+        assert payload["setup_ready"] is False
+        assert result.passes is False
+
+    def test_no_primary_pattern_blocks_ready(self):
+        n = 350
+        index = pd.bdate_range(end=pd.Timestamp("2023-06-16"), periods=n)
+        close = 50.0 * (1.006 ** np.arange(n))
+        frame = pd.DataFrame(
+            {"Open": close * 0.995, "High": close * 1.01, "Low": close * 0.99, "Close": close,
+             "Volume": np.full(n, 1_000_000.0)},
+            index=index,
+        )
+        data = StockData(symbol="EXP", price_data=frame, benchmark_data=_make_nr7_setup_data(1.0).benchmark_data)
+
+        result = SetupEngineScanner().scan_stock("EXP", data)
+
+        payload = result.details["setup_engine"]
+        assert payload["pattern_primary"] is None
+        assert "no_primary_pattern" in payload["explain"]["failed_checks"]
+        assert payload["setup_ready"] is False
+        assert result.passes is False
+
+
 class TestErrorHandling:
     """scan_stock must catch exceptions and return Error result."""
 
