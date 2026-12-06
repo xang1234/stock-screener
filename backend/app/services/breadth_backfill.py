@@ -543,30 +543,111 @@ class BreadthBackfillExecutor:
         if processed_dates:
             elapsed = (datetime.now(UTC) - started_at).total_seconds()
             duration = round(elapsed / len(processed_dates), 2)
-            snapshots_by_date = (
-                {
-                    value: canonical_batch.contributor_snapshots[value]
-                    for value in processed_dates
-                }
-                if contributor_metadata_available
-                else None
+            from .breadth.persistence import (
+                BreadthRetentionLookupError,
+                BreadthRetentionWindowExpanded,
             )
-            if contributor_only:
-                assert snapshots_by_date is not None
-                calculator.persistence.replace_contributor_snapshots(
-                    snapshots_by_date.values(),
-                    expected_aggregates=canonical_by_date,
-                    retained_snapshot_dates=retained_dates,
+
+            for attempt in range(2):
+                snapshots_by_date = (
+                    {
+                        value: canonical_batch.contributor_snapshots[value]
+                        for value in processed_dates
+                    }
+                    if contributor_metadata_available
+                    else None
                 )
-            else:
-                calculator.persistence.upsert_many(
-                    (canonical_by_date[value] for value in processed_dates),
-                    contributor_snapshots_by_date=snapshots_by_date,
-                    duration_seconds_by_date={
-                        value: duration for value in processed_dates
-                    },
-                    retained_snapshot_dates=retained_dates,
-                )
+                try:
+                    if contributor_only:
+                        assert snapshots_by_date is not None
+                        calculator.persistence.replace_contributor_snapshots(
+                            snapshots_by_date.values(),
+                            expected_aggregates=canonical_by_date,
+                            retained_snapshot_dates=retained_dates,
+                        )
+                    else:
+                        calculator.persistence.upsert_many(
+                            (canonical_by_date[value] for value in processed_dates),
+                            contributor_snapshots_by_date=snapshots_by_date,
+                            duration_seconds_by_date={
+                                value: duration for value in processed_dates
+                            },
+                            retained_snapshot_dates=retained_dates,
+                        )
+                    break
+                except BreadthRetentionWindowExpanded as exc:
+                    calculator.db.rollback()
+                    if attempt > 0:
+                        if contributor_only:
+                            raise BreadthContributorBackfillIncomplete(
+                                "Contributor retention window kept shifting; no snapshots were written"
+                            ) from exc
+                        logger.warning(
+                            "Contributor retention window shifted repeatedly for %s; persisting aggregates only: %s",
+                            calculator.market,
+                            exc,
+                        )
+                        contributor_metadata_available = False
+                        retained_dates = None
+                        continue
+                    try:
+                        extra_dates = sorted(
+                            d for d in exc.missing_dates if d in symbols_by_date
+                        )
+                        extra_metadata = BreadthContributorMetadataLoader.historical(
+                            calculator.db,
+                            calculator.market,
+                            {d: symbols_by_date[d] for d in extra_dates},
+                        )
+                    except Exception as meta_exc:
+                        calculator.db.rollback()
+                        logger.warning(
+                            "Historical breadth contributor metadata unavailable on retention refresh for %s: %s",
+                            calculator.market,
+                            meta_exc,
+                        )
+                        if contributor_only:
+                            raise BreadthContributorBackfillIncomplete(
+                                "Contributor metadata source is unavailable; no snapshots were written"
+                            ) from meta_exc
+                        contributor_metadata_available = False
+                        retained_dates = None
+                        continue
+                    contributor_metadata_by_date = {
+                        **contributor_metadata_by_date,
+                        **extra_metadata,
+                    }
+                    retained_dates = (
+                        (retained_dates or frozenset()) | frozenset(exc.missing_dates)
+                    )
+                    canonical_batch = accumulator.finish(
+                        dates=tuple(processed_dates),
+                        seed_counts=calculator._load_ratio_context_counts(processed_dates),
+                        contributor_metadata_by_date=contributor_metadata_by_date,
+                    )
+                    canonical_by_date = canonical_batch.daily_results
+                except BreadthRetentionLookupError as exc:
+                    calculator.db.rollback()
+                    logger.warning(
+                        "Write-time contributor retention lookup failed for %s: %s",
+                        calculator.market,
+                        exc,
+                    )
+                    if contributor_only:
+                        raise BreadthContributorBackfillIncomplete(
+                            "Contributor retention lookup failed; no snapshots were written"
+                        ) from exc
+                    contributor_metadata_available = False
+                    retained_dates = None
+                    calculator.persistence.upsert_many(
+                        (canonical_by_date[value] for value in processed_dates),
+                        contributor_snapshots_by_date=None,
+                        duration_seconds_by_date={
+                            value: duration for value in processed_dates
+                        },
+                        retained_snapshot_dates=None,
+                    )
+                    break
 
         result: dict[str, Any] = {
             "total_dates": len(plan.dates),

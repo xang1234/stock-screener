@@ -1400,3 +1400,87 @@ def test_aggregate_backfill_persists_when_retention_query_fails(monkeypatch):
     assert result["processed"] == 3
     assert db.query(MarketBreadth).count() == 3
     assert db.query(MarketBreadthContributorSnapshot).count() == 0
+
+
+def test_backfill_refreshes_metadata_when_retention_window_expands_before_write(monkeypatch):
+    from app.services.breadth.persistence import BreadthPersistence
+
+    db = _mover_backfill_db(_MOVER_SESSIONS[:3])
+    real_retained = BreadthPersistence.retained_contributor_dates
+    call_count = {"n": 0}
+
+    def _expanding_retention(self, market, candidate_dates):
+        call_count["n"] += 1
+        # First lookup excludes _MOVER_SESSIONS[0]; write-time lookup expands to include all 3.
+        if call_count["n"] == 1:
+            return frozenset(_MOVER_SESSIONS[1:3])
+        return real_retained(self, market, candidate_dates)
+
+    monkeypatch.setattr(BreadthPersistence, "retained_contributor_dates", _expanding_retention)
+    price_cache = MagicMock()
+    price_cache.get_many_cached_only_fresh.return_value = dict.fromkeys(
+        _MOVERS, _mover_df(_MOVER_END)
+    )
+
+    result = BreadthCalculatorService(db, price_cache).backfill_range(
+        _MOVER_SESSIONS[0], _MOVER_SESSIONS[2], trading_dates=list(_MOVER_SESSIONS[:3])
+    )
+
+    assert result["processed"] == 3
+    snapshots = db.query(MarketBreadthContributorSnapshot).order_by(MarketBreadthContributorSnapshot.date).all()
+    assert [snap.date for snap in snapshots] == list(_MOVER_SESSIONS[:3])
+    assert all(len(snap.contributors) == len(_MOVERS) for snap in snapshots)
+
+
+def test_aggregate_backfill_falls_back_when_write_time_retention_lookup_fails(monkeypatch):
+    from app.services.breadth.persistence import BreadthPersistence
+
+    db = _mover_backfill_db(_MOVER_SESSIONS[:3])
+    real_retained = BreadthPersistence.retained_contributor_dates
+    call_count = {"n": 0}
+
+    def _fail_second_lookup(self, market, candidate_dates):
+        call_count["n"] += 1
+        if call_count["n"] >= 2:
+            raise RuntimeError("second retention lookup failed")
+        return real_retained(self, market, candidate_dates)
+
+    monkeypatch.setattr(BreadthPersistence, "retained_contributor_dates", _fail_second_lookup)
+    price_cache = MagicMock()
+    price_cache.get_many_cached_only_fresh.return_value = dict.fromkeys(
+        _MOVERS, _mover_df(_MOVER_END)
+    )
+
+    result = BreadthCalculatorService(db, price_cache).backfill_range(
+        _MOVER_SESSIONS[0], _MOVER_SESSIONS[2], trading_dates=list(_MOVER_SESSIONS[:3])
+    )
+
+    assert result["processed"] == 3
+    assert db.query(MarketBreadth).count() == 3
+    assert db.query(MarketBreadthContributorSnapshot).count() == 0
+
+
+def test_evaluate_symbol_at_handles_empty_dataframe_without_key_error():
+    from app.services.breadth.formulas import evaluate_symbol_at
+    from app.services.breadth.types import (
+        BreadthFormulaPolicy,
+        BreadthMarketPolicy,
+        SymbolBreadthSignals,
+        SymbolMetricEligibility,
+    )
+
+    evaluation = evaluate_symbol_at(
+        pd.DataFrame(),
+        date(2026, 3, 13),
+        BreadthFormulaPolicy(),
+        BreadthMarketPolicy(
+            market="US",
+            currency="USD",
+            min_adtv_local=1.0,
+            min_daily_volume=100,
+            min_month_reference_price_local=1.0,
+        ),
+    )
+    assert evaluation.signals == SymbolBreadthSignals(eligibility=SymbolMetricEligibility())
+    assert evaluation.daily_change_pct is None
+    assert dict(evaluation.qualifying_values) == {}

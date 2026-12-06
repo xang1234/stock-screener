@@ -1174,7 +1174,17 @@ def test_get_many_rejects_partial_db_bar_marked_by_legacy_fetch_meta(session_fac
     import app.services.bulk_data_fetcher as bulk_module
     import app.services.price_cache_service as module
 
+    class _PinnedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 7, 3, 10, 0, tzinfo=tz)
+
+    monkeypatch.setattr(module, "datetime", _PinnedDatetime)
     _store_hk_prices(session_factory, "0700.HK", date(2026, 7, 3))
+    # Verify the DB fixture itself is fresh and readable without the legacy partial marker.
+    baseline_service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), _DictRedis())
+    assert baseline_service.get_cached_only_fresh("0700.HK", period="2y", market="HK") is not None
+
     redis = _DictRedis({"price:HK:0700.HK:fetch_meta": _meta(_utc(2026, 7, 3, 4, 0), legacy_flag=True)})
     service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
     monkeypatch.setattr(module, "get_bulk_redis_client", lambda: None)
@@ -1428,7 +1438,9 @@ def test_real_redis_bundle_import_evicts_delta_merge_published_between_commit_an
                                         "high": 11.0,
                                         "low": 9.0,
                                         "close": 10.0,
-                                        "adj_close": 0.8,  # Repaired history
+                                        "adj_close": (
+                                            0.8 if day < bundle_dates[-2] else 1.0
+                                        ),  # Repaired older history before overlap window
                                         "volume": 100,
                                     }
                                     for day in bundle_dates
@@ -1481,6 +1493,7 @@ def test_real_redis_bundle_import_evicts_delta_merge_published_between_commit_an
                     db,
                     input_path=bundle_path,
                     price_cache=price_cache,
+                    checkpoint=True,
                 )
 
             # Both recycled delta frames must be evicted; AHEAD1 keeps its fetch_meta marker.
@@ -1573,7 +1586,7 @@ def test_real_redis_bundle_import_evicts_unchanged_ahead_recent_breaking_infligh
                                         "high": 11.0,
                                         "low": 9.0,
                                         "close": 10.0,
-                                        "adj_close": 0.8,
+                                        "adj_close": 0.8 if day < bundle_dates[-2] else 1.0,
                                         "volume": 100,
                                     }
                                     for day in bundle_dates
@@ -1611,7 +1624,7 @@ def test_real_redis_bundle_import_evicts_unchanged_ahead_recent_breaking_infligh
 
                 db.commit = _commit_then_delta_reads_before_invalidation
                 bundle_service.import_daily_price_bundle(
-                    db, input_path=bundle_path, price_cache=price_cache
+                    db, input_path=bundle_path, price_cache=price_cache, checkpoint=True
                 )
 
             # Bundle invalidation must have evicted R0 while preserving fetch_meta.
@@ -1630,8 +1643,16 @@ def test_real_redis_bundle_import_evicts_unchanged_ahead_recent_breaking_infligh
 
 
 def test_get_many_cached_only_fresh_respects_legacy_four_part_fetch_meta_for_all_markets(
-    session_factory,
+    session_factory, monkeypatch
 ):
+    import app.services.price_cache_service as module
+
+    class _PinnedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 7, 3, 21, 0, tzinfo=tz)
+
+    monkeypatch.setattr(module, "datetime", _PinnedDatetime)
     dates = pd.bdate_range("2026-04-01", "2026-07-03")
     with session_factory() as db:
         if db.query(StockUniverse).filter_by(symbol="0005.HK").first() is None:
@@ -1653,6 +1674,11 @@ def test_get_many_cached_only_fresh_respects_legacy_four_part_fetch_meta_for_all
                 ]
             )
         db.commit()
+
+    # Verify the DB fixtures are fresh and readable when no legacy partial markers exist.
+    baseline = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 21, 0)), _DictRedis())
+    baseline_res = baseline.get_many_cached_only_fresh(["0700.HK", "0005.HK", "AAPL"], period="2y")
+    assert all(baseline_res[sym] is not None for sym in ("0700.HK", "0005.HK", "AAPL"))
 
     # Pre-cutover legacy 4-part partial markers:
     # - 0700.HK under price:HK:... (2026-07-03 04:00 UTC = 12:00 HKT mid-session)
@@ -1721,6 +1747,235 @@ def test_non_us_unscoped_legacy_us_fetch_meta_cleanup_and_deterministic_scan(ses
     assert cleared == 1
     assert "price:US:0700.HK:fetch_meta" not in redis.values
     assert service.get_stale_intraday_symbols() == []
+
+
+def test_unusable_canonical_fetch_meta_falls_back_to_legacy_across_all_readers(
+    session_factory, monkeypatch
+):
+    import fnmatch
+    import app.services.price_cache_service as module
+
+    class _PinnedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 7, 3, 12, 0, tzinfo=tz)
+
+    class _GlobRedis(_DictRedis):
+        def scan(self, cursor, match=None, count=None):
+            return 0, [k for k in self.values if fnmatch.fnmatchcase(k, match)]
+
+    monkeypatch.setattr(module, "datetime", _PinnedDatetime)
+    _store_hk_prices(session_factory, "0700.HK", date(2026, 7, 3))
+    legacy_partial = json.dumps({"fetch_timestamp": "2026-07-03T04:00:00+00:00", "market": "HK"})
+
+    for bad_canonical in ("not-json", "{}"):
+        redis = _GlobRedis(
+            {
+                "price:0700.HK:fetch_meta": bad_canonical,
+                "price:HK:0700.HK:fetch_meta": legacy_partial,
+            }
+        )
+        service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 12, 0)), redis)
+        assert service.get_stale_intraday_symbols() == ["0700.HK"]
+        assert service.get_cached_only_fresh("0700.HK", period="2y", market="HK") is None
+        assert service.get_many_cached_only_fresh(["0700.HK"], period="2y")["0700.HK"] is None
+
+
+def test_store_batch_fallback_skips_acknowledged_chunks_and_newer_uncertain_writes(
+    session_factory, monkeypatch
+):
+    import app.services.price_cache_service as module
+
+    monkeypatch.setattr(module.settings, "redis_pipeline_chunk_size", 1)
+    monkeypatch.setattr(module, "get_eastern_now", lambda: _utc(2026, 7, 3, 10, 0))
+
+    class _ChunkFailRedis(_DictRedis):
+        def __init__(self):
+            super().__init__()
+            self.exec_calls = 0
+
+        def pipeline(self):
+            parent = self
+
+            class _P:
+                def __init__(self):
+                    self.ops = []
+
+                def setex(self, key, ttl, value):
+                    self.ops.append(("setex", key, value))
+                    return self
+
+                def delete(self, *keys):
+                    self.ops.append(("delete", keys, None))
+                    return self
+
+                def execute(self):
+                    parent.exec_calls += 1
+                    if parent.exec_calls == 2:
+                        # Simulate a concurrent newer write arriving on the uncertain symbol.
+                        parent.values["price:SYM2:fetch_meta"] = json.dumps(
+                            {"fetch_timestamp": "2026-07-03T11:00:00+00:00", "market": "US"}
+                        )
+                        raise RuntimeError("chunk 2 timeout")
+                    for op, key, val in self.ops:
+                        if op == "setex":
+                            parent.values[key] = val
+                        elif op == "delete":
+                            for k in key:
+                                parent.values.pop(k, None)
+                    return [True] * len(self.ops)
+
+            return _P()
+
+    redis = _ChunkFailRedis()
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
+    df = pd.DataFrame(
+        {"Open": [10.0], "High": [11.0], "Low": [9.0], "Close": [10.0], "Adj Close": [10.0], "Volume": [10]},
+        index=pd.DatetimeIndex(["2026-07-03"]),
+    )
+    fallback_calls: list[str] = []
+    real_store = service._store_recent_in_redis
+
+    def _spy_store(symbol, *args, **kwargs):
+        fallback_calls.append(symbol)
+        return real_store(symbol, *args, **kwargs)
+
+    service._store_recent_in_redis = _spy_store
+    written = service.store_batch_in_cache(
+        {"SYM1": df, "SYM2": df, "SYM3": df},
+        also_store_db=False,
+        market="US",
+    )
+
+    # SYM1 was acknowledged in chunk 1 (never retried), SYM2 had a newer timestamp (skipped),
+    # and SYM3 was unattempted (written via fallback).
+    assert fallback_calls == ["SYM3"]
+    assert written == 2
+    assert json.loads(redis.values["price:SYM2:fetch_meta"])["fetch_timestamp"] == "2026-07-03T11:00:00+00:00"
+    assert json.loads(redis.values["price:SYM3:fetch_meta"])["fetch_timestamp"] == "2026-07-03T10:00:00+00:00"
+
+
+def test_delta_merge_forces_5y_reread_on_unobserved_bundle_repair_or_committed_basis_mismatch(
+    session_factory, tmp_path
+):
+    from app.services.daily_price_bundle_service import DailyPriceBundleService
+    from app.services.price_cache_service import _COVERAGE_ATTR
+
+    dates = pd.bdate_range("2025-01-02", "2026-07-03")
+    bundle_dates = dates[:-1]
+
+    # Case 1: Bundle fills a missing historical bar and advances AppSetting bundle_revision
+    # while Redis snapshot fails (skipping invalidation). Next 7d top-up MUST reread 5y DB.
+    gapped_dates = bundle_dates.delete(10)  # Missing 2025-01-16 in cached prefix
+    gapped_df = pd.DataFrame(
+        {"Open": 10.0, "High": 11.0, "Low": 9.0, "Close": 10.0, "Adj Close": 1.0, "Volume": 100},
+        index=gapped_dates,
+    )
+    gapped_df.attrs[_COVERAGE_ATTR] = 1825
+
+    with session_factory() as db:
+        db.add(StockUniverse(symbol="GAP1", market="US", exchange="NASDAQ", is_active=True, status="active"))
+        db.add(StockUniverse(symbol="BASIS1", market="US", exchange="NASDAQ", is_active=True, status="active"))
+        # BASIS1 already holds repaired 50.0 on the overlap bar in DB, while cache+provider have 100.0.
+        db.add_all(
+            [
+                StockPrice(
+                    symbol="BASIS1",
+                    date=day.date(),
+                    open=50.0,
+                    high=51.0,
+                    low=49.0,
+                    close=50.0,
+                    adj_close=50.0,
+                    volume=100,
+                )
+                for day in bundle_dates
+            ]
+        )
+        db.commit()
+
+    redis = _DictRedis(
+        {
+            "price:GAP1:recent": encode_frame(gapped_df),
+            "price:GAP1:fetch_meta": json.dumps({"fetch_timestamp": "2026-07-02T21:00:00+00:00", "market": "US"}),
+        }
+    )
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 21, 0)), redis)
+
+    # Import bundle filling GAP1's missing bar while snapshot_symbol_keys fails.
+    bundle_service = DailyPriceBundleService()
+    bundle_path = tmp_path / "us-gap.json"
+    bundle_path.write_text(
+        json.dumps(
+            {
+                "schema_version": bundle_service.DAILY_PRICE_BUNDLE_SCHEMA_VERSION,
+                "market": "US",
+                "generated_at": "2026-07-02T22:00:00Z",
+                "as_of_date": bundle_dates[-1].strftime("%Y-%m-%d"),
+                "bar_period": bundle_service.DAILY_PRICE_BAR_PERIOD,
+                "source_revision": "daily_prices_us:20260702220000",
+                "symbol_count": 1,
+                "rows": [
+                    {
+                        "symbol": "GAP1",
+                        "prices": [
+                            {
+                                "date": day.strftime("%Y-%m-%d"),
+                                "open": 10.0,
+                                "high": 11.0,
+                                "low": 9.0,
+                                "close": 10.0,
+                                "adj_close": 1.0,
+                                "volume": 100,
+                            }
+                            for day in bundle_dates
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    class _SnapFailProxy:
+        def snapshot_symbol_keys(self, *args, **kwargs):
+            raise RuntimeError("redis temporarily unreachable")
+
+    with session_factory() as db:
+        bundle_service.import_daily_price_bundle(db, input_path=bundle_path, price_cache=_SnapFailProxy())
+
+    # Cache BASIS1 with matching bundle_revision but 100.0 basis while DB holds 50.0 on overlap date.
+    basis_cached = pd.DataFrame(
+        {"Open": 100.0, "High": 101.0, "Low": 99.0, "Close": 100.0, "Adj Close": 100.0, "Volume": 100},
+        index=bundle_dates,
+    )
+    basis_cached.attrs[_COVERAGE_ATTR] = 1825
+    redis.values["price:BASIS1:recent"] = encode_frame(basis_cached)
+    redis.values["price:BASIS1:fetch_meta"] = json.dumps(
+        {
+            "fetch_timestamp": "2026-07-02T22:30:00+00:00",
+            "market": "US",
+            "bundle_revision": "daily_prices_us:20260702220000",
+        }
+    )
+
+    gap_top_up = pd.DataFrame(
+        {"Open": [10.0, 10.5], "High": [11.0, 11.5], "Low": [9.0, 9.5], "Close": [10.0, 10.5], "Adj Close": [1.0, 1.05], "Volume": [100, 120]},
+        index=dates[-2:],
+    )
+    basis_top_up = pd.DataFrame(
+        {"Open": [100.0, 101.0], "High": [101.0, 102.0], "Low": [99.0, 100.0], "Close": [100.0, 101.0], "Adj Close": [100.0, 101.0], "Volume": [100, 120]},
+        index=dates[-2:],
+    )
+
+    service.store_refreshed_batch({"GAP1": gap_top_up, "BASIS1": basis_top_up}, period="7d")
+
+    stored_gap = decode_frame(redis.values["price:GAP1:recent"])
+    assert len(stored_gap) == len(dates)  # Missing bar 2025-01-16 was restored!
+    assert bundle_dates[10] in stored_gap.index
+
+    stored_basis = decode_frame(redis.values["price:BASIS1:recent"])
+    assert float(stored_basis.iloc[0]["Close"]) == pytest.approx(50.0)  # Repaired 50-basis prefix, not mixed 100+50!
 
 
 def test_store_batch_pipeline_failure_fallback_preserves_symbol_market_and_count(

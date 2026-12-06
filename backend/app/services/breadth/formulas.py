@@ -315,7 +315,10 @@ def evaluate_symbol_dates(
     if feature_frame.index.has_duplicates:
         raise ValueError("Feature frame index must contain unique sessions")
     positions = feature_frame.index.get_indexer(pd.DatetimeIndex(calculation_dates))
-    table = feature_frame.loc[:, _EVALUATED_COLUMNS].to_numpy(dtype=float, na_value=np.nan)
+    if (positions >= 0).any():
+        table = feature_frame.loc[:, _EVALUATED_COLUMNS].to_numpy(dtype=float, na_value=np.nan)
+    else:
+        table = np.empty((0, len(_EVALUATED_COLUMNS)))
     # Position -1 (no session that day) selects the appended all-NaN row.
     rows = np.vstack((table, np.full((1, len(_EVALUATED_COLUMNS)), np.nan)))[positions]
     column = dict(zip(_EVALUATED_COLUMNS, rows.T, strict=True))

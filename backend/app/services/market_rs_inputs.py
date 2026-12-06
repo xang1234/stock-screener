@@ -191,7 +191,7 @@ def _valid_adjusted_prices_match_db(
                 + literal("|")
                 + cast(StockPrice.date, String)
                 + literal("|")
-                + cast(StockPrice.adj_close, String),
+                + func.printf("%.17g", StockPrice.adj_close),
                 literal("\n"),
             )
         )
@@ -203,12 +203,7 @@ def _valid_adjusted_prices_match_db(
         for line in blob.split("\n"):
             symbol_str, date_str, price_str = line.split("|", 2)
             db_map[(symbol_str, date.fromisoformat(date_str))] = float(price_str)
-    if len(db_map) != len(cached_slice) or db_map.keys() != cached_slice.keys():
-        return False
-    return all(
-        math.isclose(db_map[key], cached_slice[key], rel_tol=1e-12, abs_tol=0.0)
-        for key in cached_slice
-    )
+    return db_map == cached_slice
 
 
 class MarketRsPricePanel:
@@ -217,7 +212,8 @@ class MarketRsPricePanel:
     One query covers the anchors of a chunk of upcoming sessions, so a
     multi-date backfill stops querying every symbol per date. Each call
     still returns only the requested symbols and anchor dates, and revalidates
-    against an exact 1-row database fingerprint when a new DB transaction starts.
+    cached slices against an exact 1-row database fingerprint (safe under
+    PostgreSQL READ COMMITTED even within a single transaction).
     """
 
     def __init__(
@@ -235,7 +231,6 @@ class MarketRsPricePanel:
         self._dates: frozenset[date] = frozenset()
         self._symbols: set[str] = set()
         self._prices: dict[tuple[str, date], float] = {}
-        self._loaded_tx: object | None = None
 
     def prices(
         self,
@@ -243,8 +238,7 @@ class MarketRsPricePanel:
         symbols: tuple[str, ...],
         anchor_dates: set[date],
     ) -> dict[tuple[str, date], float]:
-        current_tx = db.get_transaction()
-        if anchor_dates <= self._dates and self._symbols and current_tx is not self._loaded_tx:
+        if anchor_dates <= self._dates and self._symbols:
             loaded_symbols = tuple(symbol for symbol in symbols if symbol in self._symbols)
             if loaded_symbols:
                 cached_slice = {
@@ -259,20 +253,16 @@ class MarketRsPricePanel:
                     self._dates = frozenset()
                     self._symbols = set()
                     self._prices = {}
-                    self._loaded_tx = None
         if not anchor_dates <= self._dates:
             self._dates = frozenset(anchor_dates) | self._chunk_anchor_dates(
                 max(anchor_dates)
             )
             self._symbols = set()
             self._prices = {}
-            self._loaded_tx = current_tx
         unloaded = [symbol for symbol in symbols if symbol not in self._symbols]
         if unloaded:
             self._prices.update(_valid_adjusted_prices(db, unloaded, self._dates))
             self._symbols.update(unloaded)
-            if self._loaded_tx is None:
-                self._loaded_tx = db.get_transaction()
         return {
             key: self._prices[key]
             for symbol in symbols

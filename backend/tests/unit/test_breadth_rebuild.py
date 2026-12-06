@@ -571,13 +571,18 @@ def test_stage_results_deduplicates_duplicate_dates_and_respects_retained_filter
     )
     assert staged == 1
 
-    # Persisting with an explicit empty retained_snapshot_dates must never write an un-enriched snapshot.
+    # Persisting when DB retention expands beyond retained_snapshot_dates must abort and roll back
+    # rather than writing an un-enriched snapshot (letting the backfill executor refresh metadata).
+    from app.services.breadth.persistence import BreadthRetentionWindowExpanded
+
     persistence = BreadthPersistence(db)
-    persistence.upsert_many(
-        [daily],
-        contributor_snapshots_by_date={target_date: snap},
-        retained_snapshot_dates=frozenset(),
-    )
+    with pytest.raises(BreadthRetentionWindowExpanded) as exc_info:
+        persistence.upsert_many(
+            [daily],
+            contributor_snapshots_by_date={target_date: snap},
+            retained_snapshot_dates=frozenset(),
+        )
+    assert exc_info.value.missing_dates == frozenset({target_date})
     assert (
         db.execute(
             text("SELECT COUNT(*) FROM market_breadth_contributor_snapshots")

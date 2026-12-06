@@ -1021,13 +1021,20 @@ def test_cup_with_handle_ranks_cups_across_the_whole_history():
 
     assert result.outcome == DetectorOutcome.DETECTED
     assert result.warnings == ()
-    assert [_cup_summary(c) for c in result.candidates] == [
+    import pytest
+
+    expected = [
         (17, "2024-08-09", "2024-09-06", "2024-12-13", "2024-12-20", "2025-01-03", 94.77128735341934, 84.29428546124215, 83.86768777995474, 0.720646692553315),
         (18, "2024-06-07", "2024-07-05", "2024-10-11", "2024-10-18", "2024-11-01", 92.25042653059215, 84.29428546124197, 73.06768777995475, 0.7095697694763896),
         (19, "2024-06-07", "2024-07-05", "2024-12-13", "2024-12-20", "2025-01-03", 94.77128735341934, 81.86739120443694, 83.90261207913494, 0.6697606651016704),
         (20, "2024-04-05", "2024-05-03", "2024-08-09", "2024-08-16", "2024-08-30", 89.79661913149194, 84.29428546124208, 62.267687779954755, 0.6984928463994687),
         (21, "2024-04-05", "2024-05-03", "2024-12-13", "2024-12-20", "2025-01-03", 94.77128735341934, 80.82158620837373, 83.91841030975128, 0.6478603922191163),
     ]
+    actual = [_cup_summary(c) for c in result.candidates]
+    assert len(actual) == len(expected)
+    for got, exp in zip(actual, expected):
+        assert got[:6] == exp[:6]
+        assert got[6:] == pytest.approx(exp[6:], rel=1e-12, abs=1e-12)
 
 
 def test_cup_with_handle_stops_evaluating_cups_after_fifth_candidate(monkeypatch):

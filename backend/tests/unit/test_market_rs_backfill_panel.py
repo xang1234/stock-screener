@@ -409,3 +409,27 @@ def test_postgresql_fingerprint_sql_compilation_and_float8_encoding():
     assert "float8send(CAST(stock_prices.adj_close AS DOUBLE PRECISION))" in sql
     assert "string_agg(" in sql
     assert "md5(coalesce(" in sql
+
+
+def test_panel_detects_tiny_price_edit_and_same_transaction_updates(db_session):
+    joined = _seed_complete(db_session)
+    loader = _loader(joined)
+    day1, day2 = SESSIONS[LOOKBACK], SESSIONS[LOOKBACK + 1]
+    panel = MarketRsPricePanel(market=MARKET, sessions=(day1, day2), market_calendar=_Calendar())
+
+    # Prime the panel in the current transaction.
+    loader.load(db_session, market=MARKET, as_of_date=day1, price_panel=panel)
+
+    # Apply a tiny 1e-11 edit WITHOUT ending the transaction (simulating READ COMMITTED visibility).
+    row = (
+        db_session.query(StockPrice)
+        .filter(StockPrice.symbol == REGULAR[0], StockPrice.date == day2)
+        .one()
+    )
+    original = float(row.adj_close)
+    row.adj_close = original + 1e-11
+    db_session.flush()
+
+    panel_second = loader.load(db_session, market=MARKET, as_of_date=day2, price_panel=panel)
+    fresh_second = loader.load(db_session, market=MARKET, as_of_date=day2)
+    assert panel_second == fresh_second

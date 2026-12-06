@@ -209,32 +209,32 @@ class PriceCacheFreshnessPolicy:
                 if cursor == 0:
                     break
 
-            entries: list[tuple[str, object, str | None]] = [
-                (symbol, key, None) for symbol, key in canonical_keys.items()
-            ]
+            entries: list[tuple[str, object, str | None, bool]] = []
+            for symbol, key in canonical_keys.items():
+                entries.append((symbol, key, None, True))
             for symbol, key_pairs in legacy_keys.items():
-                if symbol not in canonical_keys:
-                    for legacy_market, key in sorted(
-                        key_pairs,
-                        key=lambda item: (
-                            item[0],
-                            item[1].decode("utf-8") if isinstance(item[1], bytes) else str(item[1]),
-                        ),
-                    ):
-                        entries.append((symbol, key, legacy_market))
+                for legacy_market, key in sorted(
+                    key_pairs,
+                    key=lambda item: (
+                        item[0],
+                        item[1].decode("utf-8") if isinstance(item[1], bytes) else str(item[1]),
+                    ),
+                ):
+                    entries.append((symbol, key, legacy_market, False))
 
             if not entries:
                 return []
 
             pipeline = self._redis_client.pipeline()
-            for _symbol, key, _legacy_market in entries:
+            for _symbol, key, _legacy_market, _is_canonical in entries:
                 pipeline.get(key)
             # One corrupted key must not blank the whole scan.
             meta_values = pipeline.execute(raise_on_error=False)
 
-            metas_by_symbol: Dict[str, list[Dict]] = {}
+            canonical_meta_by_symbol: Dict[str, Dict] = {}
+            legacy_metas_by_symbol: Dict[str, list[Dict]] = {}
             fallback_market_by_symbol: Dict[str, str] = {}
-            for (symbol, _key, legacy_market), meta_json in zip(entries, meta_values):
+            for (symbol, _key, legacy_market, is_canonical), meta_json in zip(entries, meta_values):
                 if legacy_market and (
                     symbol not in fallback_market_by_symbol
                     or fallback_market_by_symbol[symbol] == US_MARKET
@@ -246,24 +246,32 @@ class PriceCacheFreshnessPolicy:
                     meta = json.loads(meta_json)
                 except (json.JSONDecodeError, ValueError, TypeError):
                     continue
-                if isinstance(meta, dict):
-                    metas_by_symbol.setdefault(symbol, []).append(meta)
+                if not isinstance(meta, dict) or not meta:
+                    continue
+                if is_canonical:
+                    canonical_meta_by_symbol[symbol] = meta
+                else:
+                    legacy_metas_by_symbol.setdefault(symbol, []).append(meta)
 
-            if not metas_by_symbol:
+            resolved_meta_by_symbol: Dict[str, Dict] = dict(canonical_meta_by_symbol)
+            for symbol, legacy_metas in legacy_metas_by_symbol.items():
+                if symbol not in resolved_meta_by_symbol:
+                    newest = latest_fetch_metadata(legacy_metas)
+                    if newest is not None:
+                        resolved_meta_by_symbol[symbol] = newest
+
+            if not resolved_meta_by_symbol:
                 return []
 
             calendar_markets = self._resolve_calendar_markets(
                 {
                     symbol: fallback_market_by_symbol.get(symbol, US_MARKET)
-                    for symbol in metas_by_symbol
+                    for symbol in resolved_meta_by_symbol
                 }
             )
 
             stale_symbols: list[str] = []
-            for symbol, metas in metas_by_symbol.items():
-                meta = latest_fetch_metadata(metas)
-                if meta is None:
-                    continue
+            for symbol, meta in resolved_meta_by_symbol.items():
                 if self.is_fetch_metadata_stale(
                     meta,
                     market=calendar_markets.get(

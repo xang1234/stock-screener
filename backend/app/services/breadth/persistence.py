@@ -28,6 +28,21 @@ from .types import (
 )
 
 
+class BreadthRetentionWindowExpanded(RuntimeError):
+    """Raised when write-time retention includes dates that skipped metadata loading."""
+
+    def __init__(self, missing_dates: frozenset[date]) -> None:
+        self.missing_dates = frozenset(missing_dates)
+        super().__init__(
+            "Retention window expanded to include dates without loaded metadata: "
+            + ",".join(sorted(d.isoformat() for d in self.missing_dates))
+        )
+
+
+class BreadthRetentionLookupError(RuntimeError):
+    """Raised when the write-time contributor retention query fails."""
+
+
 class BreadthPersistence:
     def __init__(self, db: Session) -> None:
         self._db = db
@@ -300,8 +315,17 @@ class BreadthPersistence:
         records: list[MarketBreadthContributorSnapshot] = []
         for market, market_snapshots in by_market.items():
             dates = {snapshot.calculation_date for snapshot in market_snapshots}
-            retained = self.retained_contributor_dates(market, dates)
-            writable = retained if allowed_dates is None else (retained & allowed_dates)
+            try:
+                retained = self.retained_contributor_dates(market, dates)
+            except Exception as exc:
+                raise BreadthRetentionLookupError(
+                    f"Contributor retention lookup failed for {market}: {exc}"
+                ) from exc
+            if allowed_dates is not None:
+                newly_retained = retained - allowed_dates
+                if newly_retained:
+                    raise BreadthRetentionWindowExpanded(newly_retained)
+            writable = retained
             if stale_dates := (dates - writable):
                 for stale in self._db.scalars(
                     select(MarketBreadthContributorSnapshot).where(
