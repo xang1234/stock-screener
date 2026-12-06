@@ -19,6 +19,7 @@ from app.infra.db.repositories.market_rs_repo import MarketRsRunRepository
 from app.services.market_rs_inputs import (
     MarketRsInputLoader,
     MarketRsInputUnavailable,
+    MarketRsPricePanel,
 )
 
 
@@ -40,6 +41,7 @@ class MarketRsSnapshotService:
         as_of_date: date,
         formula_version: str = BALANCED_RS_FORMULA_VERSION,
         rebuild_incompatible: bool = False,
+        price_panel: MarketRsPricePanel | None = None,
     ) -> MarketRsRun:
         return self._calculate(
             db,
@@ -48,6 +50,7 @@ class MarketRsSnapshotService:
             formula_version=formula_version,
             rebuild_incompatible=rebuild_incompatible,
             commit=True,
+            price_panel=price_panel,
         )
 
     def rebuild_incompatible_staged(
@@ -77,6 +80,7 @@ class MarketRsSnapshotService:
         formula_version: str,
         rebuild_incompatible: bool,
         commit: bool,
+        price_panel: MarketRsPricePanel | None = None,
     ) -> MarketRsRun:
         if formula_version != BALANCED_RS_FORMULA_VERSION:
             raise ValueError(
@@ -102,10 +106,15 @@ class MarketRsSnapshotService:
             )
 
         try:
-            inputs = self.input_loader.load(
-                db,
-                market=market,
-                as_of_date=as_of_date,
+            inputs = (
+                self.input_loader.load(db, market=market, as_of_date=as_of_date)
+                if price_panel is None
+                else self.input_loader.load(
+                    db,
+                    market=market,
+                    as_of_date=as_of_date,
+                    price_panel=price_panel,
+                )
             )
         except MarketRsInputUnavailable as exc:
             if not commit:
