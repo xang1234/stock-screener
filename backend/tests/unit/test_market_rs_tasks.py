@@ -707,6 +707,74 @@ def test_market_rs_tasks_resolve_positional_market_lease(monkeypatch):
     ]
 
 
+def test_market_rs_tasks_do_not_schedule_third_db_retry_through_outer_lease_wrapper(
+    monkeypatch,
+):
+    from app.tasks.transient_database import COORDINATION_WAIT_RETRIES_HEADER
+
+    module, _db, _calendar, executor, _started, _completed, failed = (
+        _patch_bootstrap_rollout_dependencies(monkeypatch)
+    )
+    transient_err = OperationalError(
+        "select 1",
+        {},
+        Exception("connection refused"),
+    )
+    executor.execute.side_effect = transient_err
+    retry_attempts = []
+
+    def celery_like_retry(*, exc, countdown, max_retries):
+        retry_attempts.append((countdown, max_retries))
+        if retries_seen + 1 > max_retries:
+            raise exc
+        raise AssertionError(
+            f"unexpected retry scheduled with max_retries={max_retries} at retries={retries_seen}"
+        )
+
+    retries_seen = 4  # 2 lease waits + 2 prior DB retries
+    monkeypatch.setattr(module.bootstrap_balanced_market_rs, "retry", celery_like_retry)
+    module.bootstrap_balanced_market_rs.push_request(
+        id="task-rs-exhaust",
+        retries=retries_seen,
+        headers={COORDINATION_WAIT_RETRIES_HEADER: 2},
+    )
+    try:
+        with pytest.raises(OperationalError):
+            module.bootstrap_balanced_market_rs.run(market="US")
+    finally:
+        module.bootstrap_balanced_market_rs.pop_request()
+
+    assert retry_attempts == [(20, 4)]
+    failed.assert_called_once()
+
+    # Snapshot task must also respect the 2-retry DB budget and return calculation_failed.
+    retry_attempts.clear()
+    _patch_market_leases(monkeypatch)
+    calendar = MagicMock()
+    calendar.is_trading_day.return_value = True
+    monkeypatch.setattr(module, "get_market_calendar_service", lambda: calendar)
+    snapshot_service = MagicMock()
+    snapshot_service.calculate.side_effect = transient_err
+    monkeypatch.setattr(module, "get_market_rs_snapshot_service", lambda: snapshot_service)
+    monkeypatch.setattr(module.calculate_market_rs_snapshot, "retry", celery_like_retry)
+    module.calculate_market_rs_snapshot.push_request(
+        id="task-rs-snap-exhaust",
+        retries=retries_seen,
+        headers={COORDINATION_WAIT_RETRIES_HEADER: 2},
+    )
+    try:
+        snap_result = module.calculate_market_rs_snapshot.run(
+            market="US",
+            calculation_date="2026-04-10",
+        )
+    finally:
+        module.calculate_market_rs_snapshot.pop_request()
+
+    assert snap_result["status"] == "failed"
+    assert snap_result["reason_code"] == "calculation_failed"
+    assert retry_attempts == []
+
+
 def test_bootstrap_balanced_market_rs_marks_activity_failed_when_retries_exhausted(
     monkeypatch,
 ):

@@ -38,6 +38,29 @@ from .models import (
 # ---------------------------------------------------------------------------
 
 
+def _parse_market_rs_run_id(raw_run_id: object) -> int | None:
+    if raw_run_id is None:
+        return None
+    if isinstance(raw_run_id, bool):
+        raise ValueError(f"Invalid market_rs_run_id: {raw_run_id!r}")
+    if isinstance(raw_run_id, int):
+        return raw_run_id
+    if isinstance(raw_run_id, float):
+        if raw_run_id.is_integer():
+            return int(raw_run_id)
+        raise ValueError(f"Non-integer market_rs_run_id: {raw_run_id!r}")
+    text = str(raw_run_id).strip()
+    if not text:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        as_float = float(text)
+        if as_float.is_integer():
+            return int(as_float)
+        raise
+
+
 @dataclass(frozen=True)
 class ScanResultRsAudit:
     """Market RS publication identity persisted with one scan-result row."""
@@ -54,8 +77,7 @@ class ScanResultRsAudit:
     ) -> "ScanResultRsAudit":
         details = payload or {}
         formula_version = str(details.get("rs_formula_version") or "").strip()
-        raw_run_id = details.get("market_rs_run_id")
-        run_id = int(raw_run_id) if raw_run_id is not None else None
+        run_id = _parse_market_rs_run_id(details.get("market_rs_run_id"))
         return cls(
             symbol=str(symbol).strip().upper(),
             formula_version=formula_version or None,

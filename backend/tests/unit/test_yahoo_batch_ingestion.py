@@ -1400,6 +1400,36 @@ def test_track_symbol_failures_mixed_transient_and_no_data_matches_universe_serv
     }
 
 
+def test_track_symbol_failures_deduplicates_normalized_symbols_in_both_paths(monkeypatch):
+    # Bulk path: duplicate normalized failure increments once (3 -> 4, stays active).
+    _engine, session_factory = _universe_rows(monkeypatch, [("AAA", 3)])
+    _track_symbol_failures(
+        _ThresholdOnlyPriceCache(),
+        successes=[],
+        failures=["aaa", " AAA "],
+        failure_details={"aaa": _NO_DATA},
+    )
+    assert _universe_state(session_factory) == {"AAA": (4, UNIVERSE_STATUS_ACTIVE, False)}
+
+    # Corruption fallback path: duplicate normalized failure also increments once (3 -> 4, stays active).
+    engine2, session_factory2 = _universe_rows(monkeypatch, [("AAA", 3), ("BAD", 0)])
+    with engine2.begin() as conn:
+        conn.exec_driver_sql(
+            "CREATE TRIGGER corrupt_bad BEFORE UPDATE ON stock_universe WHEN OLD.symbol = 'BAD' "
+            "BEGIN SELECT RAISE(ABORT, 'database disk image is malformed'); END"
+        )
+    _track_symbol_failures(
+        _ThresholdOnlyPriceCache(),
+        successes=["BAD"],
+        failures=["aaa", " AAA "],
+        failure_details={"aaa": _NO_DATA},
+    )
+    assert _universe_state(session_factory2) == {
+        "AAA": (4, UNIVERSE_STATUS_ACTIVE, False),
+        "BAD": (0, UNIVERSE_STATUS_ACTIVE, False),
+    }
+
+
 def test_get_many_without_redis_uses_bulk_database_fallback(monkeypatch):
     service = PriceCacheService(redis_client=None, session_factory=lambda: MagicMock())
     service._redis_client = None

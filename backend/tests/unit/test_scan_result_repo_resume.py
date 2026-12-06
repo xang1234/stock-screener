@@ -183,3 +183,68 @@ def test_sqlalchemy_per_chunk_passed_stocks_update_preserves_concurrent_cancel(t
         db1.close()
         db2.close()
         engine.dispose()
+
+
+def test_rs_audits_convert_float_run_id_values(db_session, repo):
+    db_session.add(
+        ScanResult(
+            scan_id="s1",
+            symbol="AAPL",
+            composite_score=80.0,
+            details={
+                "rs_formula_version": BALANCED_RS_FORMULA_VERSION,
+                "market_rs_run_id": 42.0,
+            },
+        )
+    )
+    db_session.commit()
+
+    assert repo.list_rs_audits_by_scan_id("s1") == (
+        ScanResultRsAudit(
+            symbol="AAPL",
+            formula_version=BALANCED_RS_FORMULA_VERSION,
+            run_id=42,
+        ),
+    )
+    assert ScanResultRsAudit.from_payload(
+        "AAPL",
+        {"rs_formula_version": BALANCED_RS_FORMULA_VERSION, "market_rs_run_id": "42.0"},
+    ).run_id == 42
+
+
+def test_bulk_insert_updates_columns_per_row_shape(db_session, repo):
+    repo.bulk_insert(
+        [
+            {"scan_id": "s1", "symbol": "AAPL", "composite_score": 10.0, "price": 4.0},
+            {"scan_id": "s1", "symbol": "MSFT", "composite_score": 20.0, "price": 4.0},
+        ]
+    )
+    db_session.commit()
+
+    repo.bulk_insert(
+        [
+            {"scan_id": "s1", "symbol": "AAPL", "composite_score": 15.0},
+            {"scan_id": "s1", "symbol": "MSFT", "composite_score": 25.0, "price": 5.0},
+        ]
+    )
+    db_session.commit()
+
+    rows = {
+        r.symbol: (r.composite_score, r.price)
+        for r in db_session.query(ScanResult).filter_by(scan_id="s1").all()
+    }
+    assert rows == {"AAPL": (15.0, 4.0), "MSFT": (25.0, 5.0)}
+
+
+def test_terminal_completed_status_does_not_overwrite_concurrent_cancel(db_session, repo):
+    from app.infra.db.repositories.scan_repo import SqlScanRepository
+
+    scan_repo = SqlScanRepository(db_session)
+    scan_repo.update_status("s1", "cancelled")
+    db_session.commit()
+
+    scan_repo.update_status("s1", "completed", passed_stocks=3)
+    db_session.commit()
+
+    reloaded = scan_repo.get_by_scan_id("s1")
+    assert reloaded.status == "cancelled"

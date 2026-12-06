@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -73,6 +73,24 @@ class SqlScanRepository(ScanRepository):
         )
 
     def update_status(self, scan_id: str, status: str, **fields) -> None:
+        if status == "completed":
+            values: dict[str, object] = {
+                "status": status,
+                "completed_at": datetime.utcnow(),
+            }
+            if "total_stocks" in fields:
+                values["total_stocks"] = fields["total_stocks"]
+            if "passed_stocks" in fields:
+                values["passed_stocks"] = fields["passed_stocks"]
+            self._session.execute(
+                update(Scan)
+                .where(Scan.scan_id == scan_id, Scan.status != "cancelled")
+                .values(**values)
+            )
+            self._session.flush()
+            self._session.expire_all()
+            return
+
         scan = self.get_by_scan_id(scan_id)
         if scan is None:
             return
@@ -83,7 +101,7 @@ class SqlScanRepository(ScanRepository):
             scan.total_stocks = fields["total_stocks"]
         if "passed_stocks" in fields:
             scan.passed_stocks = fields["passed_stocks"]
-        if status in ("completed", "cancelled"):
+        if status == "cancelled":
             scan.completed_at = datetime.utcnow()
 
         self._session.flush()

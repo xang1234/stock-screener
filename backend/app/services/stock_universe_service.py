@@ -2485,7 +2485,7 @@ class StockUniverseService:
         no_data: bool,
         deactivate_threshold: int = 3,
     ) -> Dict[str, Any]:
-        """Increment failure counters and deactivate symbols that repeatedly return no data."""
+        """Increment consecutive_fetch_failures and deactivate active symbols on a no-data failure at or above deactivate_threshold."""
         record = db.query(StockUniverse).filter(
             StockUniverse.symbol == symbol.upper()
         ).first()

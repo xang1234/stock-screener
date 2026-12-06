@@ -699,7 +699,7 @@ def test_skip_group_metadata_enrichment_skips_prepublish_loader():
         "loader should not run when group metadata enrichment is deferred"
     )
 
-    result, _rows = _build_snapshot(
+    result, rows = _build_snapshot(
         factory,
         market="US",
         sql_run_id=1,
@@ -707,6 +707,8 @@ def test_skip_group_metadata_enrichment_skips_prepublish_loader():
         skip_group_metadata_enrichment=True,
     )
 
+    assert result.status == "published"
     assert result.group_metadata is None
+    assert sorted(rows) == sorted(_MARKETS["US"]["symbols"])
     loader.load_for_snapshot.assert_not_called()
     engine.dispose()

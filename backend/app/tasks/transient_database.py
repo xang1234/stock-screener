@@ -71,6 +71,8 @@ def retry_transient_database_error(
     total_retries = getattr(getattr(task, "request", None), "retries", 0) or 0
     wait_retries = min(coordination_wait_retries(task), total_retries)
     failure_retries = total_retries - wait_retries
+    if failure_retries >= max_retries:
+        return
     countdown = min(
         TRANSIENT_DATABASE_RETRY_BASE_SECONDS * (2 ** failure_retries),
         TRANSIENT_DATABASE_RETRY_MAX_SECONDS,

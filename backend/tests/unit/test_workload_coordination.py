@@ -601,3 +601,20 @@ def test_coordination_retry_preserves_prior_database_failure_count():
 
     assert retry_calls[1]["countdown"] == 10
     assert retry_calls[1]["max_retries"] == 3
+
+
+def test_serialized_market_workload_rejects_invalid_market_without_running_body():
+    from app.tasks.workload_coordination import serialized_market_workload
+
+    ran = []
+
+    @serialized_market_workload("run_bulk_scan")
+    def my_task(self, scan_id, *, market=None):
+        ran.append((scan_id, market))
+        return "ok"
+
+    task = SimpleNamespace(request=SimpleNamespace(id="task-invalid", retries=0))
+    with pytest.raises(ValueError, match="Unsupported market 'ZZ'"):
+        my_task(task, "scan-1", market="ZZ")
+
+    assert ran == []

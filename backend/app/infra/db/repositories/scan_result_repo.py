@@ -320,18 +320,27 @@ class SqlScanResultRepository(ScanResultRepository):
         if not unique_rows:
             return 0
         insert = postgresql_insert if is_postgres(self._session) else sqlite_insert
-        statement = insert(ScanResult)
-        self._session.execute(
-            statement.on_conflict_do_update(
-                index_elements=("scan_id", "symbol"),
-                set_={
-                    column: statement.excluded[column]
-                    for column in unique_rows[0]
-                    if column not in ("scan_id", "symbol")
-                },
-            ),
-            unique_rows,
-        )
+        batches_by_shape: dict[frozenset[str], list[dict]] = {}
+        for row in unique_rows:
+            batches_by_shape.setdefault(frozenset(row), []).append(row)
+        for keys, batch in batches_by_shape.items():
+            statement = insert(ScanResult)
+            update_cols = {
+                column: statement.excluded[column]
+                for column in keys
+                if column not in ("scan_id", "symbol")
+            }
+            stmt = (
+                statement.on_conflict_do_update(
+                    index_elements=("scan_id", "symbol"),
+                    set_=update_cols,
+                )
+                if update_cols
+                else statement.on_conflict_do_nothing(
+                    index_elements=("scan_id", "symbol"),
+                )
+            )
+            self._session.execute(stmt, batch)
         return len(unique_rows)
 
     def persist_orchestrator_results(

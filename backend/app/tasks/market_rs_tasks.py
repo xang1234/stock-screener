@@ -119,7 +119,10 @@ def _retry_connection_failure(task, exc: Exception) -> None:
     soft_time_limit=7200,
     max_retries=_TRANSIENT_CONNECTION_MAX_RETRIES,
 )
-@serialized_market_workload("bootstrap_balanced_market_rs")
+@serialized_market_workload(
+    "bootstrap_balanced_market_rs",
+    transient_db_max_retries=_TRANSIENT_CONNECTION_MAX_RETRIES,
+)
 def bootstrap_balanced_market_rs(
     self,
     market: str,
@@ -195,36 +198,20 @@ def bootstrap_balanced_market_rs(
         db.close()
 
 
-@celery_app.task(
-    bind=True,
-    name="app.tasks.market_rs_tasks.calculate_market_rs_snapshot",
-    soft_time_limit=3600,
-    max_retries=_TRANSIENT_CONNECTION_MAX_RETRIES,
+@serialized_market_workload(
+    "calculate_market_rs_snapshot",
+    transient_db_max_retries=_TRANSIENT_CONNECTION_MAX_RETRIES,
 )
-@serialized_market_workload("calculate_market_rs_snapshot")
-def calculate_market_rs_snapshot(
+def _calculate_market_rs_snapshot_serialized(
     self,
+    *,
     market: str,
     calculation_date: str | None = None,
     formula_version: str = BALANCED_RS_FORMULA_VERSION,
     activity_lifecycle: str | None = None,
     rebuild_incompatible: bool = True,
 ) -> dict[str, object]:
-    """Idempotently publish one exact-date balanced Market RS snapshot."""
-    raw_market = "" if market is None else str(market).strip().upper()
-    try:
-        market_code = normalize_market(market)
-        if market_code == "SHARED":
-            raise ValueError("Canonical Market RS requires an explicit market")
-    except ValueError as exc:
-        return _failed_result(
-            market=raw_market or "SHARED",
-            as_of_date=str(calculation_date),
-            formula_version=formula_version,
-            reason_code="invalid_market",
-            diagnostics={"error": str(exc)},
-        )
-
+    market_code = market
     calendar = get_market_calendar_service()
     try:
         as_of_date = (
@@ -334,3 +321,42 @@ def calculate_market_rs_snapshot(
         )
     finally:
         db.close()
+
+
+@celery_app.task(
+    bind=True,
+    name="app.tasks.market_rs_tasks.calculate_market_rs_snapshot",
+    soft_time_limit=3600,
+    max_retries=_TRANSIENT_CONNECTION_MAX_RETRIES,
+)
+def calculate_market_rs_snapshot(
+    self,
+    market: str,
+    calculation_date: str | None = None,
+    formula_version: str = BALANCED_RS_FORMULA_VERSION,
+    activity_lifecycle: str | None = None,
+    rebuild_incompatible: bool = True,
+) -> dict[str, object]:
+    """Idempotently publish one exact-date balanced Market RS snapshot."""
+    raw_market = "" if market is None else str(market).strip().upper()
+    try:
+        market_code = normalize_market(market)
+        if market_code == "SHARED":
+            raise ValueError("Canonical Market RS requires an explicit market")
+    except ValueError as exc:
+        return _failed_result(
+            market=raw_market or "SHARED",
+            as_of_date=str(calculation_date),
+            formula_version=formula_version,
+            reason_code="invalid_market",
+            diagnostics={"error": str(exc)},
+        )
+
+    return _calculate_market_rs_snapshot_serialized(
+        self,
+        market=market_code,
+        calculation_date=calculation_date,
+        formula_version=formula_version,
+        activity_lifecycle=activity_lifecycle,
+        rebuild_incompatible=rebuild_incompatible,
+    )

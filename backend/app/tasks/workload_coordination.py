@@ -439,7 +439,11 @@ def _wait_for_market_workload(task: Any, coordination: Any, market: Optional[str
     }
 
 
-def serialized_market_workload(task_name: str):
+def serialized_market_workload(
+    task_name: str,
+    *,
+    transient_db_max_retries: int | None = None,
+):
     """Serialize compute/write work per market without the global fetch lease."""
 
     def decorator(func):
@@ -461,10 +465,7 @@ def serialized_market_workload(task_name: str):
                 return func(*args, **kwargs)
 
             market_value: Optional[str] = _resolve_market(args, kwargs)
-            try:
-                lease_key = _market_workload_key(market_value)
-            except ValueError:
-                return func(*args, **kwargs)
+            lease_key = _market_workload_key(market_value)
 
             held_keys = _HELD_MARKET_WORKLOAD_KEYS.get()
             if lease_key in held_keys:
@@ -514,11 +515,17 @@ def serialized_market_workload(task_name: str):
                 # for the new holder like any busy lease.
                 return _wait_for_market_workload(task, coordination, market_value)
             except Exception as exc:
+                retry_kwargs = (
+                    {"max_retries": transient_db_max_retries}
+                    if transient_db_max_retries is not None
+                    else {}
+                )
                 retry_transient_database_error(
                     task,
                     task_name,
                     exc,
                     logger=logger,
+                    **retry_kwargs,
                 )
                 raise
             finally:

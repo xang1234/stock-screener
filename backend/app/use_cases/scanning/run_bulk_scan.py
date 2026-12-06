@@ -563,6 +563,8 @@ class RunBulkScanUseCase:
 
         if pending is not None:
             _finish(*pending)
+            if cancel.is_cancelled():
+                return _cancelled()
 
         # ── Completed ─────────────────────────────────────────────
         uow.scans.update_status(

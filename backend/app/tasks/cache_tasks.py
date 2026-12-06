@@ -964,8 +964,12 @@ def _track_symbol_failures(
         failures: Symbols that failed this batch
         db: Optional SQLAlchemy session (if None, opens a new one)
     """
-    norm_successes = [symbol.strip().upper() for symbol in successes if symbol and symbol.strip()]
-    norm_failures = [symbol.strip().upper() for symbol in failures if symbol and symbol.strip()]
+    norm_successes = list(dict.fromkeys(
+        symbol.strip().upper() for symbol in successes if symbol and symbol.strip()
+    ))
+    norm_failures = list(dict.fromkeys(
+        symbol.strip().upper() for symbol in failures if symbol and symbol.strip()
+    ))
     if not norm_successes and not norm_failures:
         return
 
