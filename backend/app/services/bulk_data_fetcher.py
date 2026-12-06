@@ -1338,7 +1338,10 @@ class BulkDataFetcher:
                                             "yfinance", min_interval_s=delay_per_ticker
                                         )
                             except Exception as exc:
-                                if deadline is not None and time.monotonic() >= deadline:
+                                if deadline is not None and (
+                                    isinstance(exc, RateLimitTimeoutError)
+                                    or time.monotonic() >= deadline
+                                ):
                                     logger.warning(
                                         "Fundamentals deadline reached during pacing wait; skipping remaining %d symbols",
                                         len(symbols) - (start_idx + i + 1),
@@ -1455,7 +1458,7 @@ class BulkDataFetcher:
                                     "yfinance:batch", min_interval_s=delay_between_batches
                                 )
                     except RateLimitTimeoutError:
-                        if deadline is not None and time.monotonic() >= deadline:
+                        if deadline is not None:
                             break
                         raise
 

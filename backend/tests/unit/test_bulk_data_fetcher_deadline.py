@@ -251,3 +251,52 @@ def test_inter_batch_wait_respects_deadline(monkeypatch):
 
     assert list(results) == ["A"]
     assert waits == []
+
+
+def test_early_rate_limit_timeout_under_deadline_preserves_completed_results(monkeypatch):
+    from app.services.rate_limiter import RateLimitTimeoutError
+
+    # Clock stays strictly before deadline=15.0 when wait_all fast-fails because
+    # the next slot does not fit the remaining budget.
+    monkeypatch.setattr(bulk_module.time, "monotonic", lambda: 10.0)
+
+    class _OkTicker:
+        @property
+        def info(self):
+            return {"marketCap": 1_000_000}
+
+    def fast_fail_wait(*_args, **_kwargs):
+        raise RateLimitTimeoutError("slot exceeds remaining deadline")
+
+    monkeypatch.setattr(
+        bulk_module,
+        "_new_yf_tickers",
+        lambda symbols: SimpleNamespace(tickers={s: _OkTicker() for s in symbols.split()}),
+    )
+    fetcher = BulkDataFetcher(
+        rate_limiter=SimpleNamespace(wait=fast_fail_wait, wait_for_market=fast_fail_wait)
+    )
+
+    # Inter-ticker fast-fail keeps A and omits unstarted B.
+    ticker_results = fetcher.fetch_batch_fundamentals(
+        ["A", "B"],
+        batch_size=2,
+        include_quarterly=False,
+        delay_between_batches=0,
+        delay_per_ticker=1.0,
+        deadline=15.0,
+    )
+    assert list(ticker_results) == ["A"]
+    assert ticker_results["A"]["market_cap"] == 1_000_000
+
+    # Inter-batch fast-fail keeps batch 1 (A) and omits unstarted batch 2 (B).
+    batch_results = fetcher.fetch_batch_fundamentals(
+        ["A", "B"],
+        batch_size=1,
+        include_quarterly=False,
+        delay_between_batches=5.0,
+        delay_per_ticker=0,
+        deadline=15.0,
+    )
+    assert list(batch_results) == ["A"]
+    assert batch_results["A"]["market_cap"] == 1_000_000

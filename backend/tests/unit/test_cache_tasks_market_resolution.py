@@ -241,3 +241,33 @@ def test_fetch_with_backoff_does_not_double_count_progress_on_retry(monkeypatch)
     assert len(results) == 100
     assert reported == [40, 60]
     assert sum(reported) == 100
+
+
+def test_fetch_with_backoff_advances_high_water_before_callback_failure(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    counted = []
+
+    def flaky_callback(delta):
+        counted.append(delta)
+        if len(counted) == 1:
+            raise RuntimeError("lock extend failed after counting")
+
+    class _Fetcher:
+        def fetch_prices_in_batches(self, symbols, *, period, market=None, progress_callback=None):
+            del period, market
+            try:
+                progress_callback(100)
+            except RuntimeError:
+                pass
+            progress_callback(100)
+            return {s: {"has_error": False} for s in symbols}
+
+    cache_tasks._fetch_with_backoff(
+        _Fetcher(),
+        [f"S{i}" for i in range(200)],
+        market="KR",
+        progress_callback=flaky_callback,
+    )
+
+    # First callback counted 100 before raising; second callback only adds the new 100 (total 200, not 300).
+    assert counted == [100, 100]

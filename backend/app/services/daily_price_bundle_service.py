@@ -596,24 +596,38 @@ class DailyPriceBundleService:
                     bar_period=bundle_metadata.bar_period,
                     commit=False,
                 )
+            # Snapshot Redis keys BEFORE commit so any concurrent live price
+            # writer that commits a same-date partial bar and updates Redis
+            # after our commit will differ from the snapshot and stay intact.
+            redis_snapshot: dict[str, Any] | None = None
+            snapshot_failed = False
+            if price_cache is not None:
+                try:
+                    redis_snapshot = price_cache.snapshot_symbol_keys(
+                        max_imported_date_by_symbol,
+                        market=bundle_metadata.market,
+                    )
+                except Exception as exc:
+                    snapshot_failed = True
+                    logger.warning(
+                        "Pre-commit Redis snapshot failed for %s bundle; skipping invalidation: %s",
+                        bundle_metadata.market,
+                        exc,
+                    )
             db.commit()
         except Exception:
             db.rollback()
             raise
 
-        if price_cache is not None:
+        if price_cache is not None and not snapshot_failed:
             try:
-                snapshot = price_cache.snapshot_symbol_keys(
-                    max_imported_date_by_symbol,
-                    market=bundle_metadata.market,
-                )
                 eligible = self._symbols_without_rows_after(db, max_imported_date_by_symbol)
                 # Close the read-only guard transaction before Redis I/O so the
                 # caller's session is neither aborted nor held idle in transaction.
                 db.rollback()
                 price_cache.invalidate_symbols_if_unchanged(
                     eligible,
-                    snapshot,
+                    redis_snapshot,
                     market=bundle_metadata.market,
                 )
             except Exception as exc:

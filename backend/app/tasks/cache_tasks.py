@@ -836,8 +836,9 @@ def _fetch_with_backoff(
             nonlocal attempt_reported, high_water
             attempt_reported += delta
             if attempt_reported > high_water:
-                progress_callback(attempt_reported - high_water)
+                outgoing = attempt_reported - high_water
                 high_water = attempt_reported
+                progress_callback(outgoing)
 
         attempt_cb = _attempt_progress_callback if progress_callback is not None else None
         try:

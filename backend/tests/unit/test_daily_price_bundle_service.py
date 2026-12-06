@@ -652,6 +652,36 @@ def test_import_daily_price_bundle_skips_invalidation_when_concurrent_writer_upd
     db.close()
 
 
+def test_import_daily_price_bundle_preserves_same_date_partial_written_right_after_commit(
+    monkeypatch, tmp_path
+):
+    session_factory = _make_session()
+    db = session_factory()
+    old_keys = {f"price:HK:0700.HK:{part}": b"pre-commit-meta" for part in ("recent", "fetch_meta")}
+    redis_client = _DictRedis(old_keys)
+    price_cache = PriceCacheService(redis_client=redis_client, session_factory=session_factory)
+    service = DailyPriceBundleService()
+    original_commit = db.commit
+
+    def commit_then_concurrent_same_date_write():
+        original_commit()
+        # Concurrent live writer commits a same-date partial bar and updates Redis right after db.commit().
+        redis_client.values["price:HK:0700.HK:recent"] = b"post-commit-partial-frame"
+        redis_client.values["price:HK:0700.HK:fetch_meta"] = b"post-commit-partial-meta"
+
+    monkeypatch.setattr(db, "commit", commit_then_concurrent_same_date_write)
+    bundle_path = tmp_path / "daily-price-hk.json"
+    _write_hk_bundle(service, bundle_path)
+
+    service.import_daily_price_bundle(db, input_path=bundle_path, price_cache=price_cache)
+
+    assert redis_client.values == {
+        "price:HK:0700.HK:recent": b"post-commit-partial-frame",
+        "price:HK:0700.HK:fetch_meta": b"post-commit-partial-meta",
+    }
+    db.close()
+
+
 def test_invalidate_cache_preserves_fetch_meta():
     redis_client = _DictRedis({
         "price:US:AAPL:recent": b"frame",
