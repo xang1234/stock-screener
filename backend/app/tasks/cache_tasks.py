@@ -964,10 +964,16 @@ def _track_symbol_failures(
         failures: Symbols that failed this batch
         db: Optional SQLAlchemy session (if None, opens a new one)
     """
-    if not successes and not failures:
+    norm_successes = [symbol.strip().upper() for symbol in successes if symbol and symbol.strip()]
+    norm_failures = [symbol.strip().upper() for symbol in failures if symbol and symbol.strip()]
+    if not norm_successes and not norm_failures:
         return
 
-    failure_details = failure_details or {}
+    norm_details = {
+        symbol.strip().upper(): message
+        for symbol, message in (failure_details or {}).items()
+        if symbol and symbol.strip()
+    }
     owns_db = db is None
     if owns_db:
         db = SessionLocal()
@@ -978,8 +984,8 @@ def _track_symbol_failures(
             db,
             get_stock_universe_service(),
             no_data={
-                symbol for symbol in failures
-                if _classify_no_data_failure(failure_details.get(symbol, ""))
+                symbol for symbol in norm_failures
+                if _classify_no_data_failure(norm_details.get(symbol, ""))
             },
             threshold=price_cache.SYMBOL_FAILURE_THRESHOLD,
         )
@@ -989,16 +995,19 @@ def _track_symbol_failures(
         # subtransactions, so one per symbol overflows to pg_subtrans.
         try:
             with db.begin_nested():
-                deactivated = record(successes, failures)
+                deactivated = record(norm_successes, norm_failures)
         except Exception as exc:
             if not is_corruption_error(exc):
                 raise
             # Find the rows the database cannot write by retrying one by one.
             db.expire_all()
             deactivated = []
-            succeeded = set(successes)
-            for symbol in [*successes, *failures]:
-                batch = ([symbol], []) if symbol in succeeded else ([], [symbol])
+            single_batches = [
+                (symbol, ([symbol], [])) for symbol in norm_successes
+            ] + [
+                (symbol, ([], [symbol])) for symbol in norm_failures
+            ]
+            for symbol, batch in single_batches:
                 try:
                     with db.begin_nested():
                         deactivated += record(*batch)
@@ -1016,7 +1025,7 @@ def _track_symbol_failures(
             logger.warning(
                 "Skipping stock_universe fetch tracking commit for %d symbols due to database "
                 "corruption signature: %s",
-                len(successes) + len(failures),
+                len(norm_successes) + len(norm_failures),
                 exc,
             )
             safe_rollback(db)

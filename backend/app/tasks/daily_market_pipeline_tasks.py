@@ -164,6 +164,7 @@ def _refetch_prices(market: str, symbols: tuple[str, ...]) -> None:
     "ensure_benchmark_prices",
     name="app.tasks.daily_market_pipeline_tasks.ensure_benchmark_prices",
     queue=SHARED_DATA_FETCH_QUEUE,
+    retry_on_lock_busy=True,
 )
 def ensure_benchmark_prices(
     self, result: dict | None = None, *, market: str, as_of_date: str

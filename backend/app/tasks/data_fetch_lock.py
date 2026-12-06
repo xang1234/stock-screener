@@ -443,7 +443,7 @@ class DataFetchLock:
         return False
 
 
-def _serialized_data_fetch(task_name: str):
+def _serialized_data_fetch(task_name: str, *, retry_on_lock_busy: bool = False):
     """Wrap a task body with serialized lease acquisition and child cleanup.
 
     Acquires a per-market distributed lock before running. The market is
@@ -483,9 +483,23 @@ def _serialized_data_fetch(task_name: str):
                 current = lock.get_current_task(market=market_value) or lock.get_current_holder(
                     market=market_value
                 )
+                holder_name = current.get("task_name", "unknown") if current else "unknown"
+                if retry_on_lock_busy:
+                    wait_reason = f"waiting_for_data_fetch_lock:{market_label}"
+                    if task_instance is not None and hasattr(task_instance, "retry"):
+                        _coordination_retry(
+                            task_instance,
+                            f"{wait_reason} ({holder_name})",
+                        )
+                    return {
+                        "status": "waiting",
+                        "wait_reason": wait_reason,
+                        "running_task_name": current.get("task_name") if current else None,
+                        "running_task_id": current.get("task_id") if current else None,
+                    }
                 logger.warning(
                     "Data fetch lock held by %s (task_id=%s, market=%s) — skipping duplicate task %s.",
-                    current.get("task_name", "unknown") if current else "unknown",
+                    holder_name,
                     current.get("task_id", "unknown") if current else "unknown",
                     market_label,
                     task_name,
@@ -623,6 +637,7 @@ def serialized_data_fetch_task(
     base: type[Any] | None = None,
     enabled: Callable[[], bool] | None = None,
     disabled_reason: str = "task_disabled",
+    retry_on_lock_busy: bool = False,
     **task_options: Any,
 ):
     """Register a serialized Celery task with parent-process lease recovery."""
@@ -638,7 +653,10 @@ def serialized_data_fetch_task(
         raise TypeError("serialized data-fetch tasks must be bound")
 
     def decorator(func):
-        wrapped = _serialized_data_fetch(task_name)(func)
+        wrapped = _serialized_data_fetch(
+            task_name,
+            retry_on_lock_busy=retry_on_lock_busy,
+        )(func)
 
         @wraps(func)
         def prechecked(*args, **kwargs):

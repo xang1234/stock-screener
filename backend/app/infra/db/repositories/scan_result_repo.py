@@ -692,7 +692,7 @@ class SqlScanResultRepository(ScanResultRepository):
 
     def list_symbols_by_scan_id(self, scan_id: str) -> frozenset[str]:
         rows = self._session.query(ScanResult.symbol).filter(ScanResult.scan_id == scan_id)
-        return frozenset(symbol for (symbol,) in rows)
+        return frozenset(symbol.upper() for (symbol,) in rows)
 
     def count_passed_by_scan_id(self, scan_id: str) -> int:
         query = self._session.query(func.count(ScanResult.id)).filter(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import date
 
+from celery.exceptions import MaxRetriesExceededError
 from sqlalchemy.exc import DBAPIError
 
 from app.celery_app import celery_app
@@ -23,6 +24,7 @@ from app.services.market_rs_rollout_contracts import (
 from app.services.market_rs_rollout_executor import MarketRsActivationRequest
 from app.tasks.market_queues import normalize_market
 from app.tasks.transient_database import (
+    TRANSIENT_DATABASE_RETRY_MAX_RETRIES,
     is_transient_database_error,
     retry_transient_database_error,
 )
@@ -99,14 +101,18 @@ def _failed_result(
 def _retry_connection_failure(task, exc: Exception) -> None:
     retries = getattr(getattr(task, "request", None), "retries", 0) or 0
     countdown = min(5 * (2**retries), 60)
-    raise task.retry(exc=exc, countdown=countdown, max_retries=2)
+    raise task.retry(
+        exc=exc,
+        countdown=countdown,
+        max_retries=TRANSIENT_DATABASE_RETRY_MAX_RETRIES,
+    )
 
 
 @celery_app.task(
     bind=True,
     name=BOOTSTRAP_BALANCED_MARKET_RS_TASK_NAME,
     soft_time_limit=7200,
-    max_retries=2,
+    max_retries=TRANSIENT_DATABASE_RETRY_MAX_RETRIES,
 )
 @serialized_market_workload("bootstrap_balanced_market_rs")
 def bootstrap_balanced_market_rs(
@@ -164,8 +170,12 @@ def bootstrap_balanced_market_rs(
         if isinstance(exc, _TRANSIENT_CONNECTION_ERRORS) or (
             is_transient_database_error(exc)
         ):
-            _retry_connection_failure(self, exc)
-            raise AssertionError("unreachable") from exc
+            try:
+                _retry_connection_failure(self, exc)
+            except (MaxRetriesExceededError, *_TRANSIENT_CONNECTION_ERRORS, DBAPIError):
+                pass
+            else:
+                raise AssertionError("unreachable") from exc
         mark_market_activity_failed(
             db,
             market=market_code,
@@ -184,7 +194,7 @@ def bootstrap_balanced_market_rs(
     bind=True,
     name="app.tasks.market_rs_tasks.calculate_market_rs_snapshot",
     soft_time_limit=3600,
-    max_retries=2,
+    max_retries=TRANSIENT_DATABASE_RETRY_MAX_RETRIES,
 )
 @serialized_market_workload("calculate_market_rs_snapshot")
 def calculate_market_rs_snapshot(
@@ -295,7 +305,7 @@ def calculate_market_rs_snapshot(
             "calculate_market_rs_snapshot",
             exc,
             logger=logger,
-            max_retries=2,
+            max_retries=TRANSIENT_DATABASE_RETRY_MAX_RETRIES,
         )
         return _failed_result(
             market=market_code,

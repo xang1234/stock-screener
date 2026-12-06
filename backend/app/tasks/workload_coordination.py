@@ -64,6 +64,10 @@ _SERIALIZED_MARKET_WORKLOAD_DISABLED: ContextVar[bool] = ContextVar(
     "serialized_market_workload_disabled",
     default=False,
 )
+_HELD_MARKET_WORKLOAD_KEYS: ContextVar[frozenset[str]] = ContextVar(
+    "held_market_workload_keys",
+    default=frozenset(),
+)
 
 _RELEASE_LUA = """
 local val = redis.call('get', KEYS[1])
@@ -433,6 +437,15 @@ def serialized_market_workload(task_name: str):
                 return func(*args, **kwargs)
 
             market_value: Optional[str] = kwargs.get("market")
+            try:
+                lease_key = _market_workload_key(market_value)
+            except ValueError:
+                return func(*args, **kwargs)
+
+            held_keys = _HELD_MARKET_WORKLOAD_KEYS.get()
+            if lease_key in held_keys:
+                return func(*args, **kwargs)
+
             task = args[0] if args and hasattr(args[0], "request") else None
             task_id = getattr(getattr(task, "request", None), "id", None) or "unknown"
 
@@ -453,7 +466,7 @@ def serialized_market_workload(task_name: str):
             # already-renewed lease is idempotent.
             renewals = [
                 (
-                    _market_workload_key(market_value),
+                    lease_key,
                     lambda: coordination.renew_market_workload(
                         task_id, market=market_value
                     ),
@@ -461,9 +474,13 @@ def serialized_market_workload(task_name: str):
             ]
             try:
                 with keep_leases_alive(renewals) as lease_lost, workload_fence(
-                    _market_workload_key(market_value), lease_lost
+                    lease_key, lease_lost
                 ):
-                    return func(*args, **kwargs)
+                    held_token = _HELD_MARKET_WORKLOAD_KEYS.set(held_keys | {lease_key})
+                    try:
+                        return func(*args, **kwargs)
+                    finally:
+                        _HELD_MARKET_WORKLOAD_KEYS.reset(held_token)
             except Retry:
                 raise
             except (LeaseNotHeld, LeaseLost):
