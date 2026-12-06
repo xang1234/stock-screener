@@ -247,7 +247,7 @@ def test_price_cache_writes_decodable_frames():
     service._store_recent_in_redis("AAPL", frame, stamp_fetch_metadata=False)
     service.store_batch_in_cache({"MSFT": frame}, also_store_db=False)
 
-    for key in ("price:US:AAPL:recent", "price:US:MSFT:recent"):
+    for key in ("price:AAPL:recent", "price:MSFT:recent"):
         pd.testing.assert_frame_equal(decode_frame(redis.values[key]), frame, check_freq=False)
 
 
@@ -268,7 +268,7 @@ def test_price_cache_bulk_read_treats_a_legacy_pickle_as_a_miss(monkeypatch):
 
     monkeypatch.setattr(bulk_module, "BulkDataFetcher", _NoFetch)
     EXECUTED.clear()
-    redis = _DictRedis({"price:US:AAPL:recent": pickle.dumps(_Exploit())})
+    redis = _DictRedis({"price:AAPL:recent": pickle.dumps(_Exploit())})
     monkeypatch.setattr(module, "get_bulk_redis_client", lambda: redis)
     service = module.PriceCacheService(redis_client=redis, session_factory=sessionmaker(bind=engine))
 

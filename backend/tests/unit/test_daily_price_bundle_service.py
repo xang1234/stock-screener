@@ -527,11 +527,9 @@ def _write_hk_bundle(service, path):
 def test_import_daily_price_bundle_drops_stale_redis_keys_of_imported_symbols(tmp_path):
     session_factory = _make_session()
     db = session_factory()
-    # A mid-session fetch left an intraday fetch_meta and the prior frame under
-    # both namespaces readers check (the market's own and the legacy US one).
+    # A mid-session fetch left an intraday fetch_meta and the prior frame.
     stale = {
-        f"price:{namespace}:{symbol}:{part}": b"stale"
-        for namespace in ("HK", "US")
+        f"price:{symbol}:{part}": b"stale"
         for symbol in ("0700.HK", "0005.HK")
         for part in ("recent", "last_update", "fetch_meta")
     }
@@ -555,7 +553,7 @@ def test_import_daily_price_bundle_keeps_keys_flagging_a_newer_partial_bar(tmp_p
     # bundle's as_of_date; its fetch_meta is the only sign the row is partial.
     db.add(_price_row("0700.HK", date(2026, 4, 20), 305.0))
     db.commit()
-    stale = {f"price:HK:0700.HK:{part}": b"partial" for part in ("recent", "fetch_meta")}
+    stale = {f"price:0700.HK:{part}": b"partial" for part in ("recent", "fetch_meta")}
     redis_client = _DictRedis(stale)
     price_cache = PriceCacheService(redis_client=redis_client, session_factory=session_factory)
     service = DailyPriceBundleService()
@@ -575,7 +573,7 @@ def test_import_daily_price_bundle_keeps_keys_when_symbol_bars_lag_bundle_as_of_
     # while the Friday bundle only carries Thursday's bar for this symbol.
     db.add(_price_row("0700.HK", date(2026, 4, 17), 305.0))
     db.commit()
-    stale = {f"price:HK:0700.HK:{part}": b"partial" for part in ("recent", "fetch_meta")}
+    stale = {f"price:0700.HK:{part}": b"partial" for part in ("recent", "fetch_meta")}
     redis_client = _DictRedis(stale)
     price_cache = PriceCacheService(redis_client=redis_client, session_factory=session_factory)
     service = DailyPriceBundleService()
@@ -630,7 +628,7 @@ def test_import_daily_price_bundle_skips_invalidation_when_concurrent_writer_upd
 ):
     session_factory = _make_session()
     db = session_factory()
-    old_keys = {f"price:HK:0700.HK:{part}": b"old" for part in ("recent", "fetch_meta")}
+    old_keys = {f"price:0700.HK:{part}": b"old" for part in ("recent", "fetch_meta")}
     redis_client = _DictRedis(old_keys)
     price_cache = PriceCacheService(redis_client=redis_client, session_factory=session_factory)
     service = DailyPriceBundleService()
@@ -639,8 +637,8 @@ def test_import_daily_price_bundle_skips_invalidation_when_concurrent_writer_upd
     def guard_with_concurrent_writer(session, max_imported_by_symbol):
         eligible = original_guard(session, max_imported_by_symbol)
         # Concurrent intraday writer publishes a newer partial bar marker after the DB check.
-        redis_client.values["price:HK:0700.HK:recent"] = b"new-partial-frame"
-        redis_client.values["price:HK:0700.HK:fetch_meta"] = b"new-partial-meta"
+        redis_client.values["price:0700.HK:recent"] = b"new-partial-frame"
+        redis_client.values["price:0700.HK:fetch_meta"] = b"new-partial-meta"
         return eligible
 
     monkeypatch.setattr(service, "_symbols_without_rows_after", guard_with_concurrent_writer)
@@ -650,8 +648,8 @@ def test_import_daily_price_bundle_skips_invalidation_when_concurrent_writer_upd
     service.import_daily_price_bundle(db, input_path=bundle_path, price_cache=price_cache)
 
     assert redis_client.values == {
-        "price:HK:0700.HK:recent": b"new-partial-frame",
-        "price:HK:0700.HK:fetch_meta": b"new-partial-meta",
+        "price:0700.HK:recent": b"new-partial-frame",
+        "price:0700.HK:fetch_meta": b"new-partial-meta",
     }
     db.close()
 
@@ -661,7 +659,7 @@ def test_import_daily_price_bundle_preserves_same_date_partial_written_right_aft
 ):
     session_factory = _make_session()
     db = session_factory()
-    old_keys = {f"price:HK:0700.HK:{part}": b"pre-commit-meta" for part in ("recent", "fetch_meta")}
+    old_keys = {f"price:0700.HK:{part}": b"pre-commit-meta" for part in ("recent", "fetch_meta")}
     redis_client = _DictRedis(old_keys)
     price_cache = PriceCacheService(redis_client=redis_client, session_factory=session_factory)
     service = DailyPriceBundleService()
@@ -670,8 +668,8 @@ def test_import_daily_price_bundle_preserves_same_date_partial_written_right_aft
     def commit_then_concurrent_same_date_write():
         original_commit()
         # Concurrent live writer commits a same-date partial bar and updates Redis right after db.commit().
-        redis_client.values["price:HK:0700.HK:recent"] = b"post-commit-partial-frame"
-        redis_client.values["price:HK:0700.HK:fetch_meta"] = b"post-commit-partial-meta"
+        redis_client.values["price:0700.HK:recent"] = b"post-commit-partial-frame"
+        redis_client.values["price:0700.HK:fetch_meta"] = b"post-commit-partial-meta"
 
     monkeypatch.setattr(db, "commit", commit_then_concurrent_same_date_write)
     bundle_path = tmp_path / "daily-price-hk.json"
@@ -680,23 +678,23 @@ def test_import_daily_price_bundle_preserves_same_date_partial_written_right_aft
     service.import_daily_price_bundle(db, input_path=bundle_path, price_cache=price_cache)
 
     assert redis_client.values == {
-        "price:HK:0700.HK:recent": b"post-commit-partial-frame",
-        "price:HK:0700.HK:fetch_meta": b"post-commit-partial-meta",
+        "price:0700.HK:recent": b"post-commit-partial-frame",
+        "price:0700.HK:fetch_meta": b"post-commit-partial-meta",
     }
     db.close()
 
 
 def test_invalidate_cache_preserves_fetch_meta():
     redis_client = _DictRedis({
-        "price:US:AAPL:recent": b"frame",
-        "price:US:AAPL:last_update": b"2026-04-17",
-        "price:US:AAPL:fetch_meta": b"partial-meta",
+        "price:AAPL:recent": b"frame",
+        "price:AAPL:last_update": b"2026-04-17",
+        "price:AAPL:fetch_meta": b"partial-meta",
     })
     price_cache = PriceCacheService(redis_client=redis_client, session_factory=_make_session())
 
     price_cache.invalidate_cache("AAPL", market="US")
 
-    assert redis_client.values == {"price:US:AAPL:fetch_meta": b"partial-meta"}
+    assert redis_client.values == {"price:AAPL:fetch_meta": b"partial-meta"}
 
 
 def test_price_cache_conditional_invalidation_lua_on_real_redis():
@@ -737,30 +735,30 @@ def test_price_cache_conditional_invalidation_lua_on_real_redis():
             assert ready, "redis-server did not become ready on Unix socket"
 
             price_cache = PriceCacheService(redis_client=conn, session_factory=_make_session())
-            # 0005.HK: stale and unchanged -> must be deleted across HK and US namespaces.
+            # 0005.HK: stale and unchanged -> must be deleted.
             # 0700.HK: stale at snapshot, then updated concurrently -> must be preserved.
             # 0941.HK: absent at snapshot, then newly written concurrently -> must be preserved.
-            conn.set("price:HK:0005.HK:recent", b"old-frame")
-            conn.set("price:US:0005.HK:fetch_meta", b"old-meta")
-            conn.set("price:HK:0700.HK:recent", b"old-frame")
-            conn.set("price:HK:0700.HK:fetch_meta", b"old-meta")
+            conn.set("price:0005.HK:recent", b"old-frame")
+            conn.set("price:0005.HK:fetch_meta", b"old-meta")
+            conn.set("price:0700.HK:recent", b"old-frame")
+            conn.set("price:0700.HK:fetch_meta", b"old-meta")
 
             snapshot = price_cache.snapshot_symbol_keys(
                 ["0005.HK", "0700.HK", "0941.HK"], market="HK"
             )
-            conn.set("price:HK:0700.HK:fetch_meta", b"new-partial-meta")
-            conn.set("price:HK:0941.HK:fetch_meta", b"brand-new-partial-meta")
+            conn.set("price:0700.HK:fetch_meta", b"new-partial-meta")
+            conn.set("price:0941.HK:fetch_meta", b"brand-new-partial-meta")
 
             cleared = price_cache.invalidate_symbols_if_unchanged(
                 ["0005.HK", "0700.HK", "0941.HK"], snapshot, market="HK"
             )
 
             assert cleared == 1
-            assert conn.get("price:HK:0005.HK:recent") is None
-            assert conn.get("price:US:0005.HK:fetch_meta") is None
-            assert conn.get("price:HK:0700.HK:recent") == b"old-frame"
-            assert conn.get("price:HK:0700.HK:fetch_meta") == b"new-partial-meta"
-            assert conn.get("price:HK:0941.HK:fetch_meta") == b"brand-new-partial-meta"
+            assert conn.get("price:0005.HK:recent") is None
+            assert conn.get("price:0005.HK:fetch_meta") is None
+            assert conn.get("price:0700.HK:recent") == b"old-frame"
+            assert conn.get("price:0700.HK:fetch_meta") == b"new-partial-meta"
+            assert conn.get("price:0941.HK:fetch_meta") == b"brand-new-partial-meta"
         finally:
             server.terminate()
             server.wait()

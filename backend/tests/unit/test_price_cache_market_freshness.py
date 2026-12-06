@@ -335,9 +335,8 @@ def test_many_cached_only_fresh_rejects_hk_bar_fetched_mid_session(session_facto
     _store_hk_prices(session_factory, "0700.HK", date(2026, 7, 3))
     _store_hk_prices(session_factory, "9988.HK", date(2026, 7, 3))
     redis = _DictRedis({
-        # Metadata written by callers that omitted market lives under the US key.
-        "price:US:0700.HK:fetch_meta": _meta(_utc(2026, 7, 3, 3, 0), legacy_flag=False),
-        "price:US:9988.HK:fetch_meta": _meta(_utc(2026, 7, 3, 9, 0), legacy_flag=False),
+        "price:0700.HK:fetch_meta": _meta(_utc(2026, 7, 3, 3, 0), legacy_flag=False),
+        "price:9988.HK:fetch_meta": _meta(_utc(2026, 7, 3, 9, 0), legacy_flag=False),
     })
     service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
 
@@ -345,17 +344,6 @@ def test_many_cached_only_fresh_rejects_hk_bar_fetched_mid_session(session_facto
 
     assert result["0700.HK"] is None          # partial bar from 11:00 HKT
     assert result["9988.HK"] is not None      # fetched at 17:00 HKT, final
-
-
-def test_many_cached_only_fresh_reads_market_scoped_metadata(session_factory):
-    # Bulk-fallback fetches store metadata under the symbol's own market key.
-    _store_hk_prices(session_factory, "0700.HK", date(2026, 7, 3))
-    redis = _DictRedis({
-        "price:HK:0700.HK:fetch_meta": _meta(_utc(2026, 7, 3, 3, 0), legacy_flag=False),
-    })
-    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
-
-    assert service.get_many_cached_only_fresh(["0700.HK"], period="2y")["0700.HK"] is None
 
 
 class _CountingRedis(_DictRedis):
@@ -411,8 +399,8 @@ def _store_bulk_prices(session_factory):
 def test_many_cached_only_fresh_reads_metadata_in_one_pipeline(session_factory):
     _store_bulk_prices(session_factory)
     redis = _CountingRedis({
-        "price:HK:0700.HK:fetch_meta": _meta(_utc(2026, 7, 3, 3, 0), legacy_flag=False),  # partial
-        "price:US:9988.HK:fetch_meta": _meta(_utc(2026, 7, 3, 9, 0), legacy_flag=False),  # final
+        "price:0700.HK:fetch_meta": _meta(_utc(2026, 7, 3, 3, 0), legacy_flag=False),  # partial
+        "price:9988.HK:fetch_meta": _meta(_utc(2026, 7, 3, 9, 0), legacy_flag=False),  # final
     })
     service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
 
@@ -429,7 +417,7 @@ def test_many_cached_only_fresh_keeps_redis_failure_behaviour(session_factory):
     """A Redis error means no metadata, as the per-symbol reads did: rows stay fresh by date."""
     _store_bulk_prices(session_factory)
     redis = _CountingRedis({
-        "price:HK:0700.HK:fetch_meta": _meta(_utc(2026, 7, 3, 3, 0), legacy_flag=False),
+        "price:0700.HK:fetch_meta": _meta(_utc(2026, 7, 3, 3, 0), legacy_flag=False),
     }, fail_pipeline=True)
     service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
 
@@ -443,9 +431,9 @@ def test_many_cached_only_fresh_isolates_a_failing_metadata_key(session_factory)
     _store_bulk_prices(session_factory)
     redis = _CountingRedis(
         {
-            "price:US:9988.HK:fetch_meta": _meta(_utc(2026, 7, 3, 3, 0), legacy_flag=False),  # partial
+            "price:9988.HK:fetch_meta": _meta(_utc(2026, 7, 3, 3, 0), legacy_flag=False),  # partial
         },
-        error_keys={"price:US:0700.HK:fetch_meta"},
+        error_keys={"price:0700.HK:fetch_meta"},
     )
     service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
 
@@ -463,7 +451,7 @@ def test_many_cached_only_fresh_uses_chunked_bulk_client(session_factory, monkey
 
     _store_bulk_prices(session_factory)
     metas = {
-        "price:US:9988.HK:fetch_meta": _meta(_utc(2026, 7, 3, 3, 0), legacy_flag=False),  # partial
+        "price:9988.HK:fetch_meta": _meta(_utc(2026, 7, 3, 3, 0), legacy_flag=False),  # partial
     }
     own_client = _CountingRedis(metas)
     bulk_client = _CountingRedis(metas)
@@ -497,7 +485,7 @@ def test_bulk_get_many_isolates_a_failing_redis_key(session_factory, monkeypatch
     import app.services.price_cache_service as module
 
     _store_bulk_prices(session_factory)
-    redis = _CountingRedis(error_keys={"price:US:9988.HK:recent"})
+    redis = _CountingRedis(error_keys={"price:9988.HK:recent"})
     monkeypatch.setattr(module, "get_bulk_redis_client", lambda: None)
     service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
 
@@ -510,37 +498,24 @@ def test_bulk_get_many_isolates_a_failing_redis_key(session_factory, monkeypatch
 def test_stale_scan_isolates_a_failing_metadata_key(session_factory):
     redis = _CountingRedis(
         {
-            "price:HK:0700.HK:fetch_meta": _meta(_utc(2026, 7, 2, 3, 0), legacy_flag=False),
-            "price:US:AAPL:fetch_meta": "corrupt",
+            "price:0700.HK:fetch_meta": _meta(_utc(2026, 7, 2, 3, 0), legacy_flag=False),
+            "price:AAPL:fetch_meta": "corrupt",
         },
-        error_keys={"price:US:AAPL:fetch_meta"},
+        error_keys={"price:AAPL:fetch_meta"},
     )
     service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
 
     assert service.get_stale_intraday_symbols() == ["0700.HK"]
 
 
-def test_latest_fetch_metadata_wins_across_key_namespaces(session_factory):
-    # Partial HK-key fetch at 11:00 HKT, then a final US-key refresh at 17:00 HKT.
-    _store_hk_prices(session_factory, "0700.HK", date(2026, 7, 3))
-    redis = _DictRedis({
-        "price:HK:0700.HK:fetch_meta": _meta(_utc(2026, 7, 3, 3, 0), legacy_flag=False),
-        "price:US:0700.HK:fetch_meta": _meta(_utc(2026, 7, 3, 9, 0), legacy_flag=False),
-    })
-    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
-
-    assert service.get_many_cached_only_fresh(["0700.HK"], period="2y")["0700.HK"] is not None
-    assert service.get_stale_intraday_symbols() == []
-
-
-def test_unscoped_bulk_get_consults_symbol_market_metadata(session_factory, monkeypatch):
-    """An unscoped get_many must not accept today's DB row fetched mid-session under the HK key."""
+def test_unscoped_bulk_get_rejects_a_db_row_fetched_mid_session(session_factory, monkeypatch):
+    """An unscoped get_many must not accept today's HK DB row fetched mid-session."""
     import app.services.bulk_data_fetcher as bulk_module
     import app.services.price_cache_service as module
 
     _store_hk_prices(session_factory, "0700.HK", date(2026, 7, 3))
     redis = _DictRedis({
-        "price:HK:0700.HK:fetch_meta": _meta(_utc(2026, 7, 3, 3, 0), legacy_flag=False),
+        "price:0700.HK:fetch_meta": _meta(_utc(2026, 7, 3, 3, 0), legacy_flag=False),
     })
     service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
     monkeypatch.setattr(module, "get_bulk_redis_client", lambda: None)
@@ -559,14 +534,14 @@ def test_unscoped_bulk_get_consults_symbol_market_metadata(session_factory, monk
     assert fetched == ["0700.HK"]
 
 
-def test_scoped_bulk_get_consults_unscoped_metadata(session_factory, monkeypatch):
-    """The daily refresh writes US-key metadata; a scoped HK read must still see it."""
+def test_scoped_bulk_get_rejects_a_db_row_fetched_mid_session(session_factory, monkeypatch):
+    """A scoped HK read must not accept today's DB row fetched mid-session either."""
     import app.services.bulk_data_fetcher as bulk_module
     import app.services.price_cache_service as module
 
     _store_hk_prices(session_factory, "0700.HK", date(2026, 7, 3))
     redis = _DictRedis({
-        "price:US:0700.HK:fetch_meta": _meta(_utc(2026, 7, 3, 3, 0), legacy_flag=False),  # 11:00 HKT
+        "price:0700.HK:fetch_meta": _meta(_utc(2026, 7, 3, 3, 0), legacy_flag=False),  # 11:00 HKT
     })
     service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
     monkeypatch.setattr(module, "get_bulk_redis_client", lambda: None)
@@ -586,34 +561,10 @@ def test_scoped_bulk_get_consults_unscoped_metadata(session_factory, monkeypatch
     assert service.get_cached_only_fresh("0700.HK", period="2y", market="HK") is None
 
 
-def test_redis_payload_is_judged_by_its_own_namespace_metadata(session_factory, monkeypatch):
-    """A partial US-key frame must not borrow freshness from newer HK-key metadata."""
-
-    import app.services.price_cache_service as module
-
-    _store_hk_prices(session_factory, "0700.HK", date(2026, 7, 3))  # final DB rows, last close 359
-    days = pd.bdate_range(end=pd.Timestamp("2026-07-03"), periods=250)
-    partial = pd.DataFrame(
-        {"Open": 999.0, "High": 999.0, "Low": 999.0, "Close": 999.0, "Adj Close": 999.0, "Volume": 1},
-        index=days,
-    )
-    redis = _DictRedis({
-        "price:US:0700.HK:recent": encode_frame(partial),
-        "price:US:0700.HK:fetch_meta": _meta(_utc(2026, 7, 3, 3, 0), legacy_flag=False),  # 11:00 HKT
-        "price:HK:0700.HK:fetch_meta": _meta(_utc(2026, 7, 3, 9, 0), legacy_flag=False),  # 17:00 HKT
-    })
-    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
-    monkeypatch.setattr(module, "get_bulk_redis_client", lambda: None)
-
-    frame = service.get_many(["0700.HK"], period="2y")["0700.HK"]
-
-    assert float(frame["Close"].iloc[-1]) == 359.0
-
-
 def test_registered_non_universe_instrument_uses_its_own_market(session_factory):
     # ^HSI is fetched via the key-market registry, not stock_universe.
     redis = _DictRedis({
-        "price:US:^HSI:fetch_meta": _meta(_utc(2026, 7, 2, 3, 0), legacy_flag=False),  # 11:00 HKT
+        "price:^HSI:fetch_meta": _meta(_utc(2026, 7, 2, 3, 0), legacy_flag=False),  # 11:00 HKT
     })
     service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 2, 9, 0)), redis)  # 17:00 HKT
 
@@ -657,27 +608,6 @@ def test_warming_redis_from_database_does_not_stamp_fetch_metadata(session_facto
     assert not [key for key in redis.values if key.endswith(":fetch_meta")]
 
 
-def test_refreshed_batch_overwrites_both_key_namespaces(session_factory, monkeypatch):
-    import app.services.price_cache_service as module
-
-    monkeypatch.setattr(module, "get_eastern_now", lambda: _utc(2026, 7, 3, 9, 0).astimezone(module.EASTERN))
-    redis = _DictRedis()
-    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 9, 0)), redis)
-    db_writes = []
-    monkeypatch.setattr(service, "_store_batch_in_database", lambda batch: db_writes.append(set(batch)))
-    days = pd.bdate_range(end=pd.Timestamp("2026-07-03"), periods=5)
-    frame = pd.DataFrame(
-        {"Open": 1.0, "High": 1.0, "Low": 1.0, "Close": 1.0, "Adj Close": 1.0, "Volume": 1},
-        index=days,
-    )
-
-    service.store_refreshed_batch({"0700.HK": frame, "AAPL": frame})
-
-    assert {"price:US:0700.HK:recent", "price:HK:0700.HK:recent", "price:US:AAPL:recent"} <= set(redis.values)
-    assert "price:HK:AAPL:recent" not in redis.values
-    assert db_writes == [{"0700.HK", "AAPL"}]
-
-
 # ── A short live top-up keeps the full cached history (#493) ───────────
 
 
@@ -714,20 +644,20 @@ def _top_up_after_history(session_factory, symbols):
 
 # "5d" is not in PERIOD_DAYS: an unknown short period must not pass as 2y.
 @pytest.mark.parametrize("period", ["7d", "5d"])
-def test_short_top_up_caches_full_history_in_reader_namespaces(session_factory, period):
+def test_short_top_up_caches_full_history(session_factory, period):
     redis = _DictRedis()
     service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
     top_up = _top_up_after_history(session_factory, ("AAPL", "0700.HK"))
 
     service.store_refreshed_batch({"AAPL": top_up, "0700.HK": top_up}, period=period)
 
-    for key in ("price:US:AAPL:recent", "price:US:0700.HK:recent", "price:HK:0700.HK:recent"):
+    for key in ("price:AAPL:recent", "price:0700.HK:recent"):
         frame = decode_frame(redis.values[key])
         assert len(frame) == _HISTORY_BARS + 3, key  # stored + 5 fetched - 2 overlapping
         assert frame.index.is_unique and frame.index.is_monotonic_increasing
         assert frame.index[-1] == top_up.index[-1]
         assert service._covers_period(frame, "5y")
-    for key in ("price:US:AAPL:fetch_meta", "price:HK:0700.HK:fetch_meta"):
+    for key in ("price:AAPL:fetch_meta", "price:0700.HK:fetch_meta"):
         assert key in redis.values
 
 
@@ -740,7 +670,7 @@ def test_get_many_after_short_top_up_hits_redis_without_refill(session_factory, 
     top_up = _top_up_after_history(session_factory, ("AAPL", "0700.HK"))
     service.store_refreshed_batch({"AAPL": top_up, "0700.HK": top_up}, period="7d")
 
-    # Freshness has its own tests; this checks namespace, coverage and length.
+    # Freshness has its own tests; this checks key, coverage and length.
     monkeypatch.setattr(service, "_get_expected_data_date", lambda market: top_up.index[-1].date())
     monkeypatch.setattr(service, "_is_fetch_metadata_stale", lambda *args, **kwargs: False)
 
@@ -767,7 +697,7 @@ def test_short_top_up_for_new_listing_caches_only_its_real_bars(session_factory)
 
     service.store_refreshed_batch({"AAPL": top_up}, period="7d")
 
-    frame = decode_frame(redis.values["price:US:AAPL:recent"])
+    frame = decode_frame(redis.values["price:AAPL:recent"])
     assert list(frame.index) == list(top_up.index)
 
 
@@ -781,16 +711,16 @@ def test_short_top_up_symbol_missing_from_reread_keeps_a_short_claim(session_fac
 
     service.store_refreshed_batch({"AAPL": top_up}, period="7d")
 
-    frame = decode_frame(redis.values["price:US:AAPL:recent"])
+    frame = decode_frame(redis.values["price:AAPL:recent"])
     assert len(frame) == 5
     assert not service._covers_period(frame, "2y")
-    assert "price:US:AAPL:fetch_meta" in redis.values
+    assert "price:AAPL:fetch_meta" in redis.values
 
 
 def test_short_top_up_reread_failure_leaves_redis_untouched(session_factory, monkeypatch):
     """The rows are committed; a failed re-read must not replace good cached
     history with the short frame. Readers fall back to the database."""
-    old = {"price:US:AAPL:recent": "old-frame", "price:US:AAPL:fetch_meta": "old-meta"}
+    old = {"price:AAPL:recent": "old-frame", "price:AAPL:fetch_meta": "old-meta"}
     redis = _DictRedis(old)
     service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
     monkeypatch.setattr(service, "_store_batch_in_database", lambda batch: None)
@@ -826,16 +756,228 @@ def test_short_top_up_without_usable_rows_writes_nothing(session_factory):
     assert redis.values == {}
 
 
+# ── A 7d top-up merges into a valid cached frame (Wave 4E) ─────────────
+
+
+_POISON_AT = 100  # a DB row the cached frame does not have; visible only after a 5y re-read
+
+
+def _merge_setup(session_factory, redis, service):
+    """600 stored bars (one poisoned in the DB only), the cached 5y frame, and a top-up
+    whose first two bars repeat the last two stored bars."""
+    today = pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=1)[0]
+    history = _bars(today - pd.offsets.BDay(3), _HISTORY_BARS)
+    stored = history.copy()
+    stored.iloc[_POISON_AT] = [5.0, 5.0, 5.0, 5.0, 5.0, 1]
+    _store_bars(session_factory, "AAPL", stored)
+    service.store_batch_in_cache({"AAPL": history}, also_store_db=False, period="5y", from_database=True)
+    top_up = _bars(today, 5, close=2.0)
+    top_up.iloc[:2] = history.iloc[-2:].values
+    return history, top_up
+
+
+def _cached_frame(redis) -> pd.DataFrame:
+    return decode_frame(redis.values["price:AAPL:recent"])
+
+
+def test_short_top_up_merges_into_the_cached_frame_without_a_5y_reread(session_factory):
+    redis = _DictRedis()
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
+    history, top_up = _merge_setup(session_factory, redis, service)
+
+    service.store_refreshed_batch({"AAPL": top_up}, period="7d")
+
+    merged = _cached_frame(redis)
+    expected = pd.concat([history.iloc[:-2], top_up])
+    columns = ["Open", "High", "Low", "Close", "Adj Close", "Volume"]
+    pd.testing.assert_frame_equal(
+        merged[columns], expected[columns], check_dtype=False, check_freq=False, check_names=False
+    )
+    assert service._covers_period(merged, "5y")
+    assert "price:AAPL:fetch_meta" in redis.values
+
+
+def _split(redis, history, top_up):
+    # Back-adjusted 2:1 split: every overlapping bar halves.
+    for column in ("Open", "High", "Low", "Close", "Adj Close"):
+        top_up.iloc[:2, top_up.columns.get_loc(column)] = 0.5
+
+
+def _dividend(redis, history, top_up):
+    top_up.iloc[:2, top_up.columns.get_loc("Adj Close")] = 0.98
+
+
+def _gap(redis, history, top_up):
+    redis.values["price:AAPL:recent"] = encode_frame(
+        PriceCacheService._mark_coverage(history.iloc[:-5].copy(), "5y", from_database=True)
+    )
+
+
+def _short_coverage(redis, history, top_up):
+    redis.values["price:AAPL:recent"] = encode_frame(
+        PriceCacheService._mark_coverage(history.copy(), "2y", from_database=True)
+    )
+
+
+def _corrupt(redis, history, top_up):
+    redis.values["price:AAPL:recent"] = b"not a frame"
+
+
+@pytest.mark.parametrize("unsafe", [_split, _dividend, _gap, _short_coverage, _corrupt])
+def test_short_top_up_rereads_5y_history_when_the_cached_frame_cannot_be_extended(
+    session_factory, unsafe
+):
+    redis = _DictRedis()
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
+    history, top_up = _merge_setup(session_factory, redis, service)
+    unsafe(redis, history, top_up)
+
+    service.store_refreshed_batch({"AAPL": top_up}, period="7d")
+
+    frame = _cached_frame(redis)
+    assert len(frame) == _HISTORY_BARS + 3
+    assert float(frame["Close"].loc[history.index[_POISON_AT]]) == 5.0
+    assert service._covers_period(frame, "5y")
+
+
+def test_failed_db_write_leaves_a_mergeable_cached_frame_untouched(session_factory):
+    from sqlalchemy.exc import OperationalError
+
+    redis = _DictRedis()
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
+    _, top_up = _merge_setup(session_factory, redis, service)
+    before = dict(redis.values)
+    service._session_factory = _commit_fails(session_factory)
+
+    with pytest.raises(OperationalError):
+        service.store_refreshed_batch({"AAPL": top_up}, period="7d")
+
+    assert redis.values == before
+
+
+# ── One Redis namespace per symbol (Wave 4E) ───────────────────────────
+
+
+def _final_hk_frame() -> pd.DataFrame:
+    return _bars(pd.Timestamp("2026-07-03"), 250, close=300.0)
+
+
+@pytest.mark.parametrize(
+    ("write", "read_market"),
+    [
+        (lambda service, frame: service.store_batch_in_cache({"0700.HK": frame}, also_store_db=False, market="HK"), None),
+        (lambda service, frame: service.store_batch_in_cache({"0700.HK": frame}, also_store_db=False), "HK"),
+        (lambda service, frame: service.store_refreshed_batch({"0700.HK": frame}), None),
+        (lambda service, frame: service.store_in_cache("0700.HK", frame, also_store_db=False, market="HK"), None),
+    ],
+    ids=["batch_hk_read_unscoped", "batch_unscoped_read_hk", "refreshed_read_unscoped", "single_hk_read_unscoped"],
+)
+def test_non_us_symbol_is_cached_once_and_served_from_redis_for_any_market(
+    session_factory, monkeypatch, write, read_market
+):
+    import app.services.price_cache_service as module
+
+    monkeypatch.setattr(module, "get_eastern_now", lambda: _utc(2026, 7, 3, 9, 0).astimezone(module.EASTERN))
+    monkeypatch.setattr(module, "get_bulk_redis_client", lambda: None)
+    redis = _DictRedis()
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
+    monkeypatch.setattr(service, "_store_batch_in_database", lambda batch: None)
+    frame = _final_hk_frame()
+
+    write(service, frame)
+
+    assert set(redis.values) == {
+        "price:0700.HK:recent", "price:0700.HK:last_update", "price:0700.HK:fetch_meta",
+    }
+
+    def no_fallback(*args, **kwargs):
+        raise AssertionError("served from Redis; no database fallback")
+
+    monkeypatch.setattr(service, "_resolve_bulk_fallback", no_fallback)
+    served = service.get_many(["0700.HK"], period="2y", market=read_market)["0700.HK"]
+    assert float(served["Close"].iloc[-1]) == 300.0
+
+
+class _WriteCountingRedis(_DictRedis):
+    def __init__(self) -> None:
+        super().__init__()
+        self.direct_setex = 0
+        self.pipeline_executes = 0
+
+    def setex(self, key, ttl, value):
+        self.direct_setex += 1
+        super().setex(key, ttl, value)
+
+    def pipeline(self):
+        pipe = super().pipeline()
+        execute = pipe.execute
+
+        def counted(raise_on_error=True):
+            self.pipeline_executes += 1
+            return execute(raise_on_error)
+
+        pipe.execute = counted
+        return pipe
+
+
+def test_database_hits_are_backfilled_to_redis_in_chunked_pipelines(session_factory, monkeypatch):
+    import app.services.price_cache_service as module
+
+    _store_bulk_prices(session_factory)
+    _store_hk_prices(session_factory, "MSFT", date(2026, 7, 2))
+    symbols = ["0700.HK", "9988.HK", "AAPL", "MSFT"]
+    monkeypatch.setattr(module, "get_bulk_redis_client", lambda: None)
+    monkeypatch.setattr(module.settings, "redis_pipeline_chunk_size", 2)
+    redis = _WriteCountingRedis()
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
+
+    result = service.get_many(symbols, period="2y")
+
+    assert all(result[symbol] is not None for symbol in symbols)
+    assert {f"price:{symbol}:recent" for symbol in symbols} <= set(redis.values)
+    assert redis.direct_setex == 0
+    assert redis.pipeline_executes == 4  # two read chunks, two write chunks
+
+
+def test_bulk_fallback_looks_up_the_universe_once(session_factory, monkeypatch):
+    import app.services.bulk_data_fetcher as bulk_module
+    import app.services.price_cache_service as module
+    from sqlalchemy import event
+
+    monkeypatch.setattr(module, "get_bulk_redis_client", lambda: None)
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), _DictRedis())
+
+    class _FakeFetcher:
+        def fetch_prices_in_batches(self, symbols, **kwargs):
+            return {symbol: {"has_error": True, "error": "stub"} for symbol in symbols}
+
+    monkeypatch.setattr(bulk_module, "BulkDataFetcher", _FakeFetcher)
+    engine = session_factory.kw["bind"]
+    universe_queries = []
+
+    def record(conn, cursor, statement, *args):
+        if "stock_universe" in statement:
+            universe_queries.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        service.get_many(["0700.HK", "AAPL", "NEWCO"], period="2y")
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    assert len(universe_queries) == 1
+
+
 # ── After-close stale scan covers every market ─────────────────────────
 
 
 def test_stale_intraday_scan_finds_mid_session_bars_in_any_market(session_factory):
     redis = _DictRedis({
-        "price:HK:0700.HK:fetch_meta": _meta(_utc(2026, 7, 2, 3, 0), legacy_flag=False),
+        "price:0700.HK:fetch_meta": _meta(_utc(2026, 7, 2, 3, 0), legacy_flag=False),
         # 12:00 HKT: lunch break, market "closed" but the day's bar is still partial.
-        "price:US:9988.HK:fetch_meta": _meta(_utc(2026, 7, 2, 4, 0), legacy_flag=False),
-        "price:US:AAPL:fetch_meta": _meta(_utc(2026, 7, 2, 18, 0), legacy_flag=True),
-        "price:US:MSFT:fetch_meta": _meta(_utc(2026, 7, 2, 21, 0), legacy_flag=False),
+        "price:9988.HK:fetch_meta": _meta(_utc(2026, 7, 2, 4, 0), legacy_flag=False),
+        "price:AAPL:fetch_meta": _meta(_utc(2026, 7, 2, 18, 0), legacy_flag=True),
+        "price:MSFT:fetch_meta": _meta(_utc(2026, 7, 2, 21, 0), legacy_flag=False),
     })
     # 06:00 ET on the US holiday: the old scan returned nothing before 16:30 ET.
     service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
@@ -856,7 +998,7 @@ def test_fetch_metadata_marks_hk_fetch_during_hk_session_as_intraday(session_fac
 
     service._store_fetch_metadata("0700.HK", market="HK")
 
-    meta = json.loads(redis.values["price:HK:0700.HK:fetch_meta"])
+    meta = json.loads(redis.values["price:0700.HK:fetch_meta"])
     assert meta["market"] == "HK"
     assert meta["needs_refresh_after_close"] is True
     assert meta["market_was_open"] is True
@@ -964,8 +1106,8 @@ def test_successful_db_write_stamps_fetch_metadata(session_factory, write):
 
     write(service, _recent_frame())
 
-    assert "price:US:AAPL:fetch_meta" in redis.values
-    assert "price:US:AAPL:recent" in redis.values
+    assert "price:AAPL:fetch_meta" in redis.values
+    assert "price:AAPL:recent" in redis.values
 
 
 # ── A dropped latest bar must not certify the row it failed to replace (#449) ──
@@ -1004,8 +1146,8 @@ def test_dropped_latest_bar_without_a_stored_row_is_still_stamped(session_factor
 
     write(service, _frame_with_nan_latest_close())
 
-    assert "price:US:AAPL:fetch_meta" in redis.values
-    assert "price:US:AAPL:recent" in redis.values
+    assert "price:AAPL:fetch_meta" in redis.values
+    assert "price:AAPL:recent" in redis.values
 
 
 def test_unavailable_stored_row_check_does_not_vouch_for_the_dropped_bar():

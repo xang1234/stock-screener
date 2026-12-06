@@ -63,12 +63,16 @@ def test_market_cache_policy_rejects_unknown_market():
 def test_cache_services_delegate_market_scoped_key_construction_to_policy():
     benchmark = BenchmarkCacheService(redis_client=None, session_factory=lambda: None)
     fundamentals = FundamentalsCacheService(redis_client=None, session_factory=lambda: None)
-    price = PriceCacheService(redis_client=None, session_factory=lambda: None)
 
     assert benchmark._redis_data_key("^HSI", "2y", market="HK") == "benchmark:HK:^HSI:2y"
     assert fundamentals._redis_data_key("0700.HK", market="HK") == "fundamentals:HK:0700.HK"
-    assert price._redis_recent_key("0700.HK", market="HK") == "price:HK:0700.HK:recent"
-    assert price._redis_fetch_meta_key("0700.HK", market="HK") == "price:HK:0700.HK:fetch_meta"
+
+
+def test_price_cache_keys_are_per_symbol():
+    price = PriceCacheService(redis_client=None, session_factory=lambda: None)
+
+    assert price._redis_recent_key("0700.hk") == "price:0700.HK:recent"
+    assert price._redis_fetch_meta_key("0700.HK") == "price:0700.HK:fetch_meta"
 
 
 class _Pipeline:
@@ -188,18 +192,14 @@ def test_fundamentals_bulk_db_fallback_warms_market_scoped_keys(monkeypatch):
     assert stored == [("0700.HK", result["0700.HK"], "HK")]
 
 
-def test_price_cache_invalidate_clears_market_and_us_keys_preserving_fetch_meta():
+def test_price_cache_invalidate_clears_the_symbol_keys_preserving_fetch_meta():
     redis = _MutableRedis()
     service = PriceCacheService(redis_client=redis, session_factory=lambda: None)
 
     service.invalidate_cache("0700.HK", market="HK")
 
     # Ordinary invalidation keeps fetch_meta so partial intraday bars stay detectable.
-    assert sorted(redis.deleted) == sorted(
-        f"price:{namespace}:0700.HK:{part}"
-        for namespace in ("HK", "US")
-        for part in ("recent", "last_update")
-    )
+    assert sorted(redis.deleted) == ["price:0700.HK:last_update", "price:0700.HK:recent"]
 
 
 def test_price_cache_invalidate_symbols_clears_fetch_meta_when_requested():
@@ -208,12 +208,9 @@ def test_price_cache_invalidate_symbols_clears_fetch_meta_when_requested():
 
     service.invalidate_symbols(["0700.HK"], market="HK", include_fetch_meta=True)
 
-    # Guarded bundle invalidation clears fetch_meta under both HK and US namespaces.
-    assert sorted(redis.deleted) == sorted(
-        f"price:{namespace}:0700.HK:{part}"
-        for namespace in ("HK", "US")
-        for part in ("recent", "last_update", "fetch_meta")
-    )
+    assert sorted(redis.deleted) == [
+        "price:0700.HK:fetch_meta", "price:0700.HK:last_update", "price:0700.HK:recent",
+    ]
 
 
 def test_price_cache_batch_pipeline_fallback_preserves_market(monkeypatch):
@@ -241,17 +238,18 @@ def test_price_cache_batch_pipeline_fallback_preserves_market(monkeypatch):
     assert calls == [("0700.HK", "HK")]
 
 
-def test_price_cache_freshness_scans_new_and_legacy_fetch_meta_keys():
+def test_price_cache_freshness_scans_symbol_keys_and_ignores_market_scoped_ones():
     redis = _ScanningRedis(
         {
-            "price:HK:0700.HK:fetch_meta": json.dumps({"needs_refresh_after_close": True}),
+            "price:HK:9988.HK:fetch_meta": json.dumps({"needs_refresh_after_close": True}),
+            "price:0700.HK:fetch_meta": json.dumps({"needs_refresh_after_close": True}),
             "price:AAPL:fetch_meta": json.dumps({"needs_refresh_after_close": True}),
         }
     )
     policy = PriceCacheFreshnessPolicy(
         logger=type("Logger", (), {"info": lambda *args, **kwargs: None, "error": lambda *args, **kwargs: None})(),
         redis_client=redis,
-        fetch_meta_key_template=("price:*:*:fetch_meta", "price:*:fetch_meta"),
+        fetch_meta_key_template="price:{symbol}:fetch_meta",
         get_expected_data_date=lambda market: None,
         get_market_calendar=lambda: None,
         resolve_calendar_markets=dict,
@@ -259,7 +257,7 @@ def test_price_cache_freshness_scans_new_and_legacy_fetch_meta_keys():
 
     # Metadata without fetch_timestamp falls back to the stored flag.
     assert policy.get_stale_intraday_symbols() == ["0700.HK", "AAPL"]
-    assert redis.matches == ["price:*:*:fetch_meta", "price:*:fetch_meta"]
+    assert redis.matches == ["price:*:fetch_meta"]
 
 
 def test_fundamentals_cache_invalidate_uses_market_scoped_key():

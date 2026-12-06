@@ -146,7 +146,7 @@ def _lock_keys(redis):
 )
 def test_health_reports_a_held_lock_without_touching_it(service, lock, redis, arrange):
     holders = arrange(service, lock, redis)
-    redis.values[service._redis_last_update_key("SPY", market="US")] = "2099-01-02"  # SPY fresh
+    redis.values[service._redis_last_update_key("SPY")] = "2099-01-02"  # SPY fresh
     keys_before = _lock_keys(redis)
 
     status = _health(service, lock)

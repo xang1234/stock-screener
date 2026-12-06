@@ -434,9 +434,10 @@ def _cleanup_orphaned_price_cache(
     with no active row now. Symbols it
     never held (SPY, COT instruments, futures) are cached on purpose and kept,
     which also makes an empty or broken universe delete nothing. Keys are
-    matched by name, ``price:<MARKET>:<SYMBOL>:<suffix>`` or the legacy
-    ``price:<SYMBOL>:<suffix>``, so every market's keys go; deleting by symbol
-    alone would target only the US keys. Redis errors propagate.
+    ``price:<SYMBOL>:<suffix>``, judged by the symbol's universe market (a
+    symbol with no row is left to the price TTL), plus pre-unification
+    ``price:<MARKET>:<SYMBOL>:<suffix>`` keys until they expire. Redis errors
+    propagate.
     """
     from ..services.redis_pool import get_redis_client
 
@@ -448,8 +449,8 @@ def _cleanup_orphaned_price_cache(
     if not active_markets:
         logger.warning("Orphan cleanup skipped: the universe has no active symbols")
         return 0
-    known = {symbol for symbol, _, _ in universe_rows} | set(former_symbols)
-    orphaned = known - active
+    market_by_symbol = {symbol: market for symbol, _, market in universe_rows}
+    orphaned = (set(market_by_symbol) | set(former_symbols)) - active
     if not orphaned:
         return 0
     redis_client = get_redis_client()
@@ -460,8 +461,10 @@ def _cleanup_orphaned_price_cache(
         parts = (key.decode() if isinstance(key, bytes) else key).split(":")
         if parts[-1] not in _PRICE_KEY_SUFFIXES or len(parts) not in (3, 4):
             continue
-        # Legacy unscoped keys are US keys (the cache policy's default market).
-        market, symbol = (parts[1], parts[2]) if len(parts) == 4 else ("US", parts[1])
+        if len(parts) == 4:
+            market, symbol = parts[1], parts[2]
+        else:
+            market, symbol = market_by_symbol.get(parts[1]), parts[1]
         if symbol in orphaned and market in active_markets:
             doomed.append(key)
             cleaned.add(symbol)
