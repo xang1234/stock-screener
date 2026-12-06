@@ -5,10 +5,12 @@ from datetime import date
 from unittest.mock import MagicMock
 
 import pytest
+import redis
 
 from app.models.app_settings import AppSetting
 from app.models.stock import StockPrice
 from app.services.daily_price_bundle_service import DailyPriceBundleService
+from app.services.price_cache_service import PriceCacheService
 
 from .daily_price_bundle_test_helpers import (
     bundle_price as _bundle_price,
@@ -477,6 +479,78 @@ def test_import_daily_price_bundle_skips_redis_warm_for_two_year_bundle(tmp_path
 
     assert result["redis_warmed_symbols"] == 0
     assert db.query(StockPrice).filter(StockPrice.symbol == "AAPL").count() == 1
+    db.close()
+
+
+class _DictRedis:
+    def __init__(self, values):
+        self.values = dict(values)
+
+    def delete(self, *keys):
+        for key in keys:
+            self.values.pop(key, None)
+
+
+class _DownRedis:
+    def delete(self, *_keys):
+        raise redis.exceptions.ConnectionError("redis down")
+
+
+def _write_hk_bundle(service, path):
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": service.DAILY_PRICE_BUNDLE_SCHEMA_VERSION,
+                "market": "HK",
+                "generated_at": "2026-04-17T12:00:00Z",
+                "as_of_date": "2026-04-17",
+                "bar_period": service.DAILY_PRICE_BAR_PERIOD,
+                "source_revision": "daily_prices_hk:20260417120000",
+                "symbol_count": 1,
+                "rows": [{"symbol": "0700.HK", "prices": [_bundle_price(day="2026-04-17")]}],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_import_daily_price_bundle_drops_stale_redis_keys_of_imported_symbols(tmp_path):
+    session_factory = _make_session()
+    db = session_factory()
+    # A mid-session fetch left an intraday fetch_meta and the prior frame under
+    # both namespaces readers check (the market's own and the legacy US one).
+    stale = {
+        f"price:{namespace}:{symbol}:{part}": b"stale"
+        for namespace in ("HK", "US")
+        for symbol in ("0700.HK", "0005.HK")
+        for part in ("recent", "last_update", "fetch_meta")
+    }
+    redis_client = _DictRedis(stale)
+    price_cache = PriceCacheService(redis_client=redis_client, session_factory=session_factory)
+    service = DailyPriceBundleService()
+    bundle_path = tmp_path / "daily-price-hk.json"
+    _write_hk_bundle(service, bundle_path)
+
+    service.import_daily_price_bundle(db, input_path=bundle_path, price_cache=price_cache)
+
+    # Readers now fall through to the committed closes; 0005.HK was not imported.
+    assert sorted(redis_client.values) == sorted(key for key in stale if ":0005.HK:" in key)
+    db.close()
+
+
+def test_import_daily_price_bundle_keeps_committed_rows_when_redis_is_down(tmp_path):
+    session_factory = _make_session()
+    db = session_factory()
+    price_cache = PriceCacheService(redis_client=_DownRedis(), session_factory=session_factory)
+    service = DailyPriceBundleService()
+    bundle_path = tmp_path / "daily-price-hk.json"
+    _write_hk_bundle(service, bundle_path)
+
+    result = service.import_daily_price_bundle(db, input_path=bundle_path, price_cache=price_cache)
+
+    assert result["imported_symbols"] == 1
+    db.rollback()
+    assert db.query(StockPrice).filter(StockPrice.symbol == "0700.HK").count() == 1
     db.close()
 
 

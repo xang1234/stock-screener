@@ -80,13 +80,9 @@ def test_price_refresh_outcome_serializes_typed_github_metadata():
     }
 
 
-def test_github_only_terminal_completion_does_not_warm_benchmarks():
+def _run_terminal_refresh(plan):
     from app.services.price_refresh_activity import PriceRefreshActivityReporter
     from app.services.price_refresh_live_runner import PriceRefreshRetryScheduler
-    from app.services.price_refresh_planning import (
-        GitHubSeedOutcome,
-        PriceRefreshPlan,
-    )
     from app.services.price_refresh_workflow import (
         PriceRefreshMarketGateway,
         PriceRefreshWorkflow,
@@ -94,27 +90,11 @@ def test_github_only_terminal_completion_does_not_warm_benchmarks():
     )
 
     db = MagicMock()
-    price_cache = MagicMock()
-    activity_reporter = MagicMock(spec=PriceRefreshActivityReporter)
-    live_runner = MagicMock()
-    retry_scheduler = MagicMock(spec=PriceRefreshRetryScheduler)
-    warm_benchmarks = MagicMock(return_value={"status": "ok"})
-    github_seed = GitHubSeedOutcome.from_mapping(
-        {
-            "status": "success",
-            "as_of_date": "2026-06-08",
-            "source_revision": "daily_prices_jp:20260608090000",
-        }
-    )
-    build_refresh_plan = MagicMock(
-        return_value=PriceRefreshPlan(
-            symbols=(),
-            jobs=(),
-            all_symbols=("7203.T", "6758.T"),
-            github_seed=github_seed,
-            github_seed_used=True,
-            completion_message="GitHub daily price bundle is current - no live fetch needed",
-        )
+    deps = SimpleNamespace(
+        db=db,
+        activity_reporter=MagicMock(spec=PriceRefreshActivityReporter),
+        live_runner=MagicMock(),
+        warm_benchmarks=MagicMock(return_value={"status": "ok"}),
     )
     gateway = PriceRefreshMarketGateway(
         normalize_market=lambda market: str(market).upper(),
@@ -125,21 +105,22 @@ def test_github_only_terminal_completion_does_not_warm_benchmarks():
             hour=12,
             date=lambda: date(2026, 6, 9),
         ),
-        is_trading_day=lambda _day: True,
+        market_today=lambda _market: date(2026, 6, 9),
+        is_trading_day=lambda _market, _day: True,
         format_market_status=lambda: "open",
         is_market_enabled_now=lambda _market: True,
     )
     workflow = PriceRefreshWorkflow(
         PriceRefreshWorkflowDependencies(
             session_factory=lambda: db,
-            price_cache_factory=lambda: price_cache,
+            price_cache_factory=MagicMock,
             bulk_fetcher_factory=MagicMock(),
-            warm_benchmarks=warm_benchmarks,
-            build_refresh_plan=build_refresh_plan,
+            warm_benchmarks=deps.warm_benchmarks,
+            build_refresh_plan=MagicMock(return_value=plan),
             last_completed_trading_day=lambda _market: date(2026, 6, 8),
-            activity_reporter=activity_reporter,
-            live_runner=live_runner,
-            retry_scheduler=retry_scheduler,
+            activity_reporter=deps.activity_reporter,
+            live_runner=deps.live_runner,
+            retry_scheduler=MagicMock(spec=PriceRefreshRetryScheduler),
             market_gateway=gateway,
             raise_if_transient_database_error=MagicMock(),
             safe_rollback=MagicMock(),
@@ -150,9 +131,31 @@ def test_github_only_terminal_completion_does_not_warm_benchmarks():
         request=SimpleNamespace(id="task-jp"),
         update_state=MagicMock(),
     )
-
     result = workflow.run(
         task=task, mode="bootstrap", market="JP", activity_lifecycle="bootstrap"
+    )
+    return result, deps
+
+
+def test_github_only_terminal_completion_warms_benchmarks():
+    from app.services.price_refresh_planning import GitHubSeedOutcome, PriceRefreshPlan
+
+    github_seed = GitHubSeedOutcome.from_mapping(
+        {
+            "status": "success",
+            "as_of_date": "2026-06-08",
+            "source_revision": "daily_prices_jp:20260608090000",
+        }
+    )
+    result, deps = _run_terminal_refresh(
+        PriceRefreshPlan(
+            symbols=(),
+            jobs=(),
+            all_symbols=("7203.T", "6758.T"),
+            github_seed=github_seed,
+            github_seed_used=True,
+            completion_message="GitHub daily price bundle is current - no live fetch needed",
+        )
     )
 
     assert result["status"] == "completed"
@@ -166,10 +169,24 @@ def test_github_only_terminal_completion_does_not_warm_benchmarks():
     assert result["live_top_up_refreshed"] == 0
     assert result["live_top_up_failed"] == 0
     assert result["live_top_up_total"] == 0
-    warm_benchmarks.assert_not_called()
-    live_runner.run.assert_not_called()
-    activity_reporter.finalize_success.assert_called_once()
-    db.close.assert_called_once()
+    # The bundle carries no benchmark bars; without this warm the scan gate
+    # refuses the market as benchmark_stale (#455).
+    deps.warm_benchmarks.assert_called_once_with(market="JP")
+    deps.live_runner.run.assert_not_called()
+    deps.activity_reporter.finalize_success.assert_called_once()
+    deps.db.close.assert_called_once()
+
+
+def test_already_fresh_live_terminal_completion_skips_benchmark_warm():
+    from app.services.price_refresh_planning import PriceRefreshPlan
+
+    result, deps = _run_terminal_refresh(
+        PriceRefreshPlan(symbols=(), jobs=(), all_symbols=("7203.T",))
+    )
+
+    assert result["status"] == "completed"
+    deps.warm_benchmarks.assert_not_called()
+    deps.live_runner.run.assert_not_called()
 
 
 def _execute_live_refresh_with_configured_batch_size(batch_size: int) -> MagicMock:
@@ -211,7 +228,8 @@ def _execute_live_refresh_with_configured_batch_size(batch_size: int) -> MagicMo
             hour=12,
             date=lambda: date(2026, 6, 9),
         ),
-        is_trading_day=lambda _day: True,
+        market_today=lambda _market: date(2026, 6, 9),
+        is_trading_day=lambda _market, _day: True,
         format_market_status=lambda: "open",
         is_market_enabled_now=lambda _market: True,
     )

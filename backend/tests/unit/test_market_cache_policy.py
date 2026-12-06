@@ -188,16 +188,18 @@ def test_fundamentals_bulk_db_fallback_warms_market_scoped_keys(monkeypatch):
     assert stored == [("0700.HK", result["0700.HK"], "HK")]
 
 
-def test_price_cache_invalidate_uses_market_scoped_keys():
+def test_price_cache_invalidate_clears_market_and_us_keys_with_fetch_meta():
     redis = _MutableRedis()
     service = PriceCacheService(redis_client=redis, session_factory=lambda: None)
 
     service.invalidate_cache("0700.HK", market="HK")
 
-    assert redis.deleted == [
-        "price:HK:0700.HK:recent",
-        "price:HK:0700.HK:last_update",
-    ]
+    # Readers check fetch_meta under the market key and the legacy US key.
+    assert sorted(redis.deleted) == sorted(
+        f"price:{namespace}:0700.HK:{part}"
+        for namespace in ("HK", "US")
+        for part in ("recent", "last_update", "fetch_meta")
+    )
 
 
 def test_price_cache_batch_pipeline_fallback_preserves_market(monkeypatch):
