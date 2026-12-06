@@ -302,13 +302,14 @@ class BreadthPersistence:
             dates = {snapshot.calculation_date for snapshot in market_snapshots}
             retained = self.retained_contributor_dates(market, dates)
             writable = retained if allowed_dates is None else (retained & allowed_dates)
-            for stale in self._db.scalars(
-                select(MarketBreadthContributorSnapshot).where(
-                    MarketBreadthContributorSnapshot.market == market,
-                    MarketBreadthContributorSnapshot.date.in_(dates - writable),
-                )
-            ):
-                self._db.delete(stale)
+            if stale_dates := (dates - writable):
+                for stale in self._db.scalars(
+                    select(MarketBreadthContributorSnapshot).where(
+                        MarketBreadthContributorSnapshot.market == market,
+                        MarketBreadthContributorSnapshot.date.in_(stale_dates),
+                    )
+                ):
+                    self._db.delete(stale)
             records.extend(
                 self._replace_snapshot_without_commit(snapshot)
                 for snapshot in market_snapshots

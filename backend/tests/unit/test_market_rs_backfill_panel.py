@@ -367,3 +367,45 @@ def test_panel_revalidates_and_reloads_when_two_symbols_swap_prices_in_new_trans
     panel_second = loader.load(db_session, market=MARKET, as_of_date=day2, price_panel=panel)
     fresh_second = loader.load(db_session, market=MARKET, as_of_date=day2)
     assert panel_second == fresh_second
+
+
+def test_postgresql_fingerprint_sql_compilation_and_float8_encoding():
+    import hashlib
+    import struct
+    from sqlalchemy.dialects import postgresql
+    from app.services.market_rs_inputs import _valid_adjusted_prices_match_db
+
+    captured: list[str] = []
+
+    class _FakePGSession:
+        bind = type("_Bind", (), {"dialect": postgresql.dialect()})()
+
+        def get_bind(self, mapper=None):
+            return self.bind
+
+        def query(self, expr):
+            compiled = str(expr.compile(dialect=postgresql.dialect()))
+            captured.append(compiled)
+
+            class _Q:
+                def filter(self, *args):
+                    return self
+
+                def scalar(self):
+                    payload = f"AAPL|2026-07-02|{struct.pack('>d', 123.5).hex()}"
+                    return hashlib.md5(payload.encode("utf-8")).hexdigest()
+
+            return _Q()
+
+    assert _valid_adjusted_prices_match_db(
+        _FakePGSession(),
+        ("AAPL",),
+        {date(2026, 7, 2)},
+        {("AAPL", date(2026, 7, 2)): 123.5},
+    )
+    assert len(captured) == 1
+    sql = captured[0]
+    assert 'COLLATE "C"' in sql
+    assert "float8send(CAST(stock_prices.adj_close AS DOUBLE PRECISION))" in sql
+    assert "string_agg(" in sql
+    assert "md5(coalesce(" in sql

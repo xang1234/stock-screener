@@ -432,11 +432,12 @@ def _cleanup_orphaned_price_cache(
     """Delete Redis price keys of delisted symbols; returns symbols cleaned.
 
     An orphan is a symbol the universe holds, or once held (former_symbols),
-    with no active row now. Symbols it
-    never held (SPY, COT instruments, futures) are cached on purpose and kept,
-    which also makes an empty or broken universe delete nothing. Keys are
-    ``price:<SYMBOL>:<suffix>``, judged by the symbol's universe market (a
-    symbol with no row is left to the price TTL), plus pre-unification
+    with no active row now. Symbols it never held (SPY, COT instruments,
+    futures) are cached on purpose and kept, which also makes an empty or
+    broken universe delete nothing. Keys are ``price:<SYMBOL>:<suffix>``,
+    judged by the symbol's universe market (or ``price:<SYMBOL>:fetch_meta``
+    when a snapshot import removed its universe row; symbols with no known
+    market are left to the price TTL), plus pre-unification
     ``price:<MARKET>:<SYMBOL>:<suffix>`` keys until they expire. Redis errors
     propagate.
     """

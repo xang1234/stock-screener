@@ -139,7 +139,11 @@ def _valid_adjusted_prices_match_db(
         StockPrice.adj_close > 0,
         StockPrice.adj_close - StockPrice.adj_close == 0,
     )
-    dialect_name = db.bind.dialect.name if db.bind is not None else ""
+    try:
+        bind = db.get_bind(mapper=StockPrice)
+    except Exception:
+        bind = db.bind
+    dialect_name = bind.dialect.name if bind is not None else ""
     if dialect_name == "postgresql":
         row_token = (
             StockPrice.symbol

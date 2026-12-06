@@ -38,6 +38,7 @@ from ..utils.market_hours import (
 )
 from .cache.price_cache_freshness import (
     PriceCacheFreshnessPolicy,
+    latest_fetch_metadata,
     warn_calendar_outage,
 )
 from .cache.market_cache_policy import MarketAwareCachePolicy, market_cache_policy
@@ -273,10 +274,13 @@ class PriceCacheService:
         return self.REDIS_KEY_FETCH_META.format(symbol=str(symbol).strip().upper())
 
     @staticmethod
-    def _legacy_fetch_meta_key(symbol: str, market: str | None) -> Optional[str]:
-        if not market or not str(market).strip():
-            return None
-        return f"price:{str(market).strip().upper()}:{str(symbol).strip().upper()}:fetch_meta"
+    def _legacy_fetch_meta_keys(symbol: str, market: str | None) -> tuple[str, ...]:
+        sym = str(symbol).strip().upper()
+        normalized_market = (
+            str(market).strip().upper() if market and str(market).strip() else None
+        )
+        markets = tuple(dict.fromkeys(m for m in (normalized_market, "US") if m))
+        return tuple(f"price:{m}:{sym}:fetch_meta" for m in markets)
 
     def get_cached_only(
         self,
@@ -419,7 +423,9 @@ class PriceCacheService:
             )
             and self._contains_required_as_of_date(data, required_as_of_date)
         }
-        meta_by_symbol = self._fetch_metadata_many(list(candidates))
+        meta_by_symbol = self._fetch_metadata_many(
+            list(candidates), market_by_symbol=candidates
+        )
 
         for symbol, (data, _last_date) in results.items():
             calendar_market = candidates.get(symbol)
@@ -432,27 +438,91 @@ class PriceCacheService:
 
         return fresh_results
 
-    def _fetch_metadata_many(self, symbols: list[str]) -> Dict[str, Optional[Dict]]:
+    def _read_legacy_fetch_metadata_many(
+        self,
+        client: Any,
+        symbol_markets: list[tuple[str, str | None]],
+    ) -> Dict[str, Dict]:
+        """Batch-read pre-cutover 4-part fetch_meta keys, picking newest per symbol."""
+        legacy_pairs: list[tuple[str, str]] = [
+            (symbol, legacy_key)
+            for symbol, market in symbol_markets
+            for legacy_key in self._legacy_fetch_meta_keys(symbol, market)
+        ]
+        if not legacy_pairs:
+            return {}
+        raw_by_symbol: Dict[str, list[Dict]] = {}
+        try:
+            if hasattr(client, "mget"):
+                legacy_vals = client.mget([key for _sym, key in legacy_pairs])
+                if isinstance(legacy_vals, (list, tuple)) and len(legacy_vals) == len(legacy_pairs):
+                    for (symbol, _key), legacy_raw in zip(legacy_pairs, legacy_vals):
+                        parsed = self._parse_fetch_metadata(legacy_raw)
+                        if isinstance(parsed, dict):
+                            raw_by_symbol.setdefault(symbol, []).append(parsed)
+            elif hasattr(client, "get"):
+                for symbol, key in legacy_pairs:
+                    parsed = self._parse_fetch_metadata(client.get(key))
+                    if isinstance(parsed, dict):
+                        raw_by_symbol.setdefault(symbol, []).append(parsed)
+        except Exception:
+            logger.debug("Legacy fetch_meta cutover lookup failed", exc_info=True)
+            return {}
+        resolved: Dict[str, Dict] = {}
+        for symbol, metas in raw_by_symbol.items():
+            newest = latest_fetch_metadata(metas)
+            if newest is not None:
+                resolved[symbol] = newest
+        return resolved
+
+    def _fetch_metadata_many(
+        self,
+        symbols: list[str],
+        *,
+        market_by_symbol: Mapping[str, str | None] | None = None,
+    ) -> Dict[str, Optional[Dict]]:
         """Fetch metadata per symbol in chunked pipelines; a Redis error reads as no metadata."""
         if not self._redis_client or not symbols:
             return {}
         # Full-universe reads use the long-timeout bulk client in bounded chunks,
         # like get_many; a failing chunk loses only its own symbols' metadata.
+        # Canonical and pre-cutover 4-part keys are read in the same pipeline
+        # so cutover fallback adds zero extra round trips or direct GET calls.
         client = get_bulk_redis_client() or self._redis_client
         meta_by_symbol: Dict[str, Optional[Dict]] = {}
         for chunk in self._pipeline_chunks(symbols):
+            key_counts: list[int] = []
             try:
                 pipeline = client.pipeline()
                 for symbol in chunk:
-                    pipeline.get(self._redis_fetch_meta_key(symbol))
+                    market = market_by_symbol.get(symbol) if market_by_symbol is not None else None
+                    keys = (
+                        self._redis_fetch_meta_key(symbol),
+                        *self._legacy_fetch_meta_keys(symbol, market),
+                    )
+                    key_counts.append(len(keys))
+                    for key in keys:
+                        pipeline.get(key)
                 # Per-command errors (e.g. WRONGTYPE on one corrupted key) come back
                 # in place, so only that key reads as missing.
                 raw_results = pipeline.execute(raise_on_error=False)
             except Exception as exc:
                 logger.error("Error batch-reading fetch metadata: %s", exc, exc_info=True)
                 continue
-            for symbol, raw in zip(chunk, raw_results):
-                meta_by_symbol[symbol] = self._parse_fetch_metadata(raw)
+            offset = 0
+            for symbol, count in zip(chunk, key_counts):
+                sym_raws = raw_results[offset:offset + count]
+                offset += count
+                canonical = self._parse_fetch_metadata(sym_raws[0]) if sym_raws else None
+                if canonical is not None:
+                    meta_by_symbol[symbol] = canonical
+                else:
+                    legacy_metas = [
+                        parsed
+                        for raw in sym_raws[1:]
+                        if isinstance((parsed := self._parse_fetch_metadata(raw)), dict)
+                    ]
+                    meta_by_symbol[symbol] = latest_fetch_metadata(legacy_metas)
         return meta_by_symbol
 
     @staticmethod
@@ -931,13 +1001,12 @@ class PriceCacheService:
                     )
                     if meta_json_by_symbol is not None:
                         pipeline.setex(self._redis_fetch_meta_key(symbol), ttl, meta_json_by_symbol[symbol])
-                        legacy_key = (
-                            self._legacy_fetch_meta_key(symbol, calendar_markets.get(symbol))
-                            if calendar_markets is not None
-                            else None
+                        legacy_keys = self._legacy_fetch_meta_keys(
+                            symbol,
+                            calendar_markets.get(symbol) if calendar_markets is not None else None,
                         )
-                        if legacy_key is not None and hasattr(pipeline, "delete"):
-                            pipeline.delete(legacy_key)
+                        if legacy_keys and hasattr(pipeline, "delete"):
+                            pipeline.delete(*legacy_keys)
                     queued += 1
                 except Exception as e:
                     logger.warning(f"Error preparing Redis pipeline for {symbol}: {e}")
@@ -990,9 +1059,9 @@ class PriceCacheService:
                 self._cache_policy.ttl_seconds("price"),
                 json.dumps(fetch_meta)
             )
-            legacy_key = self._legacy_fetch_meta_key(symbol, calendar_market)
-            if legacy_key is not None and hasattr(self._redis_client, "delete"):
-                self._redis_client.delete(legacy_key)
+            legacy_keys = self._legacy_fetch_meta_keys(symbol, calendar_market)
+            if legacy_keys and hasattr(self._redis_client, "delete"):
+                self._redis_client.delete(*legacy_keys)
 
             if fetch_meta["needs_refresh_after_close"]:
                 logger.debug(f"Stored fetch metadata for {symbol}: intraday data, needs refresh after close")
@@ -1024,14 +1093,14 @@ class PriceCacheService:
         try:
             meta_key = self._redis_fetch_meta_key(symbol)
             meta_json = self._redis_client.get(meta_key)
-            if not meta_json and market is not None:
-                legacy_key = self._legacy_fetch_meta_key(symbol, market)
-                if legacy_key is not None:
-                    meta_json = self._redis_client.get(legacy_key)
-
             if meta_json:
                 return json.loads(meta_json)
-            return None
+            legacy_metas = [
+                parsed
+                for legacy_key in self._legacy_fetch_meta_keys(symbol, market)
+                if isinstance((parsed := self._parse_fetch_metadata(self._redis_client.get(legacy_key))), dict)
+            ]
+            return latest_fetch_metadata(legacy_metas)
 
         except Exception as e:
             logger.error(f"Error getting fetch metadata for {symbol}: {e}", exc_info=True)
@@ -1821,6 +1890,8 @@ class PriceCacheService:
         if not batch_data:
             return 0
         self._store_batch_in_database(batch_data)
+        if not self._redis_client:
+            return 0
         if period is None or PERIOD_DAYS.get(period, 0) >= DEFAULT_PERIOD_DAYS:
             return self.store_batch_in_cache(
                 batch_data, also_store_db=False, period=period, market_by_symbol=market_by_symbol
@@ -1891,8 +1962,8 @@ class PriceCacheService:
         if ARGV[5] ~= '' then
             redis.call('SETEX', KEYS[3], ttl, ARGV[5])
         end
-        if #KEYS >= 4 then
-            redis.call('DEL', KEYS[4])
+        for k = 4, #KEYS do
+            redis.call('DEL', KEYS[k])
         end
         return 1
     end
@@ -1985,15 +2056,13 @@ class PriceCacheService:
                 recent_key = self._redis_recent_key(symbol)
                 last_update_key = self._redis_last_update_key(symbol)
                 meta_key = self._redis_fetch_meta_key(symbol)
-                legacy_meta_key = self._legacy_fetch_meta_key(symbol, calendar_market)
+                legacy_meta_keys = self._legacy_fetch_meta_keys(symbol, calendar_market)
                 expected = expected_raw.get(symbol)
                 if expected is None:
                     conflicted.append(symbol)
                     continue
                 if script is not None:
-                    keys = [recent_key, last_update_key, meta_key]
-                    if legacy_meta_key is not None:
-                        keys.append(legacy_meta_key)
+                    keys = [recent_key, last_update_key, meta_key, *legacy_meta_keys]
                     ok = int(
                         script(
                             keys=keys,
@@ -2010,8 +2079,8 @@ class PriceCacheService:
                         self._redis_client.setex(recent_key, ttl, encoded)
                         self._redis_client.setex(last_update_key, ttl, last_update)
                         self._redis_client.setex(meta_key, ttl, meta_json)
-                        if legacy_meta_key is not None and hasattr(self._redis_client, "delete"):
-                            self._redis_client.delete(legacy_meta_key)
+                        if legacy_meta_keys and hasattr(self._redis_client, "delete"):
+                            self._redis_client.delete(*legacy_meta_keys)
                         written += 1
                     else:
                         conflicted.append(symbol)
@@ -2467,30 +2536,14 @@ class PriceCacheService:
                     if canonical_meta is None:
                         missing_meta_symbols.append(symbol)
 
-                # Cutover fallback: check legacy price:<MKT>:<SYM>:fetch_meta only when canonical is absent.
+                # Cutover fallback: check legacy price:<MKT>:<SYM>:fetch_meta and
+                # unscoped price:US:<SYM>:fetch_meta only when canonical is absent.
                 if missing_meta_symbols:
-                    legacy_pairs = [
-                        (symbol, legacy_key)
-                        for symbol in missing_meta_symbols
-                        if (legacy_key := self._legacy_fetch_meta_key(symbol, calendar_markets[symbol]))
-                        is not None
-                    ]
-                    if legacy_pairs:
-                        try:
-                            if hasattr(bulk_client, "mget"):
-                                legacy_vals = bulk_client.mget([key for _sym, key in legacy_pairs])
-                                if isinstance(legacy_vals, (list, tuple)) and len(legacy_vals) == len(legacy_pairs):
-                                    for (symbol, _key), legacy_raw in zip(legacy_pairs, legacy_vals):
-                                        legacy_meta = self._parse_fetch_metadata(legacy_raw)
-                                        if legacy_meta is not None:
-                                            fetch_meta_by_symbol[symbol] = legacy_meta
-                            elif hasattr(bulk_client, "get"):
-                                for symbol, key in legacy_pairs:
-                                    legacy_meta = self._parse_fetch_metadata(bulk_client.get(key))
-                                    if legacy_meta is not None:
-                                        fetch_meta_by_symbol[symbol] = legacy_meta
-                        except Exception:
-                            logger.debug("Legacy fetch_meta cutover lookup failed", exc_info=True)
+                    for symbol, legacy_meta in self._read_legacy_fetch_metadata_many(
+                        bulk_client,
+                        [(symbol, calendar_markets[symbol]) for symbol in missing_meta_symbols],
+                    ).items():
+                        fetch_meta_by_symbol[symbol] = legacy_meta
 
                 for symbol in chunk_symbols:
                     raw_data = raw_by_symbol[symbol]
@@ -2819,17 +2872,27 @@ class PriceCacheService:
     """
 
     _LUA_DELETE_RECENT_IF_DELTA_LINEAGE = """
+    local nil_sentinel = ARGV[1]
     local cleared = 0
     local sym_idx = 0
     for i = 1, #KEYS, 3 do
-        local exp_lineage = ARGV[sym_idx + 1]
-        local cur_meta = redis.call('GET', KEYS[i + 2])
-        if cur_meta ~= false then
-            local ok, parsed = pcall(cjson.decode, cur_meta)
-            if ok and type(parsed) == 'table' and parsed['delta_lineage'] == exp_lineage then
-                redis.call('DEL', KEYS[i], KEYS[i + 1])
-                cleared = cleared + 1
+        local exp_recent = ARGV[2 + sym_idx * 2]
+        local exp_lineage = ARGV[3 + sym_idx * 2]
+        local evict = false
+        if exp_recent ~= nil_sentinel and redis.call('GET', KEYS[i]) == exp_recent then
+            evict = true
+        elseif exp_lineage ~= nil_sentinel then
+            local cur_meta = redis.call('GET', KEYS[i + 2])
+            if cur_meta ~= false then
+                local ok, parsed = pcall(cjson.decode, cur_meta)
+                if ok and type(parsed) == 'table' and parsed['delta_lineage'] == exp_lineage then
+                    evict = true
+                end
             end
+        end
+        if evict then
+            redis.call('DEL', KEYS[i], KEYS[i + 1])
+            cleared = cleared + 1
         end
         sym_idx = sym_idx + 1
     end
@@ -2852,15 +2915,12 @@ class PriceCacheService:
     def _invalidation_keys_for_symbol(
         self, symbol: str, *, market: str | None = None
     ) -> tuple[str, ...]:
-        keys = [
+        return (
             self._redis_recent_key(symbol),
             self._redis_last_update_key(symbol),
             self._redis_fetch_meta_key(symbol),
-        ]
-        legacy_key = self._legacy_fetch_meta_key(symbol, market)
-        if legacy_key is not None:
-            keys.append(legacy_key)
-        return tuple(keys)
+            *self._legacy_fetch_meta_keys(symbol, market),
+        )
 
     def snapshot_symbol_keys(
         self, symbols: Iterable[str], *, market: str | None = None
@@ -2914,7 +2974,7 @@ class PriceCacheService:
         symbols_list = list(symbols)
         if not symbols_list:
             return 0
-        per_symbol = 4 if self._legacy_fetch_meta_key(symbols_list[0], market) is not None else 3
+        per_symbol = len(self._invalidation_keys_for_symbol(symbols_list[0], market=market))
         cleared = 0
         try:
             if hasattr(self._redis_client, "register_script"):
@@ -2972,23 +3032,25 @@ class PriceCacheService:
         *,
         market: str | None = None,
     ) -> int:
-        """Evict ``recent`` and ``last_update`` for delta merges carrying pre-bundle lineage.
+        """Evict ``recent`` and ``last_update`` for pre-bundle frames on ``ahead`` symbols.
 
         Used for symbols that hold DB rows newer than the imported bundle:
         ``fetch_meta`` is never deleted (so any mid-session partial bar stays
-        detectable as stale), while a delta-merged frame that recycled the
-        pre-bundle historical prefix is cleared so the next read reloads the
-        repaired history from PostgreSQL.
+        detectable as stale), while an unchanged pre-bundle ``recent`` frame or
+        a delta-merged frame that recycled its pre-bundle historical prefix is
+        cleared so in-flight delta CAS fails and the next read reloads repaired
+        history from PostgreSQL.
         """
         if not self._redis_client or snapshot is None:
             return 0
-        candidates: list[tuple[str, str]] = []
+        candidates: list[tuple[str, Any, Optional[str]]] = []
         for symbol in symbols:
             recent_key = self._redis_recent_key(symbol)
             meta_key = self._redis_fetch_meta_key(symbol)
-            lineage = self._frame_lineage_token(snapshot.get(recent_key), snapshot.get(meta_key))
-            if lineage:
-                candidates.append((symbol, lineage))
+            exp_recent = snapshot.get(recent_key)
+            lineage = self._frame_lineage_token(exp_recent, snapshot.get(meta_key))
+            if exp_recent is not None or lineage:
+                candidates.append((symbol, exp_recent, lineage))
         if not candidates:
             return 0
         cleared = 0
@@ -2997,12 +3059,18 @@ class PriceCacheService:
                 script = self._redis_client.register_script(
                     self._LUA_DELETE_RECENT_IF_DELTA_LINEAGE
                 )
+                nil_token = f"__nil__:{uuid.uuid4().hex}"
                 use_bytes = any(isinstance(v, bytes) for v in snapshot.values())
-                for chunk in self._pipeline_chunks([s for s, _ in candidates]):
-                    lineage_by_symbol = dict(candidates)
+                nil_sentinel: Any = nil_token.encode() if use_bytes else nil_token
+                candidate_by_symbol = {
+                    symbol: (exp_recent, lineage)
+                    for symbol, exp_recent, lineage in candidates
+                }
+                for chunk in self._pipeline_chunks([s for s, _, _ in candidates]):
                     keys: list[str] = []
-                    args: list[Any] = []
+                    args: list[Any] = [nil_sentinel]
                     for symbol in chunk:
+                        exp_recent, lineage = candidate_by_symbol[symbol]
                         keys.extend(
                             (
                                 self._redis_recent_key(symbol),
@@ -3010,15 +3078,21 @@ class PriceCacheService:
                                 self._redis_fetch_meta_key(symbol),
                             )
                         )
-                        lineage = lineage_by_symbol[symbol]
-                        args.append(lineage.encode() if use_bytes else lineage)
+                        args.append(nil_sentinel if exp_recent is None else exp_recent)
+                        if lineage is None:
+                            args.append(nil_sentinel)
+                        else:
+                            args.append(lineage.encode() if use_bytes else lineage)
                     cleared += int(script(keys=keys, args=args) or 0)
             else:
-                for symbol, lineage in candidates:
+                for symbol, exp_recent, lineage in candidates:
                     recent_key = self._redis_recent_key(symbol)
                     last_update_key = self._redis_last_update_key(symbol)
                     meta_key = self._redis_fetch_meta_key(symbol)
-                    if self._meta_matches_delta_lineage(
+                    if (
+                        exp_recent is not None
+                        and self._redis_client.get(recent_key) == exp_recent
+                    ) or self._meta_matches_delta_lineage(
                         self._redis_client.get(meta_key), lineage
                     ):
                         self._redis_client.delete(recent_key, last_update_key)
@@ -3062,9 +3136,7 @@ class PriceCacheService:
                     keys_to_delete.append(self._redis_last_update_key(symbol))
                     if include_fetch_meta:
                         keys_to_delete.append(self._redis_fetch_meta_key(symbol))
-                        legacy_key = self._legacy_fetch_meta_key(symbol, market)
-                        if legacy_key is not None:
-                            keys_to_delete.append(legacy_key)
+                        keys_to_delete.extend(self._legacy_fetch_meta_keys(symbol, market))
                 self._redis_client.delete(*keys_to_delete)
                 cleared += len(chunk)
         except Exception as exc:

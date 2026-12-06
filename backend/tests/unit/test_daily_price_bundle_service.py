@@ -562,7 +562,9 @@ def test_import_daily_price_bundle_keeps_keys_flagging_a_newer_partial_bar(tmp_p
 
     service.import_daily_price_bundle(db, input_path=bundle_path, price_cache=price_cache)
 
-    assert redis_client.values == stale
+    # Pre-bundle recent frame is evicted so repaired history is reloaded from DB,
+    # while fetch_meta stays intact so the newer partial bar stays detectable as stale.
+    assert redis_client.values == {"price:0700.HK:fetch_meta": b"partial"}
     db.close()
 
 
@@ -596,7 +598,7 @@ def test_import_daily_price_bundle_keeps_keys_when_symbol_bars_lag_bundle_as_of_
 
     service.import_daily_price_bundle(db, input_path=bundle_path, price_cache=price_cache)
 
-    assert redis_client.values == stale
+    assert redis_client.values == {"price:0700.HK:fetch_meta": b"partial"}
     db.close()
 
 

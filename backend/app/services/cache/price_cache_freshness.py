@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from datetime import date, datetime, time, timedelta
 from time import monotonic
-from typing import Callable, Dict, Mapping, Optional
+from typing import Callable, Dict, Iterable, Mapping, Optional
 
 from ...utils.market_hours import EASTERN, get_eastern_now, is_market_open
 
@@ -57,6 +57,22 @@ def fetched_at(meta: Mapping) -> Optional[datetime]:
     except ValueError:
         return None
     return value if value.tzinfo is not None else EASTERN.localize(value)
+
+
+def latest_fetch_metadata(metas: Iterable[Optional[Mapping]]) -> Optional[Dict]:
+    """Pick the newest valid metadata dict by ``fetch_timestamp`` (deterministic tie-break)."""
+    best: Optional[Dict] = None
+    best_ts: Optional[datetime] = None
+    for meta in metas:
+        if not isinstance(meta, Mapping) or not meta:
+            continue
+        candidate = dict(meta)
+        ts = fetched_at(candidate)
+        if best is None:
+            best, best_ts = candidate, ts
+        elif ts is not None and (best_ts is None or ts > best_ts):
+            best, best_ts = candidate, ts
+    return best
 
 
 class PriceCacheFreshnessPolicy:
@@ -176,7 +192,7 @@ class PriceCacheFreshnessPolicy:
             return []
         try:
             canonical_keys: Dict[str, object] = {}
-            legacy_keys: Dict[str, tuple[str, object]] = {}
+            legacy_keys: Dict[str, list[tuple[str, object]]] = {}
             pattern = self._fetch_meta_key_template.replace("{symbol}", "*")
             cursor = 0
             while True:
@@ -186,18 +202,26 @@ class PriceCacheFreshnessPolicy:
                     if len(parts) == 3:
                         canonical_keys[parts[1]] = key
                     elif len(parts) == 4:
-                        # Keep pre-unification price:<MARKET>:<SYMBOL>:fetch_meta
-                        # visible during cutover so persisted partial bars are still refreshed.
-                        legacy_keys[parts[2]] = (parts[1], key)
+                        # Keep all pre-unification price:<MARKET>:<SYMBOL>:fetch_meta
+                        # keys visible during cutover so persisted partial bars are
+                        # judged deterministically regardless of SCAN order.
+                        legacy_keys.setdefault(parts[2], []).append((parts[1], key))
                 if cursor == 0:
                     break
 
             entries: list[tuple[str, object, str | None]] = [
                 (symbol, key, None) for symbol, key in canonical_keys.items()
             ]
-            for symbol, (legacy_market, key) in legacy_keys.items():
+            for symbol, key_pairs in legacy_keys.items():
                 if symbol not in canonical_keys:
-                    entries.append((symbol, key, legacy_market))
+                    for legacy_market, key in sorted(
+                        key_pairs,
+                        key=lambda item: (
+                            item[0],
+                            item[1].decode("utf-8") if isinstance(item[1], bytes) else str(item[1]),
+                        ),
+                    ):
+                        entries.append((symbol, key, legacy_market))
 
             if not entries:
                 return []
@@ -207,21 +231,44 @@ class PriceCacheFreshnessPolicy:
                 pipeline.get(key)
             # One corrupted key must not blank the whole scan.
             meta_values = pipeline.execute(raise_on_error=False)
-            calendar_markets = self._resolve_calendar_markets(
-                {symbol: legacy_market or US_MARKET for symbol, _key, legacy_market in entries}
-            )
 
-            stale_symbols: list[str] = []
+            metas_by_symbol: Dict[str, list[Dict]] = {}
+            fallback_market_by_symbol: Dict[str, str] = {}
             for (symbol, _key, legacy_market), meta_json in zip(entries, meta_values):
+                if legacy_market and (
+                    symbol not in fallback_market_by_symbol
+                    or fallback_market_by_symbol[symbol] == US_MARKET
+                ):
+                    fallback_market_by_symbol[symbol] = legacy_market
                 if not meta_json or isinstance(meta_json, Exception):
                     continue
                 try:
                     meta = json.loads(meta_json)
                 except (json.JSONDecodeError, ValueError, TypeError):
                     continue
+                if isinstance(meta, dict):
+                    metas_by_symbol.setdefault(symbol, []).append(meta)
+
+            if not metas_by_symbol:
+                return []
+
+            calendar_markets = self._resolve_calendar_markets(
+                {
+                    symbol: fallback_market_by_symbol.get(symbol, US_MARKET)
+                    for symbol in metas_by_symbol
+                }
+            )
+
+            stale_symbols: list[str] = []
+            for symbol, metas in metas_by_symbol.items():
+                meta = latest_fetch_metadata(metas)
+                if meta is None:
+                    continue
                 if self.is_fetch_metadata_stale(
                     meta,
-                    market=calendar_markets.get(symbol, legacy_market or US_MARKET),
+                    market=calendar_markets.get(
+                        symbol, fallback_market_by_symbol.get(symbol, US_MARKET)
+                    ),
                     now=now,
                 ):
                     stale_symbols.append(symbol)

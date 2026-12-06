@@ -65,8 +65,9 @@ def _remember_normalized(
     key = id(frame)
 
     def forget(ref: weakref.ref[pd.DataFrame]) -> None:
-        if _NORMALIZED_FRAMES.get(key, (None,))[0] is ref:
-            del _NORMALIZED_FRAMES[key]
+        entry = _NORMALIZED_FRAMES.get(key)
+        if entry is not None and entry[0] is ref:
+            _NORMALIZED_FRAMES.pop(key, None)
 
     _NORMALIZED_FRAMES[key] = (
         weakref.ref(frame, forget),

@@ -143,6 +143,12 @@ def open_bundle_text(path: Path) -> TextIO:
 
 
 def read_daily_price_bundle_metadata(path: Path) -> dict[str, Any]:
+    """Read top-level bundle header fields without parsing ``rows``.
+
+    Stops as soon as ``rows`` is reached once all required header keys have
+    been seen; producers must emit all header keys (required and optional)
+    before ``rows`` to avoid a full stream scan.
+    """
     metadata: dict[str, Any] = {}
     with open_bundle_text(path) as handle:
         reader = StreamingJsonReader(handle)

@@ -1498,6 +1498,231 @@ def test_real_redis_bundle_import_evicts_delta_merge_published_between_commit_an
             server.wait()
 
 
+def test_real_redis_bundle_import_evicts_unchanged_ahead_recent_breaking_inflight_delta_cas(
+    session_factory, tmp_path
+):
+    """B_snap -> B_commit -> D_commit + D_read -> B_inv -> D_cas must never cache stale 1.0."""
+    import shutil
+    import subprocess
+    import tempfile
+    import time
+    import redis as redis_pkg
+    from app.services.daily_price_bundle_service import DailyPriceBundleService
+    from app.services.price_cache_service import _COVERAGE_ATTR
+
+    redis_server = shutil.which("redis-server")
+    if redis_server is None:
+        pytest.skip("redis-server binary is not installed")
+
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="redis-") as sock_dir:
+        socket_path = f"{sock_dir}/r.sock"
+        server = subprocess.Popen(
+            [redis_server, "--port", "0", "--unixsocket", socket_path, "--save", "", "--appendonly", "no"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            conn = redis_pkg.Redis(unix_socket_path=socket_path)
+            for _ in range(50):
+                if server.poll() is not None:
+                    raise RuntimeError(f"redis-server exited early: {server.returncode}")
+                try:
+                    if conn.ping():
+                        break
+                except redis_pkg.ConnectionError:
+                    time.sleep(0.1)
+
+            dates = pd.bdate_range("2025-01-02", "2026-07-03")
+            bundle_dates = dates[:-1]
+            old_df = pd.DataFrame(
+                {"Open": 10.0, "High": 11.0, "Low": 9.0, "Close": 10.0, "Adj Close": 1.0, "Volume": 100},
+                index=bundle_dates,
+            )
+            old_df.attrs[_COVERAGE_ATTR] = 1825
+
+            with session_factory() as db:
+                db.add(StockUniverse(symbol="RACE1", market="US", exchange="NASDAQ", is_active=True, status="active"))
+                db.commit()
+            conn.set("price:RACE1:recent", encode_frame(old_df))
+            conn.set("price:RACE1:last_update", bundle_dates[-1].strftime("%Y-%m-%d"))
+            conn.set(
+                "price:RACE1:fetch_meta",
+                json.dumps({"fetch_timestamp": "2026-07-02T21:00:00+00:00", "market": "US"}),
+            )
+
+            price_cache = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 21, 0)), conn)
+            bundle_service = DailyPriceBundleService()
+            bundle_path = tmp_path / "daily-price-us-race.json"
+            bundle_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": bundle_service.DAILY_PRICE_BUNDLE_SCHEMA_VERSION,
+                        "market": "US",
+                        "generated_at": "2026-07-02T22:00:00Z",
+                        "as_of_date": bundle_dates[-1].strftime("%Y-%m-%d"),
+                        "bar_period": bundle_service.DAILY_PRICE_BAR_PERIOD,
+                        "source_revision": "daily_prices_us:20260702220000",
+                        "symbol_count": 1,
+                        "rows": [
+                            {
+                                "symbol": "RACE1",
+                                "prices": [
+                                    {
+                                        "date": day.strftime("%Y-%m-%d"),
+                                        "open": 10.0,
+                                        "high": 11.0,
+                                        "low": 9.0,
+                                        "close": 10.0,
+                                        "adj_close": 0.8,
+                                        "volume": 100,
+                                    }
+                                    for day in bundle_dates
+                                ],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            top_up = pd.DataFrame(
+                {
+                    "Open": [10.0, 10.5],
+                    "High": [11.0, 11.5],
+                    "Low": [9.0, 9.5],
+                    "Close": [10.0, 10.5],
+                    "Adj Close": [1.0, 1.05],
+                    "Volume": [100, 120],
+                },
+                index=dates[-2:],
+            )
+
+            staged: dict[str, Any] = {}
+            with session_factory() as db:
+                original_commit = db.commit
+
+                def _commit_then_delta_reads_before_invalidation():
+                    original_commit()
+                    # Delta commits D+1 and reads R0 BEFORE bundle invalidation runs.
+                    price_cache._store_batch_in_database({"RACE1": top_up})
+                    staged["merged"], staged["expected_raw"], staged["expected_lineage"] = (
+                        price_cache._extend_cached_frames({"RACE1": top_up})
+                    )
+
+                db.commit = _commit_then_delta_reads_before_invalidation
+                bundle_service.import_daily_price_bundle(
+                    db, input_path=bundle_path, price_cache=price_cache
+                )
+
+            # Bundle invalidation must have evicted R0 while preserving fetch_meta.
+            assert conn.get("price:RACE1:recent") is None
+            assert conn.get("price:RACE1:fetch_meta") is not None
+
+            # Now the in-flight delta CAS runs and MUST conflict instead of writing stale 1.0.
+            written, conflicted = price_cache._write_delta_merged_frames(
+                staged["merged"], staged["expected_raw"], staged["expected_lineage"]
+            )
+            assert written == 0
+            assert conflicted == ["RACE1"]
+        finally:
+            server.terminate()
+            server.wait()
+
+
+def test_get_many_cached_only_fresh_respects_legacy_four_part_fetch_meta_for_all_markets(
+    session_factory,
+):
+    dates = pd.bdate_range("2026-04-01", "2026-07-03")
+    with session_factory() as db:
+        if db.query(StockUniverse).filter_by(symbol="0005.HK").first() is None:
+            db.add(StockUniverse(symbol="0005.HK", market="HK", exchange="HKEX", is_active=True, status="active"))
+        for sym in ("0700.HK", "0005.HK", "AAPL"):
+            db.add_all(
+                [
+                    StockPrice(
+                        symbol=sym,
+                        date=day.date(),
+                        open=10.0,
+                        high=11.0,
+                        low=9.0,
+                        close=10.0,
+                        adj_close=10.0,
+                        volume=100,
+                    )
+                    for day in dates
+                ]
+            )
+        db.commit()
+
+    # Pre-cutover legacy 4-part partial markers:
+    # - 0700.HK under price:HK:... (2026-07-03 04:00 UTC = 12:00 HKT mid-session)
+    # - 0005.HK under unscoped price:US:... (2026-07-03 04:00 UTC = 12:00 HKT mid-session)
+    # - AAPL under price:US:... (2026-07-02 17:00 UTC = 13:00 ET mid-session; 2026-07-03 is US holiday)
+    redis = _DictRedis(
+        {
+            "price:HK:0700.HK:fetch_meta": json.dumps(
+                {"fetch_timestamp": "2026-07-03T04:00:00+00:00", "market": "HK"}
+            ),
+            "price:US:0005.HK:fetch_meta": json.dumps(
+                {"fetch_timestamp": "2026-07-03T04:00:00+00:00", "market": "US"}
+            ),
+            "price:US:AAPL:fetch_meta": json.dumps(
+                {"fetch_timestamp": "2026-07-02T17:00:00+00:00", "market": "US"}
+            ),
+        }
+    )
+    # At 2026-07-03 21:00 UTC, HK July 3 and US July 2 sessions are both closed.
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 21, 0)), redis)
+
+    results = service.get_many_cached_only_fresh(["0700.HK", "0005.HK", "AAPL"], period="2y")
+    assert {sym: (val is None) for sym, val in results.items()} == {
+        "0700.HK": True,
+        "0005.HK": True,
+        "AAPL": True,
+    }
+    assert service.get_cached_only_fresh("0005.HK", period="2y", market="HK") is None
+
+
+def test_non_us_unscoped_legacy_us_fetch_meta_cleanup_and_deterministic_scan(session_factory):
+    import fnmatch
+
+    class _GlobRedis(_DictRedis):
+        def scan(self, cursor, match=None, count=None):
+            return 0, [k for k in self.values if fnmatch.fnmatchcase(k, match)]
+
+        def delete(self, *keys):
+            for key in keys:
+                self.values.pop(key, None)
+
+    partial_hk = json.dumps({"fetch_timestamp": "2026-07-03T04:00:00+00:00", "market": "HK"})
+    final_hk = json.dumps({"fetch_timestamp": "2026-07-03T10:00:00+00:00", "market": "HK"})
+
+    # 1. Dual legacy keys (HK partial + US newer final) must be SCAN-order-independent.
+    for key_order in (
+        {"price:HK:0700.HK:fetch_meta": partial_hk, "price:US:0700.HK:fetch_meta": final_hk},
+        {"price:US:0700.HK:fetch_meta": final_hk, "price:HK:0700.HK:fetch_meta": partial_hk},
+    ):
+        redis = _GlobRedis(key_order)
+        service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 12, 0)), redis)
+        assert service.get_stale_intraday_symbols() == []
+
+    # 2. Bundle invalidation for HK must also delete leftover price:US:0700.HK:fetch_meta.
+    redis = _GlobRedis(
+        {
+            "price:0700.HK:recent": b"blob",
+            "price:0700.HK:fetch_meta": final_hk,
+            "price:HK:0700.HK:fetch_meta": partial_hk,
+            "price:US:0700.HK:fetch_meta": partial_hk,
+        }
+    )
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 12, 0)), redis)
+    snapshot = service.snapshot_symbol_keys(["0700.HK"], market="HK")
+    cleared = service.invalidate_symbols_if_unchanged(["0700.HK"], snapshot, market="HK")
+    assert cleared == 1
+    assert "price:US:0700.HK:fetch_meta" not in redis.values
+    assert service.get_stale_intraday_symbols() == []
+
+
 def test_store_batch_pipeline_failure_fallback_preserves_symbol_market_and_count(
     session_factory, monkeypatch
 ):

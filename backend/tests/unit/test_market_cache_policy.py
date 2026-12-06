@@ -213,6 +213,7 @@ def test_price_cache_invalidate_symbols_clears_fetch_meta_when_requested():
         "price:0700.HK:last_update",
         "price:0700.HK:recent",
         "price:HK:0700.HK:fetch_meta",
+        "price:US:0700.HK:fetch_meta",
     ]
 
 
