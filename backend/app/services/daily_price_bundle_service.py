@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+import contextlib
 import gzip
+import hashlib
 import json
 import logging
 import math
+import os
 import shutil
 import tempfile
+import uuid
+from collections.abc import Iterable, Iterator
 from datetime import date, datetime, timedelta
+from itertools import groupby
+from operator import itemgetter
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, BinaryIO
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -19,13 +26,13 @@ from ..config import settings
 from ..models.app_settings import AppSetting
 from ..models.stock import StockPrice
 from ..models.stock_universe import StockUniverse
-from ..utils.file_hashing import sha256_file
 from .daily_price_bundle_contract import (
     DAILY_PRICE_BAR_PERIOD as _DAILY_PRICE_BAR_PERIOD,
     DAILY_PRICE_BUNDLE_SCHEMA_VERSION as _DAILY_PRICE_BUNDLE_SCHEMA_VERSION,
     DAILY_PRICE_MANIFEST_SCHEMA_VERSION as _DAILY_PRICE_MANIFEST_SCHEMA_VERSION,
     DAILY_PRICE_RELEASE_TAG as _DAILY_PRICE_RELEASE_TAG,
     DAILY_PRICE_SUPPORTED_MARKETS as _DAILY_PRICE_SUPPORTED_MARKETS,
+    REQUIRED_DAILY_PRICE_BUNDLE_KEYS,
     REQUIRED_DAILY_PRICE_MANIFEST_KEYS,
     DailyPriceBundleMetadata,
     bundle_metadata_from_payload,
@@ -50,6 +57,21 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+class _Sha256Writer:
+    """Binary sink that hashes every byte on its way to ``raw``."""
+
+    def __init__(self, raw: BinaryIO) -> None:
+        self.raw = raw
+        self.digest = hashlib.sha256()
+
+    def write(self, data: bytes) -> int:
+        self.digest.update(data)
+        return self.raw.write(data)
+
+    def flush(self) -> None:
+        self.raw.flush()
+
+
 class DailyPriceBundleService:
     """Export, import, and sync durable market-scoped daily price bundles."""
 
@@ -59,6 +81,7 @@ class DailyPriceBundleService:
     DAILY_PRICE_BAR_PERIOD = _DAILY_PRICE_BAR_PERIOD
     DAILY_PRICE_SUPPORTED_MARKETS: tuple[str, ...] = _DAILY_PRICE_SUPPORTED_MARKETS
     DAILY_PRICE_IMPORT_CHUNK_SIZE = 100
+    DAILY_PRICE_EXPORT_CHUNK_SIZE = 500
     SYNC_STATE_CATEGORY = "github_sync"
 
     def __init__(
@@ -81,16 +104,39 @@ class DailyPriceBundleService:
         return daily_price_sync_state_key(market)
 
     @staticmethod
-    def _write_bundle_payload(path: Path, payload: dict[str, Any]) -> None:
+    def _write_bundle_atomically(
+        path: Path, header: dict[str, Any], rows_json: Iterable[str]
+    ) -> str:
+        """Write ``header`` keys, then ``"rows"``, through a sibling temp file.
+
+        The temp file is fsynced and swapped in with ``os.replace``, so ``path``
+        holds either its previous bytes or the whole new bundle. Returns the
+        SHA-256 of the written bytes.
+        """
         path.parent.mkdir(parents=True, exist_ok=True)
-        if path.suffix == ".gz":
-            with gzip.open(path, "wt", encoding="utf-8") as handle:
-                json.dump(payload, handle, sort_keys=True, default=str)
-        else:
-            path.write_text(
-                json.dumps(payload, sort_keys=True, default=str),
-                encoding="utf-8",
-            )
+        temp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            with temp_path.open("xb") as raw:
+                sink = _Sha256Writer(raw)
+                compressor = (
+                    gzip.GzipFile(fileobj=sink, mode="wb")
+                    if path.suffix == ".gz"
+                    else contextlib.nullcontext(sink)
+                )
+                with compressor as stream:
+                    stream.write(
+                        (json.dumps(header, sort_keys=True)[:-1] + ', "rows": [').encode()
+                    )
+                    for index, row_json in enumerate(rows_json):
+                        stream.write(((", " if index else "") + row_json).encode())
+                    stream.write(b"]}")
+                raw.flush()
+                os.fsync(raw.fileno())
+            os.replace(temp_path, path)
+        except BaseException:
+            temp_path.unlink(missing_ok=True)
+            raise
+        return sink.digest.hexdigest()
 
     @staticmethod
     def _read_bundle_payload(path: Path) -> dict[str, Any]:
@@ -279,6 +325,88 @@ class DailyPriceBundleService:
                     ahead.add(symbol)
         return [symbol for symbol in ordered if symbol not in ahead]
 
+    def _export_chunks(self, symbols: list[str]) -> Iterator[list[str]]:
+        size = self.DAILY_PRICE_EXPORT_CHUNK_SIZE
+        for start in range(0, len(symbols), size):
+            yield symbols[start:start + size]
+
+    @staticmethod
+    def _bundle_price_from_bar(bar: tuple[Any, ...]) -> dict[str, Any] | None:
+        symbol, row_date, open_, high, low, close, adj_close, volume = bar
+        row = stock_price_row_from_ohlcv(
+            symbol=symbol,
+            row_date=row_date,
+            row={
+                "Open": open_,
+                "High": high,
+                "Low": low,
+                "Close": close,
+                "Adj Close": adj_close,
+                "Volume": volume,
+            },
+        )
+        if row is None:
+            return None
+        return {
+            "date": row_date.isoformat(),
+            "open": row["open"],
+            "high": row["high"],
+            "low": row["low"],
+            "close": row["close"],
+            "adj_close": row["adj_close"],
+            "volume": row["volume"],
+        }
+
+    def _bundle_rows_json(
+        self,
+        db: Session,
+        row_count_by_symbol: dict[str, int],
+        exchange_by_symbol: dict[str, str | None],
+        bar_filter: tuple[Any, ...],
+    ) -> Iterator[str]:
+        """Yield each symbol's bundle row as JSON, one symbol chunk in memory at a time.
+
+        Raises when a symbol's bars no longer match the summary the header was
+        built from (a concurrent write), so the header never lies about its rows.
+        """
+        for chunk_symbols in self._export_chunks(sorted(row_count_by_symbol)):
+            bars = (
+                db.query(
+                    StockPrice.symbol,
+                    StockPrice.date,
+                    StockPrice.open,
+                    StockPrice.high,
+                    StockPrice.low,
+                    StockPrice.close,
+                    StockPrice.adj_close,
+                    StockPrice.volume,
+                )
+                .filter(StockPrice.symbol.in_(chunk_symbols), *bar_filter)
+                .order_by(StockPrice.symbol.asc(), StockPrice.date.asc())
+            )
+            row_json_by_symbol: dict[str, str] = {}
+            price_count_by_symbol: dict[str, int] = {}
+            for symbol, symbol_bars in groupby(bars, key=itemgetter(0)):
+                prices = [
+                    price
+                    for price in map(self._bundle_price_from_bar, symbol_bars)
+                    if price is not None
+                ]
+                price_count_by_symbol[symbol] = len(prices)
+                row_json_by_symbol[symbol] = json.dumps(
+                    {"exchange": exchange_by_symbol[symbol], "prices": prices, "symbol": symbol},
+                    sort_keys=True,
+                )
+            if price_count_by_symbol != {
+                symbol: row_count_by_symbol[symbol] for symbol in chunk_symbols
+            }:
+                raise ValueError(
+                    "stock_prices changed while exporting the daily price bundle; "
+                    "rerun the export"
+                )
+            for symbol in chunk_symbols:
+                yield row_json_by_symbol[symbol]
+
     def export_daily_price_bundle(
         self,
         db: Session,
@@ -306,7 +434,7 @@ class DailyPriceBundleService:
                 raise ValueError("symbols must contain at least one symbol when provided")
 
         active_query = (
-            db.query(StockUniverse)
+            db.query(StockUniverse.symbol, StockUniverse.exchange)
             .filter(
                 StockUniverse.active_filter(),
                 StockUniverse.market == bundle_market,
@@ -314,76 +442,38 @@ class DailyPriceBundleService:
         )
         if selected_symbols is not None:
             active_query = active_query.filter(StockUniverse.symbol.in_(selected_symbols))
-        active_rows = active_query.order_by(StockUniverse.symbol.asc()).all()
-        if not active_rows:
+        exchange_by_symbol = dict(active_query.order_by(StockUniverse.symbol.asc()).all())
+        if not exchange_by_symbol:
             raise ValueError(f"No active universe rows found for market {bundle_market}")
 
-        universe_by_symbol = {row.symbol: row for row in active_rows}
-        all_symbols = list(universe_by_symbol)
-        price_rows: list[StockPrice] = []
-        for chunk_start in range(0, len(all_symbols), 500):
-            chunk_symbols = all_symbols[chunk_start:chunk_start + 500]
-            price_rows.extend(
-                db.query(StockPrice)
-                .filter(
-                    StockPrice.symbol.in_(chunk_symbols),
-                    StockPrice.date >= start_date,
-                    StockPrice.date <= bundle_as_of_date,
-                )
-                .order_by(StockPrice.symbol.asc(), StockPrice.date.asc())
-                .all()
-            )
+        all_symbols = list(exchange_by_symbol)
+        bar_filter = (
+            StockPrice.date >= start_date,
+            StockPrice.date <= bundle_as_of_date,
+            # x - x = 0 fails for NULL, NaN and infinity, the OHLC rows
+            # stock_price_row_from_ohlcv drops.
+            *(
+                column - column == 0
+                for column in (StockPrice.open, StockPrice.high, StockPrice.low, StockPrice.close)
+            ),
+        )
+        row_count_by_symbol: dict[str, int] = {}
+        latest_by_symbol: dict[str, date] = {}
+        for chunk_symbols in self._export_chunks(all_symbols):
+            for symbol, row_count, latest_date in (
+                db.query(StockPrice.symbol, func.count(), func.max(StockPrice.date))
+                .filter(StockPrice.symbol.in_(chunk_symbols), *bar_filter)
+                .group_by(StockPrice.symbol)
+            ):
+                row_count_by_symbol[symbol] = row_count
+                latest_by_symbol[symbol] = latest_date
 
-        rows_by_symbol: dict[str, list[dict[str, Any]]] = {}
-        for row in price_rows:
-            normalized_row = stock_price_row_from_ohlcv(
-                symbol=row.symbol,
-                row_date=row.date,
-                row={
-                    "Open": row.open,
-                    "High": row.high,
-                    "Low": row.low,
-                    "Close": row.close,
-                    "Adj Close": row.adj_close,
-                    "Volume": row.volume,
-                },
-            )
-            if normalized_row is None:
-                continue
-            rows_by_symbol.setdefault(row.symbol, []).append(
-                {
-                    "date": normalized_row["date"].isoformat(),
-                    "open": normalized_row["open"],
-                    "high": normalized_row["high"],
-                    "low": normalized_row["low"],
-                    "close": normalized_row["close"],
-                    "adj_close": normalized_row["adj_close"],
-                    "volume": normalized_row["volume"],
-                }
-            )
-        latest_by_symbol = {
-            symbol: date.fromisoformat(rows[-1]["date"])
-            for symbol, rows in rows_by_symbol.items()
-            if rows
-        }
-
-        bundle_rows = [
-            {
-                "symbol": symbol,
-                "exchange": universe_by_symbol[symbol].exchange,
-                "prices": rows_by_symbol[symbol],
-            }
-            for symbol in sorted(rows_by_symbol)
-            if rows_by_symbol[symbol]
-        ]
         missing_price_symbols = [
-            symbol for symbol in all_symbols
-            if not rows_by_symbol.get(symbol)
+            symbol for symbol in all_symbols if symbol not in latest_by_symbol
         ]
         stale_symbols = [
             symbol for symbol in all_symbols
-            if rows_by_symbol.get(symbol)
-            and latest_by_symbol.get(symbol) < bundle_as_of_date
+            if symbol in latest_by_symbol and latest_by_symbol[symbol] < bundle_as_of_date
         ]
         missing_symbols = (
             missing_price_symbols
@@ -396,8 +486,7 @@ class DailyPriceBundleService:
         # codes) leave the denominator while they stay under the cap. Rows that
         # are invalid or older than the export window still count as priced.
         stored_symbols: set[str] = set()
-        for chunk_start in range(0, len(missing_price_symbols), 500):
-            chunk_symbols = missing_price_symbols[chunk_start:chunk_start + 500]
+        for chunk_symbols in self._export_chunks(missing_price_symbols):
             stored_symbols.update(
                 symbol
                 for (symbol,) in db.query(StockPrice.symbol)
@@ -437,7 +526,7 @@ class DailyPriceBundleService:
                     f"{bundle_as_of_date.isoformat()}; missing {len(missing_symbols)} "
                     f"symbols: {preview}"
                 )
-        if not bundle_rows:
+        if not row_count_by_symbol:
             raise ValueError(f"No {bundle_market} stock_prices rows were available to export")
 
         source_revision = f"daily_prices_{bundle_market.lower()}:{datetime.utcnow().strftime('%Y%m%d%H%M%S')}"
@@ -448,33 +537,34 @@ class DailyPriceBundleService:
             "min_symbol_coverage": coverage_floor if min_symbol_coverage is not None else None,
             "never_priced_symbol_count": len(never_priced_symbols),
         }
-        bundle_payload = {
+        header = {
             "schema_version": self.DAILY_PRICE_BUNDLE_SCHEMA_VERSION,
             "market": bundle_market,
             "generated_at": datetime.utcnow().replace(microsecond=0).isoformat() + "Z",
             "as_of_date": bundle_as_of_date.isoformat(),
             "source_revision": source_revision,
             "bar_period": self.DAILY_PRICE_BAR_PERIOD,
-            "symbol_count": len(bundle_rows),
+            "symbol_count": len(row_count_by_symbol),
             "missing_symbol_count": len(missing_price_symbols),
             "stale_symbol_count": len(stale_symbols),
             "allow_stale_complete": bool(allow_stale_complete),
             **coverage_summary,
-            "rows": bundle_rows,
         }
-        self._write_bundle_payload(output_path, bundle_payload)
-
-        sha256 = sha256_file(output_path)
+        sha256 = self._write_bundle_atomically(
+            output_path,
+            header,
+            self._bundle_rows_json(db, row_count_by_symbol, exchange_by_symbol, bar_filter),
+        )
         manifest = {
             "schema_version": self.DAILY_PRICE_MANIFEST_SCHEMA_VERSION,
             "market": bundle_market,
-            "generated_at": bundle_payload["generated_at"],
-            "as_of_date": bundle_payload["as_of_date"],
+            "generated_at": header["generated_at"],
+            "as_of_date": header["as_of_date"],
             "source_revision": source_revision,
             "bundle_asset_name": bundle_asset_name,
             "sha256": sha256,
             "bar_period": self.DAILY_PRICE_BAR_PERIOD,
-            "symbol_count": len(bundle_rows),
+            "symbol_count": len(row_count_by_symbol),
             "missing_symbol_count": len(missing_price_symbols),
             "stale_symbol_count": len(stale_symbols),
             "allow_stale_complete": bool(allow_stale_complete),
@@ -493,14 +583,14 @@ class DailyPriceBundleService:
             "sha256": sha256,
             "source_revision": source_revision,
             "market": bundle_market,
-            "as_of_date": bundle_payload["as_of_date"],
+            "as_of_date": header["as_of_date"],
             "bar_period": self.DAILY_PRICE_BAR_PERIOD,
-            "symbol_count": len(bundle_rows),
+            "symbol_count": len(row_count_by_symbol),
             "missing_symbol_count": len(missing_price_symbols),
             "stale_symbol_count": len(stale_symbols),
             "allow_stale_complete": bool(allow_stale_complete),
             **coverage_summary,
-            "rows": sum(len(row["prices"]) for row in bundle_rows),
+            "rows": sum(row_count_by_symbol.values()),
         }
 
     def import_daily_price_bundle(
@@ -533,6 +623,11 @@ class DailyPriceBundleService:
         imported_symbols = 0
         imported_rows = 0
 
+        def validated_metadata() -> DailyPriceBundleMetadata:
+            metadata = self.bundle_metadata_from_payload(payload)
+            metadata.assert_matches_manifest(expected_metadata)
+            return metadata
+
         def flush_batch() -> None:
             if not batch_rows:
                 return
@@ -558,6 +653,10 @@ class DailyPriceBundleService:
 
         try:
             for row in self._iter_bundle_rows(input_path, metadata_out=payload):
+                # Header-first bundles fail on bad metadata before any row is written;
+                # legacy bundles with keys after "rows" validate once fully read.
+                if not seen_symbols and payload.keys() >= REQUIRED_DAILY_PRICE_BUNDLE_KEYS:
+                    validated_metadata()
                 symbol = str(row.get("symbol") or "").strip().upper()
                 prices = row.get("prices")
                 if not symbol:
@@ -577,8 +676,7 @@ class DailyPriceBundleService:
                 if len(batch_rows) >= self.DAILY_PRICE_IMPORT_CHUNK_SIZE:
                     flush_batch()
             flush_batch()
-            bundle_metadata = self.bundle_metadata_from_payload(payload)
-            bundle_metadata.assert_matches_manifest(expected_metadata)
+            bundle_metadata = validated_metadata()
             if imported_symbols != bundle_metadata.symbol_count:
                 raise ValueError(
                     "Daily price bundle imported symbol count "
