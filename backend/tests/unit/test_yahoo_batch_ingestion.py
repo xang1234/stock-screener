@@ -926,7 +926,7 @@ def test_cn_bjse_price_plan_disables_yahoo_fallback(monkeypatch):
     monkeypatch.setattr(
         fetcher,
         "_fetch_cn_price_batch",
-        lambda symbols, *, period: {
+        lambda symbols, *, period, progress_callback=None: {
             "920118.BJ": fetcher._build_error_result(
                 "920118.BJ",
                 "CN providers returned empty price data",
