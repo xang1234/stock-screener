@@ -934,7 +934,7 @@ def _record_fetch_outcomes(
         if stock_universe_service.record_fetch_failure(
             db,
             symbol,
-            reason="Repeated no-data provider responses",
+            reason="No-data provider response after consecutive fetch failures",
             trigger_source="price_refresh",
             no_data=True,
             deactivate_threshold=threshold,
@@ -954,9 +954,9 @@ def _track_symbol_failures(
     """
     Track per-symbol fetch failures and auto-deactivate persistently failing symbols.
 
-    Symbols that fail SYMBOL_FAILURE_THRESHOLD consecutive refreshes with
-    no-data/delisted indicators transition to inactive_no_data to stop wasting
-    provider traffic.
+    Symbols whose consecutive fetch failures reach SYMBOL_FAILURE_THRESHOLD on
+    a no-data/delisted provider response transition to inactive_no_data to stop
+    wasting provider traffic.
 
     Args:
         price_cache: PriceCacheService instance (supplies the threshold)

@@ -125,7 +125,11 @@ def test_serialized_market_workload_retries_with_coordination_retry_budget(
         raise Retry(message=str(exc))
 
     task = SimpleNamespace(
-        request=SimpleNamespace(id="task-123", retries=1),
+        request=SimpleNamespace(
+            id="task-123",
+            retries=1,
+            headers={"x_coordination_wait_retries": 1},
+        ),
         retry=_retry,
     )
     body_called = False
@@ -539,3 +543,61 @@ def test_catch_up_count_and_refund_lua_against_real_redis():
     finally:
         client.delete(key)
         client.close()
+
+
+def test_coordination_retry_preserves_prior_database_failure_count():
+    from celery.exceptions import Retry
+    from sqlalchemy.exc import OperationalError
+
+    from app.tasks.transient_database import (
+        COORDINATION_WAIT_RETRIES_HEADER,
+        retry_transient_database_error,
+    )
+    from app.tasks.workload_coordination import _coordination_retry
+
+    retry_calls = []
+
+    def _retry(*, exc=None, countdown=None, max_retries=None, headers=None):
+        retry_calls.append(
+            {
+                "exc": exc,
+                "countdown": countdown,
+                "max_retries": max_retries,
+                "headers": headers,
+            }
+        )
+        raise Retry(message=str(exc))
+
+    # Simulate one prior DB retry (retries=1, no coordination header yet) followed by a lease wait.
+    task_after_db_failure = SimpleNamespace(
+        request=SimpleNamespace(id="task-mixed", retries=1, headers={}),
+        retry=_retry,
+    )
+    with pytest.raises(Retry):
+        _coordination_retry(task_after_db_failure, "waiting_for_market_workload:US (other)")
+
+    assert retry_calls[0]["countdown"] == 15
+    assert retry_calls[0]["headers"] == {COORDINATION_WAIT_RETRIES_HEADER: 1}
+    assert retry_calls[0]["max_retries"] == 10_001
+
+    # Next attempt (retries=2, header=1) hits another DB error: failure_retries must remain 1 (not reset to 0).
+    task_after_wait = SimpleNamespace(
+        request=SimpleNamespace(
+            id="task-mixed",
+            retries=2,
+            headers=retry_calls[0]["headers"],
+        ),
+        retry=_retry,
+    )
+    db_err = OperationalError("select 1", {}, Exception("connection refused"))
+    with pytest.raises(Retry):
+        retry_transient_database_error(
+            task_after_wait,
+            "bootstrap_balanced_market_rs",
+            db_err,
+            logger=MagicMock(),
+            max_retries=2,
+        )
+
+    assert retry_calls[1]["countdown"] == 10
+    assert retry_calls[1]["max_retries"] == 3

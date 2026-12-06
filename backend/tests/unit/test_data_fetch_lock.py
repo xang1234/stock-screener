@@ -436,7 +436,11 @@ class TestSerializedDataFetchDecorator:
             raise Retry(message=str(exc))
 
         task = SimpleNamespace(
-            request=SimpleNamespace(id="task-123", retries=1),
+            request=SimpleNamespace(
+                id="task-123",
+                retries=1,
+                headers={"x_coordination_wait_retries": 1},
+            ),
             retry=_retry,
         )
 

@@ -410,10 +410,7 @@ def _coordination_retry(task: Any, message: str) -> None:
     total_retries = getattr(request, "retries", 0) or 0
     raw_headers = getattr(request, "headers", None)
     headers = dict(raw_headers) if isinstance(raw_headers, dict) else {}
-    if COORDINATION_WAIT_RETRIES_HEADER in headers:
-        wait_retries = min(coordination_wait_retries(task), total_retries)
-    else:
-        wait_retries = total_retries
+    wait_retries = min(coordination_wait_retries(task), total_retries)
     failure_retries = total_retries - wait_retries
     countdown = min(15 * (2 ** wait_retries), 300)
     headers[COORDINATION_WAIT_RETRIES_HEADER] = wait_retries + 1
