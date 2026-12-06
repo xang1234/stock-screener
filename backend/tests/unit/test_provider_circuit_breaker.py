@@ -7,7 +7,6 @@ the Lua scripts against a throwaway redis-server, so the two stay in parity.
 from __future__ import annotations
 
 import shutil
-import socket
 import subprocess
 import time
 from types import SimpleNamespace
@@ -29,25 +28,44 @@ def _no_redis() -> ProviderCircuitBreaker:
 
 @pytest.fixture(scope="module")
 def redis_client():
+    import os
+    import tempfile
+
     if shutil.which("redis-server") is None:
         pytest.skip("redis-server not installed")
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    server = subprocess.Popen(
-        ["redis-server", "--port", str(port), "--save", "", "--appendonly", "no"],
-        stdout=subprocess.DEVNULL,
-    )
-    conn = redis.Redis(port=port)
-    for _ in range(50):
+    # Short path under /tmp so macOS stays within the 104-byte Unix socket limit.
+    with tempfile.TemporaryDirectory(prefix="redis-", dir="/tmp") as socket_dir:
+        socket_path = os.path.join(socket_dir, "r.sock")
+        server = subprocess.Popen(
+            [
+                "redis-server",
+                "--port", "0",
+                "--unixsocket", socket_path,
+                "--unixsocketperm", "700",
+                "--save", "",
+                "--appendonly", "no",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        conn = redis.Redis(unix_socket_path=socket_path)
+        ready = False
         try:
-            conn.ping()
-            break
-        except redis.ConnectionError:
-            time.sleep(0.1)
-    yield conn
-    server.terminate()
-    server.wait()
+            for _ in range(50):
+                if server.poll() is not None:
+                    raise RuntimeError(f"redis-server exited early with code {server.returncode}")
+                try:
+                    if conn.ping():
+                        ready = True
+                        break
+                except redis.ConnectionError:
+                    time.sleep(0.1)
+            if not ready:
+                raise RuntimeError("redis-server did not become ready on Unix socket")
+            yield conn
+        finally:
+            server.terminate()
+            server.wait()
 
 
 @pytest.fixture
@@ -431,6 +449,17 @@ class TestRedisKeys:
             # B's own completion closes the circuit.
             breaker.record_success("finviz", "US", probe_token=token_b)
             assert breaker.acquire_probe("finviz", "US")[0] == "closed"
+
+            # Even after B closes the circuit, A's stale probe token must not
+            # trip or clear a new 429 count on the closed circuit.
+            s.circuit_breaker_threshold = 2
+            breaker.record_429("finviz", "US", probe_token="")
+            breaker.record_success("finviz", "US", probe_token=token_a)
+            breaker.record_429("finviz", "US", probe_token=token_a)
+            assert breaker.acquire_probe("finviz", "US")[0] == "closed"
+            # One more real 429 still trips the threshold of 2 (proving A's late
+            # success did not wipe the earlier real 429).
+            assert breaker.record_429("finviz", "US", probe_token="") is True
 
     def test_reports_while_open_leave_cooldown_unchanged_in_both_backends(
         self, new_breaker, monkeypatch

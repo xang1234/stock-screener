@@ -652,58 +652,84 @@ def test_import_daily_price_bundle_skips_invalidation_when_concurrent_writer_upd
     db.close()
 
 
+def test_invalidate_cache_preserves_fetch_meta():
+    redis_client = _DictRedis({
+        "price:US:AAPL:recent": b"frame",
+        "price:US:AAPL:last_update": b"2026-04-17",
+        "price:US:AAPL:fetch_meta": b"partial-meta",
+    })
+    price_cache = PriceCacheService(redis_client=redis_client, session_factory=_make_session())
+
+    price_cache.invalidate_cache("AAPL", market="US")
+
+    assert redis_client.values == {"price:US:AAPL:fetch_meta": b"partial-meta"}
+
+
 def test_price_cache_conditional_invalidation_lua_on_real_redis():
+    import os
     import shutil
-    import socket
     import subprocess
+    import tempfile
     import time
 
     if shutil.which("redis-server") is None:
         pytest.skip("redis-server not installed")
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    server = subprocess.Popen(
-        ["redis-server", "--port", str(port), "--save", "", "--appendonly", "no"],
-        stdout=subprocess.DEVNULL,
-    )
-    try:
-        conn = redis.Redis(port=port)
-        for _ in range(50):
-            try:
-                conn.ping()
-                break
-            except redis.ConnectionError:
-                time.sleep(0.1)
-
-        price_cache = PriceCacheService(redis_client=conn, session_factory=_make_session())
-        # 0005.HK: stale and unchanged -> must be deleted across HK and US namespaces.
-        # 0700.HK: stale at snapshot, then updated concurrently -> must be preserved.
-        # 0941.HK: absent at snapshot, then newly written concurrently -> must be preserved.
-        conn.set("price:HK:0005.HK:recent", b"old-frame")
-        conn.set("price:US:0005.HK:fetch_meta", b"old-meta")
-        conn.set("price:HK:0700.HK:recent", b"old-frame")
-        conn.set("price:HK:0700.HK:fetch_meta", b"old-meta")
-
-        snapshot = price_cache.snapshot_symbol_keys(
-            ["0005.HK", "0700.HK", "0941.HK"], market="HK"
+    with tempfile.TemporaryDirectory(prefix="redis-", dir="/tmp") as socket_dir:
+        socket_path = os.path.join(socket_dir, "r.sock")
+        server = subprocess.Popen(
+            [
+                "redis-server",
+                "--port", "0",
+                "--unixsocket", socket_path,
+                "--unixsocketperm", "700",
+                "--save", "",
+                "--appendonly", "no",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
-        conn.set("price:HK:0700.HK:fetch_meta", b"new-partial-meta")
-        conn.set("price:HK:0941.HK:fetch_meta", b"brand-new-partial-meta")
+        try:
+            conn = redis.Redis(unix_socket_path=socket_path)
+            ready = False
+            for _ in range(50):
+                if server.poll() is not None:
+                    raise RuntimeError(f"redis-server exited early with code {server.returncode}")
+                try:
+                    if conn.ping():
+                        ready = True
+                        break
+                except redis.ConnectionError:
+                    time.sleep(0.1)
+            assert ready, "redis-server did not become ready on Unix socket"
 
-        cleared = price_cache.invalidate_symbols_if_unchanged(
-            ["0005.HK", "0700.HK", "0941.HK"], snapshot, market="HK"
-        )
+            price_cache = PriceCacheService(redis_client=conn, session_factory=_make_session())
+            # 0005.HK: stale and unchanged -> must be deleted across HK and US namespaces.
+            # 0700.HK: stale at snapshot, then updated concurrently -> must be preserved.
+            # 0941.HK: absent at snapshot, then newly written concurrently -> must be preserved.
+            conn.set("price:HK:0005.HK:recent", b"old-frame")
+            conn.set("price:US:0005.HK:fetch_meta", b"old-meta")
+            conn.set("price:HK:0700.HK:recent", b"old-frame")
+            conn.set("price:HK:0700.HK:fetch_meta", b"old-meta")
 
-        assert cleared == 1
-        assert conn.get("price:HK:0005.HK:recent") is None
-        assert conn.get("price:US:0005.HK:fetch_meta") is None
-        assert conn.get("price:HK:0700.HK:recent") == b"old-frame"
-        assert conn.get("price:HK:0700.HK:fetch_meta") == b"new-partial-meta"
-        assert conn.get("price:HK:0941.HK:fetch_meta") == b"brand-new-partial-meta"
-    finally:
-        server.terminate()
-        server.wait()
+            snapshot = price_cache.snapshot_symbol_keys(
+                ["0005.HK", "0700.HK", "0941.HK"], market="HK"
+            )
+            conn.set("price:HK:0700.HK:fetch_meta", b"new-partial-meta")
+            conn.set("price:HK:0941.HK:fetch_meta", b"brand-new-partial-meta")
+
+            cleared = price_cache.invalidate_symbols_if_unchanged(
+                ["0005.HK", "0700.HK", "0941.HK"], snapshot, market="HK"
+            )
+
+            assert cleared == 1
+            assert conn.get("price:HK:0005.HK:recent") is None
+            assert conn.get("price:US:0005.HK:fetch_meta") is None
+            assert conn.get("price:HK:0700.HK:recent") == b"old-frame"
+            assert conn.get("price:HK:0700.HK:fetch_meta") == b"new-partial-meta"
+            assert conn.get("price:HK:0941.HK:fetch_meta") == b"brand-new-partial-meta"
+        finally:
+            server.terminate()
+            server.wait()
 
 
 def test_import_daily_price_bundle_keeps_committed_rows_when_redis_is_down(tmp_path):

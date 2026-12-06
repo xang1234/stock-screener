@@ -210,3 +210,34 @@ def test_weekly_full_refresh_caches_non_us_prices_under_their_market_key(monkeyp
     # Market-scoped readers (get_many(market="HK"), scans) read the HK keys.
     assert "price:HK:0700.HK:recent" in redis_client.values
     assert "price:HK:0700.HK:fetch_meta" in redis_client.values
+
+
+def test_fetch_with_backoff_does_not_double_count_progress_on_retry(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    attempts = 0
+
+    class _RetryingFetcher:
+        def fetch_prices_in_batches(self, symbols, *, period, market=None, progress_callback=None):
+            nonlocal attempts
+            del period, market
+            attempts += 1
+            if attempts == 1:
+                progress_callback(40)
+                progress_callback(60)
+                raise RuntimeError("429 Too Many Requests")
+            progress_callback(50)
+            progress_callback(50)
+            return {s: {"has_error": False} for s in symbols}
+
+    reported = []
+    results = cache_tasks._fetch_with_backoff(
+        _RetryingFetcher(),
+        [f"S{i}" for i in range(100)],
+        market="KR",
+        progress_callback=reported.append,
+    )
+
+    assert attempts == 2
+    assert len(results) == 100
+    assert reported == [40, 60]
+    assert sum(reported) == 100

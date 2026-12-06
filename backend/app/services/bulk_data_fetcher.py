@@ -36,6 +36,7 @@ from .price_fetch_failures import (
     is_retryable_price_failure,
     normalize_price_fetch_failure_kind,
 )
+from .rate_limiter import RateLimitTimeoutError
 
 if TYPE_CHECKING:
     from .eps_rating_service import EPSRatingService
@@ -860,11 +861,13 @@ class BulkDataFetcher:
             probe_resolved = False
             try:
                 try:
+                    retry_kwargs = {"max_retries": 0} if breaker_state == "half_open_probe" else {}
                     batch_results = self._fetch_price_batch_with_retries(
                         batch_symbols,
                         period=period,
                         initial_batch_size=batch_size,
                         market=market,
+                        **retry_kwargs,
                     )
                 except Exception:
                     if breaker_state == "half_open_probe":
@@ -990,6 +993,7 @@ class BulkDataFetcher:
         period: str,
         initial_batch_size: int,
         market: Optional[str] = None,
+        max_retries: Optional[int] = None,
     ) -> Dict[str, Dict]:
         """Retry transient batch failures using degraded sub-batches.
 
@@ -1005,6 +1009,8 @@ class BulkDataFetcher:
         callers that don't pass a market.
         """
         backoff_schedule = self.price_batch_backoff_schedule(market)
+        if max_retries is not None:
+            backoff_schedule = backoff_schedule[:max(0, max_retries)]
         current_batch_size = max(
             self.MIN_PRICE_BATCH_SIZE,
             min(initial_batch_size, self.MAX_PRICE_BATCH_SIZE),
@@ -1019,9 +1025,30 @@ class BulkDataFetcher:
 
         for attempt in range(len(backoff_schedule) + 1):
             fetch_results: Dict[str, Dict] = {}
+            pacing_timed_out = False
             for chunk_start in range(0, len(pending), current_batch_size):
                 if chunk_start:
-                    self._wait_for_price_batch_slot(market)
+                    try:
+                        self._wait_for_price_batch_slot(market)
+                    except RateLimitTimeoutError as exc:
+                        logger.warning(
+                            "Price retry pacing timed out after %d/%d symbols (market=%s): %s",
+                            chunk_start,
+                            len(pending),
+                            market or "shared",
+                            exc,
+                        )
+                        for symbol in pending[chunk_start:]:
+                            fetch_results.setdefault(
+                                symbol,
+                                self._build_error_result(
+                                    symbol,
+                                    f"Rate limit timeout waiting for retry slot: {exc}",
+                                    error_kind=PriceFetchFailureKind.RATE_LIMIT.value,
+                                ),
+                            )
+                        pacing_timed_out = True
+                        break
                 chunk_symbols = pending[chunk_start:chunk_start + current_batch_size]
                 fetch_results.update(self.fetch_batch_prices(chunk_symbols, period=period))
 
@@ -1035,6 +1062,8 @@ class BulkDataFetcher:
                 for symbol in pending
             }
             results.update(attempt_results)
+            if pacing_timed_out:
+                return results
             pending = [
                 symbol
                 for symbol, data in attempt_results.items()
@@ -1266,12 +1295,51 @@ class BulkDataFetcher:
 
                         # Rate limit between individual ticker fetches within batch
                         if i < len(batch_symbols) - 1 and delay_per_ticker > 0:
-                            if deadline is not None and time.monotonic() >= deadline:
-                                continue
-                            if market is not None:
-                                self._rate_limiter.wait_for_market("yfinance", market)
-                            else:
-                                self._rate_limiter.wait("yfinance", min_interval_s=delay_per_ticker)
+                            remaining = None
+                            if deadline is not None:
+                                remaining = deadline - time.monotonic()
+                                if remaining <= 0:
+                                    continue
+                            try:
+                                if market is not None:
+                                    if remaining is not None:
+                                        self._rate_limiter.wait_for_market(
+                                            "yfinance", market, timeout_s=remaining
+                                        )
+                                    else:
+                                        self._rate_limiter.wait_for_market("yfinance", market)
+                                else:
+                                    if remaining is not None:
+                                        self._rate_limiter.wait(
+                                            "yfinance",
+                                            min_interval_s=delay_per_ticker,
+                                            timeout_s=remaining,
+                                        )
+                                    else:
+                                        self._rate_limiter.wait(
+                                            "yfinance", min_interval_s=delay_per_ticker
+                                        )
+                            except Exception as exc:
+                                if deadline is not None and time.monotonic() >= deadline:
+                                    logger.warning(
+                                        "Fundamentals deadline reached during pacing wait; skipping remaining %d symbols",
+                                        len(symbols) - (start_idx + i + 1),
+                                    )
+                                    deadline_reached = True
+                                    batch_symbols = batch_symbols[:i + 1]
+                                    end_idx = start_idx + i + 1
+                                    break
+                                logger.warning(
+                                    f"Rate-limiter wait failed before {batch_symbols[i + 1]}: {exc}"
+                                )
+                                for unstarted_symbol in batch_symbols[i + 1:]:
+                                    all_results[unstarted_symbol] = {
+                                        'has_error': True,
+                                        'error': str(exc),
+                                    }
+                                if self._is_rate_limit_error(str(exc)):
+                                    batch_rate_limit_failures += len(batch_symbols) - (i + 1)
+                                break
 
                 except Exception as e:
                     logger.error(f"Batch error: {e}")
@@ -1344,10 +1412,34 @@ class BulkDataFetcher:
                 consecutive_backoffs = 0  # Reset on successful batch
                 # Normal rate limit between batches
                 if batch_num < total_batches - 1:
-                    if market is not None:
-                        self._rate_limiter.wait_for_market("yfinance:batch", market)
-                    else:
-                        self._rate_limiter.wait("yfinance:batch", min_interval_s=delay_between_batches)
+                    remaining = None
+                    if deadline is not None:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                    try:
+                        if market is not None:
+                            if remaining is not None:
+                                self._rate_limiter.wait_for_market(
+                                    "yfinance:batch", market, timeout_s=remaining
+                                )
+                            else:
+                                self._rate_limiter.wait_for_market("yfinance:batch", market)
+                        else:
+                            if remaining is not None:
+                                self._rate_limiter.wait(
+                                    "yfinance:batch",
+                                    min_interval_s=delay_between_batches,
+                                    timeout_s=remaining,
+                                )
+                            else:
+                                self._rate_limiter.wait(
+                                    "yfinance:batch", min_interval_s=delay_between_batches
+                                )
+                    except RateLimitTimeoutError:
+                        if deadline is not None and time.monotonic() >= deadline:
+                            break
+                        raise
 
         success_count = len([r for r in all_results.values() if not r.get('has_error', False)])
         logger.info(f"Batch fundamentals complete: {success_count}/{len(symbols)} successful")

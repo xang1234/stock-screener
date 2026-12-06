@@ -2550,8 +2550,8 @@ class PriceCacheService:
         return cached_data
 
     def invalidate_cache(self, symbol: str, market: str | None = None) -> None:
-        """Invalidate cached data for one symbol (see ``invalidate_symbols``)."""
-        self.invalidate_symbols([symbol], market=market)
+        """Invalidate cached price frame for one symbol while preserving ``fetch_meta``."""
+        self.invalidate_symbols([symbol], market=market, include_fetch_meta=False)
 
     _LUA_DELETE_SYMBOLS_IF_UNCHANGED = """
     local per_symbol = tonumber(ARGV[1])
@@ -2645,7 +2645,7 @@ class PriceCacheService:
         if not self._redis_client:
             return 0
         if snapshot is None:
-            return self.invalidate_symbols(symbols, market=market)
+            return self.invalidate_symbols(symbols, market=market, include_fetch_meta=True)
         symbols_list = list(symbols)
         if not symbols_list:
             return 0
@@ -2688,34 +2688,40 @@ class PriceCacheService:
             )
         return cleared
 
-    def invalidate_symbols(self, symbols: Iterable[str], *, market: str | None = None) -> int:
-        """Delete the Redis frame, last update and fetch metadata of ``symbols``.
+    def invalidate_symbols(
+        self,
+        symbols: Iterable[str],
+        *,
+        market: str | None = None,
+        include_fetch_meta: bool = False,
+    ) -> int:
+        """Delete Redis price keys for ``symbols`` across market and US namespaces.
 
-        Readers judge the database by fetch metadata under the market's own
-        key and the US key (``_metadata_key_markets``), so a non-US market
-        clears both. Readers then fall back to the committed database rows.
+        Ordinary invalidation keeps ``fetch_meta`` so partial intraday bars
+        remain detectable as stale; pass ``include_fetch_meta=True`` only after
+        verifying no newer partial row exists in the database.
         Returns the number of symbols cleared; a Redis error is logged and
         stops the remaining chunks.
         """
         if not self._redis_client:
             return 0
         symbols = list(symbols)
+        if not symbols:
+            return 0
         key_markets = tuple(dict.fromkeys((self._cache_policy.normalize_market(market), "US")))
         chunk_size = getattr(settings, "redis_pipeline_chunk_size", 500)
         cleared = 0
         try:
             for start in range(0, len(symbols), chunk_size):
                 chunk = symbols[start:start + chunk_size]
-                self._redis_client.delete(*(
-                    key
-                    for symbol in chunk
-                    for key_market in key_markets
-                    for key in (
-                        self._redis_recent_key(symbol, market=key_market),
-                        self._redis_last_update_key(symbol, market=key_market),
-                        self._redis_fetch_meta_key(symbol, market=key_market),
-                    )
-                ))
+                keys_to_delete = []
+                for symbol in chunk:
+                    for key_market in key_markets:
+                        keys_to_delete.append(self._redis_recent_key(symbol, market=key_market))
+                        keys_to_delete.append(self._redis_last_update_key(symbol, market=key_market))
+                        if include_fetch_meta:
+                            keys_to_delete.append(self._redis_fetch_meta_key(symbol, market=key_market))
+                self._redis_client.delete(*keys_to_delete)
                 cleared += len(chunk)
         except Exception as exc:
             logger.error(

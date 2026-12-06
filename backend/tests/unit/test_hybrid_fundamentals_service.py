@@ -374,6 +374,7 @@ def test_phase3_deadline_skip_preserves_existing_finviz_fields_in_db_and_redis(m
             "description_finviz": "GPU leader",
             "sales_past_5y": 32.5,
             "short_float": 2.1,
+            "short_interest": 1_500_000,
         },
         market="US",
     ) is True
@@ -427,4 +428,6 @@ def test_phase3_deadline_skip_preserves_existing_finviz_fields_in_db_and_redis(m
     assert cached_nvda["description_finviz"] == "GPU leader"
     assert cached_nvda["sales_past_5y"] == 32.5
     assert cached_nvda["short_float"] == 2.1
+    assert cached_nvda["short_interest"] == 1_500_000
+    assert cached_nvda["field_availability"]["short_interest"]["status"] == "available"
     assert "_preserve_finviz_fields" not in cached_nvda

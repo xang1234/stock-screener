@@ -828,7 +828,18 @@ def _fetch_with_backoff(
     Returns:
         Dict of symbol -> data, or empty dict if all retries fail
     """
+    high_water = 0
     for attempt in range(max_retries):
+        attempt_reported = 0
+
+        def _attempt_progress_callback(delta: int) -> None:
+            nonlocal attempt_reported, high_water
+            attempt_reported += delta
+            if attempt_reported > high_water:
+                progress_callback(attempt_reported - high_water)
+                high_water = attempt_reported
+
+        attempt_cb = _attempt_progress_callback if progress_callback is not None else None
         try:
             # When market is set, omit start_batch_size so fetch_prices_in_batches
             # uses the per-market provider-plan batch size. For shared/None runs
@@ -838,7 +849,7 @@ def _fetch_with_backoff(
                     symbols,
                     period=period,
                     market=market,
-                    progress_callback=progress_callback,
+                    progress_callback=attempt_cb,
                 )
             else:
                 results = bulk_fetcher.fetch_prices_in_batches(
@@ -848,7 +859,7 @@ def _fetch_with_backoff(
                         len(symbols),
                         getattr(bulk_fetcher, "DEFAULT_PRICE_BATCH_SIZE", 100),
                     ),
-                    progress_callback=progress_callback,
+                    progress_callback=attempt_cb,
                 )
 
             return results

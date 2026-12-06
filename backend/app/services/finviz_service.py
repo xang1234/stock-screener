@@ -75,7 +75,6 @@ class FinvizService:
         # Raise CircuitOpenError when the market is paused; ``half_open_probe``
         # returns an ownership token for the single permitted probe call.
         probe_token = breaker.acquire_probe_or_raise("finviz", market)
-        probe_resolved = False
         try:
             if market is not None:
                 self._rate_limiter.wait_for_market("finviz", market)
@@ -87,14 +86,15 @@ class FinvizService:
             except Exception as exc:
                 if _is_finviz_rate_limit_error(exc):
                     breaker.record_429("finviz", market, probe_token=probe_token)
-                    probe_resolved = True
                 raise
             else:
                 breaker.record_success("finviz", market, probe_token=probe_token)
-                probe_resolved = True
                 return result
         finally:
-            if probe_token and not probe_resolved:
+            # Always attempt token-checked cleanup: no-op if recording already
+            # deleted the lease or a replacement owns it, and unblocks recovery
+            # if recording failed silently on a transient Redis error.
+            if probe_token:
                 breaker.release_probe("finviz", market, probe_token=probe_token)
 
     def get_fundamentals(self, symbol: str) -> Optional[Dict]:

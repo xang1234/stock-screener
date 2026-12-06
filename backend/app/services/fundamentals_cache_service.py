@@ -901,6 +901,11 @@ class FundamentalsCacheService:
             if preserved_any:
                 data["field_completeness_score"] = compute_completeness_score(data, market)
                 data["field_provenance"] = derive_field_provenance(data, market)
+                data["field_availability"] = (
+                    field_capability_registry.derive_ownership_sentiment_availability(
+                        data, market
+                    )
+                )
                 if data.get("description_finviz"):
                     data["description"] = data["description_finviz"]
 
@@ -1306,6 +1311,7 @@ class FundamentalsCacheService:
         for start in range(0, len(symbols), batch_size):
             chunk = symbols[start:start + batch_size]
             prepared: Dict[str, tuple[Dict, Optional[str]]] = {}
+            facts_by_symbol: Dict[str, UniverseRowFacts] = {}
             committed = False
             db = self._session_factory()
             try:
@@ -1325,6 +1331,7 @@ class FundamentalsCacheService:
                         market=normalize_universe_text(row.market),
                         currency=normalize_universe_text(row.currency),
                     ) if row is not None else UniverseRowFacts()
+                    facts_by_symbol[symbol] = facts
                     try:
                         prepared[symbol] = self._prepare_for_storage(
                             symbol, items[symbol], markets.get(symbol), fallback=facts
@@ -1356,18 +1363,21 @@ class FundamentalsCacheService:
             else:
                 chunk_persisted = []
                 for symbol in chunk:
-                    entry = prepared.get(symbol)
-                    if entry is None:
-                        try:
-                            entry = self._prepare_for_storage(
-                                symbol, items[symbol], markets.get(symbol)
-                            )
-                        except Exception as exc:
-                            logger.warning(
-                                f"Not storing {symbol} fundamentals: {exc}", exc_info=True
-                            )
-                            continue
-                        prepared[symbol] = entry
+                    # Rebuild from caller input so a rolled-back write cannot
+                    # replay stale preserved Finviz values over a newer commit.
+                    try:
+                        entry = self._prepare_for_storage(
+                            symbol,
+                            items[symbol],
+                            markets.get(symbol),
+                            fallback=facts_by_symbol.get(symbol),
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            f"Not storing {symbol} fundamentals: {exc}", exc_info=True
+                        )
+                        continue
+                    prepared[symbol] = entry
                     data, market = entry
                     if self._store_in_database(
                         symbol,

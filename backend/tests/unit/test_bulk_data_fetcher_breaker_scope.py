@@ -220,7 +220,10 @@ def test_price_probe_batch_always_resolves_the_probe(monkeypatch, outcome, expec
     batch_size = fetcher.MIN_PRICE_BATCH_SIZE
     symbols = [f"S{i:02d}" for i in range(batch_size)]
 
-    def fake_batch(batch_symbols, *, period, initial_batch_size, market=None):
+    observed_max_retries = []
+
+    def fake_batch(batch_symbols, *, period, initial_batch_size, market=None, max_retries=None):
+        observed_max_retries.append(max_retries)
         if outcome == "raises":
             raise RuntimeError("connection reset")
         if outcome == "a few transient failures":
@@ -242,7 +245,52 @@ def test_price_probe_batch_always_resolves_the_probe(monkeypatch, outcome, expec
     else:
         fetch()
 
+    assert observed_max_retries == [0]
     assert [name for name, *_ in breaker.method_calls if name.startswith("record_")] == expected
+
+
+def test_retry_pacing_timeout_retains_partial_price_results(monkeypatch):
+    from app.services.rate_limiter import RateLimitTimeoutError
+
+    calls = 0
+
+    def flaky_wait(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls >= 1:
+            raise RateLimitTimeoutError("slot timed out")
+
+    fetcher = BulkDataFetcher(rate_limiter=SimpleNamespace(wait=flaky_wait, wait_for_market=flaky_wait))
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    batch_size = fetcher.MIN_PRICE_BATCH_SIZE
+    symbols = [f"S{i:03d}" for i in range(2 * batch_size)]
+    attempt = 0
+
+    def fake_fetch_batch_prices(chunk, *, period):
+        nonlocal attempt
+        del period
+        attempt += 1
+        if attempt == 1:
+            # First half fails with 429 so retry splits into 2 chunks; second half succeeds.
+            return {
+                s: _price_result(s, "429 rate limited" if i < batch_size + 5 else None)
+                for i, s in enumerate(chunk)
+            }
+        # Retry chunk 0 succeeds; retry chunk 1 never runs because flaky_wait raises.
+        return {s: _price_result(s) for s in chunk}
+
+    monkeypatch.setattr(fetcher, "fetch_batch_prices", fake_fetch_batch_prices)
+
+    results = fetcher._fetch_price_batch_with_retries(
+        symbols, period="2y", initial_batch_size=len(symbols), market="US"
+    )
+
+    # Initial successes + retry chunk 0 successes are kept; unrun chunk 1 gets rate_limit error.
+    succeeded = [s for s, payload in results.items() if not payload.get("has_error")]
+    failed = [s for s, payload in results.items() if payload.get("has_error")]
+    assert len(succeeded) == len(symbols) - 5
+    assert len(failed) == 5
+    assert all(results[s]["error_kind"] == "rate_limit" for s in failed)
 
 
 def test_retry_sub_batches_are_paced_like_batches(monkeypatch):

@@ -86,8 +86,12 @@ return {'open', tostring(math.max(redis.call('PTTL', KEYS[2]), 0) / 1000)}
 # 429 opens the circuit; a 429 while already open keeps the cooldown.
 _LUA_RECORD_429 = """
 local state = redis.call('HGET', KEYS[1], 'state') or 'closed'
-if state == 'half_open' and ARGV[5] == 'owned' then
-    if ARGV[6] == '' or redis.call('GET', KEYS[2]) ~= ARGV[6] then
+if ARGV[5] == 'owned' then
+    if ARGV[6] ~= '' then
+        if state ~= 'half_open' or redis.call('GET', KEYS[2]) ~= ARGV[6] then
+            return {state, state}
+        end
+    elseif state == 'half_open' then
         return {state, state}
     end
 end
@@ -106,18 +110,22 @@ return {state, after}
 
 # ARGV[1] = event TTL, ARGV[2] = 'any' | 'owned', ARGV[3] = probe token.
 # Returns the state before the call (or 'stale_probe' when an expired/non-owner
-# caller attempts to close a half-open circuit). Closed with no 429s is the
-# same as no hash, so deleting it resets the count and closes a half-open
-# circuit without leaving a key behind. A late success leaves an open circuit alone.
+# caller attempts to alter state). Closed with no 429s is the same as no hash,
+# so deleting it resets the count and closes a half-open circuit without
+# leaving a key behind. A late success leaves an open circuit alone.
 _LUA_RECORD_SUCCESS = """
 local state = redis.call('HGET', KEYS[1], 'state') or 'closed'
-if state == 'open' then
-    return state
-end
-if state == 'half_open' and ARGV[2] == 'owned' then
-    if ARGV[3] == '' or redis.call('GET', KEYS[2]) ~= ARGV[3] then
+if ARGV[2] == 'owned' then
+    if ARGV[3] ~= '' then
+        if state ~= 'half_open' or redis.call('GET', KEYS[2]) ~= ARGV[3] then
+            return 'stale_probe'
+        end
+    elseif state == 'half_open' then
         return 'stale_probe'
     end
+end
+if state == 'open' then
+    return state
 end
 redis.call('DEL', KEYS[1])
 if state == 'half_open' then
@@ -463,8 +471,14 @@ class ProviderCircuitBreaker:
             key = self._fallback_key(provider, market)
             entry = self._fallback_state.get(key)
             now = time.time()
-            if entry and entry["state"] == "half_open":
-                if not self._fallback_owns_probe(entry, now, market, probe_token):
+            state = entry["state"] if entry else "closed"
+            if probe_token is not None:
+                if probe_token != "":
+                    if state != "half_open" or not self._fallback_owns_probe(
+                        entry, now, market, probe_token
+                    ):
+                        return state == "open"
+                elif state == "half_open":
                     return False
             if entry is None:
                 entry = self._fallback_state.setdefault(
@@ -489,11 +503,18 @@ class ProviderCircuitBreaker:
         with self._fallback_lock:
             key = self._fallback_key(provider, market)
             entry = self._fallback_state.get(key)
+            state = entry["state"] if entry else "closed"
+            if probe_token is not None:
+                if probe_token != "":
+                    if state != "half_open" or not self._fallback_owns_probe(
+                        entry, time.time(), market, probe_token
+                    ):
+                        return
+                elif state == "half_open":
+                    return
             if not entry or entry["state"] == "open":
                 return  # as in Redis: a late success does not touch an open circuit
             if entry["state"] == "half_open":
-                if not self._fallback_owns_probe(entry, time.time(), market, probe_token):
-                    return
                 entry["state"] = "closed"
             entry["consecutive_429"] = 0
             entry.pop("probe_at", None)

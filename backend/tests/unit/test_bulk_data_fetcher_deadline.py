@@ -177,3 +177,77 @@ def test_phase1_skips_waits_after_deadline_and_skips_final_batch_backoff(monkeyp
     # A's fetch advanced clock to 20s (>= 15s deadline), so inter-ticker wait and final-batch backoff are skipped.
     assert waits == []
     assert sleeps == []
+
+
+def test_inter_ticker_wait_error_after_deadline_preserves_completed_and_omits_unstarted(monkeypatch):
+    from app.services.rate_limiter import RateLimitTimeoutError
+
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(bulk_module.time, "monotonic", lambda: clock.now)
+
+    class _OkTicker:
+        @property
+        def info(self):
+            clock.now = 10.0
+            return {"marketCap": 1_000_000}
+
+    def timeout_after_deadline(*_args, **_kwargs):
+        clock.now = 20.0
+        raise RateLimitTimeoutError("timed out at deadline")
+
+    monkeypatch.setattr(
+        bulk_module,
+        "_new_yf_tickers",
+        lambda symbols: SimpleNamespace(tickers={s: _OkTicker() for s in symbols.split()}),
+    )
+    fetcher = BulkDataFetcher(
+        rate_limiter=SimpleNamespace(wait=timeout_after_deadline, wait_for_market=timeout_after_deadline)
+    )
+
+    results = fetcher.fetch_batch_fundamentals(
+        ["A", "B"],
+        batch_size=2,
+        include_quarterly=False,
+        delay_between_batches=0,
+        delay_per_ticker=1.0,
+        deadline=15.0,
+    )
+
+    assert list(results) == ["A"]
+    assert results["A"]["market_cap"] == 1_000_000
+
+
+def test_inter_batch_wait_respects_deadline(monkeypatch):
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(bulk_module.time, "monotonic", lambda: clock.now)
+    waits = []
+
+    class _SlowBatchTicker:
+        @property
+        def info(self):
+            clock.now += 20.0
+            return {"marketCap": 1_000_000}
+
+    monkeypatch.setattr(
+        bulk_module,
+        "_new_yf_tickers",
+        lambda symbols: SimpleNamespace(tickers={s: _SlowBatchTicker() for s in symbols.split()}),
+    )
+    fetcher = BulkDataFetcher(
+        rate_limiter=SimpleNamespace(
+            wait=lambda *a, **k: waits.append((a, k)),
+            wait_for_market=lambda *a, **k: waits.append((a, k)),
+        )
+    )
+
+    results = fetcher.fetch_batch_fundamentals(
+        ["A", "B"],
+        batch_size=1,
+        include_quarterly=False,
+        delay_between_batches=5.0,
+        delay_per_ticker=0,
+        deadline=15.0,
+    )
+
+    assert list(results) == ["A"]
+    assert waits == []
