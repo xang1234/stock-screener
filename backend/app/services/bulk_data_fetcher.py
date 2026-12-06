@@ -1245,6 +1245,13 @@ class BulkDataFetcher:
             batch_successes = 0
             deadline_reached = False
             probe_resolved = False
+            probe_renewed_at = 0.0
+            probe_renew_interval = 0.0
+            if market is not None and breaker_state == "half_open_probe":
+                cooldown_val = breaker.cooldown_s(market)
+                if isinstance(cooldown_val, (int, float)):
+                    probe_renew_interval = max(float(cooldown_val) / 2.0, 0.5)
+                    probe_renewed_at = time.monotonic()
 
             try:
                 try:
@@ -1292,6 +1299,17 @@ class BulkDataFetcher:
                                 if market is not None:
                                     from .rate_budget_policy import get_rate_budget_policy
                                     get_rate_budget_policy().record_429("yfinance", market)
+
+                        # Renew half-open probe ownership during slow sequential batches
+                        # so active probes do not outlive the lease before resolving.
+                        if (
+                            market is not None
+                            and breaker_state == "half_open_probe"
+                            and probe_renew_interval > 0
+                            and time.monotonic() - probe_renewed_at >= probe_renew_interval
+                        ):
+                            breaker.renew_probe("yfinance", market, probe_token=probe_token)
+                            probe_renewed_at = time.monotonic()
 
                         # Rate limit between individual ticker fetches within batch
                         if i < len(batch_symbols) - 1 and delay_per_ticker > 0:

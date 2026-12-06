@@ -144,6 +144,20 @@ end
 return 0
 """
 
+# KEYS[1] = state hash, KEYS[2] = probe lock.
+# ARGV[1] = cooldown seconds, ARGV[2] = probe token.
+# Extends an active half-open probe lease only if the caller still owns it.
+_LUA_RENEW_PROBE = """
+if ARGV[2] ~= '' and redis.call('HGET', KEYS[1], 'state') == 'half_open'
+    and redis.call('GET', KEYS[2]) == ARGV[2] then
+    local lease = math.max(math.ceil(tonumber(ARGV[1])), 1)
+    redis.call('EXPIRE', KEYS[2], lease)
+    redis.call('EXPIRE', KEYS[1], math.max(lease * 2, 60))
+    return 1
+end
+return 0
+"""
+
 _EVENTS_TTL_S = 90 * 86400
 
 
@@ -388,6 +402,29 @@ class ProviderCircuitBreaker:
         except Exception as exc:
             logger.debug("CircuitBreaker.release_probe: Redis error: %s", exc)
 
+    def renew_probe(
+        self,
+        provider: str,
+        market: Optional[str],
+        *,
+        probe_token: Optional[str],
+    ) -> bool:
+        """Extend an active half-open probe lease while the caller still owns it."""
+        if not self.enabled or not probe_token:
+            return False
+        client = self._redis()
+        if client is None:
+            return self._fallback_renew_probe(provider, market, probe_token)
+        try:
+            renewed = client.register_script(_LUA_RENEW_PROBE)(
+                keys=[self.state_key(provider, market), self.probe_key(provider, market)],
+                args=[self.cooldown_s(market), probe_token],
+            )
+            return bool(renewed)
+        except Exception as exc:
+            logger.debug("CircuitBreaker.renew_probe: Redis error: %s", exc)
+            return False
+
     def reset(self, provider: str, market: Optional[str]) -> None:
         """Force-reset state (admin/test helper)."""
         client = self._redis()
@@ -531,6 +568,21 @@ class ProviderCircuitBreaker:
                 return
             entry.pop("probe_at", None)
             entry.pop("probe_token", None)
+
+    def _fallback_renew_probe(
+        self, provider: str, market: Optional[str], probe_token: str
+    ) -> bool:
+        with self._fallback_lock:
+            entry = self._fallback_state.get(self._fallback_key(provider, market))
+            now = time.time()
+            if (
+                not entry
+                or entry.get("state") != "half_open"
+                or not self._fallback_owns_probe(entry, now, market, probe_token)
+            ):
+                return False
+            entry["probe_at"] = now
+            return True
 
 
 # Module-level singleton

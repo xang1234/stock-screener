@@ -293,6 +293,52 @@ def test_retry_pacing_timeout_retains_partial_price_results(monkeypatch):
     assert all(results[s]["error_kind"] == "rate_limit" for s in failed)
 
 
+def test_slow_half_open_fundamentals_batch_renews_probe_and_resolves(monkeypatch):
+    import app.services.bulk_data_fetcher as bulk_module
+
+    monkeypatch.setattr(settings, "circuit_breaker_enabled", True)
+    monkeypatch.setattr(settings, "circuit_breaker_threshold", 1)
+    monkeypatch.setattr(settings, "circuit_breaker_cooldown_us", 10)
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(breaker_module.time, "time", lambda: clock.now)
+    monkeypatch.setattr(bulk_module.time, "monotonic", lambda: clock.now)
+
+    breaker = ProviderCircuitBreaker(redis_client_factory=lambda: None)
+    breaker.record_429("yfinance", "US")
+    clock.now = 1015.0  # cooldown elapsed -> next batch acquires half_open_probe
+
+    monkeypatch.setattr(breaker_module, "get_circuit_breaker", lambda: breaker)
+
+    class _SlowOkTicker:
+        @property
+        def info(self):
+            clock.now += 6.0  # 3 symbols * 6s = 18s > 10s lease without renewal
+            return {"marketCap": 1_000_000}
+
+    monkeypatch.setattr(
+        bulk_module,
+        "_new_yf_tickers",
+        lambda symbols: SimpleNamespace(tickers={s: _SlowOkTicker() for s in symbols.split()}),
+    )
+    fetcher = BulkDataFetcher(
+        rate_limiter=SimpleNamespace(wait=lambda *a, **k: None, wait_for_market=lambda *a, **k: None)
+    )
+
+    results = fetcher.fetch_batch_fundamentals(
+        ["S0", "S1", "S2"],
+        batch_size=3,
+        include_quarterly=False,
+        delay_between_batches=0,
+        delay_per_ticker=0,
+        market="US",
+    )
+
+    assert len(results) == 3
+    assert all(not r.get("has_error") for r in results.values())
+    # Because the probe lease was renewed across slow tickers, record_success closed the circuit.
+    assert breaker.acquire_probe("yfinance", "US")[0] == "closed"
+
+
 def test_retry_sub_batches_are_paced_like_batches(monkeypatch):
     events = []
     fetcher = BulkDataFetcher(

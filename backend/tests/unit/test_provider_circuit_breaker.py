@@ -508,6 +508,35 @@ class TestRedisKeys:
             assert state == "half_open_probe"
             assert token
 
+    def test_renew_probe_extends_active_lease_and_rejects_stale_owner(
+        self, new_breaker, monkeypatch
+    ):
+        clock = _fake_clock(monkeypatch)
+        with patch("app.services.provider_circuit_breaker.settings") as s:
+            s.circuit_breaker_enabled = True
+            s.circuit_breaker_threshold = 1
+            s.circuit_breaker_cooldown_us = 2
+            breaker = new_breaker()
+            breaker.record_429("finviz", "US")
+            clock.now = 1003.0
+
+            state_a, token_a = breaker.acquire_probe("finviz", "US")
+            assert state_a == "half_open_probe"
+            assert token_a
+
+            # Renew halfway through the 2s lease; another caller stays blocked past original expiry.
+            clock.now = 1004.2
+            time.sleep(1.2)
+            assert breaker.renew_probe("finviz", "US", probe_token=token_a) is True
+            assert breaker.renew_probe("finviz", "US", probe_token="wrong-token") is False
+
+            clock.now = 1005.4
+            time.sleep(1.1)
+            assert breaker.acquire_probe("finviz", "US")[0] == "open"
+            breaker.record_success("finviz", "US", probe_token=token_a)
+            assert breaker.acquire_probe("finviz", "US")[0] == "closed"
+            assert breaker.renew_probe("finviz", "US", probe_token=token_a) is False
+
 
 class TestKeyHelpers:
     def test_state_key_format(self):
