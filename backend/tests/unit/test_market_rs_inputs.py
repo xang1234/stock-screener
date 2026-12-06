@@ -706,3 +706,28 @@ def test_load_keeps_a_broken_anchor_date_row_out_of_both_young_and_gap_buckets(
     assert inputs.young_excess_returns_by_symbol == {}
     assert inputs.history_gaps["symbol_count"] == 0
     assert inputs.history_gaps["samples"] == []
+
+
+def test_load_does_not_treat_infinite_adjusted_price_as_dormant(db_session):
+    # A symbol whose only historical row has +Inf adjusted close must stay in
+    # the coverage denominator rather than being excluded as dormant.
+    current = [f"S{i}" for i in range(35)]
+    behind = [f"B{i}" for i in range(3)]
+    symbols = (*current, *behind, "OLD", "INF")
+    db_session.add_all(
+        [
+            *_complete_rows("SPY", {offset: 100.0 for offset in ANCHORS}),
+            *[_price(symbol, 0, adjusted=100.0) for symbol in current],
+            *[_price(symbol, 1, adjusted=100.0) for symbol in behind],
+            StockPrice(symbol="OLD", date=date(2024, 1, 2), adj_close=100.0, close=100.0),
+            StockPrice(symbol="INF", date=date(2024, 1, 2), adj_close=float("inf"), close=100.0),
+        ]
+    )
+    db_session.commit()
+
+    with pytest.raises(MarketRsInputUnavailable) as exc_info:
+        _loader(symbols).load(db_session, market="US", as_of_date=ANCHORS[0])
+
+    assert exc_info.value.reason_code == "current_adjusted_price_coverage_below_threshold"
+    assert exc_info.value.diagnostics["dormant_symbol_count"] == 1
+    assert exc_info.value.diagnostics["current_price_coverage"] == pytest.approx(35 / 39)

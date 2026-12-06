@@ -68,7 +68,7 @@ def test_mixed_timezone_indexes_still_align_by_trading_date():
 def test_duplicate_dates_keep_latest_close_without_failing():
     benchmark = _benchmark()
     stock = _stock_with_beta(benchmark, 1.5)
-    dup = pd.Series([stock.iloc[-1]], index=[stock.index[-1]])
-    stock_with_dup = pd.concat([stock, dup])
+    stale_dup = pd.Series([stock.iloc[-1] * 2.0], index=[stock.index[-1]])
+    stock_with_dup = pd.concat([stock.iloc[:-1], stale_dup, stock.iloc[-1:]])
 
     assert BetaCalculator().calculate_beta(stock_with_dup, benchmark) == pytest.approx(1.5, abs=0.01)

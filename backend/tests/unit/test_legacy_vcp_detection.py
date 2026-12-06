@@ -55,7 +55,7 @@ def test_only_the_oldest_pullback_gets_the_wider_depth_allowance():
     result = _detect(_closes(98), _volumes(DRYING_UP))
 
     assert result["num_bases"] == 4
-    assert sorted(result["bases_depth"], reverse=True) == pytest.approx([40, 25, 15, 8])
+    assert result["bases_depth"] == pytest.approx([40, 25, 15, 8])
     assert result["contracting_depth"]
     assert result["vcp_detected"]
 
@@ -72,3 +72,30 @@ def test_price_far_above_pivot_is_not_ready_for_breakout():
 
     assert pivot_info["pivot"] == 100
     assert not pivot_info["ready_for_breakout"]
+
+
+def test_rising_peaks_include_newest_peak_in_pivot_and_recent_high():
+    days = [0, 10, 30, 50, 65, 80, 92, 104, 112, 120, 150]
+    pullback_below_new_high = pd.Series(
+        np.interp(np.arange(151), days, [80, 100, 60, 100, 75, 100, 85, 100, 92, 120, 105])
+    )
+    result = _detect(pullback_below_new_high, _volumes(DRYING_UP))
+
+    assert result["pivot_info"]["pivot"] == 120
+    assert result["recent_high"] == 120
+    assert not result["tight_near_highs"]
+    assert not result["pivot_info"]["ready_for_breakout"]
+    assert not result["vcp_detected"]
+
+    near_new_high = pd.Series(
+        np.interp(np.arange(151), days, [80, 100, 60, 102, 76, 104, 88, 106, 97, 120, 119])
+    )
+    ready_result = _detect(near_new_high, _volumes(DRYING_UP))
+
+    assert ready_result["pivot_info"]["pivot"] == 120
+    assert ready_result["pivot_info"]["ready_for_breakout"]
+
+
+def test_readiness_band_measures_distance_against_pivot():
+    assert _detect(_closes(97.0), _volumes(DRYING_UP))["pivot_info"]["ready_for_breakout"]
+    assert not _detect(_closes(105.1), _volumes(DRYING_UP))["pivot_info"]["ready_for_breakout"]

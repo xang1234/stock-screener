@@ -82,3 +82,11 @@ def test_percentile_ranks_split_ties_and_cap_at_99(service):
 
     ranks = service.calculate_percentile_ranks({f"S{i}": float(i) for i in range(200)})
     assert (ranks["S0"], ranks["S100"], ranks["S199"]) == (0, 50, 99)
+
+
+def test_non_finite_eps_inputs_are_rejected_in_cagr_and_quarterly_yoy(service):
+    quarterly = _quarterly({"2025-09-30": 2.0, "2024-09-30": float("inf")})
+
+    assert service.extract_quarterly_yoy_growth(quarterly) == (None, None)
+    assert service.calculate_5yr_cagr([(2025, float("inf")), (2021, 1.0)]) == (None, 0)
+    assert service.calculate_5yr_cagr([(2025, 2.0), (2021, float("-inf"))]) == (None, 0)

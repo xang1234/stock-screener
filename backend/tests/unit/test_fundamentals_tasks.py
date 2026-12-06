@@ -517,7 +517,9 @@ def test_eps_rating_percentiles_rank_each_market_separately(monkeypatch, univers
     assert ratings == {"ORPHAN": 0, "AAA": 33, "BBB": 66, "0001.HK": 0, "0002.HK": 50}
     assert sorted(invalidated) == [
         ("0001.HK", "HK"),
+        ("0001.HK", "US"),
         ("0002.HK", "HK"),
+        ("0002.HK", "US"),
         ("AAA", "US"),
         ("BBB", "US"),
         ("ORPHAN", "US"),
