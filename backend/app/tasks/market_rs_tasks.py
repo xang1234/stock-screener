@@ -26,6 +26,7 @@ from app.tasks.transient_database import (
     is_transient_database_error,
     retry_transient_database_error,
 )
+from app.tasks.workload_coordination import serialized_market_workload
 from app.wiring.bootstrap import (
     get_market_calendar_service,
     get_market_rs_activation_executor,
@@ -107,6 +108,7 @@ def _retry_connection_failure(task, exc: Exception) -> None:
     soft_time_limit=7200,
     max_retries=2,
 )
+@serialized_market_workload("bootstrap_balanced_market_rs")
 def bootstrap_balanced_market_rs(
     self,
     market: str,
@@ -184,6 +186,7 @@ def bootstrap_balanced_market_rs(
     soft_time_limit=3600,
     max_retries=2,
 )
+@serialized_market_workload("calculate_market_rs_snapshot")
 def calculate_market_rs_snapshot(
     self,
     market: str,

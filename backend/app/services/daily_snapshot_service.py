@@ -77,6 +77,8 @@ class _DailySnapshotMemoryCacheEntry:
 
 
 _daily_snapshot_memory_cache: dict[str, _DailySnapshotMemoryCacheEntry] = {}
+# FastAPI serves sync endpoints from a thread pool; pruning iterates the dict.
+_memory_cache_lock = threading.Lock()
 
 # Per-key build locks with their holder/waiter counts, removed once unused.
 _build_locks: dict[str, tuple[threading.Lock, int]] = {}
@@ -141,6 +143,7 @@ def serialize_daily_snapshot_payload(payload: dict[str, Any]) -> str:
 
 
 def _prune_daily_snapshot_memory_cache(now: float) -> None:
+    """Call with ``_memory_cache_lock`` held."""
     expired_keys = [
         key
         for key, entry in _daily_snapshot_memory_cache.items()
@@ -154,13 +157,14 @@ def get_daily_snapshot_memory_cache(
     cache_key: str, *, now: float | None = None
 ) -> str | None:
     now = monotonic() if now is None else now
-    entry = _daily_snapshot_memory_cache.get(cache_key)
-    if entry is None:
-        return None
-    if entry.expires_at <= now:
-        _daily_snapshot_memory_cache.pop(cache_key, None)
-        return None
-    return entry.payload_json
+    with _memory_cache_lock:
+        entry = _daily_snapshot_memory_cache.get(cache_key)
+        if entry is None:
+            return None
+        if entry.expires_at <= now:
+            _daily_snapshot_memory_cache.pop(cache_key, None)
+            return None
+        return entry.payload_json
 
 
 def set_daily_snapshot_memory_cache(
@@ -171,21 +175,24 @@ def set_daily_snapshot_memory_cache(
     now: float | None = None,
 ) -> None:
     now = monotonic() if now is None else now
-    _prune_daily_snapshot_memory_cache(now)
-    if (
-        cache_key not in _daily_snapshot_memory_cache
-        and len(_daily_snapshot_memory_cache) >= DAILY_SNAPSHOT_MEMORY_CACHE_MAX_ENTRIES
-    ):
-        _daily_snapshot_memory_cache.pop(next(iter(_daily_snapshot_memory_cache)), None)
-    _daily_snapshot_memory_cache[cache_key] = _DailySnapshotMemoryCacheEntry(
+    entry = _DailySnapshotMemoryCacheEntry(
         payload_json=payload_json,
         etag=daily_snapshot_etag(payload_json),
         expires_at=now + ttl_seconds,
     )
+    with _memory_cache_lock:
+        _prune_daily_snapshot_memory_cache(now)
+        if (
+            cache_key not in _daily_snapshot_memory_cache
+            and len(_daily_snapshot_memory_cache) >= DAILY_SNAPSHOT_MEMORY_CACHE_MAX_ENTRIES
+        ):
+            _daily_snapshot_memory_cache.pop(next(iter(_daily_snapshot_memory_cache)), None)
+        _daily_snapshot_memory_cache[cache_key] = entry
 
 
 def _clear_daily_snapshot_memory_cache() -> None:
-    _daily_snapshot_memory_cache.clear()
+    with _memory_cache_lock:
+        _daily_snapshot_memory_cache.clear()
 
 
 def _decode_cached_payload(cached: Any) -> str | None:
@@ -295,7 +302,8 @@ def get_or_build_daily_snapshot(
         redis_client_factory=redis_client_factory,
         now=now,
     )
-    entry = _daily_snapshot_memory_cache.get(cache_key)
+    with _memory_cache_lock:
+        entry = _daily_snapshot_memory_cache.get(cache_key)
     # ``==`` short-circuits on identity, which a memory hit always has.
     if entry is not None and entry.payload_json == payload_json:
         return payload_json, entry.etag

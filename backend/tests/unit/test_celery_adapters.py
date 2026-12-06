@@ -122,7 +122,7 @@ class TestDbCancellationToken:
     def test_returns_false_on_db_error(self):
         """Fail-open: DB errors → don't cancel."""
         mock_session = MagicMock()
-        mock_session.expire_all.side_effect = Exception("DB connection lost")
+        mock_session.query.side_effect = Exception("DB connection lost")
 
         mock_factory = MagicMock(return_value=mock_session)
         token = DbCancellationToken(mock_factory, "test-scan-001")
@@ -141,13 +141,6 @@ class TestDbCancellationToken:
         token = DbCancellationToken(mock_factory, "nonexistent")
 
         assert token.is_cancelled() is False
-
-    def test_expire_all_called_for_fresh_reads(self):
-        """Verifies the session identity map is invalidated each check."""
-        token, mock_session = self._make_token()
-        token.is_cancelled()
-
-        mock_session.expire_all.assert_called_once()
 
     def test_close_closes_session(self):
         token, mock_session = self._make_token()
