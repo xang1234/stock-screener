@@ -396,3 +396,101 @@ def test_rebuild_validation_rejects_short_term_fields_that_do_not_reconcile(
 
     assert result["valid"] is False
     assert any(error.startswith(error_prefix) for error in result["errors"])
+
+
+def test_rebuild_bulk_stages_contributors_for_retained_sessions_only():
+    from sqlalchemy import event
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(
+        engine,
+        tables=[
+            MarketBreadth.__table__,
+            MarketBreadthContributorSnapshot.__table__,
+            MarketBreadthContributor.__table__,
+            StockUniverse.__table__,
+            FeatureRun.__table__,
+            StockFeatureDaily.__table__,
+        ],
+    )
+    db = sessionmaker(bind=engine)()
+    sessions = tuple(
+        value.date() for value in pd.bdate_range(end=date(2026, 8, 21), periods=25)
+    )
+    index = pd.bdate_range(end=sessions[-1], periods=80)
+    close = [100.0 * (1.05 if position % 2 else 1.0) for position in range(80)]
+    prices = pd.DataFrame(
+        {
+            "Open": close,
+            "High": close,
+            "Low": close,
+            "Close": close,
+            "Adj Close": close,
+            "Volume": [1_000_000.0 + 1_000.0 * position for position in range(80)],
+        },
+        index=index,
+    )
+    symbols = ("AAA", "BBB", "CCC")
+
+    class _UniverseService:
+        def resolve(self, _db, *, market, as_of_date):
+            return PointInTimeUniverse(
+                market=market,
+                as_of_date=as_of_date,
+                symbols=symbols,
+                universe_hash=hash_point_in_time_universe_symbols(symbols),
+                members=tuple(
+                    PointInTimeUniverseMember(symbol=symbol, currency="USD")
+                    for symbol in symbols
+                ),
+            )
+
+    price_cache = MagicMock()
+    price_cache.get_many_cached_only_fresh.return_value = dict.fromkeys(symbols, prices)
+    service = BreadthRebuildService(
+        db,
+        price_cache=price_cache,
+        universe_service=_UniverseService(),
+        calendar_service=SimpleNamespace(
+            is_trading_day=lambda _market, day: day in sessions,
+        ),
+        required_markets=("US",),
+    )
+    contributor_inserts: list[int] = []
+
+    def record(_conn, _cursor, statement, parameters, _context, executemany):
+        if statement.startswith("INSERT INTO market_breadth_contributors_rebuild"):
+            contributor_inserts.append(len(parameters) if executemany else 1)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        result = service.build(
+            markets=("US",), start_date=sessions[0], end_date=sessions[-1]
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    retained = [value.isoformat() for value in sessions[-20:]]
+    assert result["processed"] == 25
+    assert db.execute(
+        text("SELECT COUNT(*) FROM market_breadth_rebuild")
+    ).scalar_one() == 25
+    assert contributor_inserts == [len(symbols) * 20]
+    assert [
+        str(value)
+        for value in db.execute(
+            text(
+                "SELECT DISTINCT date FROM market_breadth_contributors_rebuild "
+                "ORDER BY date"
+            )
+        ).scalars()
+    ] == retained
+    assert [
+        str(value)
+        for value in db.execute(
+            text(
+                "SELECT date FROM market_breadth_contributor_snapshots_rebuild "
+                "ORDER BY date"
+            )
+        ).scalars()
+    ] == retained
