@@ -23,6 +23,7 @@ from app.analysis.patterns.config import (
     build_setup_engine_parameters,
 )
 from app.analysis.patterns.detectors import PatternDetectorInput
+from app.analysis.patterns.normalization import prenormalize_ohlcv
 from app.analysis.patterns.operational_flags import (
     OperationalFlagInputs,
     compute_operational_flags,
@@ -177,8 +178,8 @@ class SetupEngineScanner(BaseStockScreener):
             daily_bars=daily_bars,
             weekly_bars=weekly_bars,
             features={
-                "daily_ohlcv": price_data,
-                "weekly_ohlcv": weekly_data,
+                "daily_ohlcv": prenormalize_ohlcv(price_data, timeframe="daily"),
+                "weekly_ohlcv": prenormalize_ohlcv(weekly_data, timeframe="weekly"),
             },
         )
 

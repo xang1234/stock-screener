@@ -305,6 +305,8 @@ class CupHandleDetector(PatternDetector):
                     ),
                 )
             )
+            if len(candidates) == _MAX_CUP_CANDIDATES:
+                break
 
         if not candidates:
             return PatternDetectorResult.no_detection(
@@ -313,10 +315,9 @@ class CupHandleDetector(PatternDetector):
                 warnings=tuple(warnings),
             )
 
-        output_candidates = tuple(candidates[:_MAX_CUP_CANDIDATES])
         return PatternDetectorResult.detected(
             self.name,
-            output_candidates,
+            tuple(candidates),
             passed_checks=(
                 "cup_structure_candidates_found",
                 "handle_candidates_validated",
@@ -326,9 +327,9 @@ class CupHandleDetector(PatternDetector):
 
 
 def _find_cup_structures(frame: pd.DataFrame) -> _CupParseResult:
-    highs = frame["High"]
-    lows = frame["Low"]
-    swings = detect_swings(highs, lows, left=2, right=2)
+    swings = detect_swings(frame["High"], frame["Low"], left=2, right=2)
+    highs = frame["High"].to_numpy(dtype=float)
+    lows = frame["Low"].to_numpy(dtype=float)
     swing_high_positions = [
         idx
         for idx, is_high in enumerate(
@@ -346,7 +347,7 @@ def _find_cup_structures(frame: pd.DataFrame) -> _CupParseResult:
     n = len(frame)
 
     for left_position, left_idx in enumerate(swing_high_positions[:-1]):
-        left_lip_price = float(highs.iat[left_idx])
+        left_lip_price = float(highs[left_idx])
         if left_lip_price <= 0.0:
             continue
 
@@ -362,18 +363,16 @@ def _find_cup_structures(frame: pd.DataFrame) -> _CupParseResult:
                 capped = True
                 break
 
-            segment_lows = lows.iloc[left_idx : right_idx + 1]
-            low_offset = int(segment_lows.to_numpy(dtype=float).argmin())
-            low_idx = left_idx + low_offset
+            low_idx = left_idx + int(lows[left_idx : right_idx + 1].argmin())
             if low_idx <= left_idx or low_idx >= right_idx:
                 continue
 
-            cup_low_price = float(lows.iat[low_idx])
+            cup_low_price = float(lows[low_idx])
             depth_pct = ((left_lip_price - cup_low_price) / left_lip_price) * 100.0
             if depth_pct < _CUP_MIN_DEPTH_PCT or depth_pct > _CUP_MAX_DEPTH_PCT:
                 continue
 
-            right_lip_price = float(highs.iat[right_idx])
+            right_lip_price = float(highs[right_idx])
             recovery_strength_pct = (right_lip_price / left_lip_price) * 100.0
             if recovery_strength_pct < _CUP_MIN_RECOVERY_PCT:
                 continue
@@ -439,16 +438,16 @@ def _find_best_handle_candidate(
     if start_idx >= len(frame):
         return None, ("handle_missing_structure",)
 
-    highs = frame["High"]
-    lows = frame["Low"]
-    volumes = frame["Volume"]
-    left_lip_price = float(highs.iat[structure.left_idx])
-    cup_low_price = float(lows.iat[structure.low_idx])
+    highs = frame["High"].to_numpy(dtype=float)
+    lows = frame["Low"].to_numpy(dtype=float)
+    volumes = frame["Volume"].to_numpy(dtype=float)
+    left_lip_price = float(highs[structure.left_idx])
+    cup_low_price = float(lows[structure.low_idx])
     cup_range = max(left_lip_price - cup_low_price, 1e-9)
     upper_half_floor = cup_low_price + (cup_range * 0.5)
 
     right_side_volume_mean = float(
-        volumes.iloc[structure.low_idx : structure.right_idx + 1].mean()
+        frame["Volume"].iloc[structure.low_idx : structure.right_idx + 1].mean()
     )
     if right_side_volume_mean <= 0.0 or pd.isna(right_side_volume_mean):
         return None, ("handle_volume_baseline_invalid",)
@@ -462,10 +461,9 @@ def _find_best_handle_candidate(
         if end_idx >= n:
             break
 
-        segment = frame.iloc[start_idx : end_idx + 1]
-        handle_high_values = segment["High"].to_numpy(dtype=float)
-        handle_low_values = segment["Low"].to_numpy(dtype=float)
-        handle_volume_values = segment["Volume"].to_numpy(dtype=float)
+        handle_high_values = highs[start_idx : end_idx + 1]
+        handle_low_values = lows[start_idx : end_idx + 1]
+        handle_volume_values = volumes[start_idx : end_idx + 1]
 
         handle_high = float(handle_high_values.max())
         handle_low = float(handle_low_values.min())
