@@ -14,7 +14,7 @@ import pandas as pd
 from ..domain.providers.price_symbol_support import split_supported_price_symbols
 from ..models.stock_universe import StockUniverse
 from .breadth.contributor_metadata import BreadthContributorMetadataLoader
-from .breadth.formulas import validate_price_frame
+from .breadth.formulas import usable_target_sessions, validate_price_frame
 from .breadth.types import BreadthUniverseMember, BreadthUniverseSnapshot
 from .breadth.universe import build_breadth_universe_snapshots
 from .breadth_coverage import (
@@ -421,15 +421,15 @@ class BreadthBackfillExecutor:
             price_coverage.record_batch(batch_symbols, cache_misses)
             for symbol in batch_symbols:
                 history = valid.get(symbol)
+                usable_sessions = (
+                    usable_target_sessions(history) if history is not None else ()
+                )
                 for calculation_date in dates_by_symbol[symbol]:
                     if symbol in invalid:
                         outcomes_by_date[calculation_date].record_error()
                     elif history is None:
                         outcomes_by_date[calculation_date].record_cache_miss()
-                    elif calculator._has_usable_target_session(
-                        history,
-                        calculation_date,
-                    ):
+                    elif calculation_date in usable_sessions:
                         outcomes_by_date[calculation_date].record_scanned()
                     else:
                         outcomes_by_date[calculation_date].record_insufficient()
@@ -492,12 +492,20 @@ class BreadthBackfillExecutor:
                 accumulator = replayed
         contributor_metadata_available = True
         try:
+            # Snapshots older than the retention window are pruned on write, so
+            # only retained dates need metadata; the rest keep only their
+            # calculation signature on the aggregate row.
+            retained_dates = calculator.persistence.retained_contributor_dates(
+                calculator.market,
+                processed_dates,
+            )
             contributor_metadata_by_date = BreadthContributorMetadataLoader.historical(
                 calculator.db,
                 calculator.market,
                 {
                     calculation_date: symbols_by_date[calculation_date]
                     for calculation_date in processed_dates
+                    if calculation_date in retained_dates
                 },
             )
         except Exception as exc:

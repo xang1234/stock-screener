@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date
 from types import MappingProxyType
 
@@ -65,20 +66,27 @@ def prices_for_feature_window(
         return {}
     first_date = min(calculation_dates)
     last_date = max(calculation_dates)
+    first_session = pd.Timestamp(first_date)
+    last_session = pd.Timestamp(last_date)
     result: dict[str, pd.DataFrame] = {}
     for symbol, history in prices_by_symbol.items():
         ordered = history.sort_index()
-        session_dates = [pd.Timestamp(value).date() for value in ordered.index]
-        in_scope = [
-            position
-            for position, session_date in enumerate(session_dates)
-            if first_date <= session_date <= last_date
-        ]
-        if not in_scope:
+        sessions = _normalized_session_index(ordered.index)
+        in_scope = np.flatnonzero((sessions >= first_session) & (sessions <= last_session))
+        if not len(in_scope):
             continue
         start = max(0, in_scope[0] - BREADTH_FEATURE_WARMUP_SESSIONS)
         result[symbol] = ordered.iloc[start : in_scope[-1] + 1]
     return result
+
+
+def usable_target_sessions(history: pd.DataFrame) -> frozenset[date]:
+    """Sessions whose adjusted close is a finite, positive price."""
+    adjusted_close = pd.to_numeric(history["Adj Close"], errors="coerce").to_numpy(
+        dtype=float, na_value=np.nan
+    )
+    usable = np.isfinite(adjusted_close) & (adjusted_close > 0)
+    return frozenset(_normalized_session_index(history.index[usable]).date)
 
 
 def _wilder_average(values: pd.Series, period: int) -> pd.Series:
@@ -219,176 +227,193 @@ def prepare_feature_frame(
     return result
 
 
-def _row_at(feature_frame: pd.DataFrame, calculation_date: date) -> pd.Series | None:
-    target = pd.Timestamp(calculation_date)
-    if target not in feature_frame.index:
-        return None
-    if feature_frame.index.has_duplicates:
-        raise ValueError("Feature frame index must contain unique sessions")
-    return feature_frame.loc[target]
+_EVALUATED_COLUMNS = (
+    "adjusted_close",
+    "prior_adjusted_close",
+    "daily_return",
+    "volume",
+    "prior_volume",
+    "adtv20_local",
+    "adjusted_close_20",
+    "raw_close_local_20",
+    "month_return",
+    "low_34",
+    "high_34",
+    "low_65",
+    "high_65",
+    "sma20",
+    "sma40",
+    "sma50",
+    "sma200",
+    "atr14",
+    "adjusted_high",
+    "adjusted_low",
+    "previous_251_high",
+    "previous_251_low",
+    "high_252",
+    "trend_template",
+    "prior_trend_template",
+)
+_ELIGIBILITY_FIELDS = tuple(SymbolMetricEligibility.__dataclass_fields__)
+_SIGNAL_FIELDS = tuple(
+    name for name in SymbolBreadthSignals.__dataclass_fields__ if name != "eligibility"
+)
 
 
-def _finite(*values: object) -> bool:
-    return all(pd.notna(value) and np.isfinite(float(value)) for value in values)
+def _at_least(values: np.ndarray, threshold: float) -> np.ndarray:
+    return (values > threshold) | np.isclose(values, threshold, rtol=1e-12, atol=1e-12)
 
 
-def _at_least(value: float, threshold: float) -> bool:
-    return value > threshold or bool(
-        np.isclose(value, threshold, rtol=1e-12, atol=1e-12)
-    )
+def _at_most(values: np.ndarray, threshold: float) -> np.ndarray:
+    return (values < threshold) | np.isclose(values, threshold, rtol=1e-12, atol=1e-12)
 
 
-def _at_most(value: float, threshold: float) -> bool:
-    return value < threshold or bool(
-        np.isclose(value, threshold, rtol=1e-12, atol=1e-12)
-    )
+@dataclass(frozen=True, slots=True)
+class SymbolBreadthDates:
+    """One symbol's breadth flags as arrays aligned with the requested dates."""
+
+    eligibility: Mapping[str, np.ndarray]
+    signals: Mapping[str, np.ndarray]
+    daily_return: np.ndarray
+    contributor_values: Mapping[str, np.ndarray]
+    qualifying: np.ndarray
+
+    def evaluation_at(self, position: int) -> SymbolBreadthEvaluation:
+        signals = SymbolBreadthSignals(
+            eligibility=SymbolMetricEligibility(
+                **{name: bool(values[position]) for name, values in self.eligibility.items()}
+            ),
+            **{name: bool(values[position]) for name, values in self.signals.items()},
+        )
+        daily_return = float(self.daily_return[position])
+        return SymbolBreadthEvaluation(
+            signals=signals,
+            daily_change_pct=(
+                daily_return * 100.0 if math.isfinite(daily_return) else None
+            ),
+            qualifying_values=MappingProxyType(
+                {
+                    signal_key: float(values[position])
+                    for signal_key, values in self.contributor_values.items()
+                    if self.signals[
+                        BREADTH_CONTRIBUTOR_SIGNALS[signal_key].signal_attribute
+                    ][position]
+                }
+            ),
+        )
 
 
-def evaluate_symbol_at(
+def evaluate_symbol_dates(
     feature_frame: pd.DataFrame,
-    calculation_date: date,
+    calculation_dates: Sequence[date],
     policy: BreadthFormulaPolicy,
     market_policy: BreadthMarketPolicy,
     *,
     stockbee_currency_matches: bool = True,
-) -> SymbolBreadthEvaluation:
-    row = _row_at(feature_frame, calculation_date)
-    if row is None:
-        return SymbolBreadthEvaluation(
-            signals=SymbolBreadthSignals(eligibility=SymbolMetricEligibility()),
-            daily_change_pct=None,
-            qualifying_values=MappingProxyType({}),
+) -> SymbolBreadthDates:
+    """Evaluate every requested date at once; a date with no session is ineligible."""
+    if feature_frame.index.has_duplicates:
+        raise ValueError("Feature frame index must contain unique sessions")
+    positions = feature_frame.index.get_indexer(pd.DatetimeIndex(calculation_dates))
+    table = feature_frame.loc[:, _EVALUATED_COLUMNS].to_numpy(dtype=float, na_value=np.nan)
+    # Position -1 (no session that day) selects the appended all-NaN row.
+    rows = np.vstack((table, np.full((1, len(_EVALUATED_COLUMNS)), np.nan)))[positions]
+    column = dict(zip(_EVALUATED_COLUMNS, rows.T, strict=True))
+    finite = {name: np.isfinite(values) for name, values in column.items()}
+    close = column["adjusted_close"]
+
+    def all_finite(*names: str) -> np.ndarray:
+        return np.logical_and.reduce([finite[name] for name in names])
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        advance_decline = all_finite("adjusted_close", "prior_adjusted_close")
+        liquid = (
+            np.full(len(positions), stockbee_currency_matches)
+            & finite["adtv20_local"]
+            & (column["adtv20_local"] >= market_policy.min_adtv_local)
         )
-
-    advance_decline = _finite(row.adjusted_close, row.prior_adjusted_close)
-    liquid = (
-        stockbee_currency_matches
-        and _finite(row.adtv20_local)
-        and float(row.adtv20_local) >= market_policy.min_adtv_local
-    )
-    daily = advance_decline and liquid and _finite(row.volume, row.prior_volume)
-    month = (
-        liquid
-        and _finite(row.adjusted_close, row.adjusted_close_20, row.raw_close_local_20)
-        and float(row.raw_close_local_20)
-        >= market_policy.min_month_reference_price_local
-    )
-    day_34 = liquid and _finite(row.adjusted_close, row.low_34, row.high_34)
-    quarter = liquid and _finite(row.adjusted_close, row.low_65, row.high_65)
-    t2108 = _finite(row.adjusted_close, row.sma40)
-    high_low_52week = _finite(
-        row.adjusted_high,
-        row.adjusted_low,
-        row.previous_251_high,
-        row.previous_251_low,
-    )
-    atr_extension = (
-        _finite(row.adjusted_close, row.sma50, row.atr14) and float(row.atr14) > 0
-    )
-    sma20 = _finite(row.adjusted_close, row.sma20)
-    sma50 = _finite(row.adjusted_close, row.sma50)
-    sma200 = _finite(row.adjusted_close, row.sma200)
-    off_high = _finite(row.adjusted_close, row.high_252) and float(row.high_252) > 0
-    template_entry = _finite(row.trend_template, row.prior_trend_template)
-
-    eligibility = SymbolMetricEligibility(
-        advance_decline=advance_decline,
-        stockbee_liquidity=liquid,
-        stockbee_daily=daily,
-        stockbee_month=month,
-        stockbee_34day=day_34,
-        stockbee_quarter=quarter,
-        t2108=t2108,
-        high_low_52week=high_low_52week,
-        atr_extension=atr_extension,
-        sma200=sma200,
-        off_high=off_high,
-        sma20=sma20,
-        sma50=sma50,
-        template_entry=template_entry,
-    )
-
-    daily_volume_filter = (
-        daily
-        and float(row.volume) >= market_policy.min_daily_volume
-        and float(row.volume) > float(row.prior_volume)
-    )
-    daily_return = float(row.daily_return) if _finite(row.daily_return) else np.nan
-    up_4pct = daily_volume_filter and _at_least(daily_return, 0.04)
-    ratio_to_high = (
-        float(row.adjusted_close) / float(row.high_252) if off_high else np.nan
-    )
-    month_return = float(row.month_return) if _finite(row.month_return) else np.nan
-    gain_from_low_34 = (
-        float(row.adjusted_close / row.low_34 - 1.0) if day_34 else np.nan
-    )
-    loss_from_high_34 = (
-        float(row.adjusted_close / row.high_34 - 1.0) if day_34 else np.nan
-    )
-    gain_from_low_65 = (
-        float(row.adjusted_close / row.low_65 - 1.0) if quarter else np.nan
-    )
-    loss_from_high_65 = (
-        float(row.adjusted_close / row.high_65 - 1.0) if quarter else np.nan
-    )
-
-    atr_10x = False
-    extension_ratio = np.nan
-    if atr_extension:
-        gain_from_sma50_pct = (
-            float(row.adjusted_close) / float(row.sma50) - 1.0
-        ) * 100.0
-        atr_pct = float(row.atr14) / float(row.adjusted_close) * 100.0
-        extension_ratio = (
-            gain_from_sma50_pct / atr_pct
-            if gain_from_sma50_pct > 0 and atr_pct > 0
-            else np.nan
-        )
-        atr_10x = (
-            gain_from_sma50_pct > 0
-            and atr_pct > 0
-            and _at_least(
-                extension_ratio,
-                policy.atr_extension_threshold,
+        daily = advance_decline & liquid & all_finite("volume", "prior_volume")
+        month = (
+            liquid
+            & all_finite("adjusted_close", "adjusted_close_20", "raw_close_local_20")
+            & (
+                column["raw_close_local_20"]
+                >= market_policy.min_month_reference_price_local
             )
         )
+        day_34 = liquid & all_finite("adjusted_close", "low_34", "high_34")
+        quarter = liquid & all_finite("adjusted_close", "low_65", "high_65")
+        off_high = all_finite("adjusted_close", "high_252") & (column["high_252"] > 0)
+        atr_extension = all_finite("adjusted_close", "sma50", "atr14") & (
+            column["atr14"] > 0
+        )
+        eligibility = {
+            "advance_decline": advance_decline,
+            "stockbee_liquidity": liquid,
+            "stockbee_daily": daily,
+            "stockbee_month": month,
+            "stockbee_34day": day_34,
+            "stockbee_quarter": quarter,
+            "t2108": all_finite("adjusted_close", "sma40"),
+            "high_low_52week": all_finite(
+                "adjusted_high", "adjusted_low", "previous_251_high", "previous_251_low"
+            ),
+            "atr_extension": atr_extension,
+            "sma200": all_finite("adjusted_close", "sma200"),
+            "off_high": off_high,
+            "sma20": all_finite("adjusted_close", "sma20"),
+            "sma50": all_finite("adjusted_close", "sma50"),
+            "template_entry": all_finite("trend_template", "prior_trend_template"),
+        }
 
-    signals = SymbolBreadthSignals(
-        eligibility=eligibility,
-        advancing=advance_decline
-        and float(row.adjusted_close) > float(row.prior_adjusted_close),
-        declining=advance_decline
-        and float(row.adjusted_close) < float(row.prior_adjusted_close),
-        unchanged=advance_decline
-        and float(row.adjusted_close) == float(row.prior_adjusted_close),
-        up_4pct=up_4pct,
-        down_4pct=daily_volume_filter and _at_most(daily_return, -0.04),
-        up_25pct_quarter=quarter and _at_least(gain_from_low_65, 0.25),
-        down_25pct_quarter=quarter and _at_most(loss_from_high_65, -0.25),
-        up_25pct_month=month and _at_least(month_return, 0.25),
-        down_25pct_month=month and _at_most(month_return, -0.25),
-        up_50pct_month=month and _at_least(month_return, 0.50),
-        down_50pct_month=month and _at_most(month_return, -0.50),
-        up_13pct_34days=day_34 and _at_least(gain_from_low_34, 0.13),
-        down_13pct_34days=day_34 and _at_most(loss_from_high_34, -0.13),
-        new_high_52week=high_low_52week
-        and float(row.adjusted_high) > float(row.previous_251_high),
-        new_low_52week=high_low_52week
-        and float(row.adjusted_low) < float(row.previous_251_low),
-        t2108_above=t2108 and float(row.adjusted_close) > float(row.sma40),
-        atr_10x_extension=atr_10x,
-        above_sma200=sma200 and float(row.adjusted_close) > float(row.sma200),
-        down_20pct_from_high=off_high
-        and _at_most(ratio_to_high, DOWN_FROM_HIGH_RATIO),
-        up_4pct_near_high=up_4pct
-        and off_high
-        and _at_least(ratio_to_high, NEAR_HIGH_RATIO),
-        above_sma20=sma20 and float(row.adjusted_close) > float(row.sma20),
-        above_sma50=sma50 and float(row.adjusted_close) > float(row.sma50),
-        trend_template_entry=template_entry
-        and float(row.trend_template) == 1.0
-        and float(row.prior_trend_template) == 0.0,
-    )
+        volume_filter = (
+            daily
+            & (column["volume"] >= market_policy.min_daily_volume)
+            & (column["volume"] > column["prior_volume"])
+        )
+        daily_return = np.where(finite["daily_return"], column["daily_return"], np.nan)
+        month_return = np.where(finite["month_return"], column["month_return"], np.nan)
+        ratio_to_high = np.where(off_high, close / column["high_252"], np.nan)
+        gain_from_low_34 = np.where(day_34, close / column["low_34"] - 1.0, np.nan)
+        loss_from_high_34 = np.where(day_34, close / column["high_34"] - 1.0, np.nan)
+        gain_from_low_65 = np.where(quarter, close / column["low_65"] - 1.0, np.nan)
+        loss_from_high_65 = np.where(quarter, close / column["high_65"] - 1.0, np.nan)
+        gain_from_sma50_pct = (close / column["sma50"] - 1.0) * 100.0
+        atr_pct = column["atr14"] / close * 100.0
+        extends = atr_extension & (gain_from_sma50_pct > 0) & (atr_pct > 0)
+        extension_ratio = np.where(extends, gain_from_sma50_pct / atr_pct, np.nan)
+
+    up_4pct = volume_filter & _at_least(daily_return, 0.04)
+    signals = {
+        "advancing": advance_decline & (close > column["prior_adjusted_close"]),
+        "declining": advance_decline & (close < column["prior_adjusted_close"]),
+        "unchanged": advance_decline & (close == column["prior_adjusted_close"]),
+        "up_4pct": up_4pct,
+        "down_4pct": volume_filter & _at_most(daily_return, -0.04),
+        "up_25pct_quarter": quarter & _at_least(gain_from_low_65, 0.25),
+        "down_25pct_quarter": quarter & _at_most(loss_from_high_65, -0.25),
+        "up_25pct_month": month & _at_least(month_return, 0.25),
+        "down_25pct_month": month & _at_most(month_return, -0.25),
+        "up_50pct_month": month & _at_least(month_return, 0.50),
+        "down_50pct_month": month & _at_most(month_return, -0.50),
+        "up_13pct_34days": day_34 & _at_least(gain_from_low_34, 0.13),
+        "down_13pct_34days": day_34 & _at_most(loss_from_high_34, -0.13),
+        "new_high_52week": eligibility["high_low_52week"]
+        & (column["adjusted_high"] > column["previous_251_high"]),
+        "new_low_52week": eligibility["high_low_52week"]
+        & (column["adjusted_low"] < column["previous_251_low"]),
+        "t2108_above": eligibility["t2108"] & (close > column["sma40"]),
+        "atr_10x_extension": extends
+        & _at_least(extension_ratio, policy.atr_extension_threshold),
+        "above_sma200": eligibility["sma200"] & (close > column["sma200"]),
+        "down_20pct_from_high": off_high & _at_most(ratio_to_high, DOWN_FROM_HIGH_RATIO),
+        "up_4pct_near_high": up_4pct & off_high & _at_least(ratio_to_high, NEAR_HIGH_RATIO),
+        "above_sma20": eligibility["sma20"] & (close > column["sma20"]),
+        "above_sma50": eligibility["sma50"] & (close > column["sma50"]),
+        "trend_template_entry": eligibility["template_entry"]
+        & (column["trend_template"] == 1.0)
+        & (column["prior_trend_template"] == 0.0),
+    }
     candidate_values = {
         "up_4pct": daily_return * 100.0,
         "down_4pct": daily_return * 100.0,
@@ -400,19 +425,40 @@ def evaluate_symbol_at(
         "down_50pct_month": month_return * 100.0,
         "up_13pct_34days": gain_from_low_34 * 100.0,
         "down_13pct_34days": loss_from_high_34 * 100.0,
-        "atr_10x_extension": float(extension_ratio),
+        "atr_10x_extension": extension_ratio,
     }
-    qualifying_values = {
-        signal_key: candidate_values[signal_key]
-        for signal_key, definition in BREADTH_CONTRIBUTOR_SIGNALS.items()
-        if getattr(signals, definition.signal_attribute)
-    }
-
-    return SymbolBreadthEvaluation(
-        signals=signals,
-        daily_change_pct=(daily_return * 100.0 if _finite(daily_return) else None),
-        qualifying_values=MappingProxyType(qualifying_values),
+    return SymbolBreadthDates(
+        eligibility={name: eligibility[name] for name in _ELIGIBILITY_FIELDS},
+        signals={name: signals[name] for name in _SIGNAL_FIELDS},
+        daily_return=daily_return,
+        contributor_values={
+            signal_key: candidate_values[signal_key]
+            for signal_key in BREADTH_CONTRIBUTOR_SIGNALS
+        },
+        qualifying=np.logical_or.reduce(
+            [
+                signals[definition.signal_attribute]
+                for definition in BREADTH_CONTRIBUTOR_SIGNALS.values()
+            ]
+        ),
     )
+
+
+def evaluate_symbol_at(
+    feature_frame: pd.DataFrame,
+    calculation_date: date,
+    policy: BreadthFormulaPolicy,
+    market_policy: BreadthMarketPolicy,
+    *,
+    stockbee_currency_matches: bool = True,
+) -> SymbolBreadthEvaluation:
+    return evaluate_symbol_dates(
+        feature_frame,
+        (calculation_date,),
+        policy,
+        market_policy,
+        stockbee_currency_matches=stockbee_currency_matches,
+    ).evaluation_at(0)
 
 
 def signal_flags_at(

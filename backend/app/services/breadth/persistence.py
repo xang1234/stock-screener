@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from datetime import date
 
+from sqlalchemy import insert, select
 from sqlalchemy.orm import Session
 
 from app.models.breadth_contributor import (
@@ -18,6 +19,7 @@ from .contributors import (
     CONTRIBUTOR_RETENTION_SESSIONS,
     contributor_calculation_signature,
     reconcile_contributor_counts,
+    retained_contributor_dates,
 )
 from .types import (
     CURRENT_BREADTH_CALCULATION_REVISION,
@@ -104,7 +106,7 @@ class BreadthPersistence:
             )
             self._db.flush()
             if contributor_snapshot is not None:
-                self._replace_snapshot_without_commit(contributor_snapshot)
+                self._replace_retained_snapshots_without_commit((contributor_snapshot,))
             else:
                 self._delete_snapshot_without_commit(
                     result.market,
@@ -163,10 +165,10 @@ class BreadthPersistence:
                 )
             self._db.flush()
             if contributor_snapshots_by_date is not None:
-                for result in ordered_results:
-                    self._replace_snapshot_without_commit(
-                        contributor_snapshots_by_date[result.calculation_date]
-                    )
+                self._replace_retained_snapshots_without_commit(
+                    contributor_snapshots_by_date[result.calculation_date]
+                    for result in ordered_results
+                )
             else:
                 for result in ordered_results:
                     self._delete_snapshot_without_commit(
@@ -256,16 +258,52 @@ class BreadthPersistence:
                     )
 
         try:
-            records = tuple(
-                self._replace_snapshot_without_commit(snapshot)
-                for snapshot in ordered_snapshots
-            )
+            records = self._replace_retained_snapshots_without_commit(ordered_snapshots)
             self._db.commit()
         except Exception:
             self._db.rollback()
             raise
         self._prune_market(next(iter(markets)))
         return records
+
+    def retained_contributor_dates(
+        self,
+        market: str,
+        dates: Iterable[date],
+    ) -> frozenset[date]:
+        stored = self._db.scalars(
+            select(MarketBreadthContributorSnapshot.date)
+            .where(MarketBreadthContributorSnapshot.market == market)
+            .order_by(MarketBreadthContributorSnapshot.date.desc())
+            .limit(CONTRIBUTOR_RETENTION_SESSIONS)
+        )
+        return retained_contributor_dates(stored, dates)
+
+    def _replace_retained_snapshots_without_commit(
+        self,
+        snapshots: Iterable[BreadthContributorSnapshotResult],
+    ) -> tuple[MarketBreadthContributorSnapshot, ...]:
+        """Write only snapshots that survive pruning; drop stored ones that would not."""
+        by_market: dict[str, list[BreadthContributorSnapshotResult]] = {}
+        for snapshot in snapshots:
+            by_market.setdefault(snapshot.market, []).append(snapshot)
+        records: list[MarketBreadthContributorSnapshot] = []
+        for market, market_snapshots in by_market.items():
+            dates = {snapshot.calculation_date for snapshot in market_snapshots}
+            retained = self.retained_contributor_dates(market, dates)
+            for stale in self._db.scalars(
+                select(MarketBreadthContributorSnapshot).where(
+                    MarketBreadthContributorSnapshot.market == market,
+                    MarketBreadthContributorSnapshot.date.in_(dates - retained),
+                )
+            ):
+                self._db.delete(stale)
+            records.extend(
+                self._replace_snapshot_without_commit(snapshot)
+                for snapshot in market_snapshots
+                if snapshot.calculation_date in retained
+            )
+        return tuple(records)
 
     def _replace_snapshot_without_commit(
         self,
@@ -282,18 +320,23 @@ class BreadthPersistence:
             calculation_revision=snapshot.calculation_revision,
             schema_id=snapshot.schema_id,
         )
-        record.contributors = [
-            MarketBreadthContributor(
-                symbol=contributor.symbol,
-                company_name=contributor.company_name,
-                ibd_industry_group=contributor.ibd_industry_group,
-                daily_change_pct=contributor.daily_change_pct,
-                signals_json=dict(contributor.signals),
-            )
-            for contributor in snapshot.contributors
-        ]
         self._db.add(record)
         self._db.flush()
+        if snapshot.contributors:
+            self._db.execute(
+                insert(MarketBreadthContributor.__table__),
+                [
+                    {
+                        "snapshot_id": record.id,
+                        "symbol": contributor.symbol,
+                        "company_name": contributor.company_name,
+                        "ibd_industry_group": contributor.ibd_industry_group,
+                        "daily_change_pct": contributor.daily_change_pct,
+                        "signals_json": dict(contributor.signals),
+                    }
+                    for contributor in snapshot.contributors
+                ],
+            )
         return record
 
     def _delete_snapshot_without_commit(

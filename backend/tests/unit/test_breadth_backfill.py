@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pandas as pd
@@ -1193,8 +1194,6 @@ def _mover_df(end_date: date, periods: int = 80) -> pd.DataFrame:
 @pytest.fixture
 def contributor_writes(monkeypatch):
     """Count contributor INSERT statements and the metadata dates loaded."""
-    from types import SimpleNamespace
-
     from sqlalchemy import event
     from sqlalchemy.engine import Engine
 
@@ -1245,8 +1244,6 @@ def _mover_backfill_db(existing_snapshot_dates=()):
 
 
 def _expected_mover_signature(frame: pd.DataFrame, calculation_date: date) -> str:
-    from types import SimpleNamespace
-
     closes = frame["Adj Close"]
     position = frame.index.get_loc(pd.Timestamp(calculation_date))
     change = (closes.iloc[position] / closes.iloc[position - 1] - 1.0) * 100.0
@@ -1349,3 +1346,34 @@ def test_contributor_only_backfill_writes_only_retained_sessions(
             MarketBreadthContributorSnapshot.date
         )
     ] == list(_MOVER_SESSIONS[-20:])
+
+
+def test_dates_outside_retention_keep_no_stale_snapshot_before_pruning(monkeypatch):
+    from app.services.breadth.persistence import BreadthPersistence
+
+    db = _mover_backfill_db(_MOVER_SESSIONS)
+    monkeypatch.setattr(BreadthPersistence, "_prune_market", lambda self, market: None)
+    price_cache = MagicMock()
+    price_cache.get_many_cached_only_fresh.return_value = dict.fromkeys(
+        _MOVERS, _mover_df(_MOVER_END)
+    )
+
+    BreadthCalculatorService(db, price_cache).backfill_range(
+        _MOVER_SESSIONS[0], _MOVER_SESSIONS[-1], trading_dates=list(_MOVER_SESSIONS)
+    )
+
+    signatures = {
+        row.date: row.contributor_calculation_signature
+        for row in db.query(MarketBreadth).all()
+    }
+    snapshots = db.query(MarketBreadthContributorSnapshot).all()
+    assert sorted(snapshot.date for snapshot in snapshots) == list(_MOVER_SESSIONS[-20:])
+    for snapshot in snapshots:
+        assert contributor_calculation_signature(
+            SimpleNamespace(
+                symbol=row.symbol,
+                daily_change_pct=row.daily_change_pct,
+                signals=row.signals_json,
+            )
+            for row in snapshot.contributors
+        ) == signatures[snapshot.date]
