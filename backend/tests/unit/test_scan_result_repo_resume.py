@@ -1,0 +1,138 @@
+"""SqlScanResultRepository behavior a resumed bulk scan depends on.
+
+Runs on the shared test database: SQLite by default, PostgreSQL with
+``STOCKSCANNER_TEST_ALLOW_POSTGRES=1``.
+"""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+from sqlalchemy import event
+
+from app.domain.relative_strength import BALANCED_RS_FORMULA_VERSION
+from app.domain.scanning.ports import ScanResultRsAudit
+from app.infra.db.repositories.scan_result_repo import SqlScanResultRepository
+from app.models.scan_result import Scan, ScanResult
+
+
+@pytest.fixture
+def repo(db_session):
+    db_session.add_all(
+        [Scan(scan_id="s1", status="running"), Scan(scan_id="s2", status="completed")]
+    )
+    db_session.commit()
+    return SqlScanResultRepository(db_session)
+
+
+def _raw(score: float, *, passes: bool = True, **extra) -> dict:
+    return {
+        "composite_score": score,
+        "rating": "Buy" if passes else "Pass",
+        "passes_template": passes,
+        "current_price": 10.0,
+        **extra,
+    }
+
+
+def _rows(db_session, scan_id: str = "s1") -> list[tuple[str, float]]:
+    return sorted(
+        db_session.query(ScanResult.symbol, ScanResult.composite_score)
+        .filter(ScanResult.scan_id == scan_id)
+        .all()
+    )
+
+
+def test_persisting_a_symbol_again_replaces_its_row(db_session, repo):
+    repo.persist_orchestrator_results("s1", [("AAPL", _raw(10.0))])
+    db_session.commit()
+    repo.persist_orchestrator_results("s1", [("AAPL", _raw(30.0))])
+    db_session.commit()
+
+    assert _rows(db_session) == [("AAPL", 30.0)]
+
+
+def test_a_symbol_repeated_within_one_batch_keeps_the_last_result(db_session, repo):
+    written = repo.persist_orchestrator_results(
+        "s1",
+        [("AAPL", _raw(10.0)), ("MSFT", _raw(20.0)), ("aapl", _raw(30.0))],
+    )
+    db_session.commit()
+
+    assert written == 2
+    assert _rows(db_session) == [("AAPL", 30.0), ("MSFT", 20.0)]
+
+
+def test_the_same_symbol_in_two_scans_keeps_both_rows(db_session, repo):
+    repo.persist_orchestrator_results("s1", [("AAPL", _raw(10.0))])
+    repo.persist_orchestrator_results("s2", [("AAPL", _raw(20.0))])
+    db_session.commit()
+
+    assert _rows(db_session, "s1") == [("AAPL", 10.0)]
+    assert _rows(db_session, "s2") == [("AAPL", 20.0)]
+
+
+def test_resume_checkpoint_reads_persisted_symbols_and_passes(db_session, repo):
+    repo.persist_orchestrator_results(
+        "s1",
+        [
+            ("AAPL", _raw(80.0)),
+            ("MSFT", _raw(40.0, passes=False)),
+            ("NVDA", _raw(90.0)),
+        ],
+    )
+    repo.persist_orchestrator_results("s2", [("TSLA", _raw(70.0))])
+    db_session.commit()
+
+    assert repo.list_symbols_by_scan_id("s1") == frozenset({"AAPL", "MSFT", "NVDA"})
+    assert repo.count_passed_by_scan_id("s1") == 2
+    assert repo.list_symbols_by_scan_id("missing") == frozenset()
+    assert repo.count_passed_by_scan_id("missing") == 0
+
+
+def test_rs_audits_come_from_sql_without_loading_details(db_session, repo):
+    repo.persist_orchestrator_results(
+        "s1",
+        [
+            (
+                "NVDA",
+                _raw(
+                    90.0,
+                    rs_formula_version=BALANCED_RS_FORMULA_VERSION,
+                    market_rs_run_id=42,
+                ),
+            ),
+            ("AAPL", _raw(80.0, rs_formula_version="legacy-linear-v1")),
+            ("MSFT", _raw(70.0, rs_formula_version="  ", market_rs_run_id=None)),
+            ("AMD", _raw(60.0)),
+        ],
+    )
+    repo.persist_orchestrator_results(
+        "s2", [("TSLA", _raw(50.0, rs_formula_version="other", market_rs_run_id=7))]
+    )
+    db_session.commit()
+
+    statements: list[str] = []
+
+    def _record(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    bind = db_session.get_bind()
+    event.listen(bind, "before_cursor_execute", _record)
+    try:
+        audits = repo.list_rs_audits_by_scan_id("s1")
+    finally:
+        event.remove(bind, "before_cursor_execute", _record)
+
+    assert sorted(audits, key=lambda audit: audit.symbol) == [
+        ScanResultRsAudit(symbol="AAPL", formula_version="legacy-linear-v1", run_id=None),
+        ScanResultRsAudit(symbol="AMD", formula_version=None, run_id=None),
+        ScanResultRsAudit(symbol="MSFT", formula_version=None, run_id=None),
+        ScanResultRsAudit(
+            symbol="NVDA", formula_version=BALANCED_RS_FORMULA_VERSION, run_id=42
+        ),
+    ]
+    (select,) = [sql for sql in statements if "scan_results" in sql]
+    # Only JSON paths into details are read; the whole blob never leaves the DB.
+    assert re.search(r"scan_results\.details(?!\s*->)", select) is None

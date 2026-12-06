@@ -278,6 +278,8 @@ class ScanResult(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     __table_args__ = (
+        # One row per symbol per scan: a resumed or retried chunk upserts onto it.
+        Index("uq_scan_results_scan_id_symbol", "scan_id", "symbol", unique=True),
         Index("idx_scan_result_score", "scan_id", "composite_score"),
         Index("idx_symbol_scan", "symbol", "scan_id"),
         # Phase 3.3: Composite indexes for filtering
