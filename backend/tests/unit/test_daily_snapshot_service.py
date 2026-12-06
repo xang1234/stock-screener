@@ -1145,26 +1145,29 @@ async def test_daily_snapshot_request_uses_one_database_session(monkeypatch):
     assert len(sessions) == 1
 
 
-def test_daily_snapshot_endpoint_builds_in_one_uow_and_answers_304(monkeypatch):
+def test_daily_snapshot_endpoint_builds_once_and_answers_304(monkeypatch):
     import app.api.v1.market_scan as market_scan
 
     _clear_daily_snapshot_memory_cache()
     payload = TestDailySnapshotResponseSchema._payload()
-    entered = []
+    builds = []
 
     class FakeUow:
+        session = object()
+
         def __enter__(self):
-            entered.append(True)
             return self
 
         def __exit__(self, *_exc):
             return None
 
+    def build(db, **kwargs):
+        builds.append((db, kwargs["uow"].session))
+        return payload
+
     monkeypatch.setattr(market_scan, "latest_completed_scan", lambda _db, _m: None)
     monkeypatch.setattr(market_scan, "derived_outputs_version", lambda _db, _m: "v")
-    monkeypatch.setattr(
-        market_scan, "build_daily_snapshot_payload", lambda *_a, **_k: payload
-    )
+    monkeypatch.setattr(market_scan, "build_daily_snapshot_payload", build)
     monkeypatch.setattr(daily_snapshot_service, "get_redis_client", lambda: None)
 
     def get(if_none_match=None):
@@ -1172,7 +1175,6 @@ def test_daily_snapshot_endpoint_builds_in_one_uow_and_answers_304(monkeypatch):
         return market_scan.get_daily_snapshot(
             SimpleNamespace(headers=headers),
             market="US",
-            db=object(),
             uow=FakeUow(),
             use_case=object(),
         )
@@ -1183,9 +1185,9 @@ def test_daily_snapshot_endpoint_builds_in_one_uow_and_answers_304(monkeypatch):
         assert first.status_code == 200
         assert etag == daily_snapshot_etag(first.body.decode())
         assert json.loads(first.body)["scan_id"] == "scan-abc"
-        assert entered == [True]
+        assert builds == [(FakeUow.session, FakeUow.session)]
 
         assert get(etag).status_code == 304
-        assert entered == [True]  # served from memory, no rebuild
+        assert len(builds) == 1  # served from memory, no rebuild
     finally:
         _clear_daily_snapshot_memory_cache()

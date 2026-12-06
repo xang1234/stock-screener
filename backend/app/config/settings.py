@@ -143,6 +143,9 @@ class Settings(BaseSettings):
     # keep the product comfortably under Postgres max_connections (default 100).
     db_pool_size: int = 5
     db_max_overflow: int = 5
+    # Replace pooled connections older than this, before a server, proxy or
+    # NAT idle timeout drops them.
+    db_pool_recycle: int = 1800
 
     # Server
     api_host: str = "0.0.0.0"

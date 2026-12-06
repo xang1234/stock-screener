@@ -1,9 +1,10 @@
 """DB-polling implementation of the CancellationToken port.
 
 Checks the scan's status column to detect user-initiated cancellation.
-Uses a single reusable session with ``expire_all()`` to get fresh reads
-without the overhead of opening/closing a session per check (avoids
-hundreds of session cycles on a 9000-stock scan).
+Reuses one session for the whole scan and ends its read transaction after
+every check, so the connection goes back to the pool between polls instead
+of sitting IDLE IN TRANSACTION for the length of the scan, and each poll
+reads a fresh snapshot.
 
 Fail-open: returns ``False`` on DB errors so the scan continues
 rather than being silently killed by an infrastructure glitch.
@@ -30,8 +31,6 @@ class DbCancellationToken(CancellationToken):
 
     def is_cancelled(self) -> bool:
         try:
-            # Invalidate the identity map so the next query hits the DB
-            self._session.expire_all()
             status = (
                 self._session.query(Scan.status)
                 .filter(Scan.scan_id == self._scan_id)
@@ -44,8 +43,10 @@ class DbCancellationToken(CancellationToken):
                 self._scan_id,
                 exc_info=True,
             )
-            # The session is reused for the whole scan, and an aborted
-            # transaction rejects every later query until it is rolled back.
+            return False  # fail-open: don't cancel on error
+        finally:
+            # Also clears an aborted transaction, which would otherwise reject
+            # every later check.
             try:
                 self._session.rollback()
             except Exception:
@@ -54,7 +55,6 @@ class DbCancellationToken(CancellationToken):
                     self._scan_id,
                     exc_info=True,
                 )
-            return False  # fail-open: don't cancel on error
 
     def close(self) -> None:
         """Close the reusable session. Call in a finally block."""

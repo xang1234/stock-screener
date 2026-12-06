@@ -293,6 +293,7 @@ class TestSerializedDataFetchDecorator:
             "app.tasks.cache_tasks.retry_failed_price_symbols",
             "app.tasks.cache_tasks.force_refresh_stale_intraday",
             "app.tasks.cache_tasks.smart_refresh_cache",
+            "app.tasks.daily_market_pipeline_tasks.ensure_benchmark_prices",
             "app.tasks.fundamentals_tasks.refresh_all_fundamentals",
             "app.tasks.universe_tasks.refresh_stock_universe",
             "app.tasks.universe_tasks.refresh_sp500_membership",
@@ -300,6 +301,7 @@ class TestSerializedDataFetchDecorator:
     )
     def test_every_serialized_task_has_parent_process_recovery(self, task_name):
         import app.tasks.cache_tasks  # noqa: F401
+        import app.tasks.daily_market_pipeline_tasks  # noqa: F401
         import app.tasks.fundamentals_tasks  # noqa: F401
         import app.tasks.universe_tasks  # noqa: F401
         from app.celery_app import celery_app

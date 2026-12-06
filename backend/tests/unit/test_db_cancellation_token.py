@@ -40,9 +40,6 @@ class _AbortedTransactionSession:
         self.aborted = False
         self.rollbacks = 0
 
-    def expire_all(self) -> None:
-        pass
-
     def query(self, *_args):
         if self.fail_next_query or self.aborted:
             self.fail_next_query = False
@@ -72,24 +69,6 @@ class TestDbCancellationToken:
 
     def test_returns_false_when_completed(self):
         token, _ = _make_token(status="completed")
-        assert token.is_cancelled() is False
-
-    def test_expire_all_called_before_query(self):
-        """Ensures the identity map is busted so we get a fresh DB read."""
-        token, mock_session = _make_token()
-
-        token.is_cancelled()
-
-        mock_session.expire_all.assert_called_once()
-        # expire_all should be called BEFORE the query
-        calls = [c[0] for c in mock_session.method_calls]
-        assert calls.index("expire_all") < calls.index("query")
-
-    def test_fail_open_on_db_error(self):
-        """DB errors should NOT cancel the scan (fail-open)."""
-        token, mock_session = _make_token()
-        mock_session.expire_all.side_effect = RuntimeError("connection lost")
-
         assert token.is_cancelled() is False
 
     def test_fail_open_on_query_error(self):
