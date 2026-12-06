@@ -108,6 +108,28 @@ def test_a_market_with_no_active_rows_keeps_its_cache():
     assert {k.decode() for k in redis.keys} == {"price:HK:0700.HK:recent"}
 
 
+def test_symbol_keys_are_judged_by_the_symbols_universe_market():
+    # price:<SYMBOL>:<suffix> carries no market; the universe row supplies it.
+    keys = {"price:0700.HK:recent", "price:0700.HK:fetch_meta", "price:OLDCO:recent"}
+
+    cleaned, left = _clean([("AAPL", True), ("0005.HK", True), ("0700.HK", False), ("OLDCO", False)], keys)
+    assert (cleaned, left) == (2, set())
+
+    # HK has no active rows (mid-replacement): its symbols' keys stay.
+    cleaned, left = _clean([("AAPL", True), ("0700.HK", False), ("OLDCO", False)], keys)
+    assert (cleaned, left) == (1, {"price:0700.HK:recent", "price:0700.HK:fetch_meta"})
+
+
+def test_symbol_keys_of_a_symbol_without_a_universe_row_are_left_to_expire():
+    # A snapshot import dropped the row, so the symbol's market is unknown.
+    redis = _Redis({"price:9999.HK:recent"})
+    with patch("app.services.redis_pool.get_redis_client", return_value=redis):
+        cleaned = cache_tasks._cleanup_orphaned_price_cache(_u([("AAPL", True), ("0005.HK", True)]), {"9999.HK"})
+
+    assert cleaned == 0
+    assert {k.decode() for k in redis.keys} == {"price:9999.HK:recent"}
+
+
 def test_former_symbols_come_from_universe_status_events():
     db = MagicMock()
     db.query.return_value.distinct.return_value = [("9999.hk",), ("OLDCO",)]
