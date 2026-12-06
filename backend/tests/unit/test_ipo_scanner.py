@@ -126,7 +126,7 @@ def test_ipo_scoring():
                 logger.info(f"  Days Since IPO: {details.get('days_since_ipo', 'N/A')}")
                 logger.info(f"  Age Category: {details.get('ipo_age_category', 'N/A')}")
                 logger.info(f"  Gain Since IPO: {details.get('gain_since_ipo_pct', 'N/A')}%")
-                logger.info(f"  Volatility: {details.get('volatility_pct', 'N/A')}%")
+                logger.info(f"  Daily volatility: {details.get('daily_volatility_pct', 'N/A')}%")
                 logger.info(f"  Volume Trend: {details.get('volume_trend', 'N/A')}")
 
             if 'error' in result:
