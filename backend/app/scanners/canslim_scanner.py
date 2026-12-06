@@ -131,7 +131,7 @@ class CANSLIMScanner(BaseStockScreener):
             c_result = self._check_current_earnings(quarterly_growth)
             a_result = self._check_annual_earnings(quarterly_growth)
             n_result = self._check_new_highs(current_price, prices)
-            s_result = self._check_supply_demand(prices, volumes)
+            s_result = self._check_supply_demand(prices_chrono, volumes_chrono)
             l_result = self._check_leader(rs_ratings["rs_rating"])
             i_result = self._check_institutional(fundamentals)
 
@@ -327,7 +327,8 @@ class CANSLIMScanner(BaseStockScreener):
         """
         S - Supply and Demand (15 points).
 
-        Volume on up days should exceed volume on down days.
+        Volume on up days should exceed volume on down days over the last
+        50 sessions. ``prices`` and ``volumes`` are chronological (oldest first).
 
         Scoring:
         - Ratio >= 1.5: 15 points
@@ -336,21 +337,15 @@ class CANSLIMScanner(BaseStockScreener):
         - Ratio < 1.1: proportional
         """
         try:
-            # Calculate daily price changes
-            price_changes = prices.diff()
+            recent_changes = prices.diff().tail(50)
+            recent_volumes = volumes.tail(50)
 
-            # Last 50 days for recent pattern
-            recent_changes = price_changes.head(50)
-            recent_volumes = volumes.head(50)
+            up_volume = recent_volumes[recent_changes > 0].sum()
+            down_volume = recent_volumes[recent_changes < 0].sum()
 
-            # Volume on up days vs down days
-            up_days = recent_changes > 0
-            down_days = recent_changes < 0
-
-            up_volume = recent_volumes[up_days].sum() if up_days.any() else 0
-            down_volume = recent_volumes[down_days].sum() if down_days.any() else 1  # Avoid division by zero
-
-            volume_ratio = up_volume / down_volume if down_volume > 0 else 0
+            # ponytail: 1-share floor, like readiness.py's epsilon, so a window
+            # with no selling volume scores as full demand instead of 0.
+            volume_ratio = up_volume / max(down_volume, 1)
 
             # Calculate points
             if volume_ratio >= 1.5:
