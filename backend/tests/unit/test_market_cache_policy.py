@@ -188,13 +188,27 @@ def test_fundamentals_bulk_db_fallback_warms_market_scoped_keys(monkeypatch):
     assert stored == [("0700.HK", result["0700.HK"], "HK")]
 
 
-def test_price_cache_invalidate_clears_market_and_us_keys_with_fetch_meta():
+def test_price_cache_invalidate_clears_market_and_us_keys_preserving_fetch_meta():
     redis = _MutableRedis()
     service = PriceCacheService(redis_client=redis, session_factory=lambda: None)
 
     service.invalidate_cache("0700.HK", market="HK")
 
-    # Readers check fetch_meta under the market key and the legacy US key.
+    # Ordinary invalidation keeps fetch_meta so partial intraday bars stay detectable.
+    assert sorted(redis.deleted) == sorted(
+        f"price:{namespace}:0700.HK:{part}"
+        for namespace in ("HK", "US")
+        for part in ("recent", "last_update")
+    )
+
+
+def test_price_cache_invalidate_symbols_clears_fetch_meta_when_requested():
+    redis = _MutableRedis()
+    service = PriceCacheService(redis_client=redis, session_factory=lambda: None)
+
+    service.invalidate_symbols(["0700.HK"], market="HK", include_fetch_meta=True)
+
+    # Guarded bundle invalidation clears fetch_meta under both HK and US namespaces.
     assert sorted(redis.deleted) == sorted(
         f"price:{namespace}:0700.HK:{part}"
         for namespace in ("HK", "US")
