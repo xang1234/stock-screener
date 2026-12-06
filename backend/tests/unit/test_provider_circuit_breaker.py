@@ -364,6 +364,36 @@ class TestRedisKeys:
             assert ttl_less_keys() == []
             assert breaker.check("finviz", "US") == "closed"
 
+    def test_probe_acquisition_refreshes_state_key_ttl(self, redis_breaker, redis_client, monkeypatch):
+        clock = _fake_clock(monkeypatch)
+        with patch("app.services.provider_circuit_breaker.settings") as s:
+            s.circuit_breaker_enabled = True
+            s.circuit_breaker_threshold = 1
+            s.circuit_breaker_cooldown_us = 60
+            breaker = redis_breaker()
+            breaker.record_429("finviz", "US")
+            state_key = breaker.state_key("finviz", "US")
+            probe_key = breaker.probe_key("finviz", "US")
+            # Simulate the state key being close to expiry when cooldown elapses.
+            redis_client.expire(state_key, 2)
+            clock.now = 1060.0
+            assert breaker.check("finviz", "US") == "half_open_probe"
+            assert redis_client.ttl(state_key) >= redis_client.ttl(probe_key)
+
+    def test_release_probe_frees_slot_without_reopening(self, new_breaker, monkeypatch):
+        clock = _fake_clock(monkeypatch)
+        with patch("app.services.provider_circuit_breaker.settings") as s:
+            s.circuit_breaker_enabled = True
+            s.circuit_breaker_threshold = 1
+            s.circuit_breaker_cooldown_us = 60
+            breaker = new_breaker()
+            breaker.record_429("finviz", "US")
+            clock.now = 1060.0
+            assert breaker.check("finviz", "US") == "half_open_probe"
+            assert breaker.check("finviz", "US") == "open"
+            breaker.release_probe("finviz", "US")
+            assert breaker.check("finviz", "US") == "half_open_probe"
+
 
 class TestKeyHelpers:
     def test_state_key_format(self):

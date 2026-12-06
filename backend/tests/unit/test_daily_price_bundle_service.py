@@ -558,6 +558,61 @@ def test_import_daily_price_bundle_keeps_keys_flagging_a_newer_partial_bar(tmp_p
     db.close()
 
 
+def test_import_daily_price_bundle_keeps_keys_when_symbol_bars_lag_bundle_as_of_date(tmp_path):
+    session_factory = _make_session()
+    db = session_factory()
+    # Local DB already holds Friday's partial bar flagged by Redis fetch_meta,
+    # while the Friday bundle only carries Thursday's bar for this symbol.
+    db.add(_price_row("0700.HK", date(2026, 4, 17), 305.0))
+    db.commit()
+    stale = {f"price:HK:0700.HK:{part}": b"partial" for part in ("recent", "fetch_meta")}
+    redis_client = _DictRedis(stale)
+    price_cache = PriceCacheService(redis_client=redis_client, session_factory=session_factory)
+    service = DailyPriceBundleService()
+    bundle_path = tmp_path / "daily-price-hk-lagging.json"
+    bundle_path.write_text(
+        json.dumps(
+            {
+                "schema_version": service.DAILY_PRICE_BUNDLE_SCHEMA_VERSION,
+                "market": "HK",
+                "generated_at": "2026-04-17T12:00:00Z",
+                "as_of_date": "2026-04-17",
+                "bar_period": service.DAILY_PRICE_BAR_PERIOD,
+                "source_revision": "daily_prices_hk:20260417120000",
+                "symbol_count": 1,
+                "rows": [{"symbol": "0700.HK", "prices": [_bundle_price(day="2026-04-16")]}],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    service.import_daily_price_bundle(db, input_path=bundle_path, price_cache=price_cache)
+
+    assert redis_client.values == stale
+    db.close()
+
+
+def test_import_daily_price_bundle_survives_post_commit_invalidation_error(monkeypatch, tmp_path):
+    session_factory = _make_session()
+    db = session_factory()
+    price_cache = PriceCacheService(redis_client=_DictRedis({}), session_factory=session_factory)
+    service = DailyPriceBundleService()
+    monkeypatch.setattr(
+        service,
+        "_symbols_without_rows_after",
+        MagicMock(side_effect=RuntimeError("db connection dropped")),
+    )
+    bundle_path = tmp_path / "daily-price-hk.json"
+    _write_hk_bundle(service, bundle_path)
+
+    result = service.import_daily_price_bundle(db, input_path=bundle_path, price_cache=price_cache)
+
+    assert result["imported_symbols"] == 1
+    db.rollback()
+    assert db.query(StockPrice).filter(StockPrice.symbol == "0700.HK").count() == 1
+    db.close()
+
+
 def test_import_daily_price_bundle_keeps_committed_rows_when_redis_is_down(tmp_path):
     session_factory = _make_session()
     db = session_factory()

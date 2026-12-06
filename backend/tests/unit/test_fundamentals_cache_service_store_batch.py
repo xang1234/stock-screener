@@ -19,8 +19,9 @@ MALFORMED = {"pe_ratio": {"not": "a number"}}
 
 
 class _FakeRedis:
-    def __init__(self):
+    def __init__(self, events=None):
         self.data = {}
+        self.events = events
 
     def setex(self, key, _ttl, value):
         self.data[key] = value
@@ -44,6 +45,8 @@ class _FakePipeline:
         self._ops.append(args)
 
     def execute(self):
+        if self._redis.events is not None:
+            self._redis.events.append("redis_exec")
         for args in self._ops:
             self._redis.setex(*args)
         return [True] * len(self._ops)
@@ -110,13 +113,18 @@ def test_store_batch_commits_once_per_chunk_and_caches_after_commit():
     )
     db.commit()
     db.close()
-    commits, selects = [], []
+    commits, selects, events = [], [], []
+    redis.events = events
 
     def record_select(_conn, _cursor, statement, *_rest):
         if statement.lstrip().upper().startswith("SELECT"):
             selects.append(statement)
 
-    event.listen(engine, "commit", lambda _conn: commits.append(1))
+    def record_commit(_conn):
+        commits.append(1)
+        events.append("commit")
+
+    event.listen(engine, "commit", record_commit)
     event.listen(engine, "before_cursor_execute", record_select)
 
     persisted = service.store_batch(
@@ -129,6 +137,7 @@ def test_store_batch_commits_once_per_chunk_and_caches_after_commit():
     # Two chunks: one commit each, and one query apiece for existing
     # fundamentals and universe rows, not one per symbol.
     assert (len(commits), len(selects)) == (2, 4)
+    assert events == ["commit", "redis_exec", "commit", "redis_exec"]
     assert persisted == symbols
     assert _stored_symbols(factory) == symbols
     assert _cached_symbols(service, redis, symbols) == symbols
@@ -149,6 +158,34 @@ def test_store_batch_isolates_a_row_the_database_rejects():
 
     persisted = service.store_batch(items, market_by_symbol={s: "US" for s in items}, skip_ownership=True)
 
+    assert persisted == ["AAPL", "MSFT"]
+    assert _stored_symbols(factory) == ["AAPL", "MSFT"]
+    assert _cached_symbols(service, redis, list(items)) == ["AAPL", "MSFT"]
+
+
+def test_store_batch_retries_per_symbol_when_preload_select_fails():
+    service, factory, redis, engine = _service()
+    items = {
+        "AAPL": {"pe_ratio": 20.0},
+        "MSFT": {"pe_ratio": 30.0},
+    }
+    failed_once = False
+
+    def fail_first_select(_conn, _cursor, statement, *_rest):
+        nonlocal failed_once
+        if not failed_once and statement.lstrip().upper().startswith("SELECT"):
+            failed_once = True
+            raise RuntimeError("transient read error")
+
+    event.listen(engine, "before_cursor_execute", fail_first_select)
+    try:
+        persisted = service.store_batch(
+            items, market_by_symbol={s: "US" for s in items}, skip_ownership=True
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", fail_first_select)
+
+    assert failed_once is True
     assert persisted == ["AAPL", "MSFT"]
     assert _stored_symbols(factory) == ["AAPL", "MSFT"]
     assert _cached_symbols(service, redis, list(items)) == ["AAPL", "MSFT"]

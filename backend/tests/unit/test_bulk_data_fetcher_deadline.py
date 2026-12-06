@@ -67,3 +67,37 @@ def test_a_batch_stops_at_the_deadline_between_symbols(monkeypatch):
     assert fetched == ["A", "B"]
     assert sorted(results) == ["A", "B"]
     assert progress == [(2, 4)]
+
+
+def test_deadline_before_first_symbol_releases_half_open_probe_without_reopening(monkeypatch):
+    from unittest.mock import MagicMock
+    import app.services.provider_circuit_breaker as breaker_module
+
+    # First monotonic() check (before breaker.check) is before the deadline;
+    # the second check (before symbol 0) is past it.
+    times = iter([10.0, 20.0])
+    monkeypatch.setattr(bulk_module.time, "monotonic", lambda: next(times))
+    monkeypatch.setattr(
+        bulk_module,
+        "_new_yf_tickers",
+        lambda symbols: SimpleNamespace(tickers={s: _NoYahoo() for s in symbols.split()}),
+    )
+    breaker = MagicMock()
+    breaker.check.return_value = "half_open_probe"
+    monkeypatch.setattr(breaker_module, "get_circuit_breaker", lambda: breaker)
+    fetcher = BulkDataFetcher(rate_limiter=SimpleNamespace(wait=lambda *a, **k: None))
+
+    results = fetcher.fetch_batch_fundamentals(
+        ["A", "B"],
+        batch_size=2,
+        include_quarterly=False,
+        delay_between_batches=0,
+        delay_per_ticker=0,
+        market="US",
+        deadline=15.0,
+    )
+
+    assert results == {}
+    breaker.record_429.assert_not_called()
+    breaker.record_success.assert_not_called()
+    breaker.release_probe.assert_called_once_with("yfinance", "US")
