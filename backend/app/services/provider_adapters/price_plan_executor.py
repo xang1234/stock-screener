@@ -44,6 +44,7 @@ class PriceFetcher(Protocol):
         symbols: list[str],
         *,
         period: str,
+        progress_callback: Callable[[int], None] | None = None,
     ) -> dict[str, dict[str, Any]]:
         ...
 
@@ -52,6 +53,7 @@ class PriceFetcher(Protocol):
         symbols: list[str],
         *,
         period: str,
+        progress_callback: Callable[[int], None] | None = None,
     ) -> dict[str, dict[str, Any]]:
         ...
 
@@ -108,6 +110,7 @@ class PriceProviderPlanExecutor:
                     start_batch_size=start_batch_size,
                     market=market,
                     plan=plan,
+                    progress_callback=progress_callback,
                 )
             if step.provider == PROVIDER_KRX:
                 return self._fetch_krx(
@@ -116,6 +119,7 @@ class PriceProviderPlanExecutor:
                     start_batch_size=start_batch_size,
                     market=market,
                     plan=plan,
+                    progress_callback=progress_callback,
                 )
             if step.provider == PROVIDER_YFINANCE:
                 return self._fetch_yfinance(
@@ -241,7 +245,11 @@ class PriceProviderPlanExecutor:
         plan: ProviderDataPlan,
         progress_callback: Callable[[int], None] | None = None,
     ) -> dict[str, dict[str, Any]]:
-        native_results = self._fetcher._fetch_cn_price_batch(symbols, period=period)
+        # The native pass reports progress for every symbol, so the Yahoo
+        # fallback, which re-fetches some of them, reports none.
+        native_results = self._fetcher._fetch_cn_price_batch(
+            symbols, period=period, progress_callback=progress_callback,
+        )
         fallback_symbols = [
             symbol
             for symbol, payload in native_results.items()
@@ -256,7 +264,6 @@ class PriceProviderPlanExecutor:
             period=period,
             start_batch_size=start_batch_size if start_batch_size is not None else plan.step_for(PROVIDER_YFINANCE).batch_size,
             market=market,
-            progress_callback=progress_callback,
         )
         merged = dict(native_results)
         for symbol, fallback_payload in fallback_results.items():
@@ -281,7 +288,10 @@ class PriceProviderPlanExecutor:
         plan: ProviderDataPlan,
         progress_callback: Callable[[int], None] | None = None,
     ) -> dict[str, dict[str, Any]]:
-        krx_results = self._fetcher._fetch_kr_price_batch(symbols, period=period)
+        # As for CN: progress comes from the KRX pass only.
+        krx_results = self._fetcher._fetch_kr_price_batch(
+            symbols, period=period, progress_callback=progress_callback,
+        )
         fallback_symbols = [
             symbol
             for symbol, payload in krx_results.items()
@@ -295,7 +305,6 @@ class PriceProviderPlanExecutor:
             period=period,
             start_batch_size=start_batch_size if start_batch_size is not None else plan.step_for(PROVIDER_YFINANCE).batch_size,
             market=market,
-            progress_callback=progress_callback,
         )
         merged = dict(krx_results)
         for symbol, fallback_payload in fallback_results.items():

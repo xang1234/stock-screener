@@ -5,6 +5,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
 import yfinance as yf
 
 import app.services.provider_circuit_breaker as breaker_module
@@ -192,3 +193,78 @@ def test_unmarketed_price_fetch_never_records_to_the_unchecked_breaker(monkeypat
     )
 
     assert breaker.method_calls == []
+
+
+def _price_result(symbol, error=None, error_kind=None):
+    if error is None:
+        return {"symbol": symbol, "price_data": object(), "has_error": False, "error": None}
+    return {"symbol": symbol, "price_data": None, "has_error": True, "error": error,
+            "error_kind": error_kind}
+
+
+@pytest.mark.parametrize(
+    "outcome, expected",
+    [
+        ("healthy", ["record_success"]),
+        ("a few transient failures", ["record_429"]),
+        ("no provider signal", ["record_429"]),
+        ("raises", ["record_429"]),
+    ],
+)
+def test_price_probe_batch_always_resolves_the_probe(monkeypatch, outcome, expected):
+    # A probe left unreported holds the half-open lock until its lease runs out.
+    breaker = MagicMock()
+    breaker.check.return_value = "half_open_probe"
+    monkeypatch.setattr(breaker_module, "get_circuit_breaker", lambda: breaker)
+    fetcher = BulkDataFetcher(rate_limiter=SimpleNamespace(wait_for_market=lambda *a, **k: None))
+    batch_size = fetcher.MIN_PRICE_BATCH_SIZE
+    symbols = [f"S{i:02d}" for i in range(batch_size)]
+
+    def fake_batch(batch_symbols, *, period, initial_batch_size, market=None):
+        if outcome == "raises":
+            raise RuntimeError("connection reset")
+        if outcome == "a few transient failures":
+            return {s: _price_result(s, "429 rate limited" if s in symbols[:3] else None)
+                    for s in batch_symbols}
+        if outcome == "no provider signal":
+            return {s: _price_result(s, "No data found", "no_price_data") for s in batch_symbols}
+        return {s: _price_result(s) for s in batch_symbols}
+
+    monkeypatch.setattr(fetcher, "_fetch_price_batch_with_retries", fake_batch)
+    def fetch():
+        fetcher._fetch_yfinance_prices_in_batches(
+            symbols, period="2y", start_batch_size=batch_size, market="US",
+        )
+
+    if outcome == "raises":
+        with pytest.raises(RuntimeError):
+            fetch()
+    else:
+        fetch()
+
+    assert [name for name, *_ in breaker.method_calls if name.startswith("record_")] == expected
+
+
+def test_retry_sub_batches_are_paced_like_batches(monkeypatch):
+    events = []
+    fetcher = BulkDataFetcher(
+        rate_limiter=SimpleNamespace(wait=lambda *a, **k: events.append("wait"))
+    )
+    monkeypatch.setattr(time, "sleep", lambda _s: events.append("backoff"))
+    batch_size = fetcher.MIN_PRICE_BATCH_SIZE
+    symbols = [f"S{i:02d}" for i in range(2 * batch_size)]
+
+    def fake_fetch(chunk, period="2y"):
+        first_attempt = not events
+        events.append(f"fetch {len(chunk)}")
+        return {s: _price_result(s, "429 rate limited" if first_attempt else None) for s in chunk}
+
+    monkeypatch.setattr(fetcher, "fetch_batch_prices", fake_fetch)
+    results = fetcher._fetch_price_batch_with_retries(
+        symbols, period="2y", initial_batch_size=len(symbols),
+    )
+
+    assert not any(r["has_error"] for r in results.values())
+    assert events == [
+        f"fetch {2 * batch_size}", "backoff", f"fetch {batch_size}", "wait", f"fetch {batch_size}",
+    ]

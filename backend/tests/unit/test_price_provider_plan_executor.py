@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import date
 
 import pandas as pd
+import pytest
 
 from app.domain.providers.data_plan import (
     DATASET_PRICES,
@@ -10,11 +12,17 @@ from app.domain.providers.data_plan import (
     ProviderDataPlan,
     ProviderPlanStep,
 )
+from app.services.bulk_data_fetcher import BulkDataFetcher
 from app.services.provider_adapters.price_plan_executor import PriceProviderPlanExecutor
 
 
 def _price_df(day: date, close: float) -> pd.DataFrame:
     return pd.DataFrame({"Close": [close]}, index=pd.to_datetime([day]))
+
+
+def _report(progress_callback, symbols) -> None:
+    if progress_callback is not None:
+        progress_callback(len(symbols))
 
 
 class _FakeFetcher:
@@ -43,7 +51,7 @@ class _FakeFetcher:
         market=None,
         progress_callback=None,
     ):
-        del progress_callback
+        _report(progress_callback, symbols)
         self.yfinance_calls.append(
             {
                 "symbols": list(symbols),
@@ -64,14 +72,16 @@ class _FakeFetcher:
             for symbol in symbols
         }
 
-    def _fetch_kr_price_batch(self, symbols, *, period):
+    def _fetch_kr_price_batch(self, symbols, *, period, progress_callback=None):
+        _report(progress_callback, symbols)
         self.krx_calls.append({"symbols": list(symbols), "period": period})
         return {
             symbol: self._build_error_result(symbol, "KRX returned empty price data")
             for symbol in symbols
         }
 
-    def _fetch_cn_price_batch(self, symbols, *, period):
+    def _fetch_cn_price_batch(self, symbols, *, period, progress_callback=None):
+        _report(progress_callback, symbols)
         self.cn_calls.append({"symbols": list(symbols), "period": period})
         return {
             symbol: self._build_error_result(
@@ -142,3 +152,54 @@ def test_executor_falls_back_to_yfinance_for_cn_sse_index_symbol() -> None:
     assert results["000001.SS"]["has_error"] is False
     assert results["000001.SS"]["provider"] == "yfinance"
     assert results["000001.SS"]["fallback_from"] == "akshare_baostock"
+
+
+@pytest.mark.parametrize(
+    "symbol, market",
+    [
+        ("920118.BJ", "CN"),  # native only
+        ("000001.SS", "CN"),  # native, then Yahoo fallback
+        ("005930.KS", "KR"),  # KRX, then Yahoo fallback
+    ],
+)
+def test_native_price_fetch_reports_each_symbol_once(symbol, market) -> None:
+    reported = []
+
+    PriceProviderPlanExecutor(_FakeFetcher()).fetch(
+        [symbol], period="7d", market=market, progress_callback=reported.append,
+    )
+
+    assert sum(reported) == 1
+
+
+@pytest.mark.parametrize(
+    "market, symbols, service_getter",
+    [
+        ("CN", [f"6000{i:02d}.SS" for i in range(30)], "_get_cn_price_service"),
+        ("KR", [f"0059{i:02d}.KS" for i in range(30)], "_get_krx_price_service"),
+    ],
+)
+def test_native_price_batch_reports_progress_before_it_ends(
+    monkeypatch, market, symbols, service_getter,
+) -> None:
+    fetcher = BulkDataFetcher()
+    reported = []
+    reported_at_each_fetch = []
+
+    class FakeNativeService:
+        baostock_session = staticmethod(nullcontext)
+
+        @staticmethod
+        def daily_ohlcv_dataframe(symbol, *, period):
+            reported_at_each_fetch.append(sum(reported))
+            return _price_df(date(2026, 5, 29), 10.0)
+
+    monkeypatch.setattr(fetcher, service_getter, lambda: FakeNativeService())
+
+    results = fetcher.fetch_prices_in_batches(
+        symbols, period="7d", market=market, progress_callback=reported.append,
+    )
+
+    assert not any(payload["has_error"] for payload in results.values())
+    assert sum(reported) == len(symbols)
+    assert reported_at_each_fetch[-1] > 0  # progress moved before the batch finished
