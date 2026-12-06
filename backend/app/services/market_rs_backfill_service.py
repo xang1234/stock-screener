@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.domain.markets import get_market_catalog
 from app.domain.relative_strength import (
     BALANCED_RS_FORMULA_VERSION,
+    HORIZON_SESSIONS,
     balanced_run_has_current_snapshot_contract,
 )
 from app.infra.db.repositories.market_rs_repo import MarketRsRunRepository
@@ -20,7 +21,11 @@ from app.services.benchmark_registry_service import benchmark_registry
 from app.services.canonical_group_ranking_service import CanonicalGroupRankingService
 from app.services.market_calendar_service import MarketCalendarService
 from app.services.market_rs_activation_coverage import MarketRsActivationCoverage
-from app.services.market_rs_inputs import MarketRsInputLoader, MarketRsInputUnavailable
+from app.services.market_rs_inputs import (
+    MarketRsInputLoader,
+    MarketRsInputUnavailable,
+    MarketRsPricePanel,
+)
 from app.services.market_rs_rollout_contracts import (
     BackfillDateResult,
     BackfillReport,
@@ -28,6 +33,8 @@ from app.services.market_rs_rollout_contracts import (
 )
 from app.services.market_rs_snapshot_service import MarketRsSnapshotService
 from app.services.runtime_diagnostics import release_session_memory
+
+LOOKBACK_SESSIONS = max(HORIZON_SESSIONS.values())
 
 
 class MarketRsBackfillService:
@@ -76,16 +83,30 @@ class MarketRsBackfillService:
         through_date: date,
         probe_start_date: date | None = None,
     ) -> date | None:
+        """First session with at least two eligible stocks.
+
+        Eligibility is not monotonic (one missing benchmark bar fails every
+        date anchored on it), so dates are probed in order. Sessions before
+        index LOOKBACK_SESSIONS anchor their oldest horizon before the first
+        benchmark row, so they can never load and are skipped.
+        """
         normalized = normalize_rollout_market(market)
         available_start = self._earliest_available_price_date(db, normalized)
         if available_start is None or available_start > through_date:
             return None
-        if probe_start_date is not None:
-            available_start = max(available_start, probe_start_date)
-        sessions = self.calendar_service.trading_days(
-            normalized,
-            available_start,
-            through_date,
+        sessions = [
+            session_date
+            for session_date in self.calendar_service.trading_days(
+                normalized,
+                available_start,
+                through_date,
+            )[LOOKBACK_SESSIONS:]
+            if probe_start_date is None or session_date >= probe_start_date
+        ]
+        price_panel = MarketRsPricePanel(
+            market=normalized,
+            sessions=sessions,
+            market_calendar=self.calendar_service,
         )
         for session_date in sessions:
             try:
@@ -93,6 +114,7 @@ class MarketRsBackfillService:
                     db,
                     market=normalized,
                     as_of_date=session_date,
+                    price_panel=price_panel,
                 )
             except MarketRsInputUnavailable:
                 continue
@@ -207,6 +229,11 @@ class MarketRsBackfillService:
             )
 
         results: list[BackfillDateResult] = []
+        price_panel = MarketRsPricePanel(
+            market=normalized,
+            sessions=candidates,
+            market_calendar=self.calendar_service,
+        )
         for calculation_date in candidates:
             run = self.repository.get_completed_exact(
                 db,
@@ -249,6 +276,7 @@ class MarketRsBackfillService:
                         as_of_date=calculation_date,
                         formula_version=BALANCED_RS_FORMULA_VERSION,
                         rebuild_incompatible=True,
+                        price_panel=price_panel,
                     )
                 groups: list[dict[str, object]] = []
                 group_run_id = None
