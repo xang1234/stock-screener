@@ -14,7 +14,7 @@ from app.services.daily_price_bundle_contract import (
     expected_bundle_metadata_from_manifest,
 )
 from app.utils.file_hashing import sha256_file
-from app.wiring.bootstrap import get_daily_price_bundle_service
+from app.wiring.bootstrap import get_daily_price_bundle_service, get_price_cache
 
 
 def verify_daily_price_bundle_manifest(
@@ -117,6 +117,7 @@ def main() -> int:
             input_path=input_path,
             warm_redis_symbols=args.warm_redis_symbols,
             expected_metadata=expected_metadata,
+            price_cache=get_price_cache(),
         )
 
     print("Daily price bundle import complete:")

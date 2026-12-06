@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import gzip
 import json
+import logging
 import math
 import shutil
 import tempfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..config import settings
@@ -41,6 +43,11 @@ from .market_calendar_service import MarketCalendarService
 from .price_row_normalization import stock_price_row_from_ohlcv
 from .static_market_coverage_policy import MAX_NEVER_PRICED_COVERAGE_SHARE
 from .stock_price_persistence import persist_stock_price_mappings
+
+if TYPE_CHECKING:
+    from .price_cache_service import PriceCacheService
+
+logger = logging.getLogger(__name__)
 
 
 class DailyPriceBundleService:
@@ -249,6 +256,28 @@ class DailyPriceBundleService:
             price_rows_by_symbol,
             chunk_size=self.DAILY_PRICE_IMPORT_CHUNK_SIZE,
         )
+
+    def _symbols_without_rows_after(
+        self, db: Session, max_imported_by_symbol: dict[str, date]
+    ) -> list[str]:
+        """Symbols whose newest stored row the bundle covered.
+
+        A stored row past a symbol's newest imported date came from a later
+        fetch, possibly a mid-session partial bar whose Redis fetch metadata
+        is the only sign it is partial.
+        """
+        ordered = sorted(max_imported_by_symbol)
+        ahead: set[str] = set()
+        for start in range(0, len(ordered), 500):
+            chunk = ordered[start:start + 500]
+            for symbol, latest_date in (
+                db.query(StockPrice.symbol, func.max(StockPrice.date))
+                .filter(StockPrice.symbol.in_(chunk))
+                .group_by(StockPrice.symbol)
+            ):
+                if latest_date is not None and latest_date > max_imported_by_symbol[symbol]:
+                    ahead.add(symbol)
+        return [symbol for symbol in ordered if symbol not in ahead]
 
     def export_daily_price_bundle(
         self,
@@ -482,6 +511,7 @@ class DailyPriceBundleService:
         warm_redis_symbols: int | None = None,
         expected_metadata: DailyPriceBundleMetadata | None = None,
         checkpoint: bool = False,
+        price_cache: PriceCacheService | None = None,
     ) -> dict[str, Any]:
         """Import a bundle's rows in one transaction.
 
@@ -489,11 +519,17 @@ class DailyPriceBundleService:
         rows from its first bundle date onward are replaced (the latest-row
         update policy would keep superseded split-adjusted history), and the
         completed daily-import state is left untouched.
+
+        After the commit, ``price_cache`` drops the imported symbols' Redis
+        frames and fetch metadata. Otherwise readers keep serving the prior
+        frame, and an intraday fetch metadata from a mid-session fetch makes
+        them reject the committed closes too.
         """
         _ = warm_redis_symbols
         payload: dict[str, Any] = {}
         batch_rows: dict[str, list[dict[str, Any]]] = {}
         seen_symbols: set[str] = set()
+        max_imported_date_by_symbol: dict[str, date] = {}
         imported_symbols = 0
         imported_rows = 0
 
@@ -512,6 +548,12 @@ class DailyPriceBundleService:
                         StockPrice.date >= first_date,
                     ).delete(synchronize_session=False)
             self._persist_bundle_price_batch(db, dict(batch_rows))
+            for symbol, prices in batch_rows.items():
+                max_imported_date_by_symbol[symbol] = max(
+                    date.fromisoformat(str(price.get("date") or ""))
+                    for price in prices
+                    if isinstance(price, dict)
+                )
             batch_rows.clear()
 
         try:
@@ -554,10 +596,50 @@ class DailyPriceBundleService:
                     bar_period=bundle_metadata.bar_period,
                     commit=False,
                 )
+            # Snapshot Redis keys BEFORE commit so any concurrent live price
+            # writer that commits a same-date partial bar and updates Redis
+            # after our commit will differ from the snapshot and stay intact.
+            redis_snapshot: dict[str, Any] | None = None
+            snapshot_failed = False
+            if price_cache is not None:
+                try:
+                    redis_snapshot = price_cache.snapshot_symbol_keys(
+                        max_imported_date_by_symbol,
+                        market=bundle_metadata.market,
+                    )
+                except Exception as exc:
+                    snapshot_failed = True
+                    logger.warning(
+                        "Pre-commit Redis snapshot failed for %s bundle; skipping invalidation: %s",
+                        bundle_metadata.market,
+                        exc,
+                    )
             db.commit()
         except Exception:
             db.rollback()
             raise
+
+        if price_cache is not None and not snapshot_failed:
+            try:
+                eligible = self._symbols_without_rows_after(db, max_imported_date_by_symbol)
+                # Close the read-only guard transaction before Redis I/O so the
+                # caller's session is neither aborted nor held idle in transaction.
+                db.rollback()
+                price_cache.invalidate_symbols_if_unchanged(
+                    eligible,
+                    redis_snapshot,
+                    market=bundle_metadata.market,
+                )
+            except Exception as exc:
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
+                logger.warning(
+                    "Post-commit Redis price cache invalidation failed for %s bundle: %s",
+                    bundle_metadata.market,
+                    exc,
+                )
 
         # Bundles currently ship 2y bars. Avoid overwriting the standard 5y Redis
         # cache entries with truncated history during import.
@@ -583,6 +665,7 @@ class DailyPriceBundleService:
         allow_stale: bool = False,
         reimport: bool = False,
         github_sync_service: GitHubReleaseSyncService | None = None,
+        price_cache: PriceCacheService | None = None,
     ) -> dict[str, Any]:
         """Import the latest daily bundle unless its revision is already imported.
 
@@ -666,6 +749,7 @@ class DailyPriceBundleService:
                     if isinstance(manifest, dict)
                     else None
                 ),
+                price_cache=price_cache,
             )
         finally:
             if bundle_path:

@@ -7,7 +7,6 @@ Uses Redis for hot cache and database for persistence.
 """
 import logging
 import math
-import inspect
 from typing import Any, Optional, Dict, Callable
 from datetime import UTC, datetime, date
 from sqlalchemy.orm import Session
@@ -24,7 +23,11 @@ except ModuleNotFoundError:  # pragma: no cover - exercised in desktop packaging
 
 from ..database import SessionLocal
 from ..models.stock import StockFundamental
-from .universe_classification import backfill_universe_classification
+from ..models.stock_universe import StockUniverse
+from .universe_classification import (
+    backfill_universe_classification,
+    is_meaningful_classification,
+)
 from ..config import settings
 from .errors import CacheRefreshError
 from .fundamentals_completeness import (
@@ -38,6 +41,7 @@ from .redis_pool import get_redis_client, is_redis_enabled
 from .cache.market_cache_policy import MarketAwareCachePolicy, market_cache_policy
 from .cache.redis_codec import decode_dict, encode_dict
 from .universe_row_facts import (
+    UniverseRowFacts,
     UniverseRowFactsResolver,
     normalize_universe_text,
 )
@@ -49,6 +53,14 @@ def _assign_if_present(record: Any, attr: str, data: Dict[str, Any], key: str) -
     payloads from wiping previously stored market-state fields."""
     if key in data and data[key] is not None:
         setattr(record, attr, data[key])
+
+
+def _fill_missing_classification(row: StockUniverse, data: Dict[str, Any]) -> None:
+    """``backfill_universe_classification`` on an already loaded universe row."""
+    for attr in ("sector", "industry"):
+        value = data.get(attr)
+        if is_meaningful_classification(value) and not is_meaningful_classification(getattr(row, attr)):
+            setattr(row, attr, str(value).strip())
 
 
 _RECOMMENDATION_SCORE_BY_KEY: dict[str, float | None] = {
@@ -101,6 +113,17 @@ _WRITE_KEY_BY_COLUMN = {
 _KEEP_ON_NONE_COLUMNS = frozenset({
     "market_cap", "shares_outstanding", "avg_volume", "market_cap_usd", "adv_usd", "fx_metadata",
 })
+# Columns supplied by Finviz; preserved from the existing row when Phase 3 is
+# skipped (deadline, open circuit, or Yahoo-only refresh).
+_FINVIZ_COLUMNS = frozenset({
+    "short_float", "short_ratio", "short_interest",
+    "insider_transactions", "institutional_transactions",
+    "eps_next_y", "eps_next_5y", "eps_next_q",
+    "lt_debt_to_equity", "roic", "price_to_cash", "price_to_fcf",
+    "recommendation", "sales_past_5y", "description_finviz",
+    "finviz_snapshot_revision", "finviz_snapshot_at",
+})
+_INTERNAL_PAYLOAD_KEYS = frozenset({"_preserve_finviz_fields"})
 # Payloads carry these as ISO strings.
 _TIMESTAMP_COLUMNS = frozenset({
     "finviz_snapshot_at", "yahoo_profile_refreshed_at", "yahoo_statements_refreshed_at",
@@ -612,6 +635,25 @@ class FundamentalsCacheService:
             metadata["market"] = str(market).strip().upper()
         return metadata
 
+    def _prepare_for_storage(
+        self,
+        symbol: str,
+        data: Dict,
+        market: Optional[str],
+        fallback: Optional[UniverseRowFacts] = None,
+    ) -> tuple[Dict, Optional[str]]:
+        """Normalize a copy of ``data`` and attach the derived metadata both stores carry.
+
+        Returns the prepared payload and its resolved market.
+        """
+        prepared = self._normalize_payload_for_storage(data)
+        row_facts = self._row_facts_resolver.resolve_for_payload(
+            symbol, prepared, market=market, fallback=fallback
+        )
+        market = self._enrich_with_quality_metadata(symbol, prepared, row_facts.market)
+        self._enrich_with_fx_normalization(prepared, row_facts.currency, market=market)
+        return prepared, market
+
     def _resolve_market(self, symbol: str) -> Optional[str]:
         """Look up the stock universe market for ``symbol``.
 
@@ -668,34 +710,16 @@ class FundamentalsCacheService:
                 f"{len([v for v in fundamentals.values() if v is not None])} fields populated"
             )
 
-            fundamentals = self._normalize_payload_for_storage(fundamentals)
-
-            # Enrich with completeness/provenance so both Redis and DB writes
-            # include the derived metadata (avoids warm-read staleness).
-            row_facts = self._row_facts_resolver.resolve_for_payload(
-                symbol,
-                fundamentals,
-                market=market,
-                fallback=row_facts,
-            )
-            market = self._enrich_with_quality_metadata(
-                symbol,
-                fundamentals,
-                row_facts.market,
-            )
-            self._enrich_with_fx_normalization(
-                fundamentals,
-                row_facts.currency,
-                market=market,
+            fundamentals, market = self._prepare_for_storage(
+                symbol, fundamentals, market, fallback=row_facts
             )
 
-            # Cache in Redis (7-day TTL)
-            self._store_in_redis_for_market(symbol, fundamentals, market=market)
-
-            # Persist to database (permanent storage) with data source metadata.
-            self._store_in_database(
+            # Redis only after the row commits: a payload the database rolled
+            # back would otherwise be served for the whole cache TTL.
+            if self._store_in_database(
                 symbol, fundamentals, data_source=data_source, market=market
-            )
+            ):
+                self._store_in_redis_for_market(symbol, fundamentals, market=market)
 
             # Re-add metadata for return value
             fundamentals['data_source'] = data_source
@@ -733,11 +757,7 @@ class FundamentalsCacheService:
         data: Dict,
         market: Optional[str] = None,
     ) -> None:
-        store_signature = inspect.signature(self._store_in_redis)
-        if "market" in store_signature.parameters:
-            self._store_in_redis(symbol, data, market=market)
-        else:
-            self._store_in_redis(symbol, data)
+        self._store_in_redis(symbol, data, market=market)
 
     def _store_in_redis(self, symbol: str, data: Dict, market: Optional[str] = None) -> None:
         """
@@ -752,7 +772,7 @@ class FundamentalsCacheService:
             self._redis_client.setex(
                 redis_key,
                 self._cache_policy.ttl_seconds("fundamentals", market=market),
-                encode_dict(data),
+                encode_dict(self._redis_payload(data)),
             )
 
             logger.debug(f"Cached {symbol} fundamental data in Redis (TTL: 7 days)")
@@ -760,12 +780,36 @@ class FundamentalsCacheService:
         except Exception as e:
             logger.error(f"Error storing {symbol} in Redis: {e}", exc_info=True)
 
+    @staticmethod
+    def _redis_payload(data: Dict) -> Dict:
+        if any(key in data for key in _INTERNAL_PAYLOAD_KEYS):
+            return {k: v for k, v in data.items() if k not in _INTERNAL_PAYLOAD_KEYS}
+        return data
+
+    def _store_many_in_redis(self, entries: list[tuple[str, Dict, Optional[str]]]) -> None:
+        """Pipeline ``(symbol, data, market)`` writes; a Redis failure never fails persistence."""
+        if not self._redis_client or not entries:
+            return
+        try:
+            pipeline = self._redis_client.pipeline()
+            for symbol, data, market in entries:
+                pipeline.setex(
+                    self._redis_data_key(symbol, market),
+                    self._cache_policy.ttl_seconds("fundamentals", market=market),
+                    encode_dict(self._redis_payload(data)),
+                )
+            pipeline.execute()
+        except Exception as e:
+            logger.error(f"Error storing {len(entries)} fundamentals in Redis: {e}", exc_info=True)
+
     def _store_in_database(
         self,
         symbol: str,
         data: Dict,
         data_source: str = 'unknown',
         market: Optional[str] = None,
+        *,
+        update_ownership: bool = True,
     ) -> bool:
         """
         Store fundamental data in database (StockFundamental table).
@@ -788,56 +832,10 @@ class FundamentalsCacheService:
             if market is None:
                 market = self._resolve_market(symbol)
 
-            # Prefer pre-computed values from the dict (attached by
-            # ``_enrich_with_quality_metadata`` on the write path); only
-            # recompute if the caller reached this method without going
-            # through the standard cache-enrichment path.
-            completeness_score = data.get('field_completeness_score')
-            if completeness_score is None:
-                completeness_score = compute_completeness_score(data, market)
-            provenance = data.get('field_provenance')
-            if provenance is None:
-                provenance = derive_field_provenance(data, market)
-
             record = db.query(StockFundamental).filter(
                 StockFundamental.symbol == symbol
             ).first()
-            is_new = record is None
-            if is_new:
-                record = StockFundamental(symbol=symbol)
-                db.add(record)
-            else:
-                record.updated_at = datetime.now(UTC)
-
-            for column in _PAYLOAD_COLUMNS:
-                if column in _UNCOPIED_COLUMNS:
-                    continue
-                key = _WRITE_KEY_BY_COLUMN.get(column, column)
-                if column in _KEEP_ON_NONE_COLUMNS and not is_new:
-                    _assign_if_present(record, column, data, key)
-                elif column in _TIMESTAMP_COLUMNS:
-                    setattr(record, column, self._coerce_datetime(data.get(key)))
-                else:
-                    setattr(record, column, data.get(key))
-            # A refresh without a calendar observation keeps the stored one.
-            if is_new or "event_calendar_as_of_date" in data:
-                record.event_calendar_as_of_date = self._coerce_date(
-                    data.get("event_calendar_as_of_date")
-                )
-                record.next_earnings_date = self._coerce_date(data.get("next_earnings_date"))
-                # Reported quarters never un-happen; a response without any keeps them.
-                if data.get("recent_earnings"):
-                    record.recent_earnings = data["recent_earnings"]
-            record.ipo_date = (
-                self._coerce_date(data.get("ipo_date"))
-                or self._parse_ipo_date(data.get("first_trade_date_ms"))
-            )
-            record.data_source = data_source
-            record.field_completeness_score = completeness_score
-            record.field_provenance = provenance
-            logger.info(
-                f"{'Inserted' if is_new else 'Updated'} fundamental data for {symbol} in database"
-            )
+            self._write_record(db, record, symbol, data, data_source, market)
 
             # Propagate sector/industry into the universe row when it's missing
             # there (foreign-market ingest lacks it); never clobbers a real value.
@@ -847,6 +845,8 @@ class FundamentalsCacheService:
 
             db.commit()
 
+            if not update_ownership:
+                return True
             # Update institutional ownership history (SCD2)
             try:
                 ownership_service = InstitutionalOwnershipService(db)
@@ -870,6 +870,92 @@ class FundamentalsCacheService:
 
         finally:
             db.close()
+
+    def _write_record(
+        self,
+        db: Session,
+        record: Optional[StockFundamental],
+        symbol: str,
+        data: Dict,
+        data_source: str,
+        market: Optional[str],
+    ) -> None:
+        """Copy ``data`` onto ``record``, adding a new row to ``db`` when it is None."""
+        # When Finviz was skipped for this symbol (deadline, open circuit, or
+        # Yahoo-only refresh), copy stored Finviz fields back onto ``data`` so
+        # both PostgreSQL and Redis keep them and completeness stays accurate.
+        if data.get("_preserve_finviz_fields") and record is not None:
+            preserved_any = False
+            for column in _FINVIZ_COLUMNS:
+                key = _WRITE_KEY_BY_COLUMN.get(column, column)
+                if data.get(key) is not None:
+                    continue
+                existing_val = getattr(record, column, None)
+                if existing_val is not None:
+                    data[key] = (
+                        existing_val.isoformat()
+                        if column in _TIMESTAMP_COLUMNS
+                        else existing_val
+                    )
+                    preserved_any = True
+            if preserved_any:
+                data["field_completeness_score"] = compute_completeness_score(data, market)
+                data["field_provenance"] = derive_field_provenance(data, market)
+                data["field_availability"] = (
+                    field_capability_registry.derive_ownership_sentiment_availability(
+                        data, market
+                    )
+                )
+                if data.get("description_finviz"):
+                    data["description"] = data["description_finviz"]
+
+        # Prefer pre-computed values from the dict (attached by
+        # ``_enrich_with_quality_metadata`` on the write path); only
+        # recompute if the caller reached this method without going
+        # through the standard cache-enrichment path.
+        completeness_score = data.get('field_completeness_score')
+        if completeness_score is None:
+            completeness_score = compute_completeness_score(data, market)
+        provenance = data.get('field_provenance')
+        if provenance is None:
+            provenance = derive_field_provenance(data, market)
+
+        is_new = record is None
+        if is_new:
+            record = StockFundamental(symbol=symbol)
+            db.add(record)
+        else:
+            record.updated_at = datetime.now(UTC)
+
+        for column in _PAYLOAD_COLUMNS:
+            if column in _UNCOPIED_COLUMNS:
+                continue
+            key = _WRITE_KEY_BY_COLUMN.get(column, column)
+            if column in _KEEP_ON_NONE_COLUMNS and not is_new:
+                _assign_if_present(record, column, data, key)
+            elif column in _TIMESTAMP_COLUMNS:
+                setattr(record, column, self._coerce_datetime(data.get(key)))
+            else:
+                setattr(record, column, data.get(key))
+        # A refresh without a calendar observation keeps the stored one.
+        if is_new or "event_calendar_as_of_date" in data:
+            record.event_calendar_as_of_date = self._coerce_date(
+                data.get("event_calendar_as_of_date")
+            )
+            record.next_earnings_date = self._coerce_date(data.get("next_earnings_date"))
+            # Reported quarters never un-happen; a response without any keeps them.
+            if data.get("recent_earnings"):
+                record.recent_earnings = data["recent_earnings"]
+        record.ipo_date = (
+            self._coerce_date(data.get("ipo_date"))
+            or self._parse_ipo_date(data.get("first_trade_date_ms"))
+        )
+        record.data_source = data_source
+        record.field_completeness_score = completeness_score
+        record.field_provenance = provenance
+        logger.info(
+            f"{'Inserted' if is_new else 'Updated'} fundamental data for {symbol} in database"
+        )
 
     def _is_data_fresh(self, last_update: datetime, max_age_days: int = 7) -> bool:
         """
@@ -1191,35 +1277,118 @@ class FundamentalsCacheService:
             logger.warning(f"Cannot store empty data for {symbol}")
             return False
 
-        normalized_data = self._normalize_payload_for_storage(data)
+        normalized_data, market = self._prepare_for_storage(symbol, data, market)
 
-        # Enrich before Redis/DB writes so both see the same snapshot.
-        row_facts = self._row_facts_resolver.resolve_for_payload(
-            symbol,
-            normalized_data,
-            market=market,
-        )
-        market = self._enrich_with_quality_metadata(
-            symbol,
-            normalized_data,
-            row_facts.market,
-        )
-        self._enrich_with_fx_normalization(
-            normalized_data,
-            row_facts.currency,
-            market=market,
-        )
-
-        # Store in Redis
-        self._store_in_redis_for_market(symbol, normalized_data, market=market)
-
-        # Store in database
+        # Redis only after the row commits (see _fetch_and_cache).
         persisted = self._store_in_database(
             symbol, normalized_data, data_source=data_source, market=market
         )
 
         if persisted:
+            self._store_in_redis_for_market(symbol, normalized_data, market=market)
             logger.debug(f"Stored fundamentals for {symbol} from {data_source}")
+        return persisted
+
+    def store_batch(
+        self,
+        items: Dict[str, Dict],
+        data_source: str = 'hybrid',
+        *,
+        market_by_symbol: Optional[Dict[str, Optional[str]]] = None,
+        skip_ownership: bool = False,
+        batch_size: int = 250,
+    ) -> list[str]:
+        """Store many ``{symbol: payload}`` entries; return the persisted symbols in order.
+
+        Each chunk loads its fundamentals and universe rows with one query
+        apiece, commits once, then writes Redis in one pipeline. A chunk that
+        fails is retried symbol by symbol, so one bad row loses only itself.
+        ``skip_ownership`` leaves ownership history to the caller.
+        """
+        markets = market_by_symbol or {}
+        symbols = [symbol for symbol, data in items.items() if data]
+        persisted: list[str] = []
+        for start in range(0, len(symbols), batch_size):
+            chunk = symbols[start:start + batch_size]
+            prepared: Dict[str, tuple[Dict, Optional[str]]] = {}
+            facts_by_symbol: Dict[str, UniverseRowFacts] = {}
+            committed = False
+            db = self._session_factory()
+            try:
+                universe = {
+                    row.symbol: row
+                    for row in db.query(StockUniverse).filter(StockUniverse.symbol.in_(chunk))
+                }
+                existing = {
+                    row.symbol: row
+                    for row in db.query(StockFundamental).filter(StockFundamental.symbol.in_(chunk))
+                }
+                # Prepare every symbol before writing any, so a failed chunk
+                # can retry all of them.
+                for symbol in chunk:
+                    row = universe.get(symbol)
+                    facts = UniverseRowFacts(
+                        market=normalize_universe_text(row.market),
+                        currency=normalize_universe_text(row.currency),
+                    ) if row is not None else UniverseRowFacts()
+                    facts_by_symbol[symbol] = facts
+                    try:
+                        prepared[symbol] = self._prepare_for_storage(
+                            symbol, items[symbol], markets.get(symbol), fallback=facts
+                        )
+                    except Exception as exc:
+                        logger.warning(f"Not storing {symbol} fundamentals: {exc}", exc_info=True)
+                for symbol, (data, market) in prepared.items():
+                    self._write_record(db, existing.get(symbol), symbol, data, data_source, market)
+                    if symbol in universe:
+                        _fill_missing_classification(universe[symbol], data)
+                db.commit()
+                committed = True
+                if not skip_ownership:
+                    try:
+                        InstitutionalOwnershipService(db).bulk_update(
+                            [{**data, "symbol": symbol} for symbol, (data, _) in prepared.items()],
+                            data_source=data_source,
+                        )
+                    except Exception as e:
+                        logger.warning(f"Error updating ownership history for {len(prepared)} symbols: {e}")
+                        db.rollback()
+            except Exception as exc:
+                db.rollback()
+                logger.warning(f"Fundamentals chunk of {len(chunk)} failed, retrying per symbol: {exc}")
+            finally:
+                db.close()
+            if committed:
+                chunk_persisted = list(prepared)
+            else:
+                chunk_persisted = []
+                for symbol in chunk:
+                    # Rebuild from caller input so a rolled-back write cannot
+                    # replay stale preserved Finviz values over a newer commit.
+                    try:
+                        entry = self._prepare_for_storage(
+                            symbol,
+                            items[symbol],
+                            markets.get(symbol),
+                            fallback=facts_by_symbol.get(symbol),
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            f"Not storing {symbol} fundamentals: {exc}", exc_info=True
+                        )
+                        continue
+                    prepared[symbol] = entry
+                    data, market = entry
+                    if self._store_in_database(
+                        symbol,
+                        data,
+                        data_source=data_source,
+                        market=market,
+                        update_ownership=not skip_ownership,
+                    ):
+                        chunk_persisted.append(symbol)
+            self._store_many_in_redis([(symbol, *prepared[symbol]) for symbol in chunk_persisted])
+            persisted.extend(chunk_persisted)
         return persisted
 
     def record_on_demand_fallback(self) -> None:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 import logging
 from typing import Any
 
@@ -43,7 +43,8 @@ class PriceRefreshMarketGateway:
     market_tag: Callable[[str | None], str]
     log_extra: Callable[[str | None], Mapping[str, Any]]
     get_eastern_now: Callable[[], Any]
-    is_trading_day: Callable[[Any], bool]
+    market_today: Callable[[str], date]
+    is_trading_day: Callable[[str, date], bool]
     format_market_status: Callable[[], str]
     is_market_enabled_now: Callable[[str], bool]
 
@@ -118,8 +119,8 @@ class PriceRefreshWorkflow:
             }
 
         if parsed_mode is PriceRefreshMode.AUTO:
-            today = gateway.get_eastern_now().date()
-            if not gateway.is_trading_day(today):
+            today = gateway.market_today(effective_market)
+            if not gateway.is_trading_day(effective_market, today):
                 logger.info("Skipping smart refresh (auto) - %s is not a trading day", today)
                 return {
                     "skipped": True,
@@ -156,6 +157,10 @@ class PriceRefreshWorkflow:
                 refresh_plan=refresh_plan,
             )
             if terminal_completion is not None:
+                if refresh_plan.used_github_seed:
+                    # The live path's warm below never runs; without it the
+                    # scan gate can refuse the market as benchmark_stale (#455).
+                    self._warm_benchmarks(market=market)
                 return self._complete_terminal_refresh(
                     db,
                     price_cache,
@@ -352,7 +357,7 @@ class PriceRefreshWorkflow:
         return refresh_plan
 
     def _warm_benchmarks(self, *, market: str | None) -> None:
-        logger.info("Warming market benchmarks before live price fetch...")
+        logger.info("Warming market benchmarks...")
         benchmark_result = self._deps.warm_benchmarks(market=market)
         if benchmark_result.get("error"):
             logger.error("Benchmark warmup failed: %s", benchmark_result.get("error"))

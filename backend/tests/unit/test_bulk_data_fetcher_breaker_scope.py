@@ -5,6 +5,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
 import yfinance as yf
 
 import app.services.provider_circuit_breaker as breaker_module
@@ -192,3 +193,172 @@ def test_unmarketed_price_fetch_never_records_to_the_unchecked_breaker(monkeypat
     )
 
     assert breaker.method_calls == []
+
+
+def _price_result(symbol, error=None, error_kind=None):
+    if error is None:
+        return {"symbol": symbol, "price_data": object(), "has_error": False, "error": None}
+    return {"symbol": symbol, "price_data": None, "has_error": True, "error": error,
+            "error_kind": error_kind}
+
+
+@pytest.mark.parametrize(
+    "outcome, expected",
+    [
+        ("healthy", ["record_success"]),
+        ("a few transient failures", ["record_429"]),
+        ("no provider signal", ["record_429"]),
+        ("raises", ["record_429"]),
+    ],
+)
+def test_price_probe_batch_always_resolves_the_probe(monkeypatch, outcome, expected):
+    # A probe left unreported holds the half-open lock until its lease runs out.
+    breaker = MagicMock()
+    breaker.acquire_probe.return_value = ("half_open_probe", "tok-probe")
+    monkeypatch.setattr(breaker_module, "get_circuit_breaker", lambda: breaker)
+    fetcher = BulkDataFetcher(rate_limiter=SimpleNamespace(wait_for_market=lambda *a, **k: None))
+    batch_size = fetcher.MIN_PRICE_BATCH_SIZE
+    symbols = [f"S{i:02d}" for i in range(batch_size)]
+
+    observed_max_retries = []
+
+    def fake_batch(batch_symbols, *, period, initial_batch_size, market=None, max_retries=None):
+        observed_max_retries.append(max_retries)
+        if outcome == "raises":
+            raise RuntimeError("connection reset")
+        if outcome == "a few transient failures":
+            return {s: _price_result(s, "429 rate limited" if s in symbols[:3] else None)
+                    for s in batch_symbols}
+        if outcome == "no provider signal":
+            return {s: _price_result(s, "No data found", "no_price_data") for s in batch_symbols}
+        return {s: _price_result(s) for s in batch_symbols}
+
+    monkeypatch.setattr(fetcher, "_fetch_price_batch_with_retries", fake_batch)
+    def fetch():
+        fetcher._fetch_yfinance_prices_in_batches(
+            symbols, period="2y", start_batch_size=batch_size, market="US",
+        )
+
+    if outcome == "raises":
+        with pytest.raises(RuntimeError):
+            fetch()
+    else:
+        fetch()
+
+    assert observed_max_retries == [0]
+    assert [name for name, *_ in breaker.method_calls if name.startswith("record_")] == expected
+
+
+def test_retry_pacing_timeout_retains_partial_price_results(monkeypatch):
+    from app.services.rate_limiter import RateLimitTimeoutError
+
+    calls = 0
+
+    def flaky_wait(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls >= 1:
+            raise RateLimitTimeoutError("slot timed out")
+
+    fetcher = BulkDataFetcher(rate_limiter=SimpleNamespace(wait=flaky_wait, wait_for_market=flaky_wait))
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    batch_size = fetcher.MIN_PRICE_BATCH_SIZE
+    symbols = [f"S{i:03d}" for i in range(2 * batch_size)]
+    attempt = 0
+
+    def fake_fetch_batch_prices(chunk, *, period):
+        nonlocal attempt
+        del period
+        attempt += 1
+        if attempt == 1:
+            # First half fails with 429 so retry splits into 2 chunks; second half succeeds.
+            return {
+                s: _price_result(s, "429 rate limited" if i < batch_size + 5 else None)
+                for i, s in enumerate(chunk)
+            }
+        # Retry chunk 0 succeeds; retry chunk 1 never runs because flaky_wait raises.
+        return {s: _price_result(s) for s in chunk}
+
+    monkeypatch.setattr(fetcher, "fetch_batch_prices", fake_fetch_batch_prices)
+
+    results = fetcher._fetch_price_batch_with_retries(
+        symbols, period="2y", initial_batch_size=len(symbols), market="US"
+    )
+
+    # Initial successes + retry chunk 0 successes are kept; unrun chunk 1 gets rate_limit error.
+    succeeded = [s for s, payload in results.items() if not payload.get("has_error")]
+    failed = [s for s, payload in results.items() if payload.get("has_error")]
+    assert len(succeeded) == len(symbols) - 5
+    assert len(failed) == 5
+    assert all(results[s]["error_kind"] == "rate_limit" for s in failed)
+
+
+def test_slow_half_open_fundamentals_batch_renews_probe_and_resolves(monkeypatch):
+    import app.services.bulk_data_fetcher as bulk_module
+
+    monkeypatch.setattr(settings, "circuit_breaker_enabled", True)
+    monkeypatch.setattr(settings, "circuit_breaker_threshold", 1)
+    monkeypatch.setattr(settings, "circuit_breaker_cooldown_us", 10)
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(breaker_module.time, "time", lambda: clock.now)
+    monkeypatch.setattr(bulk_module.time, "monotonic", lambda: clock.now)
+
+    breaker = ProviderCircuitBreaker(redis_client_factory=lambda: None)
+    breaker.record_429("yfinance", "US")
+    clock.now = 1015.0  # cooldown elapsed -> next batch acquires half_open_probe
+
+    monkeypatch.setattr(breaker_module, "get_circuit_breaker", lambda: breaker)
+
+    class _SlowOkTicker:
+        @property
+        def info(self):
+            clock.now += 6.0  # 3 symbols * 6s = 18s > 10s lease without renewal
+            return {"marketCap": 1_000_000}
+
+    monkeypatch.setattr(
+        bulk_module,
+        "_new_yf_tickers",
+        lambda symbols: SimpleNamespace(tickers={s: _SlowOkTicker() for s in symbols.split()}),
+    )
+    fetcher = BulkDataFetcher(
+        rate_limiter=SimpleNamespace(wait=lambda *a, **k: None, wait_for_market=lambda *a, **k: None)
+    )
+
+    results = fetcher.fetch_batch_fundamentals(
+        ["S0", "S1", "S2"],
+        batch_size=3,
+        include_quarterly=False,
+        delay_between_batches=0,
+        delay_per_ticker=0,
+        market="US",
+    )
+
+    assert len(results) == 3
+    assert all(not r.get("has_error") for r in results.values())
+    # Because the probe lease was renewed across slow tickers, record_success closed the circuit.
+    assert breaker.acquire_probe("yfinance", "US")[0] == "closed"
+
+
+def test_retry_sub_batches_are_paced_like_batches(monkeypatch):
+    events = []
+    fetcher = BulkDataFetcher(
+        rate_limiter=SimpleNamespace(wait=lambda *a, **k: events.append("wait"))
+    )
+    monkeypatch.setattr(time, "sleep", lambda _s: events.append("backoff"))
+    batch_size = fetcher.MIN_PRICE_BATCH_SIZE
+    symbols = [f"S{i:02d}" for i in range(2 * batch_size)]
+
+    def fake_fetch(chunk, period="2y"):
+        first_attempt = not events
+        events.append(f"fetch {len(chunk)}")
+        return {s: _price_result(s, "429 rate limited" if first_attempt else None) for s in chunk}
+
+    monkeypatch.setattr(fetcher, "fetch_batch_prices", fake_fetch)
+    results = fetcher._fetch_price_batch_with_retries(
+        symbols, period="2y", initial_batch_size=len(symbols),
+    )
+
+    assert not any(r["has_error"] for r in results.values())
+    assert events == [
+        f"fetch {2 * batch_size}", "backoff", f"fetch {batch_size}", "wait", f"fetch {batch_size}",
+    ]

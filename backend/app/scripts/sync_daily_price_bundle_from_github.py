@@ -7,7 +7,7 @@ import argparse
 from app.database import SessionLocal
 from app.scripts._runtime import prepare_runtime
 from app.services.daily_price_bundle_service import DailyPriceBundleService
-from app.wiring.bootstrap import get_daily_price_bundle_service
+from app.wiring.bootstrap import get_daily_price_bundle_service, get_price_cache
 
 
 NON_FATAL_SYNC_STATUSES = {"success", "up_to_date", "live_only", "missing_manifest"}
@@ -52,6 +52,7 @@ def main() -> int:
             warm_redis_symbols=args.warm_redis_symbols,
             allow_stale=args.allow_stale,
             reimport=args.reimport,
+            price_cache=get_price_cache(),
         )
 
     print("Daily GitHub price sync result:")

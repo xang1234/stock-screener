@@ -5,10 +5,12 @@ from datetime import date
 from unittest.mock import MagicMock
 
 import pytest
+import redis
 
 from app.models.app_settings import AppSetting
 from app.models.stock import StockPrice
 from app.services.daily_price_bundle_service import DailyPriceBundleService
+from app.services.price_cache_service import PriceCacheService
 
 from .daily_price_bundle_test_helpers import (
     bundle_price as _bundle_price,
@@ -477,6 +479,302 @@ def test_import_daily_price_bundle_skips_redis_warm_for_two_year_bundle(tmp_path
 
     assert result["redis_warmed_symbols"] == 0
     assert db.query(StockPrice).filter(StockPrice.symbol == "AAPL").count() == 1
+    db.close()
+
+
+class _DictRedis:
+    def __init__(self, values):
+        self.values = dict(values)
+
+    def get(self, key):
+        return self.values.get(key)
+
+    def mget(self, keys):
+        return [self.values.get(key) for key in keys]
+
+    def delete(self, *keys):
+        for key in keys:
+            self.values.pop(key, None)
+
+
+class _DownRedis:
+    def delete(self, *_keys):
+        raise redis.exceptions.ConnectionError("redis down")
+
+
+def _write_hk_bundle(service, path):
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": service.DAILY_PRICE_BUNDLE_SCHEMA_VERSION,
+                "market": "HK",
+                "generated_at": "2026-04-17T12:00:00Z",
+                "as_of_date": "2026-04-17",
+                "bar_period": service.DAILY_PRICE_BAR_PERIOD,
+                "source_revision": "daily_prices_hk:20260417120000",
+                "symbol_count": 1,
+                "rows": [{"symbol": "0700.HK", "prices": [_bundle_price(day="2026-04-17")]}],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_import_daily_price_bundle_drops_stale_redis_keys_of_imported_symbols(tmp_path):
+    session_factory = _make_session()
+    db = session_factory()
+    # A mid-session fetch left an intraday fetch_meta and the prior frame under
+    # both namespaces readers check (the market's own and the legacy US one).
+    stale = {
+        f"price:{namespace}:{symbol}:{part}": b"stale"
+        for namespace in ("HK", "US")
+        for symbol in ("0700.HK", "0005.HK")
+        for part in ("recent", "last_update", "fetch_meta")
+    }
+    redis_client = _DictRedis(stale)
+    price_cache = PriceCacheService(redis_client=redis_client, session_factory=session_factory)
+    service = DailyPriceBundleService()
+    bundle_path = tmp_path / "daily-price-hk.json"
+    _write_hk_bundle(service, bundle_path)
+
+    service.import_daily_price_bundle(db, input_path=bundle_path, price_cache=price_cache)
+
+    # Readers now fall through to the committed closes; 0005.HK was not imported.
+    assert sorted(redis_client.values) == sorted(key for key in stale if ":0005.HK:" in key)
+    db.close()
+
+
+def test_import_daily_price_bundle_keeps_keys_flagging_a_newer_partial_bar(tmp_path):
+    session_factory = _make_session()
+    db = session_factory()
+    # A mid-session fetch stored a partial bar for the session after the
+    # bundle's as_of_date; its fetch_meta is the only sign the row is partial.
+    db.add(_price_row("0700.HK", date(2026, 4, 20), 305.0))
+    db.commit()
+    stale = {f"price:HK:0700.HK:{part}": b"partial" for part in ("recent", "fetch_meta")}
+    redis_client = _DictRedis(stale)
+    price_cache = PriceCacheService(redis_client=redis_client, session_factory=session_factory)
+    service = DailyPriceBundleService()
+    bundle_path = tmp_path / "daily-price-hk.json"
+    _write_hk_bundle(service, bundle_path)
+
+    service.import_daily_price_bundle(db, input_path=bundle_path, price_cache=price_cache)
+
+    assert redis_client.values == stale
+    db.close()
+
+
+def test_import_daily_price_bundle_keeps_keys_when_symbol_bars_lag_bundle_as_of_date(tmp_path):
+    session_factory = _make_session()
+    db = session_factory()
+    # Local DB already holds Friday's partial bar flagged by Redis fetch_meta,
+    # while the Friday bundle only carries Thursday's bar for this symbol.
+    db.add(_price_row("0700.HK", date(2026, 4, 17), 305.0))
+    db.commit()
+    stale = {f"price:HK:0700.HK:{part}": b"partial" for part in ("recent", "fetch_meta")}
+    redis_client = _DictRedis(stale)
+    price_cache = PriceCacheService(redis_client=redis_client, session_factory=session_factory)
+    service = DailyPriceBundleService()
+    bundle_path = tmp_path / "daily-price-hk-lagging.json"
+    bundle_path.write_text(
+        json.dumps(
+            {
+                "schema_version": service.DAILY_PRICE_BUNDLE_SCHEMA_VERSION,
+                "market": "HK",
+                "generated_at": "2026-04-17T12:00:00Z",
+                "as_of_date": "2026-04-17",
+                "bar_period": service.DAILY_PRICE_BAR_PERIOD,
+                "source_revision": "daily_prices_hk:20260417120000",
+                "symbol_count": 1,
+                "rows": [{"symbol": "0700.HK", "prices": [_bundle_price(day="2026-04-16")]}],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    service.import_daily_price_bundle(db, input_path=bundle_path, price_cache=price_cache)
+
+    assert redis_client.values == stale
+    db.close()
+
+
+def test_import_daily_price_bundle_survives_post_commit_invalidation_error(monkeypatch, tmp_path):
+    session_factory = _make_session()
+    db = session_factory()
+    price_cache = PriceCacheService(redis_client=_DictRedis({}), session_factory=session_factory)
+    service = DailyPriceBundleService()
+    monkeypatch.setattr(
+        service,
+        "_symbols_without_rows_after",
+        MagicMock(side_effect=RuntimeError("db connection dropped")),
+    )
+    rollback_spy = MagicMock(wraps=db.rollback)
+    monkeypatch.setattr(db, "rollback", rollback_spy)
+    bundle_path = tmp_path / "daily-price-hk.json"
+    _write_hk_bundle(service, bundle_path)
+
+    result = service.import_daily_price_bundle(db, input_path=bundle_path, price_cache=price_cache)
+
+    assert result["imported_symbols"] == 1
+    assert rollback_spy.call_count >= 1
+    assert db.query(StockPrice).filter(StockPrice.symbol == "0700.HK").count() == 1
+    db.close()
+
+
+def test_import_daily_price_bundle_skips_invalidation_when_concurrent_writer_updates_redis(
+    monkeypatch, tmp_path
+):
+    session_factory = _make_session()
+    db = session_factory()
+    old_keys = {f"price:HK:0700.HK:{part}": b"old" for part in ("recent", "fetch_meta")}
+    redis_client = _DictRedis(old_keys)
+    price_cache = PriceCacheService(redis_client=redis_client, session_factory=session_factory)
+    service = DailyPriceBundleService()
+    original_guard = service._symbols_without_rows_after
+
+    def guard_with_concurrent_writer(session, max_imported_by_symbol):
+        eligible = original_guard(session, max_imported_by_symbol)
+        # Concurrent intraday writer publishes a newer partial bar marker after the DB check.
+        redis_client.values["price:HK:0700.HK:recent"] = b"new-partial-frame"
+        redis_client.values["price:HK:0700.HK:fetch_meta"] = b"new-partial-meta"
+        return eligible
+
+    monkeypatch.setattr(service, "_symbols_without_rows_after", guard_with_concurrent_writer)
+    bundle_path = tmp_path / "daily-price-hk.json"
+    _write_hk_bundle(service, bundle_path)
+
+    service.import_daily_price_bundle(db, input_path=bundle_path, price_cache=price_cache)
+
+    assert redis_client.values == {
+        "price:HK:0700.HK:recent": b"new-partial-frame",
+        "price:HK:0700.HK:fetch_meta": b"new-partial-meta",
+    }
+    db.close()
+
+
+def test_import_daily_price_bundle_preserves_same_date_partial_written_right_after_commit(
+    monkeypatch, tmp_path
+):
+    session_factory = _make_session()
+    db = session_factory()
+    old_keys = {f"price:HK:0700.HK:{part}": b"pre-commit-meta" for part in ("recent", "fetch_meta")}
+    redis_client = _DictRedis(old_keys)
+    price_cache = PriceCacheService(redis_client=redis_client, session_factory=session_factory)
+    service = DailyPriceBundleService()
+    original_commit = db.commit
+
+    def commit_then_concurrent_same_date_write():
+        original_commit()
+        # Concurrent live writer commits a same-date partial bar and updates Redis right after db.commit().
+        redis_client.values["price:HK:0700.HK:recent"] = b"post-commit-partial-frame"
+        redis_client.values["price:HK:0700.HK:fetch_meta"] = b"post-commit-partial-meta"
+
+    monkeypatch.setattr(db, "commit", commit_then_concurrent_same_date_write)
+    bundle_path = tmp_path / "daily-price-hk.json"
+    _write_hk_bundle(service, bundle_path)
+
+    service.import_daily_price_bundle(db, input_path=bundle_path, price_cache=price_cache)
+
+    assert redis_client.values == {
+        "price:HK:0700.HK:recent": b"post-commit-partial-frame",
+        "price:HK:0700.HK:fetch_meta": b"post-commit-partial-meta",
+    }
+    db.close()
+
+
+def test_invalidate_cache_preserves_fetch_meta():
+    redis_client = _DictRedis({
+        "price:US:AAPL:recent": b"frame",
+        "price:US:AAPL:last_update": b"2026-04-17",
+        "price:US:AAPL:fetch_meta": b"partial-meta",
+    })
+    price_cache = PriceCacheService(redis_client=redis_client, session_factory=_make_session())
+
+    price_cache.invalidate_cache("AAPL", market="US")
+
+    assert redis_client.values == {"price:US:AAPL:fetch_meta": b"partial-meta"}
+
+
+def test_price_cache_conditional_invalidation_lua_on_real_redis():
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+    import time
+
+    if shutil.which("redis-server") is None:
+        pytest.skip("redis-server not installed")
+    with tempfile.TemporaryDirectory(prefix="redis-", dir="/tmp") as socket_dir:
+        socket_path = os.path.join(socket_dir, "r.sock")
+        server = subprocess.Popen(
+            [
+                "redis-server",
+                "--port", "0",
+                "--unixsocket", socket_path,
+                "--unixsocketperm", "700",
+                "--save", "",
+                "--appendonly", "no",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            conn = redis.Redis(unix_socket_path=socket_path)
+            ready = False
+            for _ in range(50):
+                if server.poll() is not None:
+                    raise RuntimeError(f"redis-server exited early with code {server.returncode}")
+                try:
+                    if conn.ping():
+                        ready = True
+                        break
+                except redis.ConnectionError:
+                    time.sleep(0.1)
+            assert ready, "redis-server did not become ready on Unix socket"
+
+            price_cache = PriceCacheService(redis_client=conn, session_factory=_make_session())
+            # 0005.HK: stale and unchanged -> must be deleted across HK and US namespaces.
+            # 0700.HK: stale at snapshot, then updated concurrently -> must be preserved.
+            # 0941.HK: absent at snapshot, then newly written concurrently -> must be preserved.
+            conn.set("price:HK:0005.HK:recent", b"old-frame")
+            conn.set("price:US:0005.HK:fetch_meta", b"old-meta")
+            conn.set("price:HK:0700.HK:recent", b"old-frame")
+            conn.set("price:HK:0700.HK:fetch_meta", b"old-meta")
+
+            snapshot = price_cache.snapshot_symbol_keys(
+                ["0005.HK", "0700.HK", "0941.HK"], market="HK"
+            )
+            conn.set("price:HK:0700.HK:fetch_meta", b"new-partial-meta")
+            conn.set("price:HK:0941.HK:fetch_meta", b"brand-new-partial-meta")
+
+            cleared = price_cache.invalidate_symbols_if_unchanged(
+                ["0005.HK", "0700.HK", "0941.HK"], snapshot, market="HK"
+            )
+
+            assert cleared == 1
+            assert conn.get("price:HK:0005.HK:recent") is None
+            assert conn.get("price:US:0005.HK:fetch_meta") is None
+            assert conn.get("price:HK:0700.HK:recent") == b"old-frame"
+            assert conn.get("price:HK:0700.HK:fetch_meta") == b"new-partial-meta"
+            assert conn.get("price:HK:0941.HK:fetch_meta") == b"brand-new-partial-meta"
+        finally:
+            server.terminate()
+            server.wait()
+
+
+def test_import_daily_price_bundle_keeps_committed_rows_when_redis_is_down(tmp_path):
+    session_factory = _make_session()
+    db = session_factory()
+    price_cache = PriceCacheService(redis_client=_DownRedis(), session_factory=session_factory)
+    service = DailyPriceBundleService()
+    bundle_path = tmp_path / "daily-price-hk.json"
+    _write_hk_bundle(service, bundle_path)
+
+    result = service.import_daily_price_bundle(db, input_path=bundle_path, price_cache=price_cache)
+
+    assert result["imported_symbols"] == 1
+    db.rollback()
+    assert db.query(StockPrice).filter(StockPrice.symbol == "0700.HK").count() == 1
     db.close()
 
 

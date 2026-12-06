@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from datetime import date, datetime, timedelta
 import sqlite3
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 import pandas as pd
 import pytest
@@ -163,11 +164,15 @@ def test_fetch_price_batch_with_retries_degrades_batch_size(monkeypatch):
     assert sleeps == [30]
 
 
+# Retry sub-batches wait on the rate limiter; these tests record backoff sleeps only.
+_NO_PACING = SimpleNamespace(wait=lambda *a, **k: None, wait_for_market=lambda *a, **k: None)
+
+
 def test_fetch_price_batch_with_retries_uses_in_market_backoff(monkeypatch):
     """IN passes through RateBudgetPolicy backoff (base_s=60, factor=2.0,
     max_s=600) so its retry waits land at 60/120/240s instead of the legacy
     30/60/120s schedule applied to shared/unmarked callers."""
-    fetcher = BulkDataFetcher()
+    fetcher = BulkDataFetcher(rate_limiter=_NO_PACING)
     calls: list[list[str]] = []
     sleeps: list[float] = []
     symbols = [f"SYM{i}.NS" for i in range(60)]
@@ -284,7 +289,7 @@ def test_fetch_price_batch_with_retries_refetches_only_failed_symbols(monkeypatc
 
 
 def test_fetch_price_batch_with_retries_keeps_successes_when_retries_exhaust(monkeypatch):
-    fetcher = BulkDataFetcher()
+    fetcher = BulkDataFetcher(rate_limiter=_NO_PACING)
     calls: list[list[str]] = []
     sleeps: list[float] = []
     symbols = [f"SYM{i}" for i in range(150)]
@@ -632,7 +637,7 @@ def test_fetch_prices_in_batches_shrinks_on_attempted_transient_failures(monkeyp
     fetcher = BulkDataFetcher()
     observed_batch_sizes = []
     breaker = MagicMock()
-    breaker.check.return_value = "closed"
+    breaker.acquire_probe.return_value = ("closed", "")
 
     def fake_fetch_price_batch_with_retries(batch_symbols, *, period, initial_batch_size, market=None):
         _ = period
@@ -684,7 +689,7 @@ def test_fetch_prices_in_batches_shrinks_on_attempted_transient_failures(monkeyp
 
     assert observed_batch_sizes[:2] == [50, 25]
     assert results["0001.T"]["error_kind"] == "no_price_data"
-    breaker.record_429.assert_called_once_with("yfinance", "JP")
+    breaker.record_429.assert_called_once_with("yfinance", "JP", probe_token="")
 
 
 def test_fetch_prices_in_batches_ignores_invalid_only_batches_for_growth(monkeypatch):
@@ -692,7 +697,7 @@ def test_fetch_prices_in_batches_ignores_invalid_only_batches_for_growth(monkeyp
     observed_batches: list[tuple[list[str], int]] = []
     waits: list[tuple[tuple, dict]] = []
     breaker = MagicMock()
-    breaker.check.return_value = "closed"
+    breaker.acquire_probe.return_value = ("closed", "")
 
     def fake_fetch_price_batch_with_retries(
         batch_symbols,
@@ -754,7 +759,7 @@ def test_fetch_prices_in_batches_ignores_invalid_only_batches_for_growth(monkeyp
         if batch_symbols[0].startswith("SYM")
     ]
     assert valid_batch_sizes == [25]
-    breaker.record_success.assert_called_once_with("yfinance", "JP")
+    breaker.record_success.assert_called_once_with("yfinance", "JP", probe_token="")
 
 
 def test_fetch_prices_in_batches_uses_krx_first_for_korea(monkeypatch):
@@ -926,7 +931,7 @@ def test_cn_bjse_price_plan_disables_yahoo_fallback(monkeypatch):
     monkeypatch.setattr(
         fetcher,
         "_fetch_cn_price_batch",
-        lambda symbols, *, period: {
+        lambda symbols, *, period, progress_callback=None: {
             "920118.BJ": fetcher._build_error_result(
                 "920118.BJ",
                 "CN providers returned empty price data",

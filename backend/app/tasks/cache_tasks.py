@@ -56,7 +56,6 @@ from ..services.security_master_service import security_master_resolver
 from ..utils.market_hours import (
     format_market_status,
     get_eastern_now,
-    is_trading_day,
 )
 from ..wiring.bootstrap import (
     get_daily_price_bundle_service,
@@ -645,9 +644,18 @@ def weekly_full_refresh(self, market: str | None = None):
                         failed_symbols.append(symbol)
                         batch_failures.append(symbol)
                         failure_details[symbol] = data.get('error', 'Unknown error')
-                # Batch store in Redis (pipeline) + DB (single transaction)
+                # DB (single transaction), then Redis under every key namespace
+                # readers use, including the symbol's own market.
                 if batch_to_store:
-                    price_cache.store_batch_in_cache(batch_to_store, also_store_db=True)
+                    price_cache.store_refreshed_batch(
+                        batch_to_store,
+                        period="2y",
+                        market_by_symbol=(
+                            dict.fromkeys(batch_to_store, normalize_market(market))
+                            if market is not None
+                            else None
+                        ),
+                    )
                 # Count only once stored: a store that raises persisted nothing.
                 refreshed += len(batch_successes)
             except SoftTimeLimitExceeded:
@@ -820,7 +828,19 @@ def _fetch_with_backoff(
     Returns:
         Dict of symbol -> data, or empty dict if all retries fail
     """
+    high_water = 0
     for attempt in range(max_retries):
+        attempt_reported = 0
+
+        def _attempt_progress_callback(delta: int) -> None:
+            nonlocal attempt_reported, high_water
+            attempt_reported += delta
+            if attempt_reported > high_water:
+                outgoing = attempt_reported - high_water
+                high_water = attempt_reported
+                progress_callback(outgoing)
+
+        attempt_cb = _attempt_progress_callback if progress_callback is not None else None
         try:
             # When market is set, omit start_batch_size so fetch_prices_in_batches
             # uses the per-market provider-plan batch size. For shared/None runs
@@ -830,7 +850,7 @@ def _fetch_with_backoff(
                     symbols,
                     period=period,
                     market=market,
-                    progress_callback=progress_callback,
+                    progress_callback=attempt_cb,
                 )
             else:
                 results = bulk_fetcher.fetch_prices_in_batches(
@@ -840,7 +860,7 @@ def _fetch_with_backoff(
                         len(symbols),
                         getattr(bulk_fetcher, "DEFAULT_PRICE_BATCH_SIZE", 100),
                     ),
-                    progress_callback=progress_callback,
+                    progress_callback=attempt_cb,
                 )
 
             return results
@@ -1373,6 +1393,7 @@ def run_smart_price_refresh(
                     sync_db,
                     market=market,
                     allow_stale=allow_stale,
+                    price_cache=get_price_cache(),
                 )
             ),
             recently_refreshed_filter=recently_refreshed_filter,
@@ -1413,7 +1434,12 @@ def run_smart_price_refresh(
             market_tag=market_tag,
             log_extra=log_extra,
             get_eastern_now=get_eastern_now,
-            is_trading_day=is_trading_day,
+            market_today=lambda market_code: (
+                get_market_calendar_service().market_now(market_code).date()
+            ),
+            is_trading_day=lambda market_code, day: (
+                get_market_calendar_service().is_trading_day(market_code, day)
+            ),
             format_market_status=format_market_status,
             is_market_enabled_now=is_market_enabled_now,
         ),

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+import time
 from typing import Any
 
 from .price_fetch_failures import is_retryable_price_failure_kind
@@ -34,6 +35,11 @@ class LivePriceRefreshRunnerDependencies:
 
 PriceRefreshExecutionError = PriceRefreshBatchExecutionError
 
+DATA_FETCH_LOCK_TTL_SECONDS = 300
+# A batch can outlast the TTL (slow provider, retry backoff), so progress
+# renews the lock too, at most this often.
+MID_BATCH_LOCK_RENEWAL_SECONDS = 60
+
 
 class LivePriceRefreshRunner:
     def __init__(self, dependencies: LivePriceRefreshRunnerDependencies) -> None:
@@ -59,6 +65,13 @@ class LivePriceRefreshRunner:
             return symbol_markets.get(str(symbol).upper(), effective_market)
 
         current_batch = 0
+        lock_renewed_at = float("-inf")
+
+        def renew_lock() -> None:
+            nonlocal lock_renewed_at
+            self._extend_lock(task, market=market)
+            lock_renewed_at = time.monotonic()
+
         # Mid-batch progress cannot tell successes from failures yet, so it
         # reports the totals of the batches that have finished.
         completed = PriceRefreshExecutionSummary.empty(total=total)
@@ -87,6 +100,8 @@ class LivePriceRefreshRunner:
                 refreshed=completed.refreshed,
                 failed=completed.failed,
             )
+            if time.monotonic() - lock_renewed_at >= MID_BATCH_LOCK_RENEWAL_SECONDS:
+                renew_lock()
 
         def after_batch(
             batch: PriceRefreshBatchOutcome,
@@ -111,7 +126,7 @@ class LivePriceRefreshRunner:
                 refreshed=summary.refreshed,
                 failed=summary.failed,
             )
-            self._extend_lock(task, market=market)
+            renew_lock()
 
         return PriceRefreshBatchExecutor(
             fetch_with_backoff=self._deps.fetch_with_backoff,
@@ -135,7 +150,7 @@ class LivePriceRefreshRunner:
     def _extend_lock(self, task: CeleryTaskLike, *, market: str | None) -> None:
         self._deps.data_fetch_lock_factory().extend_lock(
             task_id(task) or "unknown",
-            300,
+            DATA_FETCH_LOCK_TTL_SECONDS,
             market=market,
         )
 

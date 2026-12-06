@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+import uuid
 from typing import Optional
 
 from ..config import settings
@@ -43,55 +44,125 @@ class CircuitOpenError(RateLimitTimeoutError):
         )
 
 
-# Lua script: atomically read state and auto-promote open→half_open after
-# cooldown. Returns the resolved state plus seconds-until-reopen for the
-# error path. Half-open promotion uses SETNX so only one probe gets through.
+# Each Lua script reads and moves the state in one atomic round trip, so
+# concurrent workers never act on a state another worker has just changed.
 #
-# KEYS[1] = state hash key (e.g., "circuit:finviz:us")
-# KEYS[2] = half-open probe lock key
-# ARGV[1] = current epoch seconds (string)
-# ARGV[2] = cooldown seconds (string)
-#
-# Returns: ARRAY {state_string, reopens_in_s_string}
+# KEYS[1] = state hash (e.g., "circuit:finviz:us"); a missing hash is closed
+# KEYS[2] = half-open probe lock
+# KEYS[3] = daily trip/close event counter (record scripts only)
+
+# ARGV[1] = now (epoch seconds), ARGV[2] = cooldown seconds, ARGV[3] = probe token.
+# Returns {state, reopens_in_s}; promotes open→half_open after the cooldown.
 _LUA_CHECK = """
 local state = redis.call('HGET', KEYS[1], 'state')
-if not state or state == 'closed' then
+if state ~= 'open' and state ~= 'half_open' then
     return {'closed', '0'}
 end
 
-local opened_at = tonumber(redis.call('HGET', KEYS[1], 'opened_at') or '0')
 local cooldown = tonumber(ARGV[2])
-local now = tonumber(ARGV[1])
-local elapsed = now - opened_at
-local remaining = cooldown - elapsed
-
 if state == 'open' then
-    if elapsed >= cooldown then
-        -- Promote to half_open. Set the probe lock; if SETNX wins we admit.
-        redis.call('HSET', KEYS[1], 'state', 'half_open')
-        local got = redis.call('SET', KEYS[2], '1', 'NX', 'EX', math.ceil(cooldown))
-        if got then
-            return {'half_open_probe', '0'}
-        else
-            return {'open', tostring(cooldown)}
-        end
-    else
+    local opened_at = tonumber(redis.call('HGET', KEYS[1], 'opened_at') or '0')
+    local remaining = cooldown - (tonumber(ARGV[1]) - opened_at)
+    if remaining > 0 then
         return {'open', tostring(remaining)}
     end
+    redis.call('HSET', KEYS[1], 'state', 'half_open')
 end
 
-if state == 'half_open' then
-    -- Already half-open; only one caller may proceed at a time.
-    local got = redis.call('SET', KEYS[2], '1', 'NX', 'EX', math.ceil(cooldown))
-    if got then
-        return {'half_open_probe', '0'}
-    else
-        return {'open', tostring(math.max(remaining, 1))}
+-- One probe at a time. The lease frees a probe whose caller never reports
+-- back, and lasts at least 1 s because SET rejects EX 0. Refresh the state
+-- hash TTL so it cannot expire while the probe lease is still active.
+local lease = math.max(math.ceil(cooldown), 1)
+if redis.call('SET', KEYS[2], ARGV[3], 'NX', 'EX', lease) then
+    redis.call('EXPIRE', KEYS[1], math.max(lease * 2, 60))
+    return {'half_open_probe', '0'}
+end
+return {'open', tostring(math.max(redis.call('PTTL', KEYS[2]), 0) / 1000)}
+"""
+
+# ARGV[1] = now, ARGV[2] = threshold, ARGV[3] = state TTL, ARGV[4] = event TTL,
+# ARGV[5] = 'any' | 'owned', ARGV[6] = probe token.
+# Returns {state_before, state_after}. A failed probe or the threshold-th
+# 429 opens the circuit; a 429 while already open keeps the cooldown.
+_LUA_RECORD_429 = """
+local state = redis.call('HGET', KEYS[1], 'state') or 'closed'
+if ARGV[5] == 'owned' then
+    if ARGV[6] ~= '' then
+        if state ~= 'half_open' or redis.call('GET', KEYS[2]) ~= ARGV[6] then
+            return {state, state}
+        end
+    elseif state == 'half_open' then
+        return {state, state}
     end
 end
-
-return {'closed', '0'}
+local consecutive = redis.call('HINCRBY', KEYS[1], 'consecutive_429', 1)
+local after = state
+if state == 'half_open' or (state ~= 'open' and consecutive >= tonumber(ARGV[2])) then
+    after = 'open'
+    redis.call('HSET', KEYS[1], 'state', 'open', 'opened_at', ARGV[1])
+    redis.call('DEL', KEYS[2])
+    redis.call('INCR', KEYS[3])
+    redis.call('EXPIRE', KEYS[3], ARGV[4])
+end
+redis.call('EXPIRE', KEYS[1], ARGV[3])
+return {state, after}
 """
+
+# ARGV[1] = event TTL, ARGV[2] = 'any' | 'owned', ARGV[3] = probe token.
+# Returns the state before the call (or 'stale_probe' when an expired/non-owner
+# caller attempts to alter state). Closed with no 429s is the same as no hash,
+# so deleting it resets the count and closes a half-open circuit without
+# leaving a key behind. A late success leaves an open circuit alone.
+_LUA_RECORD_SUCCESS = """
+local state = redis.call('HGET', KEYS[1], 'state') or 'closed'
+if ARGV[2] == 'owned' then
+    if ARGV[3] ~= '' then
+        if state ~= 'half_open' or redis.call('GET', KEYS[2]) ~= ARGV[3] then
+            return 'stale_probe'
+        end
+    elseif state == 'half_open' then
+        return 'stale_probe'
+    end
+end
+if state == 'open' then
+    return state
+end
+redis.call('DEL', KEYS[1])
+if state == 'half_open' then
+    redis.call('DEL', KEYS[2])
+    redis.call('INCR', KEYS[3])
+    redis.call('EXPIRE', KEYS[3], ARGV[1])
+end
+return state
+"""
+
+# KEYS[1] = probe lock. ARGV[1] = 'any' | 'owned', ARGV[2] = probe token.
+_LUA_RELEASE_PROBE = """
+if ARGV[1] == 'any' or (ARGV[2] ~= '' and redis.call('GET', KEYS[1]) == ARGV[2]) then
+    return redis.call('DEL', KEYS[1])
+end
+return 0
+"""
+
+# KEYS[1] = state hash, KEYS[2] = probe lock.
+# ARGV[1] = cooldown seconds, ARGV[2] = probe token.
+# Extends an active half-open probe lease only if the caller still owns it.
+_LUA_RENEW_PROBE = """
+if ARGV[2] ~= '' and redis.call('HGET', KEYS[1], 'state') == 'half_open'
+    and redis.call('GET', KEYS[2]) == ARGV[2] then
+    local lease = math.max(math.ceil(tonumber(ARGV[1])), 1)
+    redis.call('EXPIRE', KEYS[2], lease)
+    redis.call('EXPIRE', KEYS[1], math.max(lease * 2, 60))
+    return 1
+end
+return 0
+"""
+
+_EVENTS_TTL_S = 90 * 86400
+
+
+def _text(value) -> str:
+    return value.decode() if isinstance(value, bytes) else value
 
 
 class ProviderCircuitBreaker:
@@ -177,24 +248,18 @@ class ProviderCircuitBreaker:
         caller must invoke ``record_success`` or ``record_429`` afterwards
         so the breaker can transition.
         """
-        if not self.enabled:
-            return "closed"
-        client = self._redis()
-        if client is None:
-            return self._fallback_check(provider, market)
-        state_key = self.state_key(provider, market)
-        probe_key = self.probe_key(provider, market)
-        cooldown = self.cooldown_s(market)
-        try:
-            result = client.eval(
-                _LUA_CHECK, 2, state_key, probe_key,
-                str(time.time()), str(cooldown),
-            )
-            state, _remaining = self._decode_check_result(result)
-            return state
-        except Exception as exc:
-            logger.debug("CircuitBreaker.check: Redis error (%s); treating as closed", exc)
-            return "closed"
+        return self._check_with_remaining(provider, market)[0]
+
+    def acquire_probe(self, provider: str, market: Optional[str]) -> tuple[str, Optional[str]]:
+        """Like ``check``, also returning an ownership token for a half-open probe.
+
+        Returns ``("closed", "")``, ``("open", None)``, or
+        ``("half_open_probe", token)``. Pass ``probe_token=token`` to
+        ``record_success``, ``record_429``, and ``release_probe`` so an expired
+        probe cannot disturb a replacement probe.
+        """
+        state, _, token = self._check_with_remaining(provider, market)
+        return state, token
 
     def raise_if_open(self, provider: str, market: Optional[str]) -> str:
         """Like ``check`` but raises ``CircuitOpenError`` when open.
@@ -202,12 +267,50 @@ class ProviderCircuitBreaker:
         Returns the resolved state when the call may proceed (``closed`` or
         ``half_open_probe``).
         """
-        state = self.check(provider, market)
+        state, remaining, _ = self._check_with_remaining(provider, market)
         if state == "open":
-            raise CircuitOpenError(provider, market, float(self.cooldown_s(market)))
+            raise CircuitOpenError(provider, market, remaining)
         return state
 
-    def record_429(self, provider: str, market: Optional[str]) -> bool:
+    def acquire_probe_or_raise(self, provider: str, market: Optional[str]) -> str:
+        """Like ``raise_if_open``, returning the probe ownership token (or ``""`` when closed)."""
+        state, remaining, token = self._check_with_remaining(provider, market)
+        if state == "open":
+            raise CircuitOpenError(provider, market, remaining)
+        return token or ""
+
+    def _check_with_remaining(
+        self, provider: str, market: str | None
+    ) -> tuple[str, float, Optional[str]]:
+        """Return the resolved state, seconds until reopen, and probe ownership token."""
+        if not self.enabled:
+            return "closed", 0.0, ""
+        token = uuid.uuid4().hex
+        client = self._redis()
+        if client is None:
+            return self._fallback_check(provider, market, token)
+        try:
+            result = client.register_script(_LUA_CHECK)(
+                keys=[self.state_key(provider, market), self.probe_key(provider, market)],
+                args=[time.time(), self.cooldown_s(market), token],
+            )
+            state, remaining = self._decode_check_result(result)
+            if state == "half_open_probe":
+                return state, remaining, token
+            if state == "open":
+                return state, remaining, None
+            return state, remaining, ""
+        except Exception as exc:
+            logger.debug("CircuitBreaker.check: Redis error (%s); treating as closed", exc)
+            return "closed", 0.0, ""
+
+    def record_429(
+        self,
+        provider: str,
+        market: Optional[str],
+        *,
+        probe_token: Optional[str] = None,
+    ) -> bool:
         """Increment consecutive-429 counter; trip to ``open`` at threshold.
 
         Returns whether the circuit is open after this call, so a caller can
@@ -217,92 +320,110 @@ class ProviderCircuitBreaker:
             return False
         client = self._redis()
         if client is None:
-            return self._fallback_record_429(provider, market)
-        state_key = self.state_key(provider, market)
-        events_key = self.events_key(provider, market)
-        threshold = self.threshold
+            return self._fallback_record_429(provider, market, probe_token)
         cooldown = self.cooldown_s(market)
-        ttl = max(int(cooldown * 2), 60)
+        token_mode = "any" if probe_token is None else "owned"
         try:
-            pipe = client.pipeline()
-            pipe.hincrby(state_key, "consecutive_429", 1)
-            pipe.hget(state_key, "state")
-            pipe.expire(state_key, ttl)
-            results = pipe.execute()
-            consecutive = int(results[0] or 0)
-            current_state = (results[1] or b"closed")
-            if isinstance(current_state, bytes):
-                current_state = current_state.decode()
-
-            if current_state == "half_open":
-                # Probe failed → reopen and reset opened_at so the cooldown
-                # window restarts.
-                self._transition(client, state_key, "half_open", "open", consecutive)
-                pipe2 = client.pipeline()
-                pipe2.hset(state_key, mapping={"opened_at": str(time.time())})
-                pipe2.delete(self.probe_key(provider, market))
-                pipe2.incr(events_key)
-                pipe2.expire(events_key, 90 * 86400)
-                pipe2.expire(state_key, ttl)
-                pipe2.execute()
-                logger.info(
-                    "CircuitBreaker: half-open probe failed for %s:%s; "
-                    "reopening (consecutive_429=%d)",
-                    provider, market_suffix(market), consecutive,
-                )
-                return True
-
-            if current_state != "open" and consecutive >= threshold:
-                pipe2 = client.pipeline()
-                pipe2.hset(state_key, mapping={
-                    "state": "open",
-                    "opened_at": str(time.time()),
-                })
-                pipe2.incr(events_key)
-                pipe2.expire(events_key, 90 * 86400)
-                pipe2.expire(state_key, ttl)
-                pipe2.execute()
-                logger.warning(
-                    "CircuitBreaker: tripping OPEN for %s:%s (consecutive_429=%d, "
-                    "threshold=%d, cooldown=%ds)",
-                    provider, market_suffix(market),
-                    consecutive, threshold, cooldown,
-                )
-            return current_state == "open" or consecutive >= threshold
+            before, after = map(_text, client.register_script(_LUA_RECORD_429)(
+                keys=self._record_keys(provider, market),
+                args=[
+                    time.time(),
+                    self.threshold,
+                    max(int(cooldown * 2), 60),
+                    _EVENTS_TTL_S,
+                    token_mode,
+                    probe_token or "",
+                ],
+            ))
         except Exception as exc:
             logger.debug("CircuitBreaker.record_429: Redis error: %s", exc)
             return False
+        if before == "half_open" and after == "open":
+            logger.info(
+                "CircuitBreaker: half-open probe failed for %s:%s; reopening",
+                provider, market_suffix(market),
+            )
+        elif before != after:
+            logger.warning(
+                "CircuitBreaker: tripping OPEN for %s:%s (threshold=%d, cooldown=%ds)",
+                provider, market_suffix(market), self.threshold, cooldown,
+            )
+        return after == "open"
 
-    def record_success(self, provider: str, market: Optional[str]) -> None:
+    def record_success(
+        self,
+        provider: str,
+        market: Optional[str],
+        *,
+        probe_token: Optional[str] = None,
+    ) -> None:
         """Reset counter; promote half_open → closed when applicable."""
         if not self.enabled:
             return
         client = self._redis()
         if client is None:
-            self._fallback_record_success(provider, market)
+            self._fallback_record_success(provider, market, probe_token)
             return
-        state_key = self.state_key(provider, market)
+        token_mode = "any" if probe_token is None else "owned"
         try:
-            current_state = client.hget(state_key, "state")
-            if isinstance(current_state, bytes):
-                current_state = current_state.decode()
-
-            if current_state == "half_open":
-                self._transition(client, state_key, "half_open", "closed", 0)
-                client.delete(self.probe_key(provider, market))
-                logger.info(
-                    "CircuitBreaker: closing %s:%s after successful probe",
-                    provider, market_suffix(market),
-                )
-                events_key = self.events_key(provider, market)
-                client.incr(events_key)
-                client.expire(events_key, 90 * 86400)
-            elif current_state == "closed" or current_state is None:
-                # Reset the consecutive counter so transient single 429s
-                # don't accumulate forever.
-                client.hset(state_key, "consecutive_429", 0)
+            before = _text(client.register_script(_LUA_RECORD_SUCCESS)(
+                keys=self._record_keys(provider, market),
+                args=[_EVENTS_TTL_S, token_mode, probe_token or ""],
+            ))
         except Exception as exc:
             logger.debug("CircuitBreaker.record_success: Redis error: %s", exc)
+            return
+        if before == "half_open":
+            logger.info(
+                "CircuitBreaker: closing %s:%s after successful probe",
+                provider, market_suffix(market),
+            )
+
+    def release_probe(
+        self,
+        provider: str,
+        market: Optional[str],
+        *,
+        probe_token: Optional[str] = None,
+    ) -> None:
+        """Release an unused half-open probe lease without reopening the circuit."""
+        if not self.enabled:
+            return
+        client = self._redis()
+        if client is None:
+            self._fallback_release_probe(provider, market, probe_token)
+            return
+        token_mode = "any" if probe_token is None else "owned"
+        try:
+            client.register_script(_LUA_RELEASE_PROBE)(
+                keys=[self.probe_key(provider, market)],
+                args=[token_mode, probe_token or ""],
+            )
+        except Exception as exc:
+            logger.debug("CircuitBreaker.release_probe: Redis error: %s", exc)
+
+    def renew_probe(
+        self,
+        provider: str,
+        market: Optional[str],
+        *,
+        probe_token: Optional[str],
+    ) -> bool:
+        """Extend an active half-open probe lease while the caller still owns it."""
+        if not self.enabled or not probe_token:
+            return False
+        client = self._redis()
+        if client is None:
+            return self._fallback_renew_probe(provider, market, probe_token)
+        try:
+            renewed = client.register_script(_LUA_RENEW_PROBE)(
+                keys=[self.state_key(provider, market), self.probe_key(provider, market)],
+                args=[self.cooldown_s(market), probe_token],
+            )
+            return bool(renewed)
+        except Exception as exc:
+            logger.debug("CircuitBreaker.renew_probe: Redis error: %s", exc)
+            return False
 
     def reset(self, provider: str, market: Optional[str]) -> None:
         """Force-reset state (admin/test helper)."""
@@ -320,83 +441,148 @@ class ProviderCircuitBreaker:
     # ------------------------------------------------------------------
     # Internals
     # ------------------------------------------------------------------
+    def _record_keys(self, provider: str, market: str | None) -> list[str]:
+        return [
+            self.state_key(provider, market),
+            self.probe_key(provider, market),
+            self.events_key(provider, market),
+        ]
+
     @staticmethod
     def _decode_check_result(result) -> tuple[str, float]:
         try:
-            state, remaining = result[0], result[1]
-            if isinstance(state, bytes):
-                state = state.decode()
-            if isinstance(remaining, bytes):
-                remaining = remaining.decode()
-            return state, float(remaining)
+            return _text(result[0]), float(_text(result[1]))
         except Exception:
             return "closed", 0.0
-
-    def _transition(self, client, state_key: str, from_state: str, to_state: str, consecutive: int) -> None:
-        try:
-            client.hset(state_key, mapping={
-                "state": to_state,
-                "consecutive_429": str(consecutive),
-            })
-        except Exception as exc:
-            logger.debug("CircuitBreaker._transition: %s", exc)
 
     # --- in-process fallback (Redis-unavailable) ----------------------
     def _fallback_key(self, provider: str, market: Optional[str]) -> str:
         return self.state_key(provider, market)
 
-    def _fallback_check(self, provider: str, market: Optional[str]) -> str:
+    def _fallback_owns_probe(
+        self,
+        entry: dict,
+        now: float,
+        market: Optional[str],
+        probe_token: Optional[str],
+    ) -> bool:
+        if probe_token is None:
+            return True
+        if not probe_token:
+            return False
+        lease = max(self.cooldown_s(market), 1)
+        return (
+            entry.get("probe_token") == probe_token
+            and "probe_at" in entry
+            and (now - entry["probe_at"]) < lease
+        )
+
+    def _fallback_check(
+        self, provider: str, market: Optional[str], token: str
+    ) -> tuple[str, float, Optional[str]]:
         with self._fallback_lock:
             entry = self._fallback_state.get(self._fallback_key(provider, market))
-            if not entry:
-                return "closed"
-            state = entry["state"]
+            if not entry or entry["state"] not in ("open", "half_open"):
+                return "closed", 0.0, ""
             now = time.time()
             cooldown = self.cooldown_s(market)
-            if state == "open":
-                if now - entry["opened_at"] >= cooldown:
-                    entry["state"] = "half_open"
-                    entry["probe_at"] = now
-                    return "half_open_probe"
-                return "open"
-            if state == "half_open":
-                # Like the Redis probe key's EX, a probe whose caller never
-                # reports back expires after one cooldown. The lease is at
-                # least 1 s, so a zero cooldown still admits one probe at a time.
-                if "probe_at" in entry and now - entry["probe_at"] < max(cooldown, 1):
-                    return "open"
-                entry["probe_at"] = now
-                return "half_open_probe"
-            return "closed"
+            if entry["state"] == "open":
+                remaining = cooldown - (now - entry["opened_at"])
+                if remaining > 0:
+                    return "open", remaining, None
+                entry["state"] = "half_open"
+            # Like the Redis probe key's EX, a probe whose caller never
+            # reports back expires after one cooldown. The lease is at
+            # least 1 s, so a zero cooldown still admits one probe at a time.
+            lease = max(cooldown, 1)
+            if "probe_at" in entry and now - entry["probe_at"] < lease:
+                return "open", lease - (now - entry["probe_at"]), None
+            entry["probe_at"] = now
+            entry["probe_token"] = token
+            return "half_open_probe", 0.0, token
 
-    def _fallback_record_429(self, provider: str, market: Optional[str]) -> bool:
-        with self._fallback_lock:
-            key = self._fallback_key(provider, market)
-            entry = self._fallback_state.setdefault(
-                key,
-                {"state": "closed", "consecutive_429": 0, "opened_at": 0.0},
-            )
-            entry["consecutive_429"] += 1
-            if entry["state"] == "half_open":
-                entry["state"] = "open"
-                entry["opened_at"] = time.time()
-                entry.pop("probe_at", None)
-            elif entry["state"] != "open" and entry["consecutive_429"] >= self.threshold:
-                # As in Redis, a 429 while already open keeps the cooldown.
-                entry["state"] = "open"
-                entry["opened_at"] = time.time()
-            return entry["state"] == "open"
-
-    def _fallback_record_success(self, provider: str, market: Optional[str]) -> None:
+    def _fallback_record_429(
+        self, provider: str, market: Optional[str], probe_token: Optional[str] = None
+    ) -> bool:
         with self._fallback_lock:
             key = self._fallback_key(provider, market)
             entry = self._fallback_state.get(key)
+            now = time.time()
+            state = entry["state"] if entry else "closed"
+            if probe_token is not None:
+                if probe_token != "":
+                    if state != "half_open" or not self._fallback_owns_probe(
+                        entry, now, market, probe_token
+                    ):
+                        return state == "open"
+                elif state == "half_open":
+                    return False
+            if entry is None:
+                entry = self._fallback_state.setdefault(
+                    key,
+                    {"state": "closed", "consecutive_429": 0, "opened_at": 0.0},
+                )
+            entry["consecutive_429"] += 1
+            if entry["state"] == "half_open":
+                entry["state"] = "open"
+                entry["opened_at"] = now
+                entry.pop("probe_at", None)
+                entry.pop("probe_token", None)
+            elif entry["state"] != "open" and entry["consecutive_429"] >= self.threshold:
+                # As in Redis, a 429 while already open keeps the cooldown.
+                entry["state"] = "open"
+                entry["opened_at"] = now
+            return entry["state"] == "open"
+
+    def _fallback_record_success(
+        self, provider: str, market: Optional[str], probe_token: Optional[str] = None
+    ) -> None:
+        with self._fallback_lock:
+            key = self._fallback_key(provider, market)
+            entry = self._fallback_state.get(key)
+            state = entry["state"] if entry else "closed"
+            if probe_token is not None:
+                if probe_token != "":
+                    if state != "half_open" or not self._fallback_owns_probe(
+                        entry, time.time(), market, probe_token
+                    ):
+                        return
+                elif state == "half_open":
+                    return
             if not entry or entry["state"] == "open":
                 return  # as in Redis: a late success does not touch an open circuit
             if entry["state"] == "half_open":
                 entry["state"] = "closed"
             entry["consecutive_429"] = 0
             entry.pop("probe_at", None)
+            entry.pop("probe_token", None)
+
+    def _fallback_release_probe(
+        self, provider: str, market: Optional[str], probe_token: Optional[str] = None
+    ) -> None:
+        with self._fallback_lock:
+            entry = self._fallback_state.get(self._fallback_key(provider, market))
+            if not entry or entry.get("state") != "half_open":
+                return
+            if not self._fallback_owns_probe(entry, time.time(), market, probe_token):
+                return
+            entry.pop("probe_at", None)
+            entry.pop("probe_token", None)
+
+    def _fallback_renew_probe(
+        self, provider: str, market: Optional[str], probe_token: str
+    ) -> bool:
+        with self._fallback_lock:
+            entry = self._fallback_state.get(self._fallback_key(provider, market))
+            now = time.time()
+            if (
+                not entry
+                or entry.get("state") != "half_open"
+                or not self._fallback_owns_probe(entry, now, market, probe_token)
+            ):
+                return False
+            entry["probe_at"] = now
+            return True
 
 
 # Module-level singleton

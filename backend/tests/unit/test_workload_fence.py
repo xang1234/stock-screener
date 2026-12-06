@@ -177,11 +177,10 @@ def test_fundamentals_refresh_stops_at_first_rejected_commit():
     from app.services.fundamentals_cache_service import FundamentalsCacheService
     from app.services.hybrid_fundamentals_service import HybridFundamentalsService
 
+    redis = MagicMock()
     cache = FundamentalsCacheService(
-        redis_client=MagicMock(), session_factory=SessionLocal, fx_service=MagicMock()
+        redis_client=redis, session_factory=SessionLocal, fx_service=MagicMock()
     )
-    store = MagicMock(wraps=cache.store)
-    cache.store = store
     results = {"AAPL": {"sector": "Tech"}, "MSFT": {"sector": "Tech"}}
     with pytest.raises(LeaseLost):
         with workload_fence(KEY, threading.Event()):
@@ -189,5 +188,6 @@ def test_fundamentals_refresh_stops_at_first_rejected_commit():
             HybridFundamentalsService().store_all_caches(
                 results, cache, session_factory=SessionLocal
             )
-    # The superseded holder stops instead of overwriting MSFT's cache entry too.
-    assert store.call_count == 1
+    # The superseded holder stops at the rejected commit and caches neither symbol.
+    redis.setex.assert_not_called()
+    redis.pipeline.assert_not_called()

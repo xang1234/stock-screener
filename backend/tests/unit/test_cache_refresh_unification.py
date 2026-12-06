@@ -513,7 +513,7 @@ def test_smart_refresh_cache_delta_prefers_github_daily_bundle_and_skips_live_fe
         module,
         "get_daily_price_bundle_service",
         lambda: SimpleNamespace(
-            sync_from_github=lambda db, market, warm_redis_symbols=None, allow_stale=False: {
+            sync_from_github=lambda db, market, warm_redis_symbols=None, allow_stale=False, price_cache=None: {
                 "status": "success",
                 "source": "github",
                 "market": market,
@@ -812,6 +812,7 @@ def test_bootstrap_explicit_market_smart_refresh_uses_github_seed(monkeypatch):
         fake_db,
         market="HK",
         allow_stale=True,
+        price_cache=fake_price_cache,
     )
     assert retry_calls == []
 
@@ -1021,7 +1022,7 @@ def test_weekly_full_refresh_counts_a_failed_batch_store_as_failures_only(monkey
     fake_db.query.side_effect = [first_query, history_query, second_query]
 
     fake_price_cache = MagicMock()
-    fake_price_cache.store_batch_in_cache.side_effect = RuntimeError("commit failed")
+    fake_price_cache.store_refreshed_batch.side_effect = RuntimeError("commit failed")
     fake_cache_manager = MagicMock()
     tracked = []
 
