@@ -374,7 +374,7 @@ class CacheManager:
             price_symbols = set()
             for key in price_keys:
                 key_str = key.decode('utf-8') if isinstance(key, bytes) else key
-                # Extract symbol from "price:US:AAPL:recent" and legacy "price:AAPL:recent".
+                # Extract symbol from "price:AAPL:recent" and pre-unification "price:US:AAPL:recent".
                 parts = key_str.split(':')
                 if len(parts) >= 4:
                     price_symbols.add(parts[2])

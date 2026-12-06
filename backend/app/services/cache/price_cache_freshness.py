@@ -10,9 +10,9 @@ flag, so metadata written by the old US-clock writer is re-judged correctly.
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta
 from time import monotonic
-from typing import Callable, Dict, Iterable, Mapping, Optional, Sequence
+from typing import Callable, Dict, Mapping, Optional
 
 from ...utils.market_hours import EASTERN, get_eastern_now, is_market_open
 
@@ -59,21 +59,6 @@ def fetched_at(meta: Mapping) -> Optional[datetime]:
     return value if value.tzinfo is not None else EASTERN.localize(value)
 
 
-_UNKNOWN_FETCH_TIME = datetime.min.replace(tzinfo=timezone.utc)
-
-
-def latest_fetch_metadata(metas: Iterable[Optional[Mapping]]) -> Optional[Mapping]:
-    """The most recently written record among a symbol's metadata keys.
-
-    Writers split a symbol between the US key (callers that omit the market)
-    and its own market key, so the newest ``fetch_timestamp`` is the last write.
-    """
-    present = [meta for meta in metas if meta]
-    if not present:
-        return None
-    return max(present, key=lambda meta: fetched_at(meta) or _UNKNOWN_FETCH_TIME)
-
-
 class PriceCacheFreshnessPolicy:
     """Encapsulates staleness/freshness decisions for cached price data."""
 
@@ -82,17 +67,14 @@ class PriceCacheFreshnessPolicy:
         *,
         logger,
         redis_client,
-        fetch_meta_key_template: str | Sequence[str],
+        fetch_meta_key_template: str,
         get_expected_data_date: Callable[[str], Optional[date]],
         get_market_calendar: Callable[[], object],
         resolve_calendar_markets: Callable[[Mapping[str, str]], Dict[str, str]],
     ) -> None:
         self._logger = logger
         self._redis_client = redis_client
-        if isinstance(fetch_meta_key_template, str):
-            self._fetch_meta_key_templates = (fetch_meta_key_template,)
-        else:
-            self._fetch_meta_key_templates = tuple(fetch_meta_key_template)
+        self._fetch_meta_key_template = fetch_meta_key_template
         self._get_expected_data_date = get_expected_data_date
         self._get_market_calendar = get_market_calendar
         self._resolve_calendar_markets = resolve_calendar_markets
@@ -193,54 +175,38 @@ class PriceCacheFreshnessPolicy:
         if not self._redis_client:
             return []
         try:
-            all_keys = []
-            key_market_by_symbol: Dict[str, str] = {}
-            seen_key_strings = set()
+            key_by_symbol: Dict[str, object] = {}
+            pattern = self._fetch_meta_key_template.replace("{symbol}", "*")
+            cursor = 0
+            while True:
+                cursor, keys = self._redis_client.scan(cursor, match=pattern, count=500)
+                for key in keys:
+                    parts = (key.decode("utf-8") if isinstance(key, bytes) else key).split(":")
+                    # The glob also matches pre-unification price:<MARKET>:<SYMBOL>
+                    # keys; nothing writes those any more, so they only age out.
+                    if len(parts) == 3:
+                        key_by_symbol[parts[1]] = key
+                if cursor == 0:
+                    break
 
-            for template in self._fetch_meta_key_templates:
-                pattern = template.replace("{symbol}", "*")
-                cursor = 0
-                while True:
-                    cursor, keys = self._redis_client.scan(cursor, match=pattern, count=500)
-                    for key in keys:
-                        key_str = key.decode("utf-8") if isinstance(key, bytes) else key
-                        if key_str in seen_key_strings:
-                            continue
-                        seen_key_strings.add(key_str)
-                        parts = key_str.split(":")
-                        if len(parts) == 3:
-                            symbol, key_market = parts[1], US_MARKET
-                        elif len(parts) == 4:
-                            symbol, key_market = parts[2], parts[1]
-                        else:
-                            continue
-                        all_keys.append((key, symbol))
-                        key_market_by_symbol.setdefault(symbol, key_market)
-                    if cursor == 0:
-                        break
-
-            if not all_keys:
+            if not key_by_symbol:
                 return []
 
             pipeline = self._redis_client.pipeline()
-            for key, _symbol in all_keys:
+            for key in key_by_symbol.values():
                 pipeline.get(key)
             # One corrupted key must not blank the whole scan.
             meta_values = pipeline.execute(raise_on_error=False)
-            calendar_markets = self._resolve_calendar_markets(key_market_by_symbol)
+            calendar_markets = self._resolve_calendar_markets(dict.fromkeys(key_by_symbol, US_MARKET))
 
-            metas_by_symbol: Dict[str, list] = {}
-            for (_key, symbol), meta_json in zip(all_keys, meta_values):
+            stale_symbols: list[str] = []
+            for symbol, meta_json in zip(key_by_symbol, meta_values):
                 if not meta_json or isinstance(meta_json, Exception):
                     continue
                 try:
-                    metas_by_symbol.setdefault(symbol, []).append(json.loads(meta_json))
+                    meta = json.loads(meta_json)
                 except (json.JSONDecodeError, ValueError, TypeError):
                     continue
-
-            stale_symbols: list[str] = []
-            for symbol, metas in metas_by_symbol.items():
-                meta = latest_fetch_metadata(metas)
                 if self.is_fetch_metadata_stale(
                     meta,
                     market=calendar_markets.get(symbol, US_MARKET),

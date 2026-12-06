@@ -1,3 +1,5 @@
+import json
+
 from app.tasks.cache_tasks import _active_benchmark_markets
 import app.tasks.cache_tasks as cache_tasks
 
@@ -154,7 +156,7 @@ class _Pipeline:
         return [True] * len(self._writes)
 
 
-def test_weekly_full_refresh_caches_non_us_prices_under_their_market_key(monkeypatch):
+def test_weekly_full_refresh_caches_non_us_prices_judged_by_their_market(monkeypatch):
     from unittest.mock import MagicMock
 
     import pandas as pd
@@ -207,9 +209,8 @@ def test_weekly_full_refresh_caches_non_us_prices_under_their_market_key(monkeyp
     )
 
     assert result["refreshed"] == 1
-    # Market-scoped readers (get_many(market="HK"), scans) read the HK keys.
-    assert "price:HK:0700.HK:recent" in redis_client.values
-    assert "price:HK:0700.HK:fetch_meta" in redis_client.values
+    assert "price:0700.HK:recent" in redis_client.values
+    assert json.loads(redis_client.values["price:0700.HK:fetch_meta"])["market"] == "HK"
 
 
 def test_fetch_with_backoff_does_not_double_count_progress_on_retry(monkeypatch):

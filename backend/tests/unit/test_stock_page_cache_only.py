@@ -527,7 +527,7 @@ def test_a_partial_bar_left_after_the_close_is_not_a_reaction_session(db, monkey
         monkeypatch,
         last_completed=TODAY,
         fetch_meta={
-            "price:US:NVDA:fetch_meta": json.dumps(
+            "price:NVDA:fetch_meta": json.dumps(
                 {"fetch_timestamp": "2026-04-02T11:00:00-04:00", "needs_refresh_after_close": True}
             )
         },
