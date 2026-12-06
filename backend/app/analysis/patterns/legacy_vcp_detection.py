@@ -53,71 +53,49 @@ class VCPDetector:
         """
         Identify consolidation bases in price series.
 
-        A base is a period where price trades in a relatively tight range
-        after a pullback from a high.
+        A base is a pullback from one peak to the low before the next peak.
 
         Args:
-            prices: Price series (most recent first)
+            prices: Price series (oldest first)
             min_duration: Minimum number of days for a base
 
         Returns:
-            List of base dicts with start, end, depth, duration
+            Base dicts, oldest first. start_idx and end_idx are the positions
+            of the bounding peaks in the trailing lookback window.
         """
         if len(prices) < self.lookback_days:
             return []
 
-        recent_prices = prices.iloc[:self.lookback_days]
+        window = prices.iloc[-self.lookback_days:]
+        peaks = self._find_peaks(window)
         bases = []
 
-        # Find local highs (peaks)
-        peaks = self._find_peaks(recent_prices)
-
-        if len(peaks) < 2:
-            return []
-
-        # Analyze pullbacks between peaks
-        # Note: Data is most-recent-first, so lower indices are more recent
-        # peaks are sorted ascending, so peaks[i] < peaks[i+1]
-        for i in range(len(peaks) - 1):
-            peak_idx = peaks[i]  # More recent peak (lower index)
-            next_peak_idx = peaks[i + 1]  # Older peak (higher index)
-
-            # Get price range between peaks (from more recent to older)
-            segment = recent_prices.iloc[peak_idx:next_peak_idx + 1]
-
+        for start_idx, end_idx in zip(peaks, peaks[1:]):
+            segment = window.iloc[start_idx:end_idx + 1]
             if len(segment) < min_duration:
                 continue
 
-            # Find lowest point in this segment (the pullback low)
-            low_idx = segment.idxmin()
+            high_price = window.iloc[start_idx]
             low_price = segment.min()
-            high_price = recent_prices.iloc[peak_idx]
-
-            # Calculate pullback depth
-            if high_price > 0:
-                depth_pct = ((high_price - low_price) / high_price) * 100
-            else:
+            if high_price <= 0:
                 continue
+            depth_pct = ((high_price - low_price) / high_price) * 100
 
-            # First contraction can be deeper (5-45%), subsequent ones 5-35%
-            # This better matches classic VCP patterns where initial pullback is larger
-            is_first_base = len(bases) == 0
-            if is_first_base:
-                valid_depth = 5 <= depth_pct <= 45
-            else:
-                valid_depth = 5 <= depth_pct <= 35
-
-            if valid_depth:
+            # The first contraction can be deeper (5-45%), later ones 5-35%,
+            # as in classic VCPs where the initial pullback is the largest.
+            max_depth = 35 if bases else 45
+            if 5 <= depth_pct <= max_depth:
                 bases.append({
-                    "start_idx": peak_idx,
-                    "end_idx": next_peak_idx,
-                    "duration": peak_idx - next_peak_idx,
+                    "start_idx": start_idx,
+                    "end_idx": end_idx,
+                    "duration": end_idx - start_idx,
                     "high_price": high_price,
+                    "end_price": window.iloc[end_idx],
                     "low_price": low_price,
                     "depth_pct": depth_pct,
                 })
 
-        return bases[:self.max_bases]
+        return bases[-self.max_bases:]
 
     def _find_peaks(
         self,
@@ -165,10 +143,8 @@ class VCPDetector:
         if len(bases) < self.min_bases:
             return False, 0.0, 0.0
 
-        # Bases are ordered most-recent-first, but VCP contraction means
-        # oldest pullback is deepest, newest is shallowest.
-        # Reverse to get oldest-first for contraction check.
-        depths = [base["depth_pct"] for base in reversed(bases)]
+        # VCP contraction means the oldest pullback is deepest, the newest shallowest.
+        depths = [base["depth_pct"] for base in bases]
 
         # Count how many successive pullbacks are shallower (oldest to newest)
         # Require 75% to be contracting (allows one exception in 4-base pattern)
@@ -220,7 +196,7 @@ class VCPDetector:
 
         Args:
             bases: List of consolidation bases
-            volumes: Volume series
+            volumes: Volume series (oldest first)
 
         Returns:
             (volume_contracting: bool, volume_score: float)
@@ -228,12 +204,10 @@ class VCPDetector:
         if len(bases) < self.min_bases or volumes is None:
             return False, 0.0
 
-        # Calculate average volume for each base
+        window = volumes.iloc[-self.lookback_days:]
         base_volumes = []
         for base in bases:
-            start = base["end_idx"]
-            end = base["start_idx"] + 1
-            segment_vol = volumes.iloc[start:end]
+            segment_vol = window.iloc[base["start_idx"]:base["end_idx"] + 1]
 
             if len(segment_vol) > 0:
                 avg_vol = segment_vol.mean()
@@ -316,7 +290,7 @@ class VCPDetector:
         component of VCP patterns.
 
         Args:
-            prices: Price series (most recent first)
+            prices: Price series (oldest first)
             lookback: Number of days to analyze
 
         Returns:
@@ -339,8 +313,8 @@ class VCPDetector:
 
         # Compare recent ATR to past ATR
         # Use valid data only (skip initial NaN values from rolling window)
-        recent_atr = atr_valid.iloc[:10].mean()
-        past_atr = atr_valid.iloc[30:40].mean()
+        recent_atr = atr_valid.iloc[-10:].mean()
+        past_atr = atr_valid.iloc[-40:-30].mean()
 
         if past_atr <= 0 or pd.isna(past_atr) or pd.isna(recent_atr):
             return 0.0, 1.0
@@ -387,18 +361,19 @@ class VCPDetector:
                 "ready_for_breakout": False
             }
 
-        # Pivot is the highest high of the last 2 bases (most recent consolidation)
-        recent_bases = bases[:2] if len(bases) >= 2 else bases
-        pivot = max(base["high_price"] for base in recent_bases)
+        # Pivot is the highest bounding peak of the last 2 bases (most recent consolidation)
+        pivot = max(max(base["high_price"], base.get("end_price", base["high_price"])) for base in bases[-2:])
 
         # Calculate distance from current price to pivot
-        if pivot > 0:
+        if pivot > 0 and current_price > 0:
             distance_pct = ((pivot - current_price) / current_price) * 100
+            pivot_distance_pct = ((pivot - current_price) / pivot) * 100
         else:
             distance_pct = None
+            pivot_distance_pct = None
 
-        # Ready for breakout if within 3% of pivot
-        ready_for_breakout = distance_pct is not None and distance_pct <= 3
+        # Ready from 3% below the pivot to 5% past it; beyond that is a chase.
+        ready_for_breakout = pivot_distance_pct is not None and -5.0 <= pivot_distance_pct <= 3.0
 
         return {
             "pivot": round(pivot, 2) if pivot else None,
@@ -416,15 +391,19 @@ class VCPDetector:
 
         Args:
             prices: Price series (most recent first)
-            volumes: Volume series (optional)
+            volumes: Volume series (most recent first, optional)
 
         Returns:
             Dict with VCP detection results and score
         """
-        # Find consolidation bases
+        # Callers pass newest first; the analysis runs oldest first.
+        prices = prices.iloc[::-1].reset_index(drop=True)
+        if volumes is not None:
+            volumes = volumes.iloc[::-1].reset_index(drop=True)
+
         bases = self.find_consolidation_bases(prices)
 
-        current_price = prices.iloc[0]
+        current_price = prices.iloc[-1]
 
         if len(bases) < self.min_bases:
             return {
@@ -449,7 +428,7 @@ class VCPDetector:
         ) if volumes is not None else (False, 0.0)
 
         # Check if price is tight near recent highs
-        recent_high = max([base["high_price"] for base in bases])
+        recent_high = max(max(base["high_price"], base.get("end_price", base["high_price"])) for base in bases)
         tight_near_highs, tightness_score = self.check_tightness_near_highs(
             current_price, recent_high
         )

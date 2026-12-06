@@ -10,6 +10,7 @@ Formula:
     raw_score = 0.40 * CAGR_5yr + 0.50 * avg(Q1_YoY, Q2_YoY) + 0.10 * (Q1_YoY - Q2_YoY)
 """
 import logging
+import math
 from typing import Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
@@ -103,7 +104,13 @@ class EPSRatingService:
         Returns:
             Tuple of (cagr_percentage, years_available)
         """
-        if not annual_eps or len(annual_eps) < 2:
+        # One entry per fiscal year, most recent first. A repeated year keeps
+        # its first entry, the latest column in yfinance's newest-first order.
+        by_year: Dict[int, float] = {}
+        for year, eps in sorted(annual_eps or [], key=lambda item: item[0], reverse=True):
+            by_year.setdefault(year, eps)
+        annual_eps = list(by_year.items())
+        if len(annual_eps) < 2:
             return None, 0
 
         # Get start and end values
@@ -117,7 +124,12 @@ class EPSRatingService:
         start_value = annual_eps[start_idx][1]
 
         # Handle edge cases
-        if start_value is None or end_value is None:
+        if (
+            start_value is None
+            or end_value is None
+            or not math.isfinite(start_value)
+            or not math.isfinite(end_value)
+        ):
             return None, 0
 
         # For negative to positive or very small denominators
@@ -132,14 +144,15 @@ class EPSRatingService:
             if start_value > 0 and end_value > 0:
                 # Both positive: standard CAGR
                 ratio = end_value / start_value
-                n_years = years_available - 1
+                # Distinct years, so at least one year has elapsed.
+                n_years = annual_eps[0][0] - annual_eps[start_idx][0]
                 cagr = (pow(ratio, 1.0 / n_years) - 1) * 100
             elif start_value < 0 and end_value > 0:
                 # Turnaround: went from loss to profit
                 # Calculate improvement rate
                 improvement = (end_value - start_value) / abs(start_value)
                 cagr = min(improvement * 20, self.MAX_GROWTH_PCT)  # Scale and cap
-            elif start_value > 0 and end_value < 0:
+            elif start_value > 0 and end_value <= 0:
                 # Deterioration: went from profit to loss
                 cagr = max(-100.0, -50.0)  # Significant penalty
             else:
@@ -174,10 +187,6 @@ class EPSRatingService:
         if quarterly_income_stmt is None or quarterly_income_stmt.empty:
             return None, None
 
-        if quarterly_income_stmt.shape[1] < 5:
-            # Need at least 5 quarters for 2 YoY comparisons
-            return None, None
-
         try:
             # Find EPS row
             eps_row = None
@@ -197,31 +206,30 @@ class EPSRatingService:
             if eps_row is None:
                 return None, None
 
-            # Columns are ordered most recent first
-            q1_yoy = None
-            q2_yoy = None
+            # yfinance can skip a quarter or list columns oldest first, so pair
+            # each of the two latest quarters with the column closest to a year
+            # earlier, and only within 365 +/- 45 days.
+            eps = quarterly_income_stmt.loc[eps_row]
+            dates = pd.to_datetime(eps.index, errors="coerce")
+            eps = pd.Series(eps.to_numpy(), index=dates)[dates.notna()].sort_index(ascending=False)
 
-            # Q1 YoY: Compare col[0] to col[4] (most recent vs same quarter last year)
-            if quarterly_income_stmt.shape[1] >= 5:
-                recent_q1 = quarterly_income_stmt.loc[eps_row, quarterly_income_stmt.columns[0]]
-                year_ago_q1 = quarterly_income_stmt.loc[eps_row, quarterly_income_stmt.columns[4]]
+            def yoy(position: int) -> Optional[float]:
+                if position >= len(eps):
+                    return None
+                offsets = np.abs((eps.index[position] - eps.index).days.to_numpy() - 365)
+                match = int(np.argmin(offsets))
+                recent, year_ago = eps.iloc[position], eps.iloc[match]
+                if offsets[match] > 45 or pd.isna(recent) or pd.isna(year_ago):
+                    return None
+                recent_val, year_ago_val = float(recent), float(year_ago)
+                if not math.isfinite(recent_val) or not math.isfinite(year_ago_val) or abs(year_ago_val) <= 0.01:
+                    return None
+                growth = ((recent_val - year_ago_val) / abs(year_ago_val)) * 100
+                if not math.isfinite(growth):
+                    return None
+                return round(max(self.MIN_GROWTH_PCT, min(self.MAX_GROWTH_PCT, growth)), 2)
 
-                if pd.notna(recent_q1) and pd.notna(year_ago_q1) and abs(year_ago_q1) > 0.01:
-                    q1_yoy = ((recent_q1 - year_ago_q1) / abs(year_ago_q1)) * 100
-                    q1_yoy = max(self.MIN_GROWTH_PCT, min(self.MAX_GROWTH_PCT, q1_yoy))
-                    q1_yoy = round(q1_yoy, 2)
-
-            # Q2 YoY: Compare col[1] to col[5] (prior quarter vs same quarter last year)
-            if quarterly_income_stmt.shape[1] >= 6:
-                recent_q2 = quarterly_income_stmt.loc[eps_row, quarterly_income_stmt.columns[1]]
-                year_ago_q2 = quarterly_income_stmt.loc[eps_row, quarterly_income_stmt.columns[5]]
-
-                if pd.notna(recent_q2) and pd.notna(year_ago_q2) and abs(year_ago_q2) > 0.01:
-                    q2_yoy = ((recent_q2 - year_ago_q2) / abs(year_ago_q2)) * 100
-                    q2_yoy = max(self.MIN_GROWTH_PCT, min(self.MAX_GROWTH_PCT, q2_yoy))
-                    q2_yoy = round(q2_yoy, 2)
-
-            return q1_yoy, q2_yoy
+            return yoy(0), yoy(1)
 
         except Exception as e:
             logger.debug(f"Error extracting quarterly YoY growth: {e}")
@@ -342,34 +350,19 @@ class EPSRatingService:
         if not raw_scores:
             return {}
 
-        # Filter out None values
         valid_scores = {
-            symbol: score
+            symbol: float(score)
             for symbol, score in raw_scores.items()
-            if score is not None
+            if score is not None and math.isfinite(score)
         }
-
         if not valid_scores:
             return {}
 
-        # Convert to numpy array for percentile calculation
-        symbols = list(valid_scores.keys())
-        scores = np.array([valid_scores[s] for s in symbols])
-
-        # Calculate percentile for each score
-        # scipy.stats.percentileofscore gives percentile (0-100), we want 0-99
-        ratings = {}
-        for i, symbol in enumerate(symbols):
-            # Count how many scores are below this one
-            below = np.sum(scores < scores[i])
-            equal = np.sum(scores == scores[i])
-
-            # Percentile: percentage of values that fall below
-            # Using 'weak' method: strictly less than
-            percentile = (below + 0.5 * (equal - 1)) / len(scores) * 100
-
-            # Convert to 0-99 scale
-            eps_rating = min(99, max(0, int(percentile)))
-            ratings[symbol] = eps_rating
-
-        return ratings
+        scores = np.fromiter(valid_scores.values(), dtype=float, count=len(valid_scores))
+        ordered = np.sort(scores)
+        below = np.searchsorted(ordered, scores, side="left")
+        equal = np.searchsorted(ordered, scores, side="right") - below
+        # Mid-rank percentile of each score, truncated to the 0-99 scale.
+        percentile = (below + 0.5 * (equal - 1)) / len(scores) * 100
+        ratings = np.clip(percentile.astype(int), 0, 99)
+        return dict(zip(valid_scores, ratings.tolist()))

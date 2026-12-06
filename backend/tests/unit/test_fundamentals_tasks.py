@@ -470,3 +470,57 @@ def test_unscoped_refresh_uses_primary_market_when_us_disabled(monkeypatch):
 
     assert synced == ["HK"]
     assert fetched == ["0700.HK"]
+
+
+def test_eps_rating_percentiles_rank_each_market_separately(monkeypatch, universe_session):
+    """A HK stock must not be ranked against US stocks, and its cache entry is HK's."""
+    import app.tasks.fundamentals_tasks as module
+    from app.models.stock import StockFundamental
+    from app.models.stock_universe import StockUniverse
+    from app.services.eps_rating_service import EPSRatingService
+
+    universe_session.add_all(
+        [
+            StockUniverse(symbol="AAA", market="US"),
+            StockUniverse(symbol="BBB", market="US"),
+            StockUniverse(symbol="0001.HK", market="HK"),
+            StockUniverse(symbol="0002.HK", market="HK"),
+            # ORPHAN has no universe row: it ranks with US, the default market.
+            *[
+                StockFundamental(symbol=symbol, eps_raw_score=score)
+                for symbol, score in {
+                    "AAA": 10.0,
+                    "BBB": 20.0,
+                    "ORPHAN": 5.0,
+                    "0001.HK": 1.0,
+                    "0002.HK": 2.0,
+                }.items()
+            ],
+        ]
+    )
+    universe_session.commit()
+    invalidated = []
+    monkeypatch.setattr(module, "SessionLocal", lambda: universe_session)
+    monkeypatch.setattr(module, "get_eps_rating_service", EPSRatingService)
+    monkeypatch.setattr(
+        module,
+        "get_fundamentals_cache",
+        lambda: SimpleNamespace(
+            invalidate_cache=lambda symbol, market=None: invalidated.append((symbol, market))
+        ),
+    )
+
+    result = module.calculate_eps_rating_percentiles.run()
+
+    assert result["stocks_updated"] == 5
+    ratings = dict(universe_session.query(StockFundamental.symbol, StockFundamental.eps_rating))
+    assert ratings == {"ORPHAN": 0, "AAA": 33, "BBB": 66, "0001.HK": 0, "0002.HK": 50}
+    assert sorted(invalidated) == [
+        ("0001.HK", "HK"),
+        ("0001.HK", "US"),
+        ("0002.HK", "HK"),
+        ("0002.HK", "US"),
+        ("AAA", "US"),
+        ("BBB", "US"),
+        ("ORPHAN", "US"),
+    ]

@@ -546,7 +546,7 @@ def refresh_all_fundamentals(
 @celery_app.task(bind=True, name='app.tasks.fundamentals_tasks.calculate_eps_rating_percentiles')
 def calculate_eps_rating_percentiles(self):
     """
-    Calculate EPS Rating percentiles across all stocks in the universe.
+    Calculate EPS Rating percentiles within each market's stocks.
 
     This task should be run after fundamentals refresh to compute
     the 0-99 percentile ranking for each stock based on raw EPS scores.
@@ -576,10 +576,13 @@ def calculate_eps_rating_percentiles(self):
     eps_rating_service = get_eps_rating_service()
 
     try:
-        # Get all fundamentals with raw scores
-        fundamentals = db.query(StockFundamental).filter(
-            StockFundamental.eps_raw_score.isnot(None)
-        ).all()
+        # Get all fundamentals with raw scores, and each symbol's market
+        fundamentals = (
+            db.query(StockFundamental.symbol, StockFundamental.eps_raw_score, StockUniverse.market)
+            .outerjoin(StockUniverse, StockUniverse.symbol == StockFundamental.symbol)
+            .filter(StockFundamental.eps_raw_score.isnot(None))
+            .all()
+        )
 
         if not fundamentals:
             logger.warning("No stocks with EPS raw scores found")
@@ -590,12 +593,17 @@ def calculate_eps_rating_percentiles(self):
                 'timestamp': datetime.now().isoformat()
             }
 
-        # Build raw scores dict
-        raw_scores = {f.symbol: f.eps_raw_score for f in fundamentals}
-        logger.info(f"Found {len(raw_scores)} stocks with EPS raw scores")
+        # Rank each market against itself; a symbol outside the universe ranks with US
+        market_by_symbol: Dict[str, str] = {}
+        raw_scores_by_market: Dict[str, Dict[str, float]] = {}
+        for f in fundamentals:
+            market = market_by_symbol[f.symbol] = f.market or "US"
+            raw_scores_by_market.setdefault(market, {})[f.symbol] = f.eps_raw_score
+        logger.info(f"Found {len(market_by_symbol)} stocks with EPS raw scores")
 
-        # Calculate percentile ranks
-        percentile_ranks = eps_rating_service.calculate_percentile_ranks(raw_scores)
+        percentile_ranks: Dict[str, int] = {}
+        for market_scores in raw_scores_by_market.values():
+            percentile_ranks.update(eps_rating_service.calculate_percentile_ranks(market_scores))
         logger.info(f"Calculated percentile ranks for {len(percentile_ranks)} stocks")
 
         # Update database with eps_rating values
@@ -656,7 +664,10 @@ def calculate_eps_rating_percentiles(self):
 
             for symbol in batch:
                 try:
-                    cache.invalidate_cache(symbol)
+                    symbol_market = market_by_symbol[symbol]
+                    cache.invalidate_cache(symbol, market=symbol_market)
+                    if symbol_market != "US":
+                        cache.invalidate_cache(symbol, market="US")
                     cache_invalidated_count += 1
                 except Exception as e:
                     logger.warning(f"Failed to invalidate cache for {symbol}: {e}")
@@ -668,7 +679,7 @@ def calculate_eps_rating_percentiles(self):
         logger.info("=" * 60)
         logger.info("EPS Rating Percentiles Calculation Complete!")
         logger.info(f"Total stocks in universe: {len(fundamentals)}")
-        logger.info(f"Stocks with raw score: {len(raw_scores)}")
+        logger.info(f"Stocks with raw score: {len(market_by_symbol)}")
         logger.info(f"Fundamentals updated: {updated_count}")
         logger.info(f"Scan results updated: {scan_updated_count}")
         logger.info(f"Redis cache invalidated: {cache_invalidated_count}")
@@ -677,7 +688,7 @@ def calculate_eps_rating_percentiles(self):
 
         return {
             'total_stocks': len(fundamentals),
-            'stocks_with_score': len(raw_scores),
+            'stocks_with_score': len(market_by_symbol),
             'stocks_updated': updated_count,
             'scan_results_updated': scan_updated_count,
             'cache_invalidated': cache_invalidated_count,

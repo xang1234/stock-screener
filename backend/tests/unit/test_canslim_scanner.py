@@ -16,6 +16,16 @@ pytestmark = pytest.mark.usefixtures("canonical_market_rs_runtime")
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent))
 
+import math
+
+import numpy as np
+import pandas as pd
+
+from app.domain.relative_strength import BALANCED_RS_FORMULA_VERSION
+from app.domain.scanning.ports import CanonicalStockRsSource
+from app.scanners.base_screener import StockData
+from app.scanners.canslim_scanner import CANSLIMScanner
+from app.scanners.scan_orchestrator import _build_precomputed_scan_context
 from app.scanners.screener_registry import screener_registry
 from app.wiring.bootstrap import get_scan_orchestrator
 import logging
@@ -247,6 +257,68 @@ def test_composite_methods():
             raise
 
     logger.info("\n✅ Composite methods test passed!\n")
+
+
+# Repeating (daily close change, session volume) patterns.
+ACCUMULATION = [(0.01, 3_000_000), (0.01, 3_000_000), (-0.01, 1_000_000)]
+DISTRIBUTION = [(-0.01, 3_000_000), (-0.01, 3_000_000), (0.01, 1_000_000)]
+NO_DOWN_VOLUME = [(0.01, 2_000_000), (-0.005, 0)]
+
+
+def _canslim_stock(pattern, *, precomputed: bool) -> tuple[StockData, list]:
+    """320 sessions repeating ``pattern``, plus the 319 (change, volume) steps."""
+    steps = [pattern[i % len(pattern)] for i in range(319)]
+    close = 100.0 * np.cumprod([1.0] + [1 + change for change, _ in steps])
+    volume = [1_000_000] + [vol for _, vol in steps]
+    dates = pd.bdate_range(end="2026-07-17", periods=len(close))
+    frame = pd.DataFrame(
+        {"Open": close, "High": close, "Low": close, "Close": close, "Volume": volume},
+        index=dates,
+    )
+    data = StockData(
+        symbol="TEST",
+        market="US",
+        price_data=frame,
+        benchmark_data=frame,
+        rs_source=CanonicalStockRsSource(
+            formula_version=BALANCED_RS_FORMULA_VERSION,
+            run_id=1,
+            universe_size=5000,
+            ratings={"rs_rating": 85},
+        ),
+    )
+    if precomputed:
+        data.precomputed_scan_context = _build_precomputed_scan_context(data)
+    return data, steps
+
+
+@pytest.mark.parametrize("precomputed", [False, True])
+@pytest.mark.parametrize(
+    ("pattern", "expected_points"), [(ACCUMULATION, 15), (DISTRIBUTION, 0)]
+)
+def test_supply_demand_pairs_volume_with_same_session_close_change(
+    pattern, expected_points, precomputed
+):
+    data, steps = _canslim_stock(pattern, precomputed=precomputed)
+    up = sum(vol for change, vol in steps[-50:] if change > 0)
+    down = sum(vol for change, vol in steps[-50:] if change < 0)
+
+    result = CANSLIMScanner().scan_stock("TEST", data)
+
+    assert result.breakdown["supply_demand"] == expected_points
+    assert result.details["volume_ratio"] == round(up / down, 2)
+
+
+def test_supply_demand_without_down_volume_scores_full_demand():
+    data, _ = _canslim_stock(NO_DOWN_VOLUME, precomputed=False)
+
+    result = CANSLIMScanner().scan_stock("TEST", data)
+    supply_demand = result.details["full_analysis"]["S_supply_demand"]
+
+    assert result.breakdown["supply_demand"] == 15
+    assert supply_demand["passes"]
+    assert supply_demand["down_volume"] == 0
+    assert math.isfinite(supply_demand["volume_ratio"])
 
 
 def main():

@@ -132,8 +132,11 @@ class SetupEngineAggregator:
                 continue
 
             diagnostics.extend(result.warnings)
+            # failed_checks feeds setup_ready, so a detector's misses are diagnostics.
+            diagnostics.extend(
+                f"{trace.detector_name}:{check}" for check in result.failed_checks
+            )
             passed_checks.extend(result.passed_checks)
-            failed_checks.extend(result.failed_checks)
 
             # Candidates are already coerced by detect_safe().
             candidates.extend(result.candidates)

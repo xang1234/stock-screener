@@ -230,18 +230,12 @@ class MarketRsInputLoader:
         # codes); it leaves too, under its own share cap in case it is a
         # failed fetch.
         week_ago = anchors[HORIZON_SESSIONS["1w"]]
-        recent_dates = {current_date, anchors[HORIZON_SESSIONS["1d"]], week_ago}
         missing_current = [
             symbol for symbol in universe.symbols if (symbol, current_date) not in prices
         ]
-        candidates = [
-            symbol
-            for symbol in missing_current
-            if not any((symbol, recent) in prices for recent in recent_dates)
-            and any((symbol, anchor) in prices for anchor in anchor_dates)
-        ]
-        # The anchors are sampled dates: confirm each candidate's latest valid
-        # price is older than a week, so a short halt or gap still counts.
+        # The anchors are sampled dates, so judge each missing symbol by its
+        # latest valid price: a history can end before the oldest anchor or
+        # between two anchors, and a short halt or gap still counts.
         latest_by_symbol = (
             dict(
                 db.query(StockPrice.symbol, func.max(StockPrice.date))
@@ -250,6 +244,7 @@ class MarketRsInputLoader:
                     StockPrice.date <= current_date,
                     StockPrice.adj_close.isnot(None),
                     StockPrice.adj_close > 0,
+                    StockPrice.adj_close < float("inf"),
                 )
                 .group_by(StockPrice.symbol)
                 .all()
@@ -259,7 +254,7 @@ class MarketRsInputLoader:
         )
         dormant = {
             symbol
-            for symbol in candidates
+            for symbol in missing_current
             if latest_by_symbol.get(symbol) is not None
             and latest_by_symbol[symbol] < week_ago
         }

@@ -131,7 +131,7 @@ class IPOScanner(BaseStockScreener):
                 "ipo_age_category": age_result.get("category"),
                 "ipo_price": performance_result.get("ipo_price"),
                 "gain_since_ipo_pct": performance_result.get("gain_pct"),
-                "volatility_pct": stability_result.get("volatility_pct"),
+                "daily_volatility_pct": stability_result.get("daily_volatility_pct"),
                 "volume_trend": volume_result.get("volume_trend"),
                 "revenue_growth_qq": growth_result.get("revenue_growth_qq"),
                 "full_analysis": {
@@ -327,46 +327,41 @@ class IPOScanner(BaseStockScreener):
         Price Stability (20 points).
 
         Low volatility indicates institutional quality and sustainable growth.
+        Scored on the standard deviation of daily returns over the last 90
+        sessions, in percent (2% daily is about 32% annualized).
 
         Scoring:
-        - <3% volatility: 20 points (very stable)
-        - 3-5% volatility: 15 points (stable)
-        - 5-7% volatility: 10 points (moderate)
-        - >7% volatility: proportional (0-5 points)
+        - <3% daily volatility: 20 points (very stable)
+        - 3-5%: 15 points (stable)
+        - 5-7%: 10 points (moderate)
+        - 7-10%: proportional (10-5 points)
+        - >=10%: proportional (5-0 points, 0 at 20%)
         """
         try:
-            # Calculate daily returns
             returns = prices.pct_change(fill_method=None).dropna()
 
-            # Calculate volatility (annualized standard deviation)
-            daily_volatility = returns.std()
-            annualized_volatility = daily_volatility * np.sqrt(252) * 100  # Convert to percentage
+            # Full-history annualized volatility, for display only.
+            annualized_volatility = returns.std() * np.sqrt(252) * 100
+            daily_volatility_pct = returns.tail(90).std() * 100
 
-            # For scoring, use recent 90-day volatility
-            recent_returns = returns.tail(90)
-            recent_volatility = recent_returns.std() * np.sqrt(252) * 100
-
-            # Calculate points
-            if recent_volatility < 3:
+            if daily_volatility_pct < 3:
                 points = 20
-            elif recent_volatility < 5:
+            elif daily_volatility_pct < 5:
                 points = 15
-            elif recent_volatility < 7:
+            elif daily_volatility_pct < 7:
                 points = 10
-            elif recent_volatility < 10:
-                # Proportional for 7-10%
-                points = 10 - ((recent_volatility - 7) / 3) * 5
+            elif daily_volatility_pct < 10:
+                points = 10 - ((daily_volatility_pct - 7) / 3) * 5
             else:
-                # High volatility, minimal points
-                points = max(0, 5 - (recent_volatility - 10) * 0.5)
+                points = max(0, 5 - (daily_volatility_pct - 10) * 0.5)
 
             return {
                 "points": round(points, 2),
                 "max_points": self.CRITERION_MAX_POINTS["price_stability"],
-                "volatility_pct": round(recent_volatility, 2),
+                "daily_volatility_pct": round(daily_volatility_pct, 2),
                 "annualized_volatility": round(annualized_volatility, 2),
-                "passes": recent_volatility < 5,
-                "reason": f"Volatility: {recent_volatility:.1f}% (annualized)"
+                "passes": bool(daily_volatility_pct < 5),
+                "reason": f"Daily volatility (90d): {daily_volatility_pct:.1f}%"
             }
 
         except Exception as e:
@@ -374,7 +369,7 @@ class IPOScanner(BaseStockScreener):
             return {
                 "points": 0,
                 "max_points": self.CRITERION_MAX_POINTS["price_stability"],
-                "volatility_pct": None,
+                "daily_volatility_pct": None,
                 "passes": False,
                 "reason": f"Error: {str(e)}"
             }

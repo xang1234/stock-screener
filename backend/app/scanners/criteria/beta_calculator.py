@@ -9,6 +9,8 @@ import numpy as np
 from typing import Optional, Dict
 import logging
 
+from .price_alignment import align_closes
+
 logger = logging.getLogger(__name__)
 
 
@@ -53,37 +55,20 @@ class BetaCalculator:
         if period is None:
             period = self.BETA_PERIOD
 
-        # Validate data length
-        if len(stock_prices) < self.MIN_DATA_POINTS or len(benchmark_prices) < self.MIN_DATA_POINTS:
-            logger.debug(f"Insufficient data for beta: {len(stock_prices)} stock, {len(benchmark_prices)} benchmark")
-            return None
-
         try:
-            # Use the most recent 'period' days
-            stock_slice = stock_prices.iloc[-period:] if len(stock_prices) >= period else stock_prices
-            bench_slice = benchmark_prices.iloc[-period:] if len(benchmark_prices) >= period else benchmark_prices
-
-            # Ensure same length
-            min_len = min(len(stock_slice), len(bench_slice))
-            stock_slice = stock_slice.iloc[-min_len:]
-            bench_slice = bench_slice.iloc[-min_len:]
-
-            # Calculate daily returns
-            stock_returns = stock_slice.pct_change(fill_method=None).dropna()
-            bench_returns = bench_slice.pct_change(fill_method=None).dropna()
-
-            # Align series (in case of any NaN differences)
-            min_len = min(len(stock_returns), len(bench_returns))
-            if min_len < self.MIN_DATA_POINTS - 1:
-                logger.debug(f"Insufficient return data after alignment: {min_len}")
+            # The most recent 'period' sessions both series traded
+            closes = align_closes(stock_prices, benchmark_prices).iloc[-period:]
+            if len(closes) < self.MIN_DATA_POINTS:
+                logger.debug(f"Insufficient data for beta: {len(closes)} shared sessions")
                 return None
 
-            stock_returns = stock_returns.iloc[-min_len:]
-            bench_returns = bench_returns.iloc[-min_len:]
+            returns = closes.pct_change(fill_method=None).dropna()
+            if len(returns) < self.MIN_DATA_POINTS - 1:
+                logger.debug(f"Insufficient return data after alignment: {len(returns)}")
+                return None
 
-            # Calculate covariance and variance
-            covariance = np.cov(stock_returns, bench_returns)[0][1]
-            variance = np.var(bench_returns, ddof=1)
+            covariance = np.cov(returns["stock"], returns["benchmark"])[0][1]
+            variance = np.var(returns["benchmark"], ddof=1)
 
             if variance == 0 or np.isnan(variance):
                 logger.debug("Zero or NaN variance in benchmark returns")
@@ -175,13 +160,10 @@ class BetaCalculator:
         # Calculate beta
         beta = self.calculate_beta(stock_prices, benchmark_prices)
 
-        # Calculate all beta-adjusted RS values
-        result = {
+        return {
             'beta': beta,
-            'beta_adj_rs': self.calculate_beta_adjusted_rs(rs_rating, beta) if beta else None,
-            'beta_adj_rs_1m': self.calculate_beta_adjusted_rs(rs_rating_1m, beta) if beta and rs_rating_1m else None,
-            'beta_adj_rs_3m': self.calculate_beta_adjusted_rs(rs_rating_3m, beta) if beta and rs_rating_3m else None,
-            'beta_adj_rs_12m': self.calculate_beta_adjusted_rs(rs_rating_12m, beta) if beta and rs_rating_12m else None,
+            'beta_adj_rs': self.calculate_beta_adjusted_rs(rs_rating, beta),
+            'beta_adj_rs_1m': self.calculate_beta_adjusted_rs(rs_rating_1m, beta),
+            'beta_adj_rs_3m': self.calculate_beta_adjusted_rs(rs_rating_3m, beta),
+            'beta_adj_rs_12m': self.calculate_beta_adjusted_rs(rs_rating_12m, beta),
         }
-
-        return result

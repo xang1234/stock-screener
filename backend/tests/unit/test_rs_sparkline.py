@@ -128,3 +128,20 @@ def test_insufficient_data_returns_none():
 
     assert result["rs_data"] is None
     assert result["rs_trend"] == 0
+
+
+def test_ratio_pairs_stock_and_benchmark_by_trading_date():
+    import numpy as np
+
+    dates = pd.bdate_range(end="2026-12-04", periods=40)
+    benchmark = pd.Series(
+        4000 + np.cumsum(np.random.default_rng(3).standard_normal(40) * 20), index=dates
+    )
+    stock = benchmark * 0.5
+    next_session = dates[-1] + pd.offsets.BDay()
+    stock = pd.concat([stock, pd.Series([stock.iloc[-1] * 1.03], index=[next_session])])
+
+    result = RSSparklineCalculator().calculate_rs_sparkline(stock, benchmark)
+
+    assert result["rs_data"] == [1.0] * 30
+    assert result["rs_trend"] == 0

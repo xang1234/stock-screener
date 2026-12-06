@@ -494,12 +494,12 @@ class TestAggregatorWithDetectSafe:
         assert "broken_agg_test:error" in result.failed_checks
         assert any("RuntimeError" in d for d in result.diagnostics)
 
-    def test_aggregator_collects_checks_from_healthy_detectors(self):
+    def test_aggregator_reports_detector_misses_as_diagnostics(self):
         from app.analysis.patterns.aggregator import SetupEngineAggregator
 
         agg = SetupEngineAggregator()
         result = agg.aggregate(
             _make_input(), parameters=DEFAULT_SETUP_ENGINE_PARAMETERS
         )
-        # Some detectors are still stubs, so "not_implemented" should be present.
-        assert "not_implemented" in result.failed_checks
+        assert "double_bottom:not_implemented" in result.diagnostics
+        assert "not_implemented" not in result.failed_checks

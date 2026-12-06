@@ -205,3 +205,39 @@ def test_setup_engine_uses_precomputed_context_for_rs_rating():
 
     assert result.rating != "Error"
     assert result.details["setup_engine"]["rs_rating"] == stock_data.precomputed_scan_context.rs_ratings["rs_rating"]
+
+
+def test_minervini_pairs_beta_and_rs_sparkline_inputs_by_trading_date():
+    num_days = 320
+    dates = pd.bdate_range(end=pd.Timestamp("2026-02-27"), periods=num_days)
+    returns = np.random.default_rng(11).normal(0.0005, 0.01, num_days)
+    benchmark_close = pd.Series(300 * np.cumprod(1 + returns), index=dates)
+    stock_close = benchmark_close * 0.25
+    next_session = dates[-1] + pd.offsets.BDay()
+    stock_close = pd.concat(
+        [stock_close, pd.Series([stock_close.iloc[-1] * 1.03], index=[next_session])]
+    )
+
+    def ohlcv(close: pd.Series) -> pd.DataFrame:
+        return pd.DataFrame(
+            {
+                "Open": close,
+                "High": close * 1.01,
+                "Low": close * 0.99,
+                "Close": close,
+                "Volume": 1_000_000.0,
+            },
+            index=close.index,
+        )
+
+    stock_data = StockData(
+        symbol="TEST",
+        price_data=ohlcv(stock_close),
+        benchmark_data=ohlcv(benchmark_close),
+    )
+    stock_data.precomputed_scan_context = _manual_precomputed_context(stock_data)
+
+    result = MinerviniScanner().scan_stock("TEST", stock_data, criteria={"include_vcp": False})
+
+    assert result.details["beta"] == pytest.approx(1.0)
+    assert result.details["rs_sparkline_data"] == [1.0] * 30

@@ -16,6 +16,11 @@ pytestmark = pytest.mark.usefixtures("canonical_market_rs_runtime")
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent))
 
+import numpy as np
+import pandas as pd
+
+from app.scanners.base_screener import StockData
+from app.scanners.ipo_scanner import IPOScanner
 from app.scanners.screener_registry import screener_registry
 from app.wiring.bootstrap import get_scan_orchestrator
 import logging
@@ -121,7 +126,7 @@ def test_ipo_scoring():
                 logger.info(f"  Days Since IPO: {details.get('days_since_ipo', 'N/A')}")
                 logger.info(f"  Age Category: {details.get('ipo_age_category', 'N/A')}")
                 logger.info(f"  Gain Since IPO: {details.get('gain_since_ipo_pct', 'N/A')}%")
-                logger.info(f"  Volatility: {details.get('volatility_pct', 'N/A')}%")
+                logger.info(f"  Daily volatility: {details.get('daily_volatility_pct', 'N/A')}%")
                 logger.info(f"  Volume Trend: {details.get('volume_trend', 'N/A')}")
 
             if 'error' in result:
@@ -248,6 +253,30 @@ def test_ipo_vs_old_stocks():
 
     logger.info("\n✓ IPO screener correctly differentiates between recent and old stocks")
     logger.info("\n✅ Comparison test passed!\n")
+
+
+@pytest.mark.parametrize(
+    ("daily_move", "expected_points"), [(0.02, 20), (0.04, 15), (0.06, 10)]
+)
+def test_price_stability_bands_use_daily_volatility(daily_move, expected_points):
+    """A typical IPO moving ~2% a day (~32% annualized) is in the top band."""
+    # Alternating +/- daily_move returns: daily std is daily_move.
+    returns = [daily_move * (-1) ** i for i in range(249)]
+    close = 20.0 * np.cumprod([1.0] + [1 + r for r in returns])
+    dates = pd.bdate_range(end="2026-07-17", periods=len(close))
+    frame = pd.DataFrame(
+        {"Open": close, "High": close, "Low": close, "Close": close, "Volume": 1_000_000},
+        index=dates,
+    )
+
+    result = IPOScanner().scan_stock("IPO", StockData("IPO", frame, frame))
+    stability = result.details["full_analysis"]["stability"]
+
+    assert result.breakdown["price_stability"] == expected_points
+    assert result.details["daily_volatility_pct"] == pytest.approx(daily_move * 100, rel=0.01)
+    assert stability["annualized_volatility"] == pytest.approx(
+        daily_move * 100 * np.sqrt(252), rel=0.01
+    )
 
 
 def main():
