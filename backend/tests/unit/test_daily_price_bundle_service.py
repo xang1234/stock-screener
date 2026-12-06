@@ -1539,3 +1539,56 @@ def test_export_rejects_bar_date_move_between_summary_and_stream(tmp_path):
 
     assert not output_path.exists()
     db.close()
+
+
+def test_export_propagates_directory_fsync_eio_and_tolerates_einval(monkeypatch, tmp_path):
+    import errno
+    import os
+
+    session_factory = _make_session()
+    db = session_factory()
+    db.add(_stock_row("AAPL", "US", "NASDAQ", 1000.0))
+    db.add(_price_row("AAPL", date(2026, 4, 18), 100.5))
+    db.commit()
+
+    service = DailyPriceBundleService()
+    real_fsync = os.fsync
+    call_count = {"n": 0}
+
+    def _fsync_eio_on_dir(fd):
+        call_count["n"] += 1
+        if call_count["n"] == 2:
+            raise OSError(errno.EIO, "directory io failure")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", _fsync_eio_on_dir)
+    with pytest.raises(OSError) as exc_info:
+        service.export_daily_price_bundle(
+            db,
+            market="US",
+            output_path=tmp_path / "eio.json.gz",
+            bundle_asset_name="eio.json.gz",
+            as_of_date=date(2026, 4, 18),
+            require_complete=True,
+        )
+    assert exc_info.value.errno == errno.EIO
+
+    call_count["n"] = 0
+
+    def _fsync_einval_on_dir(fd):
+        call_count["n"] += 1
+        if call_count["n"] == 2:
+            raise OSError(errno.EINVAL, "dir fsync unsupported")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", _fsync_einval_on_dir)
+    result = service.export_daily_price_bundle(
+        db,
+        market="US",
+        output_path=tmp_path / "einval.json.gz",
+        bundle_asset_name="einval.json.gz",
+        as_of_date=date(2026, 4, 18),
+        require_complete=True,
+    )
+    assert result["symbol_count"] == 1
+    db.close()

@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import math
+import struct
 from bisect import bisect_left
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Protocol
 
-from sqlalchemy import func
+from sqlalchemy import String, cast, collate, func, literal
+from sqlalchemy.dialects.postgresql import DOUBLE_PRECISION, aggregate_order_by
 from sqlalchemy.orm import Session
 
 from app.domain.relative_strength import HORIZON_SESSIONS
@@ -118,52 +120,90 @@ def _valid_adjusted_prices(
     }
 
 
-def _valid_adjusted_price_signature(
+def _valid_adjusted_prices_match_db(
     db: Session,
     symbols: Iterable[str],
     dates: Iterable[date],
-) -> tuple[int, float, float | None, float | None]:
-    """One-row scalar fingerprint of valid adjusted closes for cache revalidation."""
-    row = (
-        db.query(
-            func.count(StockPrice.adj_close),
-            func.sum(StockPrice.adj_close),
-            func.min(StockPrice.adj_close),
-            func.max(StockPrice.adj_close),
-        )
-        .filter(
-            StockPrice.symbol.in_(symbols),
-            StockPrice.date.in_(dates),
-            StockPrice.adj_close.isnot(None),
-            StockPrice.adj_close > 0,
-            StockPrice.adj_close - StockPrice.adj_close == 0,
-        )
-        .one()
-    )
-    count = int(row[0] or 0)
-    total = float(row[1] or 0.0)
-    min_val = float(row[2]) if row[2] is not None else None
-    max_val = float(row[3]) if row[3] is not None else None
-    return count, total, min_val, max_val
-
-
-def _signatures_match(
-    db_sig: tuple[int, float, float | None, float | None],
-    cached_values: list[float],
+    cached_slice: dict[tuple[str, date], float],
 ) -> bool:
-    if db_sig[0] != len(cached_values):
+    """Exact cross-transaction check of valid adjusted closes for a panel slice.
+
+    Uses a 1-row MD5 digest over C-collated ``symbol|YYYY-MM-DD|float8hex`` on
+    PostgreSQL (catching swaps, 1-ULP edits, inserts, and deletes) and an exact
+    ``group_concat`` key/value comparison on SQLite.
+    """
+    filters = (
+        StockPrice.symbol.in_(symbols),
+        StockPrice.date.in_(dates),
+        StockPrice.adj_close.isnot(None),
+        StockPrice.adj_close > 0,
+        StockPrice.adj_close - StockPrice.adj_close == 0,
+    )
+    dialect_name = db.bind.dialect.name if db.bind is not None else ""
+    if dialect_name == "postgresql":
+        row_token = (
+            StockPrice.symbol
+            + literal("|")
+            + func.to_char(StockPrice.date, "YYYY-MM-DD")
+            + literal("|")
+            + func.encode(
+                func.float8send(cast(StockPrice.adj_close, DOUBLE_PRECISION)),
+                "hex",
+            )
+        )
+        db_md5 = (
+            db.query(
+                func.md5(
+                    func.coalesce(
+                        func.string_agg(
+                            row_token,
+                            aggregate_order_by(
+                                literal(";"),
+                                collate(StockPrice.symbol, "C"),
+                                StockPrice.date,
+                            ),
+                        ),
+                        literal(""),
+                    )
+                )
+            )
+            .filter(*filters)
+            .scalar()
+        )
+        expected_payload = ";".join(
+            f"{symbol}|{anchor.isoformat()}|{struct.pack('>d', price).hex()}"
+            for (symbol, anchor), price in sorted(
+                cached_slice.items(),
+                key=lambda item: (item[0][0].encode("utf-8"), item[0][1]),
+            )
+        )
+        expected_md5 = hashlib.md5(expected_payload.encode("utf-8")).hexdigest()
+        return db_md5 == expected_md5
+
+    blob = (
+        db.query(
+            func.group_concat(
+                StockPrice.symbol
+                + literal("|")
+                + cast(StockPrice.date, String)
+                + literal("|")
+                + cast(StockPrice.adj_close, String),
+                literal("\n"),
+            )
+        )
+        .filter(*filters)
+        .scalar()
+    )
+    db_map: dict[tuple[str, date], float] = {}
+    if blob:
+        for line in blob.split("\n"):
+            symbol_str, date_str, price_str = line.split("|", 2)
+            db_map[(symbol_str, date.fromisoformat(date_str))] = float(price_str)
+    if len(db_map) != len(cached_slice) or db_map.keys() != cached_slice.keys():
         return False
-    if not cached_values:
-        return True
-    cached_sum = sum(cached_values)
-    cached_min = min(cached_values)
-    cached_max = max(cached_values)
-    return (
-        math.isclose(db_sig[1], cached_sum, rel_tol=1e-9, abs_tol=1e-9)
-        and db_sig[2] is not None
-        and db_sig[3] is not None
-        and math.isclose(db_sig[2], cached_min, rel_tol=1e-12, abs_tol=1e-12)
-        and math.isclose(db_sig[3], cached_max, rel_tol=1e-12, abs_tol=1e-12)
+    return all(
+        math.isclose(db_map[key], cached_slice[key], rel_tol=1e-12, abs_tol=0.0)
+        for key in cached_slice
     )
 
 
@@ -173,7 +213,7 @@ class MarketRsPricePanel:
     One query covers the anchors of a chunk of upcoming sessions, so a
     multi-date backfill stops querying every symbol per date. Each call
     still returns only the requested symbols and anchor dates, and revalidates
-    against a one-row scalar aggregate when a new DB transaction starts.
+    against an exact 1-row database fingerprint when a new DB transaction starts.
     """
 
     def __init__(
@@ -203,14 +243,15 @@ class MarketRsPricePanel:
         if anchor_dates <= self._dates and self._symbols and current_tx is not self._loaded_tx:
             loaded_symbols = tuple(symbol for symbol in symbols if symbol in self._symbols)
             if loaded_symbols:
-                cached_slice = [
-                    self._prices[key]
+                cached_slice = {
+                    key: self._prices[key]
                     for symbol in loaded_symbols
                     for anchor in anchor_dates
                     if (key := (symbol, anchor)) in self._prices
-                ]
-                db_sig = _valid_adjusted_price_signature(db, loaded_symbols, anchor_dates)
-                if not _signatures_match(db_sig, cached_slice):
+                }
+                if not _valid_adjusted_prices_match_db(
+                    db, loaded_symbols, anchor_dates, cached_slice
+                ):
                     self._dates = frozenset()
                     self._symbols = set()
                     self._prices = {}

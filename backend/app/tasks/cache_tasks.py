@@ -9,11 +9,12 @@ Provides background tasks for:
 All data-fetching tasks use the @serialized_data_fetch_task decorator
 to ensure only one task fetches external data at a time.
 """
+import json
 import logging
 import re
 from datetime import datetime, timezone
 from functools import partial
-from typing import Callable, List, Optional
+from typing import Any, Callable, List, Optional
 
 from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import func, select, update
@@ -457,6 +458,7 @@ def _cleanup_orphaned_price_cache(
     if redis_client is None:
         raise RuntimeError("Redis is unavailable for the orphaned price-cache cleanup")
     doomed, cleaned = [], set()
+    unknown_market_keys: dict[str, list[Any]] = {}
     for key in redis_client.scan_iter(match="price:*", count=500):
         parts = (key.decode() if isinstance(key, bytes) else key).split(":")
         if parts[-1] not in _PRICE_KEY_SUFFIXES or len(parts) not in (3, 4):
@@ -465,9 +467,30 @@ def _cleanup_orphaned_price_cache(
             market, symbol = parts[1], parts[2]
         else:
             market, symbol = market_by_symbol.get(parts[1]), parts[1]
-        if symbol in orphaned and market in active_markets:
-            doomed.append(key)
-            cleaned.add(symbol)
+        if symbol in orphaned:
+            if market in active_markets:
+                doomed.append(key)
+                cleaned.add(symbol)
+            elif market is None and len(parts) == 3:
+                unknown_market_keys.setdefault(symbol, []).append(key)
+    if unknown_market_keys and hasattr(redis_client, "mget"):
+        candidate_symbols = sorted(unknown_market_keys)
+        for start in range(0, len(candidate_symbols), 500):
+            chunk = candidate_symbols[start:start + 500]
+            meta_keys = [f"price:{symbol}:fetch_meta" for symbol in chunk]
+            meta_values = redis_client.mget(meta_keys)
+            for symbol, raw_meta in zip(chunk, meta_values):
+                if not raw_meta:
+                    continue
+                try:
+                    decoded = raw_meta.decode("utf-8") if isinstance(raw_meta, bytes) else raw_meta
+                    parsed = json.loads(decoded)
+                except (UnicodeDecodeError, ValueError, TypeError):
+                    continue
+                meta_market = parsed.get("market") if isinstance(parsed, dict) else None
+                if isinstance(meta_market, str) and meta_market.strip().upper() in active_markets:
+                    doomed.extend(unknown_market_keys[symbol])
+                    cleaned.add(symbol)
     for start in range(0, len(doomed), 500):
         redis_client.delete(*doomed[start:start + 500])
     return len(cleaned)

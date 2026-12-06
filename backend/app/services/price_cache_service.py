@@ -10,6 +10,7 @@ hours that becomes stale after market close.
 Canonical price contract ADR:
 docs/learning_loop/adr_ll2_e1_canonical_price_contract_v1.md
 """
+import hashlib
 import json
 import logging
 import uuid
@@ -1833,7 +1834,7 @@ class PriceCacheService:
         if not fetched:
             return 0
         try:
-            merged, expected_raw = self._extend_cached_frames(fetched)
+            merged, expected_raw, expected_lineage = self._extend_cached_frames(fetched)
         except Exception as exc:
             logger.warning(
                 "Could not read cached frames for %d refreshed symbols; falling back to 5y DB read: %s",
@@ -1841,7 +1842,7 @@ class PriceCacheService:
                 exc,
                 exc_info=True,
             )
-            merged, expected_raw = {}, {}
+            merged, expected_raw, expected_lineage = {}, {}, {}
 
         stored = 0
         conflicted: list[str] = []
@@ -1849,6 +1850,7 @@ class PriceCacheService:
             written, conflicted = self._write_delta_merged_frames(
                 merged,
                 expected_raw,
+                expected_lineage,
                 market_by_symbol=market_by_symbol,
             )
             stored += written
@@ -1897,10 +1899,41 @@ class PriceCacheService:
     return 0
     """
 
+    @staticmethod
+    def _frame_lineage_token(recent_raw: Any, meta_raw: Any) -> Optional[str]:
+        """Lineage token identifying the historical prefix carried by a cached frame.
+
+        A delta-merged frame inherits the lineage token stored in its prior
+        ``fetch_meta`` (or the SHA-256 of the base ``recent`` bytes when none
+        was stamped yet). Full writes omit ``delta_lineage``, so a bundle
+        invalidation can distinguish recycled pre-bundle history from a fresh
+        full rewrite.
+        """
+        if meta_raw and not isinstance(meta_raw, Exception):
+            try:
+                decoded = meta_raw.decode("utf-8") if isinstance(meta_raw, bytes) else meta_raw
+                if isinstance(decoded, str):
+                    parsed = json.loads(decoded)
+                    if isinstance(parsed, dict):
+                        lineage = parsed.get("delta_lineage")
+                        if isinstance(lineage, str) and lineage:
+                            return lineage
+            except (UnicodeDecodeError, ValueError, TypeError):
+                pass
+        if recent_raw and not isinstance(recent_raw, Exception):
+            raw_bytes = (
+                recent_raw.encode("utf-8")
+                if isinstance(recent_raw, str)
+                else bytes(recent_raw)
+            )
+            return hashlib.sha256(raw_bytes).hexdigest()
+        return None
+
     def _write_delta_merged_frames(
         self,
         frames: Mapping[str, pd.DataFrame],
         expected_raw: Mapping[str, Any],
+        expected_lineage: Mapping[str, Optional[str]],
         *,
         market_by_symbol: Dict[str, str | None] | None = None,
     ) -> tuple[int, list[str]]:
@@ -1908,7 +1941,10 @@ class PriceCacheService:
 
         If a concurrent bundle import invalidated or replaced the key while the
         merge read the DB suffix, the CAS fails and the symbol is returned in
-        ``conflicted`` so the caller re-reads the committed 5y DB history.
+        ``conflicted`` so the caller re-reads the committed 5y DB history. Each
+        published ``fetch_meta`` carries ``delta_lineage`` so a bundle import
+        whose post-commit invalidation runs after this CAS still detects and
+        clears recycled pre-bundle history.
         """
         if not self._redis_client or not frames:
             return 0, list(frames)
@@ -1916,8 +1952,8 @@ class PriceCacheService:
         calendar_markets = self._calendar_markets(
             list(frames), market_by_symbol=market_by_symbol
         )
-        meta_json_by_market = {
-            calendar_market: json.dumps(self._fetch_metadata_payload(calendar_market, now_et))
+        meta_payload_by_market = {
+            calendar_market: self._fetch_metadata_payload(calendar_market, now_et)
             for calendar_market in set(calendar_markets.values())
         }
         ttl = self._cache_policy.ttl_seconds("price")
@@ -1941,7 +1977,11 @@ class PriceCacheService:
                 encoded = encode_frame(recent)
                 last_update = recent.index[-1].strftime('%Y-%m-%d')
                 calendar_market = calendar_markets[symbol]
-                meta_json = meta_json_by_market[calendar_market]
+                meta_payload = dict(meta_payload_by_market[calendar_market])
+                lineage = expected_lineage.get(symbol)
+                if lineage:
+                    meta_payload["delta_lineage"] = lineage
+                meta_json = json.dumps(meta_payload)
                 recent_key = self._redis_recent_key(symbol)
                 last_update_key = self._redis_last_update_key(symbol)
                 meta_key = self._redis_fetch_meta_key(symbol)
@@ -1982,26 +2022,32 @@ class PriceCacheService:
 
     def _extend_cached_frames(
         self, fetched: Mapping[str, pd.DataFrame]
-    ) -> tuple[Dict[str, pd.DataFrame], Dict[str, Any]]:
+    ) -> tuple[Dict[str, pd.DataFrame], Dict[str, Any], Dict[str, Optional[str]]]:
         """Cached 5y frames extended with a just-committed short top-up.
 
         A cached frame qualifies when it decodes, claims the whole Redis window,
         has complete positive finite adjusted closes, and shares at least one bar
         with the top-up whose close and adjusted close match within tolerance.
         A split, dividend, missing/corrupt column, or gap leaves that symbol out
-        for the 5y DB re-read. Returns ``(extended_frames, expected_raw_by_symbol)``
-        so callers can CAS-publish against concurrent invalidations.
+        for the 5y DB re-read. Returns ``(extended_frames, expected_raw_by_symbol,
+        expected_lineage_by_symbol)`` so callers can CAS-publish and preserve
+        history lineage across concurrent bundle invalidations.
         """
         if not self._redis_client:
-            return {}, {}
+            return {}, {}, {}
         cached: Dict[str, pd.DataFrame] = {}
         expected_raw: Dict[str, Any] = {}
+        expected_lineage: Dict[str, Optional[str]] = {}
         starts: Dict[str, pd.Timestamp] = {}
         for chunk in self._pipeline_chunks(list(fetched)):
             pipeline = self._redis_client.pipeline()
             for symbol in chunk:
                 pipeline.get(self._redis_recent_key(symbol))
-            for symbol, raw in zip(chunk, pipeline.execute(raise_on_error=False)):
+                pipeline.get(self._redis_fetch_meta_key(symbol))
+            results = pipeline.execute(raise_on_error=False)
+            for idx, symbol in enumerate(chunk):
+                raw = results[idx * 2]
+                meta_raw = results[idx * 2 + 1]
                 try:
                     frame = self._decode_cached_frame(raw)
                     if frame is None:
@@ -2012,23 +2058,26 @@ class PriceCacheService:
                     if self._shares_price_basis(frame, top_up):
                         cached[symbol] = frame
                         expected_raw[symbol] = raw
+                        expected_lineage[symbol] = self._frame_lineage_token(raw, meta_raw)
                         starts[symbol] = top_up.index.min()
                 except Exception:
                     logger.debug("Skipping delta merge for %s", symbol, exc_info=True)
         if not cached:
-            return {}, {}
+            return {}, {}, {}
         window = self._get_many_from_database(
             list(cached), "7d", since=min(starts.values()).date(), minimum_rows=1, raise_on_error=True
         )
         extended: Dict[str, pd.DataFrame] = {}
         extended_raw: Dict[str, Any] = {}
+        extended_lineage: Dict[str, Optional[str]] = {}
         for symbol, frame in cached.items():
             rows = window.get(symbol, (None, None))[0]
             if rows is not None and not rows.empty:
                 start = starts[symbol]
                 extended[symbol] = pd.concat([frame[frame.index < start], rows[rows.index >= start]])
                 extended_raw[symbol] = expected_raw[symbol]
-        return extended, extended_raw
+                extended_lineage[symbol] = expected_lineage[symbol]
+        return extended, extended_raw, extended_lineage
 
     @staticmethod
     def _decode_cached_frame(raw: Any) -> Optional[pd.DataFrame]:
@@ -2727,12 +2776,15 @@ class PriceCacheService:
     _LUA_DELETE_SYMBOLS_IF_UNCHANGED = """
     local per_symbol = tonumber(ARGV[1])
     local nil_sentinel = ARGV[2]
+    local arg_stride = per_symbol + 1
     local cleared = 0
+    local sym_idx = 0
     for i = 1, #KEYS, per_symbol do
+        local arg_base = 2 + sym_idx * arg_stride
         local unchanged = true
         for j = 0, per_symbol - 1 do
             local cur = redis.call('GET', KEYS[i + j])
-            local exp = ARGV[2 + i + j]
+            local exp = ARGV[arg_base + 1 + j]
             if exp == nil_sentinel then
                 if cur ~= false then
                     unchanged = false
@@ -2748,10 +2800,54 @@ class PriceCacheService:
                 redis.call('DEL', KEYS[i + j])
             end
             cleared = cleared + 1
+        else
+            local exp_lineage = ARGV[arg_base + per_symbol + 1]
+            if exp_lineage ~= nil_sentinel then
+                local cur_meta = redis.call('GET', KEYS[i + 2])
+                if cur_meta ~= false then
+                    local ok, parsed = pcall(cjson.decode, cur_meta)
+                    if ok and type(parsed) == 'table' and parsed['delta_lineage'] == exp_lineage then
+                        redis.call('DEL', KEYS[i], KEYS[i + 1])
+                        cleared = cleared + 1
+                    end
+                end
+            end
         end
+        sym_idx = sym_idx + 1
     end
     return cleared
     """
+
+    _LUA_DELETE_RECENT_IF_DELTA_LINEAGE = """
+    local cleared = 0
+    local sym_idx = 0
+    for i = 1, #KEYS, 3 do
+        local exp_lineage = ARGV[sym_idx + 1]
+        local cur_meta = redis.call('GET', KEYS[i + 2])
+        if cur_meta ~= false then
+            local ok, parsed = pcall(cjson.decode, cur_meta)
+            if ok and type(parsed) == 'table' and parsed['delta_lineage'] == exp_lineage then
+                redis.call('DEL', KEYS[i], KEYS[i + 1])
+                cleared = cleared + 1
+            end
+        end
+        sym_idx = sym_idx + 1
+    end
+    return cleared
+    """
+
+    @staticmethod
+    def _meta_matches_delta_lineage(raw_meta: Any, expected_lineage: Optional[str]) -> bool:
+        if not expected_lineage or not raw_meta or isinstance(raw_meta, Exception):
+            return False
+        try:
+            decoded = raw_meta.decode("utf-8") if isinstance(raw_meta, bytes) else raw_meta
+            if not isinstance(decoded, str):
+                return False
+            parsed = json.loads(decoded)
+            return isinstance(parsed, dict) and parsed.get("delta_lineage") == expected_lineage
+        except (UnicodeDecodeError, ValueError, TypeError):
+            return False
 
     def _invalidation_keys_for_symbol(
         self, symbol: str, *, market: str | None = None
@@ -2807,8 +2903,9 @@ class PriceCacheService:
         """Delete each symbol's Redis price keys only if unchanged since ``snapshot``.
 
         Prevents a bundle import from deleting a newer partial bar's frame or
-        ``fetch_meta`` published by a concurrent writer between the DB check
-        and Redis invalidation.
+        ``fetch_meta`` published by a concurrent full writer between the DB check
+        and Redis invalidation, while still evicting ``recent`` and ``last_update``
+        if a concurrent 7d delta merge recycled pre-bundle history from ``snapshot``.
         """
         if not self._redis_client:
             return 0
@@ -2827,15 +2924,21 @@ class PriceCacheService:
                 use_bytes = any(isinstance(v, bytes) for v in snapshot.values())
                 nil_sentinel: Any = nil_token.encode() if use_bytes else nil_token
                 for chunk in self._pipeline_chunks(symbols_list):
-                    keys = [
-                        key
-                        for symbol in chunk
-                        for key in self._invalidation_keys_for_symbol(symbol, market=market)
-                    ]
+                    keys: list[str] = []
                     args: list[Any] = [per_symbol, nil_sentinel]
-                    for key in keys:
-                        val = snapshot.get(key)
-                        args.append(nil_sentinel if val is None else val)
+                    for symbol in chunk:
+                        sym_keys = self._invalidation_keys_for_symbol(symbol, market=market)
+                        keys.extend(sym_keys)
+                        for key in sym_keys:
+                            val = snapshot.get(key)
+                            args.append(nil_sentinel if val is None else val)
+                        lineage = self._frame_lineage_token(
+                            snapshot.get(sym_keys[0]), snapshot.get(sym_keys[2])
+                        )
+                        if lineage is None:
+                            args.append(nil_sentinel)
+                        else:
+                            args.append(lineage.encode() if use_bytes else lineage)
                     cleared += int(script(keys=keys, args=args) or 0)
             else:
                 for symbol in symbols_list:
@@ -2843,11 +2946,88 @@ class PriceCacheService:
                     if all(self._redis_client.get(k) == snapshot.get(k) for k in sym_keys):
                         self._redis_client.delete(*sym_keys)
                         cleared += 1
+                    else:
+                        lineage = self._frame_lineage_token(
+                            snapshot.get(sym_keys[0]), snapshot.get(sym_keys[2])
+                        )
+                        if self._meta_matches_delta_lineage(
+                            self._redis_client.get(sym_keys[2]), lineage
+                        ):
+                            self._redis_client.delete(sym_keys[0], sym_keys[1])
+                            cleared += 1
         except Exception as exc:
             logger.error(
                 "Conditionally invalidated %d of %d symbols' Redis price keys before a Redis error: %s",
                 cleared,
                 len(symbols_list),
+                exc,
+                exc_info=True,
+            )
+        return cleared
+
+    def invalidate_delta_merged_frames_if_lineage_matches(
+        self,
+        symbols: Iterable[str],
+        snapshot: Optional[Mapping[str, Any]],
+        *,
+        market: str | None = None,
+    ) -> int:
+        """Evict ``recent`` and ``last_update`` for delta merges carrying pre-bundle lineage.
+
+        Used for symbols that hold DB rows newer than the imported bundle:
+        ``fetch_meta`` is never deleted (so any mid-session partial bar stays
+        detectable as stale), while a delta-merged frame that recycled the
+        pre-bundle historical prefix is cleared so the next read reloads the
+        repaired history from PostgreSQL.
+        """
+        if not self._redis_client or snapshot is None:
+            return 0
+        candidates: list[tuple[str, str]] = []
+        for symbol in symbols:
+            recent_key = self._redis_recent_key(symbol)
+            meta_key = self._redis_fetch_meta_key(symbol)
+            lineage = self._frame_lineage_token(snapshot.get(recent_key), snapshot.get(meta_key))
+            if lineage:
+                candidates.append((symbol, lineage))
+        if not candidates:
+            return 0
+        cleared = 0
+        try:
+            if hasattr(self._redis_client, "register_script"):
+                script = self._redis_client.register_script(
+                    self._LUA_DELETE_RECENT_IF_DELTA_LINEAGE
+                )
+                use_bytes = any(isinstance(v, bytes) for v in snapshot.values())
+                for chunk in self._pipeline_chunks([s for s, _ in candidates]):
+                    lineage_by_symbol = dict(candidates)
+                    keys: list[str] = []
+                    args: list[Any] = []
+                    for symbol in chunk:
+                        keys.extend(
+                            (
+                                self._redis_recent_key(symbol),
+                                self._redis_last_update_key(symbol),
+                                self._redis_fetch_meta_key(symbol),
+                            )
+                        )
+                        lineage = lineage_by_symbol[symbol]
+                        args.append(lineage.encode() if use_bytes else lineage)
+                    cleared += int(script(keys=keys, args=args) or 0)
+            else:
+                for symbol, lineage in candidates:
+                    recent_key = self._redis_recent_key(symbol)
+                    last_update_key = self._redis_last_update_key(symbol)
+                    meta_key = self._redis_fetch_meta_key(symbol)
+                    if self._meta_matches_delta_lineage(
+                        self._redis_client.get(meta_key), lineage
+                    ):
+                        self._redis_client.delete(recent_key, last_update_key)
+                        cleared += 1
+        except Exception as exc:
+            logger.error(
+                "Conditionally invalidated %d of %d delta-merged Redis price frames before a Redis error: %s",
+                cleared,
+                len(candidates),
                 exc,
                 exc_info=True,
             )

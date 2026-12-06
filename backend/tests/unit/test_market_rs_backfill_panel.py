@@ -307,8 +307,12 @@ def test_backfill_loads_anchor_prices_in_bounded_chunks(db_session):
 
     assert report.completed_count == dates
     # Row-loading queries: start date, one probe chunk, then one chunk per ten backfilled dates.
-    # Lightweight 1-row COUNT/SUM revalidation queries guard against concurrent price edits across commits.
-    row_loads = [s for s in statements if "sum(stock_prices.adj_close)" not in s.lower()]
+    # Exact 1-row fingerprint revalidation queries guard against concurrent price edits across commits.
+    row_loads = [
+        s
+        for s in statements
+        if "group_concat(" not in s.lower() and "string_agg(" not in s.lower()
+    ]
     assert len(row_loads) == 2 + math.ceil(dates / 10)
 
 
@@ -328,6 +332,36 @@ def test_panel_revalidates_and_reloads_when_prices_change_in_new_transaction(db_
         .filter(StockPrice.symbol == REGULAR[0], StockPrice.date == day2)
         .update({"adj_close": 999.0})
     )
+    db_session.commit()
+
+    panel_second = loader.load(db_session, market=MARKET, as_of_date=day2, price_panel=panel)
+    fresh_second = loader.load(db_session, market=MARKET, as_of_date=day2)
+    assert panel_second == fresh_second
+
+
+def test_panel_revalidates_and_reloads_when_two_symbols_swap_prices_in_new_transaction(db_session):
+    joined = _seed_complete(db_session)
+    loader = _loader(joined)
+    day1, day2 = SESSIONS[LOOKBACK], SESSIONS[LOOKBACK + 1]
+    panel = MarketRsPricePanel(market=MARKET, sessions=(day1, day2), market_calendar=_Calendar())
+
+    first = loader.load(db_session, market=MARKET, as_of_date=day1, price_panel=panel)
+    assert first.excess_returns_by_symbol
+
+    # Swap REGULAR[0] and REGULAR[1] adj_close on day2: preserves COUNT, SUM, MIN, and MAX.
+    db_session.commit()
+    row0 = (
+        db_session.query(StockPrice)
+        .filter(StockPrice.symbol == REGULAR[0], StockPrice.date == day2)
+        .one()
+    )
+    row1 = (
+        db_session.query(StockPrice)
+        .filter(StockPrice.symbol == REGULAR[1], StockPrice.date == day2)
+        .one()
+    )
+    assert row0.adj_close != row1.adj_close
+    row0.adj_close, row1.adj_close = row1.adj_close, row0.adj_close
     db_session.commit()
 
     panel_second = loader.load(db_session, market=MARKET, as_of_date=day2, price_panel=panel)

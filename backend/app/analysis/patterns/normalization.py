@@ -42,11 +42,20 @@ class NormalizedOHLCV:
         return len(self.failed_checks) == 0
 
 
-# Frames produced by normalize_ohlcv_frame, keyed by id(), with the columns
-# they were normalized for and the warnings raised while producing them.
-# Normalized frames are shared read-only, so passing one back skips the work.
+# Frames produced by normalize_ohlcv_frame, keyed by id(), with their shape,
+# column/index identity, and normalization warnings. Re-checking those cheap
+# invariants guards against callers mutating a normalized frame in place.
 _NORMALIZED_FRAMES: dict[
-    int, tuple[weakref.ref[pd.DataFrame], tuple[str, ...], tuple[str, ...]]
+    int,
+    tuple[
+        weakref.ref[pd.DataFrame],
+        tuple[str, ...],
+        tuple[str, ...],
+        int,
+        tuple[Any, ...],
+        int,
+        tuple[Any, ...],
+    ],
 ] = {}
 
 
@@ -59,14 +68,32 @@ def _remember_normalized(
         if _NORMALIZED_FRAMES.get(key, (None,))[0] is ref:
             del _NORMALIZED_FRAMES[key]
 
-    _NORMALIZED_FRAMES[key] = (weakref.ref(frame, forget), required, warnings)
+    _NORMALIZED_FRAMES[key] = (
+        weakref.ref(frame, forget),
+        required,
+        warnings,
+        len(frame),
+        tuple(frame.columns),
+        id(frame.index),
+        tuple(frame.dtypes),
+    )
 
 
 def _recall_warnings(
     frame: pd.DataFrame, required: tuple[str, ...]
 ) -> tuple[str, ...] | None:
     entry = _NORMALIZED_FRAMES.get(id(frame))
-    if entry is None or entry[0]() is not frame or entry[1] != required:
+    if (
+        entry is None
+        or entry[0]() is not frame
+        or entry[1] != required
+        or len(frame) != entry[3]
+        or tuple(frame.columns) != entry[4]
+        or id(frame.index) != entry[5]
+        or tuple(frame.dtypes) != entry[6]
+    ):
+        return None
+    if any(frame[col].isna().any() for col in required):
         return None
     return entry[2]
 

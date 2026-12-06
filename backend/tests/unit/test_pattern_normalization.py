@@ -168,3 +168,27 @@ def test_detectors_treat_raw_and_prenormalized_frames_identically(detector):
     assert detect(prenormalized_daily, prenormalized_weekly) == detect(
         raw_daily, raw_weekly
     )
+
+
+def test_normalize_ohlcv_frame_revalidates_after_in_place_mutation():
+    normalized = normalize_ohlcv_frame(
+        _messy_daily_frame(), timeframe="daily", min_bars=30
+    )
+    assert normalized.prerequisites_ok
+    frame = normalized.frame
+    assert frame is not None
+
+    # Inject a NaN into Close in place: must re-normalize and drop the bad row.
+    frame.iloc[0, frame.columns.get_loc("Close")] = float("nan")
+    after_nan = normalize_ohlcv_frame(frame, timeframe="daily", min_bars=30)
+    assert after_nan.prerequisites_ok
+    assert after_nan.frame is not None
+    assert len(after_nan.frame) == len(frame) - 1
+    assert "nan_rows_dropped:1" in after_nan.warnings
+
+    # Drop a required column in place: must fail validation instead of returning stale ok.
+    del after_nan.frame["Volume"]
+    after_drop = normalize_ohlcv_frame(after_nan.frame, timeframe="daily", min_bars=30)
+    assert not after_drop.prerequisites_ok
+    assert "missing_column_volume" in after_drop.failed_checks
+    assert after_drop.frame is None

@@ -1377,3 +1377,26 @@ def test_dates_outside_retention_keep_no_stale_snapshot_before_pruning(monkeypat
             )
             for row in snapshot.contributors
         ) == signatures[snapshot.date]
+
+
+def test_aggregate_backfill_persists_when_retention_query_fails(monkeypatch):
+    from app.services.breadth.persistence import BreadthPersistence
+
+    db = _mover_backfill_db(_MOVER_SESSIONS[:3])
+    monkeypatch.setattr(
+        BreadthPersistence,
+        "retained_contributor_dates",
+        MagicMock(side_effect=RuntimeError("retention query failed")),
+    )
+    price_cache = MagicMock()
+    price_cache.get_many_cached_only_fresh.return_value = dict.fromkeys(
+        _MOVERS, _mover_df(_MOVER_END)
+    )
+
+    result = BreadthCalculatorService(db, price_cache).backfill_range(
+        _MOVER_SESSIONS[0], _MOVER_SESSIONS[2], trading_dates=list(_MOVER_SESSIONS[:3])
+    )
+
+    assert result["processed"] == 3
+    assert db.query(MarketBreadth).count() == 3
+    assert db.query(MarketBreadthContributorSnapshot).count() == 0

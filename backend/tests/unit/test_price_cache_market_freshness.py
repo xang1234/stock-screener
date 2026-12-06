@@ -1195,6 +1195,8 @@ def test_get_many_rejects_partial_db_bar_marked_by_legacy_fetch_meta(session_fac
 
 
 def test_delta_merge_cas_falls_back_to_5y_reread_when_bundle_invalidates_recent(session_factory):
+    from app.services.price_cache_service import _COVERAGE_ATTR
+
     dates = pd.bdate_range("2025-01-02", "2026-07-03")
     old_df = pd.DataFrame(
         {
@@ -1207,7 +1209,7 @@ def test_delta_merge_cas_falls_back_to_5y_reread_when_bundle_invalidates_recent(
         },
         index=dates[:-1],
     )
-    old_df.attrs["coverage_days"] = 1825
+    old_df.attrs[_COVERAGE_ATTR] = 1825
     with session_factory() as db:
         db.add(StockUniverse(symbol="CAS1", market="US", exchange="NASDAQ", is_active=True, status="active"))
         db.add_all(
@@ -1231,8 +1233,10 @@ def test_delta_merge_cas_falls_back_to_5y_reread_when_bundle_invalidates_recent(
     service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 21, 0)), redis)
 
     original_get_db = service._get_many_from_database
+    db_periods: list[str] = []
 
     def _invalidate_mid_merge(symbols, period, *args, **kwargs):
+        db_periods.append(period)
         if period == "7d":
             # Simulate a concurrent bundle import deleting Redis keys mid-merge.
             redis.values.pop("price:CAS1:recent", None)
@@ -1252,12 +1256,15 @@ def test_delta_merge_cas_falls_back_to_5y_reread_when_bundle_invalidates_recent(
     )
 
     service.store_refreshed_batch({"CAS1": top_up}, period="7d")
+    assert db_periods == ["7d", "5y"]
     stored = decode_frame(redis.values["price:CAS1:recent"])
     # Historical rows must carry the DB's repaired 0.8, not the invalidated cached 1.0.
     assert float(stored.iloc[0]["Adj Close"]) == pytest.approx(0.8)
 
 
 def test_delta_merge_rejects_bad_adj_close_and_handles_unsorted_top_up(session_factory):
+    from app.services.price_cache_service import _COVERAGE_ATTR
+
     dates = pd.bdate_range("2025-01-02", "2026-07-03")
     with session_factory() as db:
         for sym in ("NOADJ", "UNSORT"):
@@ -1284,12 +1291,12 @@ def test_delta_merge_rejects_bad_adj_close_and_handles_unsorted_top_up(session_f
         {"Open": 10.0, "High": 11.0, "Low": 9.0, "Close": 10.0, "Volume": 1},
         index=dates[:-1],
     )
-    noadj_cached.attrs["coverage_days"] = 1825
+    noadj_cached.attrs[_COVERAGE_ATTR] = 1825
     unsort_cached = pd.DataFrame(
         {"Open": 10.0, "High": 11.0, "Low": 9.0, "Close": 10.0, "Adj Close": 9.5, "Volume": 1},
         index=dates[:-1],
     )
-    unsort_cached.attrs["coverage_days"] = 1825
+    unsort_cached.attrs[_COVERAGE_ATTR] = 1825
 
     redis = _DictRedis(
         {
@@ -1298,6 +1305,14 @@ def test_delta_merge_rejects_bad_adj_close_and_handles_unsorted_top_up(session_f
         }
     )
     service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 21, 0)), redis)
+    original_get_db = service._get_many_from_database
+    db_calls: list[tuple[list[str], str]] = []
+
+    def _record_db(symbols, period, *args, **kwargs):
+        db_calls.append((list(symbols), period))
+        return original_get_db(symbols, period, *args, **kwargs)
+
+    service._get_many_from_database = _record_db
 
     # Unsorted top-up: earliest overlap date appears at position 1 with repaired volume 4321.
     unsorted_idx = [dates[-2], dates[-3], dates[-1]]
@@ -1325,12 +1340,162 @@ def test_delta_merge_rejects_bad_adj_close_and_handles_unsorted_top_up(session_f
 
     service.store_refreshed_batch({"NOADJ": noadj_top_up, "UNSORT": unsort_top_up}, period="7d")
 
+    # UNSORT took the 7d delta merge without a 5y reread; NOADJ fell back to 5y DB reread.
+    assert db_calls == [(["UNSORT"], "7d"), (["NOADJ"], "5y")]
     stored_noadj = decode_frame(redis.values["price:NOADJ:recent"])
     assert "Adj Close" in stored_noadj.columns
     assert stored_noadj["Adj Close"].notna().all()
 
     stored_unsort = decode_frame(redis.values["price:UNSORT:recent"])
     assert int(stored_unsort.loc[dates[-3], "Volume"]) == 4321
+
+
+def test_real_redis_bundle_import_evicts_delta_merge_published_between_commit_and_invalidation(
+    session_factory, tmp_path
+):
+    import shutil
+    import subprocess
+    import tempfile
+    import time
+    import redis as redis_pkg
+    from app.services.daily_price_bundle_service import DailyPriceBundleService
+    from app.services.price_cache_service import _COVERAGE_ATTR
+
+    redis_server = shutil.which("redis-server")
+    if redis_server is None:
+        pytest.skip("redis-server binary is not installed")
+
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="redis-") as sock_dir:
+        socket_path = f"{sock_dir}/r.sock"
+        server = subprocess.Popen(
+            [redis_server, "--port", "0", "--unixsocket", socket_path, "--save", "", "--appendonly", "no"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            conn = redis_pkg.Redis(unix_socket_path=socket_path)
+            for _ in range(50):
+                if server.poll() is not None:
+                    raise RuntimeError(f"redis-server exited early: {server.returncode}")
+                try:
+                    if conn.ping():
+                        break
+                except redis_pkg.ConnectionError:
+                    time.sleep(0.1)
+
+            dates = pd.bdate_range("2025-01-02", "2026-07-03")
+            bundle_dates = dates[:-1]  # Through 2026-07-02
+            old_df = pd.DataFrame(
+                {
+                    "Open": 10.0,
+                    "High": 11.0,
+                    "Low": 9.0,
+                    "Close": 10.0,
+                    "Adj Close": 1.0,
+                    "Volume": 100,
+                },
+                index=bundle_dates,
+            )
+            old_df.attrs[_COVERAGE_ATTR] = 1825
+
+            for sym in ("SAME1", "AHEAD1"):
+                with session_factory() as db:
+                    db.add(StockUniverse(symbol=sym, market="US", exchange="NASDAQ", is_active=True, status="active"))
+                    db.commit()
+                conn.set(f"price:{sym}:recent", encode_frame(old_df))
+                conn.set(f"price:{sym}:last_update", bundle_dates[-1].strftime("%Y-%m-%d"))
+
+            price_cache = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 21, 0)), conn)
+            bundle_service = DailyPriceBundleService()
+            bundle_path = tmp_path / "daily-price-us.json"
+            bundle_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": bundle_service.DAILY_PRICE_BUNDLE_SCHEMA_VERSION,
+                        "market": "US",
+                        "generated_at": "2026-07-02T22:00:00Z",
+                        "as_of_date": bundle_dates[-1].strftime("%Y-%m-%d"),
+                        "bar_period": bundle_service.DAILY_PRICE_BAR_PERIOD,
+                        "source_revision": "daily_prices_us:20260702220000",
+                        "symbol_count": 2,
+                        "rows": [
+                            {
+                                "symbol": sym,
+                                "prices": [
+                                    {
+                                        "date": day.strftime("%Y-%m-%d"),
+                                        "open": 10.0,
+                                        "high": 11.0,
+                                        "low": 9.0,
+                                        "close": 10.0,
+                                        "adj_close": 0.8,  # Repaired history
+                                        "volume": 100,
+                                    }
+                                    for day in bundle_dates
+                                ],
+                            }
+                            for sym in ("SAME1", "AHEAD1")
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # Interleave: delta publishes AFTER bundle commits, BEFORE bundle invalidation.
+            # SAME1 writes a same-date delta; AHEAD1 writes a newer-date (2026-07-03) delta.
+            same_top_up = pd.DataFrame(
+                {
+                    "Open": [10.0],
+                    "High": [11.0],
+                    "Low": [9.0],
+                    "Close": [10.0],
+                    "Adj Close": [1.0],
+                    "Volume": [100],
+                },
+                index=bundle_dates[-1:],
+            )
+            ahead_top_up = pd.DataFrame(
+                {
+                    "Open": [10.0, 10.5],
+                    "High": [11.0, 11.5],
+                    "Low": [9.0, 9.5],
+                    "Close": [10.0, 10.5],
+                    "Adj Close": [1.0, 1.05],
+                    "Volume": [100, 120],
+                },
+                index=dates[-2:],
+            )
+
+            with session_factory() as db:
+                original_commit = db.commit
+
+                def _commit_then_delta_publish():
+                    original_commit()
+                    price_cache.store_refreshed_batch(
+                        {"SAME1": same_top_up, "AHEAD1": ahead_top_up},
+                        period="7d",
+                    )
+
+                db.commit = _commit_then_delta_publish
+                bundle_service.import_daily_price_bundle(
+                    db,
+                    input_path=bundle_path,
+                    price_cache=price_cache,
+                )
+
+            # Both recycled delta frames must be evicted; AHEAD1 keeps its fetch_meta marker.
+            assert conn.get("price:SAME1:recent") is None
+            assert conn.get("price:AHEAD1:recent") is None
+            assert conn.get("price:AHEAD1:fetch_meta") is not None
+
+            # Next cache-only reads reload repaired 0.8 history from PostgreSQL/DB.
+            reloaded = price_cache.get_many_cached_only_fresh(["SAME1", "AHEAD1"], period="2y")
+            assert float(reloaded["SAME1"].iloc[0]["Adj Close"]) == pytest.approx(0.8)
+            assert float(reloaded["AHEAD1"].iloc[0]["Adj Close"]) == pytest.approx(0.8)
+            assert reloaded["AHEAD1"].index[-1] == dates[-1]
+        finally:
+            server.terminate()
+            server.wait()
 
 
 def test_store_batch_pipeline_failure_fallback_preserves_symbol_market_and_count(

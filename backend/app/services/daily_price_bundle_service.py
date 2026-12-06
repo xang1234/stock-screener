@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import gzip
 import hashlib
 import json
@@ -133,14 +134,24 @@ class DailyPriceBundleService:
                 raw.flush()
                 os.fsync(raw.fileno())
             os.replace(temp_path, path)
+            unsupported_dir_fsync_errnos = {
+                errno.EINVAL,
+                errno.EBADF,
+                errno.EROFS,
+                errno.EACCES,
+                errno.EPERM,
+                errno.ENOTSUP,
+                errno.EOPNOTSUPP,
+            }
             try:
                 dir_fd = os.open(path.parent, os.O_RDONLY)
                 try:
                     os.fsync(dir_fd)
                 finally:
                     os.close(dir_fd)
-            except OSError:
-                pass
+            except OSError as exc:
+                if exc.errno not in unsupported_dir_fsync_errnos:
+                    raise
         except BaseException:
             temp_path.unlink(missing_ok=True)
             raise
@@ -740,6 +751,12 @@ class DailyPriceBundleService:
         if price_cache is not None and not snapshot_failed:
             try:
                 eligible = self._symbols_without_rows_after(db, max_imported_date_by_symbol)
+                eligible_set = set(eligible)
+                ahead = [
+                    symbol
+                    for symbol in sorted(max_imported_date_by_symbol)
+                    if symbol not in eligible_set
+                ]
                 # Close the read-only guard transaction before Redis I/O so the
                 # caller's session is neither aborted nor held idle in transaction.
                 db.rollback()
@@ -748,6 +765,16 @@ class DailyPriceBundleService:
                     redis_snapshot,
                     market=bundle_metadata.market,
                 )
+                if (
+                    ahead
+                    and redis_snapshot is not None
+                    and hasattr(price_cache, "invalidate_delta_merged_frames_if_lineage_matches")
+                ):
+                    price_cache.invalidate_delta_merged_frames_if_lineage_matches(
+                        ahead,
+                        redis_snapshot,
+                        market=bundle_metadata.market,
+                    )
             except Exception as exc:
                 try:
                     db.rollback()

@@ -491,6 +491,7 @@ class BreadthBackfillExecutor:
             else:
                 accumulator = replayed
         contributor_metadata_available = True
+        retained_dates: frozenset[date] | None = None
         try:
             # Snapshots older than the retention window are pruned on write, so
             # only retained dates need metadata; the rest keep only their
@@ -521,6 +522,7 @@ class BreadthBackfillExecutor:
                 ) from exc
             contributor_metadata_by_date = {}
             contributor_metadata_available = False
+            retained_dates = None
         canonical_batch = accumulator.finish(
             dates=tuple(processed_dates),
             seed_counts=calculator._load_ratio_context_counts(processed_dates),
