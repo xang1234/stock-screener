@@ -13,7 +13,7 @@ docs/learning_loop/adr_ll2_e1_canonical_price_contract_v1.md
 import json
 import logging
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any, Optional, Dict, List, Callable, Mapping
+from typing import TYPE_CHECKING, Any, Optional, Dict, Iterable, List, Callable, Mapping
 from datetime import datetime, timedelta, date, timezone
 import pandas as pd
 from sqlalchemy.orm import Session
@@ -2549,28 +2549,47 @@ class PriceCacheService:
         return cached_data
 
     def invalidate_cache(self, symbol: str, market: str | None = None) -> None:
-        """
-        Invalidate cached data for a specific symbol.
+        """Invalidate cached data for one symbol (see ``invalidate_symbols``)."""
+        self.invalidate_symbols([symbol], market=market)
 
-        Args:
-            symbol: Stock symbol to invalidate
-            market: Market for the market-scoped cache key. Defaults to US for legacy callers.
+    def invalidate_symbols(self, symbols: Iterable[str], *, market: str | None = None) -> int:
+        """Delete the Redis frame, last update and fetch metadata of ``symbols``.
+
+        Readers judge the database by fetch metadata under the market's own
+        key and the US key (``_metadata_key_markets``), so a non-US market
+        clears both. Readers then fall back to the committed database rows.
+        Returns the number of symbols cleared; a Redis error is logged and
+        stops the remaining chunks.
         """
         if not self._redis_client:
-            logger.warning("Redis not available for cache invalidation")
-            return
-
+            return 0
+        symbols = list(symbols)
+        key_markets = tuple(dict.fromkeys((self._cache_policy.normalize_market(market), "US")))
+        chunk_size = getattr(settings, "redis_pipeline_chunk_size", 500)
+        cleared = 0
         try:
-            redis_key_recent = self._redis_recent_key(symbol, market=market)
-            redis_key_update = self._redis_last_update_key(symbol, market=market)
-
-            self._redis_client.delete(redis_key_recent)
-            self._redis_client.delete(redis_key_update)
-
-            logger.info(f"Invalidated cache for {symbol}")
-
-        except Exception as e:
-            logger.error(f"Error invalidating cache for {symbol}: {e}", exc_info=True)
+            for start in range(0, len(symbols), chunk_size):
+                chunk = symbols[start:start + chunk_size]
+                self._redis_client.delete(*(
+                    key
+                    for symbol in chunk
+                    for key_market in key_markets
+                    for key in (
+                        self._redis_recent_key(symbol, market=key_market),
+                        self._redis_last_update_key(symbol, market=key_market),
+                        self._redis_fetch_meta_key(symbol, market=key_market),
+                    )
+                ))
+                cleared += len(chunk)
+        except redis.exceptions.RedisError as exc:
+            logger.error(
+                "Invalidated %d of %d symbols' Redis price keys before a Redis error: %s",
+                cleared,
+                len(symbols),
+                exc,
+                exc_info=True,
+            )
+        return cleared
 
     def get_cache_stats(self, symbol: str, market: str | None = None) -> Dict:
         """

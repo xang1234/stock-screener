@@ -538,6 +538,26 @@ def test_import_daily_price_bundle_drops_stale_redis_keys_of_imported_symbols(tm
     db.close()
 
 
+def test_import_daily_price_bundle_keeps_keys_flagging_a_newer_partial_bar(tmp_path):
+    session_factory = _make_session()
+    db = session_factory()
+    # A mid-session fetch stored a partial bar for the session after the
+    # bundle's as_of_date; its fetch_meta is the only sign the row is partial.
+    db.add(_price_row("0700.HK", date(2026, 4, 20), 305.0))
+    db.commit()
+    stale = {f"price:HK:0700.HK:{part}": b"partial" for part in ("recent", "fetch_meta")}
+    redis_client = _DictRedis(stale)
+    price_cache = PriceCacheService(redis_client=redis_client, session_factory=session_factory)
+    service = DailyPriceBundleService()
+    bundle_path = tmp_path / "daily-price-hk.json"
+    _write_hk_bundle(service, bundle_path)
+
+    service.import_daily_price_bundle(db, input_path=bundle_path, price_cache=price_cache)
+
+    assert redis_client.values == stale
+    db.close()
+
+
 def test_import_daily_price_bundle_keeps_committed_rows_when_redis_is_down(tmp_path):
     session_factory = _make_session()
     db = session_factory()

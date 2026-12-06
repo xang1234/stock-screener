@@ -56,7 +56,6 @@ from ..services.security_master_service import security_master_resolver
 from ..utils.market_hours import (
     format_market_status,
     get_eastern_now,
-    is_trading_day,
 )
 from ..wiring.bootstrap import (
     get_daily_price_bundle_service,
@@ -645,9 +644,18 @@ def weekly_full_refresh(self, market: str | None = None):
                         failed_symbols.append(symbol)
                         batch_failures.append(symbol)
                         failure_details[symbol] = data.get('error', 'Unknown error')
-                # Batch store in Redis (pipeline) + DB (single transaction)
+                # DB (single transaction), then Redis under every key namespace
+                # readers use, including the symbol's own market.
                 if batch_to_store:
-                    price_cache.store_batch_in_cache(batch_to_store, also_store_db=True)
+                    price_cache.store_refreshed_batch(
+                        batch_to_store,
+                        period="2y",
+                        market_by_symbol=(
+                            dict.fromkeys(batch_to_store, normalize_market(market))
+                            if market is not None
+                            else None
+                        ),
+                    )
                 # Count only once stored: a store that raises persisted nothing.
                 refreshed += len(batch_successes)
             except SoftTimeLimitExceeded:
@@ -1373,6 +1381,7 @@ def run_smart_price_refresh(
                     sync_db,
                     market=market,
                     allow_stale=allow_stale,
+                    price_cache=get_price_cache(),
                 )
             ),
             recently_refreshed_filter=recently_refreshed_filter,
@@ -1413,7 +1422,12 @@ def run_smart_price_refresh(
             market_tag=market_tag,
             log_extra=log_extra,
             get_eastern_now=get_eastern_now,
-            is_trading_day=is_trading_day,
+            market_today=lambda market_code: (
+                get_market_calendar_service().market_now(market_code).date()
+            ),
+            is_trading_day=lambda market_code, day: (
+                get_market_calendar_service().is_trading_day(market_code, day)
+            ),
             format_market_status=format_market_status,
             is_market_enabled_now=is_market_enabled_now,
         ),
