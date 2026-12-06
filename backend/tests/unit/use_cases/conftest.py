@@ -225,6 +225,18 @@ class FakeScanResultRepository(ScanResultRepository):
     def count_by_scan_id(self, scan_id: str) -> int:
         return sum(1 for sid, _, _ in self._persisted_results if sid == scan_id)
 
+    def list_symbols_by_scan_id(self, scan_id: str) -> frozenset[str]:
+        return frozenset(
+            symbol.upper() for sid, symbol, _ in self._persisted_results if sid == scan_id
+        )
+
+    def count_passed_by_scan_id(self, scan_id: str) -> int:
+        return sum(
+            1
+            for sid, _, result in self._persisted_results
+            if sid == scan_id and result.get("passes_template")
+        )
+
     def list_rs_audits_by_scan_id(
         self,
         scan_id: str,
