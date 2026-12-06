@@ -210,6 +210,14 @@ def test_rs_audits_convert_float_run_id_values(db_session, repo):
         "AAPL",
         {"rs_formula_version": BALANCED_RS_FORMULA_VERSION, "market_rs_run_id": "42.0"},
     ).run_id == 42
+    assert ScanResultRsAudit.from_payload(
+        "AAPL",
+        {"market_rs_run_id": "9007199254740993.0"},
+    ).run_id == 9007199254740993
+    with pytest.raises(ValueError):
+        ScanResultRsAudit.from_payload("AAPL", {"market_rs_run_id": "42.000000000000001"})
+    with pytest.raises(ValueError):
+        ScanResultRsAudit.from_payload("AAPL", {"market_rs_run_id": "NaN"})
 
 
 def test_bulk_insert_updates_columns_per_row_shape(db_session, repo):
@@ -248,3 +256,67 @@ def test_terminal_completed_status_does_not_overwrite_concurrent_cancel(db_sessi
 
     reloaded = scan_repo.get_by_scan_id("s1")
     assert reloaded.status == "cancelled"
+
+
+def test_run_bulk_scan_returns_cancelled_when_cancel_beats_terminal_completion(tmp_path):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.database import Base
+    from app.domain.scanning.models import ProgressEvent, ScanStatus
+    from app.infra.db.uow import SqlUnitOfWork
+    from app.use_cases.scanning.run_bulk_scan import RunBulkScanCommand, RunBulkScanUseCase
+    from tests.unit.use_cases.conftest import FakeCancellationToken, FakeProgressSink, FakeScanner
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'race_cancel.db'}")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    try:
+        with Session() as seed:
+            seed.add(Scan(scan_id="scan-race", status="running", total_stocks=1, passed_stocks=0))
+            seed.commit()
+
+        class _CancelAfterLastPoll(FakeCancellationToken):
+            def __init__(self) -> None:
+                super().__init__()
+                self._polls = 0
+
+            def is_cancelled(self) -> bool:
+                self._polls += 1
+                # Cancel from a separate session right after the final-chunk poll returns False.
+                if self._polls == 2:
+                    with Session() as other:
+                        other.query(Scan).filter_by(scan_id="scan-race").update(
+                            {"status": ScanStatus.CANCELLED.value}
+                        )
+                        other.commit()
+                return False
+
+        scanner = FakeScanner(
+            results={
+                "AAPL": {
+                    "composite_score": 85.0,
+                    "rating": "Strong Buy",
+                    "passes_template": True,
+                    "current_price": 150.0,
+                }
+            }
+        )
+        use_case = RunBulkScanUseCase(scanner=scanner)
+        result = use_case.execute(
+            uow=SqlUnitOfWork(Session),
+            cmd=RunBulkScanCommand(
+                scan_id="scan-race",
+                symbols=["AAPL"],
+                criteria={"include_vcp": False},
+                chunk_size=10,
+            ),
+            progress=FakeProgressSink(),
+            cancel=_CancelAfterLastPoll(),
+        )
+
+        assert result.status == ScanStatus.CANCELLED.value
+        with Session() as check:
+            assert check.query(Scan).filter_by(scan_id="scan-race").one().status == "cancelled"
+    finally:
+        engine.dispose()

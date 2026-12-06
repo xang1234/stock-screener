@@ -574,6 +574,13 @@ class RunBulkScanUseCase:
         )
         uow.commit()
 
+        persisted_scan = uow.scans.get_by_scan_id(cmd.scan_id)
+        if (
+            persisted_scan is not None
+            and getattr(persisted_scan, "status", None) == ScanStatus.CANCELLED.value
+        ):
+            return _cancelled()
+
         logger.info(
             "Scan %s completed: %d scanned, %d passed, %d failed",
             cmd.scan_id,

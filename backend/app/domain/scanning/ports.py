@@ -14,6 +14,7 @@ import abc
 import functools
 from dataclasses import dataclass, field
 from datetime import date
+from decimal import Decimal, InvalidOperation
 from typing import Callable, ContextManager, Mapping, Protocol, Sequence
 
 from app.domain.relative_strength import (
@@ -55,10 +56,13 @@ def _parse_market_rs_run_id(raw_run_id: object) -> int | None:
     try:
         return int(text)
     except ValueError:
-        as_float = float(text)
-        if as_float.is_integer():
-            return int(as_float)
-        raise
+        try:
+            dec = Decimal(text)
+        except InvalidOperation as exc:
+            raise ValueError(f"Invalid market_rs_run_id: {raw_run_id!r}") from exc
+        if not dec.is_finite() or dec != dec.to_integral_value():
+            raise ValueError(f"Non-integer market_rs_run_id: {raw_run_id!r}")
+        return int(dec)
 
 
 @dataclass(frozen=True)
