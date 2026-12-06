@@ -87,8 +87,7 @@ def _build_scanner_3wt_strict() -> tuple[dict[str, Any], dict[str, Any]]:
 
     fixture = {"symbol": "GOLDEN_SCAN_3WT", "data": data}
     expectation = {
-        # setup_ready=False because derived_ready merges all detector failures
-        # (other detectors' not_detected checks), even though 7 of 8 gates pass
+        # setup_ready=False: the volume and stage gates fail (see below)
         "passes": False,
         "screener_name": "setup_engine",
         # Actual: score=92.5, quality=100, readiness=81.3

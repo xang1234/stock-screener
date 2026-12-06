@@ -751,14 +751,6 @@
         "rs_rating_ok"
       ],
       "failed_checks": [
-        "not_detected",
-        "cup_structure_not_found",
-        "pole_return_below_threshold",
-        "vcp_contracting_depth_failed",
-        "vcp_tight_near_highs_failed",
-        "vcp_score_below_legacy_threshold",
-        "vcp_insufficient_bases",
-        "not_implemented",
         "volume_below_minimum",
         "rs_leadership_insufficient"
       ],
