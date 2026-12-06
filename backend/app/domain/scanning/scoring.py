@@ -54,7 +54,7 @@ CRITERION_MAX_POINTS_BY_SCREENER: dict[str, dict[str, float]] = {
     "minervini": {
         "rs_rating": 20,
         "stage": 20,
-        "ma_alignment": 15,
+        "ma_alignment": 25,
         "position_52w": 15,
         "vcp": 20,
     },

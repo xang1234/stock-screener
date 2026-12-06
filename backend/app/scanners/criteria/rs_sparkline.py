@@ -9,6 +9,8 @@ import numpy as np
 from typing import Dict, Optional
 import logging
 
+from .price_alignment import align_closes
+
 logger = logging.getLogger(__name__)
 
 
@@ -47,24 +49,20 @@ class RSSparklineCalculator:
             - rs_data: List of 30 RS ratio values (or None if insufficient data)
             - rs_trend: -1 (declining), 0 (flat), 1 (improving)
         """
-        if len(stock_prices) < self.SPARKLINE_DAYS or len(spy_prices) < self.SPARKLINE_DAYS:
-            logger.debug(
-                f"Insufficient data for RS sparkline: stock={len(stock_prices)}, spy={len(spy_prices)}"
-            )
-            return {
-                "rs_data": None,
-                "rs_trend": 0,
-            }
-
         try:
-            # Get last 30 trading days (most recent data) as float so NaN/Inf
+            closes = align_closes(stock_prices, spy_prices)
+            if len(closes) < self.SPARKLINE_DAYS:
+                logger.debug(f"Insufficient data for RS sparkline: {len(closes)} shared sessions")
+                return {
+                    "rs_data": None,
+                    "rs_trend": 0,
+                }
+
+            # Get the last 30 shared trading days as float so NaN/Inf
             # checks are consistent regardless of source dtype.
-            stock_last_30 = np.asarray(
-                stock_prices.iloc[-self.SPARKLINE_DAYS:].values, dtype=float
-            )
-            spy_last_30 = np.asarray(
-                spy_prices.iloc[-self.SPARKLINE_DAYS:].values, dtype=float
-            )
+            last_30 = closes.iloc[-self.SPARKLINE_DAYS:]
+            stock_last_30 = np.asarray(last_30["stock"].values, dtype=float)
+            spy_last_30 = np.asarray(last_30["benchmark"].values, dtype=float)
 
             # Calculate RS ratio (stock / SPY). Suppress the divide-by-zero
             # warning so the downstream NaN/Inf scrubbing path stays quiet.

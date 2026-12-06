@@ -38,23 +38,16 @@ def _calculate_price_change_1d(close_chrono) -> float | None:
 def partial_history_metrics(stock_data: StockData) -> dict[str, object]:
     """Calculate row fields that do not require a full scan history."""
     price_data = stock_data.price_data
+    benchmark_data = stock_data.benchmark_data
     precomputed = stock_data.precomputed_scan_context
-    close_chrono = (
-        precomputed.close_chrono
-        if precomputed is not None and precomputed.close_chrono is not None
-        else price_data["Close"].reset_index(drop=True)
+    close = (
+        price_data["Close"]
         if price_data is not None and not price_data.empty and "Close" in price_data.columns
         else None
     )
-    benchmark_close_chrono = (
-        precomputed.benchmark_close_chrono
-        if precomputed is not None and precomputed.benchmark_close_chrono is not None
-        else stock_data.benchmark_data["Close"].reset_index(drop=True)
-        if (
-            stock_data.benchmark_data is not None
-            and not stock_data.benchmark_data.empty
-            and "Close" in stock_data.benchmark_data.columns
-        )
+    benchmark_close = (
+        benchmark_data["Close"]
+        if benchmark_data is not None and not benchmark_data.empty and "Close" in benchmark_data.columns
         else None
     )
 
@@ -74,8 +67,8 @@ def partial_history_metrics(stock_data: StockData) -> dict[str, object]:
         ).as_scan_fields(),
     }
 
-    if close_chrono is not None:
-        price_result = PriceSparklineCalculator().calculate_price_sparkline(close_chrono)
+    if close is not None:
+        price_result = PriceSparklineCalculator().calculate_price_sparkline(close)
         price_data_result = price_result.get("price_data")
         metrics["price_sparkline_data"] = price_data_result
         metrics["price_trend"] = (
@@ -84,24 +77,21 @@ def partial_history_metrics(stock_data: StockData) -> dict[str, object]:
         metrics["price_change_1d"] = (
             price_result.get("price_change_1d")
             if price_result.get("price_change_1d") is not None
-            else _calculate_price_change_1d(close_chrono)
+            else _calculate_price_change_1d(close)
         )
 
-    if close_chrono is not None and benchmark_close_chrono is not None:
-        rs_result = RSSparklineCalculator().calculate_rs_sparkline(
-            close_chrono,
-            benchmark_close_chrono,
-        )
+    if close is not None and benchmark_close is not None:
+        rs_result = RSSparklineCalculator().calculate_rs_sparkline(close, benchmark_close)
         rs_data_result = rs_result.get("rs_data")
         metrics["rs_sparkline_data"] = rs_data_result
         metrics["rs_trend"] = (
             rs_result.get("rs_trend") if rs_data_result is not None else None
         )
-        if precomputed is None and price_data is not None and stock_data.benchmark_data is not None:
+        if precomputed is None:
             metrics.update(
                 rs_line_leadership_snapshot(
-                    price_data["Close"],
-                    stock_data.benchmark_data["Close"],
+                    close,
+                    benchmark_close,
                     lookback=DEFAULT_LOOKBACK,
                     recent_days=DEFAULT_BLUE_DOT_RECENT_DAYS,
                 ).as_scan_fields()
