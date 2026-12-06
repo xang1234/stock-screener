@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import date
 from typing import Any
 
@@ -158,6 +158,10 @@ class DailyPriceBundleMetadata:
             raise ValueError(
                 f"Daily price {source} {key} must be an integer"
             ) from exc
+
+
+# A bundle whose header holds all of these validates before its rows stream.
+REQUIRED_DAILY_PRICE_BUNDLE_KEYS = frozenset(field.name for field in fields(DailyPriceBundleMetadata))
 
 
 def bundle_metadata_from_payload(payload: dict[str, Any]) -> DailyPriceBundleMetadata:

@@ -8,6 +8,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, TextIO
 
+from .daily_price_bundle_contract import REQUIRED_DAILY_PRICE_BUNDLE_KEYS
+
 
 class StreamingJsonReader:
     """Incremental JSON decoder for bundle files with a very large rows array."""
@@ -153,6 +155,8 @@ def read_daily_price_bundle_metadata(path: Path) -> dict[str, Any]:
                 raise ValueError("Daily price bundle keys must be strings")
             reader.expect(":")
             if key == "rows":
+                if metadata.keys() >= REQUIRED_DAILY_PRICE_BUNDLE_KEYS:
+                    return metadata
                 reader.skip_value()
             else:
                 metadata[key] = reader.decode_value()
