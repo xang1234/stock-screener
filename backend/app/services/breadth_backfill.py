@@ -554,6 +554,7 @@ class BreadthBackfillExecutor:
                 calculator.persistence.replace_contributor_snapshots(
                     snapshots_by_date.values(),
                     expected_aggregates=canonical_by_date,
+                    retained_snapshot_dates=retained_dates,
                 )
             else:
                 calculator.persistence.upsert_many(
@@ -562,6 +563,7 @@ class BreadthBackfillExecutor:
                     duration_seconds_by_date={
                         value: duration for value in processed_dates
                     },
+                    retained_snapshot_dates=retained_dates,
                 )
 
         result: dict[str, Any] = {

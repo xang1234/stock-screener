@@ -175,32 +175,44 @@ class PriceCacheFreshnessPolicy:
         if not self._redis_client:
             return []
         try:
-            key_by_symbol: Dict[str, object] = {}
+            canonical_keys: Dict[str, object] = {}
+            legacy_keys: Dict[str, tuple[str, object]] = {}
             pattern = self._fetch_meta_key_template.replace("{symbol}", "*")
             cursor = 0
             while True:
                 cursor, keys = self._redis_client.scan(cursor, match=pattern, count=500)
                 for key in keys:
                     parts = (key.decode("utf-8") if isinstance(key, bytes) else key).split(":")
-                    # The glob also matches pre-unification price:<MARKET>:<SYMBOL>
-                    # keys; nothing writes those any more, so they only age out.
                     if len(parts) == 3:
-                        key_by_symbol[parts[1]] = key
+                        canonical_keys[parts[1]] = key
+                    elif len(parts) == 4:
+                        # Keep pre-unification price:<MARKET>:<SYMBOL>:fetch_meta
+                        # visible during cutover so persisted partial bars are still refreshed.
+                        legacy_keys[parts[2]] = (parts[1], key)
                 if cursor == 0:
                     break
 
-            if not key_by_symbol:
+            entries: list[tuple[str, object, str | None]] = [
+                (symbol, key, None) for symbol, key in canonical_keys.items()
+            ]
+            for symbol, (legacy_market, key) in legacy_keys.items():
+                if symbol not in canonical_keys:
+                    entries.append((symbol, key, legacy_market))
+
+            if not entries:
                 return []
 
             pipeline = self._redis_client.pipeline()
-            for key in key_by_symbol.values():
+            for _symbol, key, _legacy_market in entries:
                 pipeline.get(key)
             # One corrupted key must not blank the whole scan.
             meta_values = pipeline.execute(raise_on_error=False)
-            calendar_markets = self._resolve_calendar_markets(dict.fromkeys(key_by_symbol, US_MARKET))
+            calendar_markets = self._resolve_calendar_markets(
+                {symbol: legacy_market or US_MARKET for symbol, _key, legacy_market in entries}
+            )
 
             stale_symbols: list[str] = []
-            for symbol, meta_json in zip(key_by_symbol, meta_values):
+            for (symbol, _key, legacy_market), meta_json in zip(entries, meta_values):
                 if not meta_json or isinstance(meta_json, Exception):
                     continue
                 try:
@@ -209,7 +221,7 @@ class PriceCacheFreshnessPolicy:
                     continue
                 if self.is_fetch_metadata_stale(
                     meta,
-                    market=calendar_markets.get(symbol, US_MARKET),
+                    market=calendar_markets.get(symbol, legacy_market or US_MARKET),
                     now=now,
                 ):
                     stale_symbols.append(symbol)

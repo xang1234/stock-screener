@@ -133,6 +133,14 @@ class DailyPriceBundleService:
                 raw.flush()
                 os.fsync(raw.fileno())
             os.replace(temp_path, path)
+            try:
+                dir_fd = os.open(path.parent, os.O_RDONLY)
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
+            except OSError:
+                pass
         except BaseException:
             temp_path.unlink(missing_ok=True)
             raise
@@ -361,13 +369,15 @@ class DailyPriceBundleService:
         self,
         db: Session,
         row_count_by_symbol: dict[str, int],
+        latest_by_symbol: dict[str, date],
         exchange_by_symbol: dict[str, str | None],
         bar_filter: tuple[Any, ...],
     ) -> Iterator[str]:
         """Yield each symbol's bundle row as JSON, one symbol chunk in memory at a time.
 
-        Raises when a symbol's bars no longer match the summary the header was
-        built from (a concurrent write), so the header never lies about its rows.
+        Raises when a symbol's bar count or latest bar date no longer matches
+        the summary the header was built from (a concurrent write), so the
+        header never lies about its rows or coverage.
         """
         for chunk_symbols in self._export_chunks(sorted(row_count_by_symbol)):
             bars = (
@@ -385,20 +395,24 @@ class DailyPriceBundleService:
                 .order_by(StockPrice.symbol.asc(), StockPrice.date.asc())
             )
             row_json_by_symbol: dict[str, str] = {}
-            price_count_by_symbol: dict[str, int] = {}
+            summary_by_symbol: dict[str, tuple[int, str | None]] = {}
             for symbol, symbol_bars in groupby(bars, key=itemgetter(0)):
                 prices = [
                     price
                     for price in map(self._bundle_price_from_bar, symbol_bars)
                     if price is not None
                 ]
-                price_count_by_symbol[symbol] = len(prices)
+                summary_by_symbol[symbol] = (
+                    len(prices),
+                    prices[-1]["date"] if prices else None,
+                )
                 row_json_by_symbol[symbol] = json.dumps(
                     {"exchange": exchange_by_symbol[symbol], "prices": prices, "symbol": symbol},
                     sort_keys=True,
                 )
-            if price_count_by_symbol != {
-                symbol: row_count_by_symbol[symbol] for symbol in chunk_symbols
+            if summary_by_symbol != {
+                symbol: (row_count_by_symbol[symbol], latest_by_symbol[symbol].isoformat())
+                for symbol in chunk_symbols
             }:
                 raise ValueError(
                     "stock_prices changed while exporting the daily price bundle; "
@@ -553,7 +567,13 @@ class DailyPriceBundleService:
         sha256 = self._write_bundle_atomically(
             output_path,
             header,
-            self._bundle_rows_json(db, row_count_by_symbol, exchange_by_symbol, bar_filter),
+            self._bundle_rows_json(
+                db,
+                row_count_by_symbol,
+                latest_by_symbol,
+                exchange_by_symbol,
+                bar_filter,
+            ),
         )
         manifest = {
             "schema_version": self.DAILY_PRICE_MANIFEST_SCHEMA_VERSION,

@@ -1492,3 +1492,50 @@ def test_import_accepts_legacy_sorted_bundle_with_metadata_after_rows(tmp_path):
     assert result["imported_rows"] == 1
     assert db.query(StockPrice).filter(StockPrice.symbol == "AAPL").count() == 1
     db.close()
+
+
+def test_export_rejects_bar_date_move_between_summary_and_stream(tmp_path):
+    session_factory = _make_session()
+    db = session_factory()
+    db.add(_stock_row("AAPL", "US", "NASDAQ", 1000.0))
+    db.add(
+        StockPrice(
+            symbol="AAPL",
+            date=date(2026, 4, 18),
+            open=100.0,
+            high=101.0,
+            low=99.0,
+            close=100.5,
+            adj_close=100.5,
+            volume=1000,
+        )
+    )
+    db.commit()
+
+    service = DailyPriceBundleService()
+    original_rows_json = service._bundle_rows_json
+
+    def _move_date_then_stream(*args, **kwargs):
+        with session_factory() as other:
+            other.query(StockPrice).filter_by(symbol="AAPL", date=date(2026, 4, 18)).update(
+                {"date": date(2026, 4, 17)}
+            )
+            other.commit()
+        db.expire_all()
+        yield from original_rows_json(*args, **kwargs)
+
+    service._bundle_rows_json = _move_date_then_stream
+    output_path = tmp_path / "daily-price-us.json.gz"
+
+    with pytest.raises(ValueError, match="stock_prices changed"):
+        service.export_daily_price_bundle(
+            db,
+            market="US",
+            output_path=output_path,
+            bundle_asset_name=output_path.name,
+            as_of_date=date(2026, 4, 18),
+            require_complete=True,
+        )
+
+    assert not output_path.exists()
+    db.close()

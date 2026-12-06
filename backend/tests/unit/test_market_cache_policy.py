@@ -209,7 +209,10 @@ def test_price_cache_invalidate_symbols_clears_fetch_meta_when_requested():
     service.invalidate_symbols(["0700.HK"], market="HK", include_fetch_meta=True)
 
     assert sorted(redis.deleted) == [
-        "price:0700.HK:fetch_meta", "price:0700.HK:last_update", "price:0700.HK:recent",
+        "price:0700.HK:fetch_meta",
+        "price:0700.HK:last_update",
+        "price:0700.HK:recent",
+        "price:HK:0700.HK:fetch_meta",
     ]
 
 
@@ -238,10 +241,11 @@ def test_price_cache_batch_pipeline_fallback_preserves_market(monkeypatch):
     assert calls == [("0700.HK", "HK")]
 
 
-def test_price_cache_freshness_scans_symbol_keys_and_ignores_market_scoped_ones():
+def test_price_cache_freshness_scans_symbol_and_legacy_fetch_meta_keys():
     redis = _ScanningRedis(
         {
             "price:HK:9988.HK:fetch_meta": json.dumps({"needs_refresh_after_close": True}),
+            "price:HK:0700.HK:fetch_meta": json.dumps({"needs_refresh_after_close": False}),
             "price:0700.HK:fetch_meta": json.dumps({"needs_refresh_after_close": True}),
             "price:AAPL:fetch_meta": json.dumps({"needs_refresh_after_close": True}),
         }
@@ -255,8 +259,8 @@ def test_price_cache_freshness_scans_symbol_keys_and_ignores_market_scoped_ones(
         resolve_calendar_markets=dict,
     )
 
-    # Metadata without fetch_timestamp falls back to the stored flag.
-    assert policy.get_stale_intraday_symbols() == ["0700.HK", "AAPL"]
+    # Canonical 3-part keys take precedence; legacy 4-part keys stay visible during cutover.
+    assert sorted(policy.get_stale_intraday_symbols()) == ["0700.HK", "9988.HK", "AAPL"]
     assert redis.matches == ["price:*:fetch_meta"]
 
 

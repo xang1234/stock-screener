@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 from bisect import bisect_left
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -117,12 +118,62 @@ def _valid_adjusted_prices(
     }
 
 
+def _valid_adjusted_price_signature(
+    db: Session,
+    symbols: Iterable[str],
+    dates: Iterable[date],
+) -> tuple[int, float, float | None, float | None]:
+    """One-row scalar fingerprint of valid adjusted closes for cache revalidation."""
+    row = (
+        db.query(
+            func.count(StockPrice.adj_close),
+            func.sum(StockPrice.adj_close),
+            func.min(StockPrice.adj_close),
+            func.max(StockPrice.adj_close),
+        )
+        .filter(
+            StockPrice.symbol.in_(symbols),
+            StockPrice.date.in_(dates),
+            StockPrice.adj_close.isnot(None),
+            StockPrice.adj_close > 0,
+            StockPrice.adj_close - StockPrice.adj_close == 0,
+        )
+        .one()
+    )
+    count = int(row[0] or 0)
+    total = float(row[1] or 0.0)
+    min_val = float(row[2]) if row[2] is not None else None
+    max_val = float(row[3]) if row[3] is not None else None
+    return count, total, min_val, max_val
+
+
+def _signatures_match(
+    db_sig: tuple[int, float, float | None, float | None],
+    cached_values: list[float],
+) -> bool:
+    if db_sig[0] != len(cached_values):
+        return False
+    if not cached_values:
+        return True
+    cached_sum = sum(cached_values)
+    cached_min = min(cached_values)
+    cached_max = max(cached_values)
+    return (
+        math.isclose(db_sig[1], cached_sum, rel_tol=1e-9, abs_tol=1e-9)
+        and db_sig[2] is not None
+        and db_sig[3] is not None
+        and math.isclose(db_sig[2], cached_min, rel_tol=1e-12, abs_tol=1e-12)
+        and math.isclose(db_sig[3], cached_max, rel_tol=1e-12, abs_tol=1e-12)
+    )
+
+
 class MarketRsPricePanel:
     """Valid adjusted closes for the session anchors of a run of dates.
 
     One query covers the anchors of a chunk of upcoming sessions, so a
     multi-date backfill stops querying every symbol per date. Each call
-    still returns only the requested symbols and anchor dates.
+    still returns only the requested symbols and anchor dates, and revalidates
+    against a one-row scalar aggregate when a new DB transaction starts.
     """
 
     def __init__(
@@ -140,6 +191,7 @@ class MarketRsPricePanel:
         self._dates: frozenset[date] = frozenset()
         self._symbols: set[str] = set()
         self._prices: dict[tuple[str, date], float] = {}
+        self._loaded_tx: object | None = None
 
     def prices(
         self,
@@ -147,16 +199,35 @@ class MarketRsPricePanel:
         symbols: tuple[str, ...],
         anchor_dates: set[date],
     ) -> dict[tuple[str, date], float]:
+        current_tx = db.get_transaction()
+        if anchor_dates <= self._dates and self._symbols and current_tx is not self._loaded_tx:
+            loaded_symbols = tuple(symbol for symbol in symbols if symbol in self._symbols)
+            if loaded_symbols:
+                cached_slice = [
+                    self._prices[key]
+                    for symbol in loaded_symbols
+                    for anchor in anchor_dates
+                    if (key := (symbol, anchor)) in self._prices
+                ]
+                db_sig = _valid_adjusted_price_signature(db, loaded_symbols, anchor_dates)
+                if not _signatures_match(db_sig, cached_slice):
+                    self._dates = frozenset()
+                    self._symbols = set()
+                    self._prices = {}
+                    self._loaded_tx = None
         if not anchor_dates <= self._dates:
             self._dates = frozenset(anchor_dates) | self._chunk_anchor_dates(
                 max(anchor_dates)
             )
             self._symbols = set()
             self._prices = {}
+            self._loaded_tx = current_tx
         unloaded = [symbol for symbol in symbols if symbol not in self._symbols]
         if unloaded:
             self._prices.update(_valid_adjusted_prices(db, unloaded, self._dates))
             self._symbols.update(unloaded)
+            if self._loaded_tx is None:
+                self._loaded_tx = db.get_transaction()
         return {
             key: self._prices[key]
             for symbol in symbols

@@ -81,6 +81,7 @@ class StagingBreadthPersistence:
         contributor_snapshots_by_date: Mapping[date, BreadthContributorSnapshotResult]
         | None = None,
         duration_seconds_by_date: Mapping[date, float] | None = None,
+        retained_snapshot_dates: frozenset[date] | None = None,
     ) -> tuple[()]:
         if contributor_snapshots_by_date is None:
             raise ValueError("Breadth rebuild requires canonical contributor snapshots")
@@ -88,6 +89,7 @@ class StagingBreadthPersistence:
             results,
             contributor_snapshots_by_date=contributor_snapshots_by_date,
             duration_seconds_by_date=duration_seconds_by_date,
+            retained_snapshot_dates=retained_snapshot_dates,
         )
         return ()
 
@@ -233,6 +235,7 @@ class BreadthRebuildService:
         *,
         contributor_snapshots_by_date: Mapping[date, BreadthContributorSnapshotResult],
         duration_seconds_by_date: Mapping[date, float] | None = None,
+        retained_snapshot_dates: frozenset[date] | None = None,
     ) -> int:
         if not self._has_table(STAGING_TABLE):
             raise RuntimeError("Breadth rebuild staging table does not exist")
@@ -242,22 +245,32 @@ class BreadthRebuildService:
             raise RuntimeError(
                 "Breadth contributor rebuild staging tables do not exist"
             )
-        ordered_results = tuple(results)
+        # Last row wins per (market, date), preserving replacement semantics on duplicate inputs.
+        ordered_results = tuple(
+            {(result.market, result.calculation_date): result for result in results}.values()
+        )
         expected_dates = {result.calculation_date for result in ordered_results}
         if set(contributor_snapshots_by_date) != expected_dates:
             raise ValueError(
                 "Contributor snapshot dates must match staged result dates"
             )
         retained_by_market = {
-            market: self.retained_contributor_dates(
-                market,
-                (
-                    result.calculation_date
-                    for result in ordered_results
-                    if result.market == market
-                ),
+            market: (
+                retained
+                if retained_snapshot_dates is None
+                else (retained & retained_snapshot_dates)
             )
             for market in {result.market for result in ordered_results}
+            for retained in (
+                self.retained_contributor_dates(
+                    market,
+                    (
+                        result.calculation_date
+                        for result in ordered_results
+                        if result.market == market
+                    ),
+                ),
+            )
         }
         columns = _copy_columns()
         identities: list[dict[str, Any]] = []

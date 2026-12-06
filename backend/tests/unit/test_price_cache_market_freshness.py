@@ -1168,3 +1168,196 @@ def test_a_us_calendar_failure_on_the_write_path_warns(session_factory, caplog):
         broken._fetch_metadata_payload("US", _utc(2026, 7, 2, 15, 0))
 
     assert any("Calendar unavailable for US" in r.getMessage() for r in caplog.records)
+
+
+def test_get_many_rejects_partial_db_bar_marked_by_legacy_fetch_meta(session_factory, monkeypatch):
+    import app.services.bulk_data_fetcher as bulk_module
+    import app.services.price_cache_service as module
+
+    _store_hk_prices(session_factory, "0700.HK", date(2026, 7, 3))
+    redis = _DictRedis({"price:HK:0700.HK:fetch_meta": _meta(_utc(2026, 7, 3, 4, 0), legacy_flag=True)})
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
+    monkeypatch.setattr(module, "get_bulk_redis_client", lambda: None)
+    fetched: list[str] = []
+
+    class _FakeFetcher:
+        def fetch_prices_in_batches(self, symbols, **kwargs):
+            fetched.extend(symbols)
+            return {symbol: {"has_error": True, "error": "stub"} for symbol in symbols}
+
+    monkeypatch.setattr(bulk_module, "BulkDataFetcher", _FakeFetcher)
+
+    service.get_many(["0700.HK"], period="2y", market="HK")
+
+    assert fetched == ["0700.HK"]
+    assert "price:0700.HK:recent" not in redis.values
+    assert service.get_cached_only_fresh("0700.HK", period="2y", market="HK") is None
+
+
+def test_delta_merge_cas_falls_back_to_5y_reread_when_bundle_invalidates_recent(session_factory):
+    dates = pd.bdate_range("2025-01-02", "2026-07-03")
+    old_df = pd.DataFrame(
+        {
+            "Open": 10.0,
+            "High": 11.0,
+            "Low": 9.0,
+            "Close": 10.0,
+            "Adj Close": 1.0,
+            "Volume": 100,
+        },
+        index=dates[:-1],
+    )
+    old_df.attrs["coverage_days"] = 1825
+    with session_factory() as db:
+        db.add(StockUniverse(symbol="CAS1", market="US", exchange="NASDAQ", is_active=True, status="active"))
+        db.add_all(
+            [
+                StockPrice(
+                    symbol="CAS1",
+                    date=day.date(),
+                    open=10.0,
+                    high=11.0,
+                    low=9.0,
+                    close=10.0,
+                    adj_close=0.8,  # Repaired in DB by concurrent bundle import
+                    volume=100,
+                )
+                for day in dates[:-1]
+            ]
+        )
+        db.commit()
+
+    redis = _DictRedis({"price:CAS1:recent": encode_frame(old_df)})
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 21, 0)), redis)
+
+    original_get_db = service._get_many_from_database
+
+    def _invalidate_mid_merge(symbols, period, *args, **kwargs):
+        if period == "7d":
+            # Simulate a concurrent bundle import deleting Redis keys mid-merge.
+            redis.values.pop("price:CAS1:recent", None)
+        return original_get_db(symbols, period, *args, **kwargs)
+
+    service._get_many_from_database = _invalidate_mid_merge
+    top_up = pd.DataFrame(
+        {
+            "Open": [10.0, 10.5],
+            "High": [11.0, 11.5],
+            "Low": [9.0, 9.5],
+            "Close": [10.0, 10.5],
+            "Adj Close": [1.0, 1.05],
+            "Volume": [100, 120],
+        },
+        index=dates[-2:],
+    )
+
+    service.store_refreshed_batch({"CAS1": top_up}, period="7d")
+    stored = decode_frame(redis.values["price:CAS1:recent"])
+    # Historical rows must carry the DB's repaired 0.8, not the invalidated cached 1.0.
+    assert float(stored.iloc[0]["Adj Close"]) == pytest.approx(0.8)
+
+
+def test_delta_merge_rejects_bad_adj_close_and_handles_unsorted_top_up(session_factory):
+    dates = pd.bdate_range("2025-01-02", "2026-07-03")
+    with session_factory() as db:
+        for sym in ("NOADJ", "UNSORT"):
+            db.add(StockUniverse(symbol=sym, market="US", exchange="NASDAQ", is_active=True, status="active"))
+            db.add_all(
+                [
+                    StockPrice(
+                        symbol=sym,
+                        date=day.date(),
+                        open=10.0,
+                        high=11.0,
+                        low=9.0,
+                        close=10.0,
+                        adj_close=9.5,
+                        volume=1,
+                    )
+                    for day in dates[:-1]
+                ]
+            )
+        db.commit()
+
+    # NOADJ cached frame is missing Adj Close entirely; UNSORT has valid Adj Close.
+    noadj_cached = pd.DataFrame(
+        {"Open": 10.0, "High": 11.0, "Low": 9.0, "Close": 10.0, "Volume": 1},
+        index=dates[:-1],
+    )
+    noadj_cached.attrs["coverage_days"] = 1825
+    unsort_cached = pd.DataFrame(
+        {"Open": 10.0, "High": 11.0, "Low": 9.0, "Close": 10.0, "Adj Close": 9.5, "Volume": 1},
+        index=dates[:-1],
+    )
+    unsort_cached.attrs["coverage_days"] = 1825
+
+    redis = _DictRedis(
+        {
+            "price:NOADJ:recent": encode_frame(noadj_cached),
+            "price:UNSORT:recent": encode_frame(unsort_cached),
+        }
+    )
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 21, 0)), redis)
+
+    # Unsorted top-up: earliest overlap date appears at position 1 with repaired volume 4321.
+    unsorted_idx = [dates[-2], dates[-3], dates[-1]]
+    unsort_top_up = pd.DataFrame(
+        {
+            "Open": [10.0, 10.0, 10.5],
+            "High": [11.0, 11.0, 11.5],
+            "Low": [9.0, 9.0, 9.5],
+            "Close": [10.0, 10.0, 10.5],
+            "Adj Close": [9.5, 9.5, 10.0],
+            "Volume": [1, 4321, 50],
+        },
+        index=pd.DatetimeIndex(unsorted_idx),
+    )
+    noadj_top_up = pd.DataFrame(
+        {
+            "Open": [10.0, 10.5],
+            "High": [11.0, 11.5],
+            "Low": [9.0, 9.5],
+            "Close": [10.0, 10.5],
+            "Volume": [1, 50],
+        },
+        index=dates[-2:],
+    )
+
+    service.store_refreshed_batch({"NOADJ": noadj_top_up, "UNSORT": unsort_top_up}, period="7d")
+
+    stored_noadj = decode_frame(redis.values["price:NOADJ:recent"])
+    assert "Adj Close" in stored_noadj.columns
+    assert stored_noadj["Adj Close"].notna().all()
+
+    stored_unsort = decode_frame(redis.values["price:UNSORT:recent"])
+    assert int(stored_unsort.loc[dates[-3], "Volume"]) == 4321
+
+
+def test_store_batch_pipeline_failure_fallback_preserves_symbol_market_and_count(
+    session_factory, monkeypatch
+):
+    import app.services.price_cache_service as pcs_module
+
+    class _PipeFailRedis(_DictRedis):
+        def pipeline(self, *args, **kwargs):
+            raise RuntimeError("pipeline down")
+
+    redis = _PipeFailRedis()
+    # 04:00 UTC on 2026-07-03 is mid-session in HK (partial=True) and closed in US (partial=False).
+    monkeypatch.setattr(pcs_module, "get_eastern_now", lambda: _utc(2026, 7, 3, 4, 0))
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 4, 0)), redis)
+    df = pd.DataFrame(
+        {"Open": [10.0], "High": [11.0], "Low": [9.0], "Close": [10.0], "Adj Close": [10.0], "Volume": [10]},
+        index=pd.DatetimeIndex(["2026-07-03"]),
+    )
+
+    written = service.store_batch_in_cache(
+        {"PROBE": df},
+        also_store_db=False,
+        market_by_symbol={"PROBE": "HK"},
+    )
+
+    assert written == 1
+    meta = json.loads(redis.values["price:PROBE:fetch_meta"])
+    assert meta["market"] == "HK"
+    assert meta["needs_refresh_after_close"] is True

@@ -494,3 +494,93 @@ def test_rebuild_bulk_stages_contributors_for_retained_sessions_only():
             )
         ).scalars()
     ] == retained
+
+
+def test_stage_results_deduplicates_duplicate_dates_and_respects_retained_filter():
+    from app.services.breadth.persistence import BreadthPersistence
+
+    db, service = _staged_one_symbol_rebuild()
+    target_date = date(2026, 3, 25)
+    row = db.execute(
+        text(
+            "SELECT market, date, stocks_up_4pct, stocks_down_4pct, ratio_5day, "
+            "ratio_10day, stocks_up_25pct_quarter, stocks_down_25pct_quarter, "
+            "stocks_up_25pct_month, stocks_down_25pct_month, stocks_up_50pct_month, "
+            "stocks_down_50pct_month, stocks_up_13pct_34days, stocks_down_13pct_34days, "
+            "total_stocks_scanned, above_sma50_count, sma50_eligible_count, "
+            "above_sma50_pct, above_sma200_count, sma200_eligible_count, "
+            "above_sma200_pct, trend_template_entry_count, up_4pct_near_high_count "
+            "FROM market_breadth_rebuild"
+        )
+    ).mappings().one()
+    from app.services.breadth.types import (
+        BreadthContributorSnapshotResult,
+        BreadthDailyResult,
+        BreadthEligibilityCounts,
+        BreadthIndicatorValues,
+        CURRENT_BREADTH_CALCULATION_REVISION,
+    )
+
+    daily = BreadthDailyResult(
+        market=row["market"],
+        calculation_date=target_date,
+        values=BreadthIndicatorValues(
+            stocks_up_4pct=row["stocks_up_4pct"],
+            stocks_down_4pct=row["stocks_down_4pct"],
+            ratio_5day=row["ratio_5day"],
+            ratio_10day=row["ratio_10day"],
+            stocks_up_25pct_quarter=row["stocks_up_25pct_quarter"],
+            stocks_down_25pct_quarter=row["stocks_down_25pct_quarter"],
+            stocks_up_25pct_month=row["stocks_up_25pct_month"],
+            stocks_down_25pct_month=row["stocks_down_25pct_month"],
+            stocks_up_50pct_month=row["stocks_up_50pct_month"],
+            stocks_down_50pct_month=row["stocks_down_50pct_month"],
+            stocks_up_13pct_34days=row["stocks_up_13pct_34days"],
+            stocks_down_13pct_34days=row["stocks_down_13pct_34days"],
+            above_sma50_count=row["above_sma50_count"],
+            above_sma50_pct=row["above_sma50_pct"],
+            above_sma200_count=row["above_sma200_count"],
+            above_sma200_pct=row["above_sma200_pct"],
+            trend_template_entry_count=row["trend_template_entry_count"],
+            up_4pct_near_high_count=row["up_4pct_near_high_count"],
+        ),
+        eligibility=BreadthEligibilityCounts(
+            sma50_eligible_count=row["sma50_eligible_count"],
+            sma200_eligible_count=row["sma200_eligible_count"],
+        ),
+        broad_universe_count=row["total_stocks_scanned"],
+        eligibility_signature="sig-elig",
+        stockbee_eligibility_signature="sig-stockbee",
+        calculation_revision=CURRENT_BREADTH_CALCULATION_REVISION,
+    )
+    schema_id = db.execute(
+        text("SELECT schema_id FROM market_breadth_contributor_snapshots_rebuild")
+    ).scalar_one()
+
+    snap = BreadthContributorSnapshotResult(
+        market=row["market"],
+        calculation_date=target_date,
+        calculation_revision=CURRENT_BREADTH_CALCULATION_REVISION,
+        schema_id=schema_id,
+        contributors=(),
+    )
+
+    staged = service.stage_results(
+        [daily, daily],
+        contributor_snapshots_by_date={target_date: snap},
+    )
+    assert staged == 1
+
+    # Persisting with an explicit empty retained_snapshot_dates must never write an un-enriched snapshot.
+    persistence = BreadthPersistence(db)
+    persistence.upsert_many(
+        [daily],
+        contributor_snapshots_by_date={target_date: snap},
+        retained_snapshot_dates=frozenset(),
+    )
+    assert (
+        db.execute(
+            text("SELECT COUNT(*) FROM market_breadth_contributor_snapshots")
+        ).scalar_one()
+        == 0
+    )

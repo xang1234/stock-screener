@@ -366,21 +366,18 @@ class CacheManager:
             # Backward compatibility for existing consumers.
             stats['spy_cache'] = benchmark_stats.get("US", {})
 
-            # Price cache stats
+            # Price cache stats (count only canonical 3-part keys: price:<SYMBOL>:<kind>)
             price_keys = self.redis_client.keys("price:*")
-            stats['price_cache']['total_keys'] = len(price_keys)
-
-            # Count unique price symbols
+            canonical_price_keys = []
             price_symbols = set()
             for key in price_keys:
                 key_str = key.decode('utf-8') if isinstance(key, bytes) else key
-                # Extract symbol from "price:AAPL:recent" and pre-unification "price:US:AAPL:recent".
                 parts = key_str.split(':')
-                if len(parts) >= 4:
-                    price_symbols.add(parts[2])
-                elif len(parts) >= 2:
+                if len(parts) == 3:
+                    canonical_price_keys.append(key_str)
                     price_symbols.add(parts[1])
 
+            stats['price_cache']['total_keys'] = len(canonical_price_keys)
             stats['price_cache']['symbols_cached'] = len(price_symbols)
 
             # Fundamentals cache stats

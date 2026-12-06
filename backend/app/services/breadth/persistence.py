@@ -127,6 +127,7 @@ class BreadthPersistence:
         contributor_snapshots_by_date: Mapping[date, BreadthContributorSnapshotResult]
         | None = None,
         duration_seconds_by_date: Mapping[date, float] | None = None,
+        retained_snapshot_dates: frozenset[date] | None = None,
     ) -> tuple[MarketBreadth, ...]:
         ordered_results = tuple(results)
         if contributor_snapshots_by_date is not None:
@@ -166,8 +167,11 @@ class BreadthPersistence:
             self._db.flush()
             if contributor_snapshots_by_date is not None:
                 self._replace_retained_snapshots_without_commit(
-                    contributor_snapshots_by_date[result.calculation_date]
-                    for result in ordered_results
+                    (
+                        contributor_snapshots_by_date[result.calculation_date]
+                        for result in ordered_results
+                    ),
+                    allowed_dates=retained_snapshot_dates,
                 )
             else:
                 for result in ordered_results:
@@ -192,6 +196,7 @@ class BreadthPersistence:
         snapshots: Iterable[BreadthContributorSnapshotResult],
         *,
         expected_aggregates: Mapping[date, BreadthDailyResult],
+        retained_snapshot_dates: frozenset[date] | None = None,
     ) -> tuple[MarketBreadthContributorSnapshot, ...]:
         """Atomically replace snapshots without mutating aggregate rows."""
         ordered_snapshots = tuple(
@@ -258,7 +263,10 @@ class BreadthPersistence:
                     )
 
         try:
-            records = self._replace_retained_snapshots_without_commit(ordered_snapshots)
+            records = self._replace_retained_snapshots_without_commit(
+                ordered_snapshots,
+                allowed_dates=retained_snapshot_dates,
+            )
             self._db.commit()
         except Exception:
             self._db.rollback()
@@ -282,6 +290,8 @@ class BreadthPersistence:
     def _replace_retained_snapshots_without_commit(
         self,
         snapshots: Iterable[BreadthContributorSnapshotResult],
+        *,
+        allowed_dates: frozenset[date] | None = None,
     ) -> tuple[MarketBreadthContributorSnapshot, ...]:
         """Write only snapshots that survive pruning; drop stored ones that would not."""
         by_market: dict[str, list[BreadthContributorSnapshotResult]] = {}
@@ -291,17 +301,18 @@ class BreadthPersistence:
         for market, market_snapshots in by_market.items():
             dates = {snapshot.calculation_date for snapshot in market_snapshots}
             retained = self.retained_contributor_dates(market, dates)
+            writable = retained if allowed_dates is None else (retained & allowed_dates)
             for stale in self._db.scalars(
                 select(MarketBreadthContributorSnapshot).where(
                     MarketBreadthContributorSnapshot.market == market,
-                    MarketBreadthContributorSnapshot.date.in_(dates - retained),
+                    MarketBreadthContributorSnapshot.date.in_(dates - writable),
                 )
             ):
                 self._db.delete(stale)
             records.extend(
                 self._replace_snapshot_without_commit(snapshot)
                 for snapshot in market_snapshots
-                if snapshot.calculation_date in retained
+                if snapshot.calculation_date in writable
             )
         return tuple(records)
 
