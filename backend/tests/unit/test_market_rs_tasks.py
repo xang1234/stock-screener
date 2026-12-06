@@ -22,9 +22,38 @@ from app.services.market_rs_rollout_executor import (
 )
 
 
+class _MarketLeases:
+    """In-memory per-market workload leases, as WorkloadCoordination holds them."""
+
+    def __init__(self, *busy_markets):
+        self.holders = {market: "other-task" for market in busy_markets}
+
+    def acquire_market_workload(self, task_name, task_id, *, market):
+        if market.upper() in self.holders:
+            return False, False
+        self.holders[market.upper()] = task_id
+        return True, False
+
+    def renew_market_workload(self, task_id, *, market):
+        return self.holders.get(market.upper()) == task_id
+
+    def release_market_workload(self, task_id, *, market):
+        return self.holders.pop(market.upper(), None) == task_id
+
+    def get_market_workload_holder(self, market):
+        return {"task_name": "calculate_daily_breadth", "task_id": self.holders[market.upper()]}
+
+
+def _patch_market_leases(monkeypatch, *busy_markets):
+    leases = _MarketLeases(*busy_markets)
+    monkeypatch.setattr("app.wiring.bootstrap.get_workload_coordination", lambda: leases)
+    return leases
+
+
 def _patch_task_dependencies(monkeypatch):
     from app.tasks import market_rs_tasks as module
 
+    _patch_market_leases(monkeypatch)
     fake_db = MagicMock()
     fake_calendar = MagicMock()
     fake_calendar.is_trading_day.return_value = True
@@ -154,9 +183,10 @@ def test_calculate_market_rs_snapshot_rejects_non_trading_date(monkeypatch):
     fake_db.close.assert_not_called()
 
 
-def test_calculate_market_rs_snapshot_rejects_shared_market():
+def test_calculate_market_rs_snapshot_rejects_shared_market(monkeypatch):
     from app.tasks import market_rs_tasks as module
 
+    _patch_market_leases(monkeypatch)
     result = module.calculate_market_rs_snapshot.run(
         market="SHARED",
         calculation_date="2026-04-10",
@@ -166,9 +196,43 @@ def test_calculate_market_rs_snapshot_rejects_shared_market():
     assert result["reason_code"] == "invalid_market"
 
 
+def test_calculate_market_rs_snapshot_waits_while_another_task_holds_the_market(monkeypatch):
+    module, _fake_db, _fake_calendar, fake_service = _patch_task_dependencies(monkeypatch)
+    _patch_market_leases(monkeypatch, "US")
+
+    # Called directly, Celery's retry re-raises the wait reason.
+    with pytest.raises(RuntimeError, match="waiting_for_market_workload:US"):
+        module.calculate_market_rs_snapshot.run(market="US", calculation_date="2026-04-10")
+
+    fake_service.calculate.assert_not_called()
+
+
+def test_calculate_market_rs_snapshot_holds_only_its_own_market_while_computing(monkeypatch):
+    module, _fake_db, _fake_calendar, fake_service = _patch_task_dependencies(monkeypatch)
+    leases = _patch_market_leases(monkeypatch, "US")
+    held = []
+
+    def calculate(*_args, **_kwargs):
+        held.append(dict(leases.holders))
+        return SimpleNamespace(
+            id=7, status="completed", market="HK", as_of_date=date(2026, 4, 10),
+            formula_version=BALANCED_RS_FORMULA_VERSION, expected_symbol_count=1,
+            eligible_symbol_count=1, diagnostics_json={},
+        )
+
+    fake_service.calculate.side_effect = calculate
+
+    result = module.calculate_market_rs_snapshot.run(market="HK", calculation_date="2026-04-10")
+
+    assert result["status"] == "completed"
+    assert held == [{"US": "other-task", "HK": "unknown"}]
+    assert leases.holders == {"US": "other-task"}
+
+
 def _patch_bootstrap_rollout_dependencies(monkeypatch):
     from app.tasks import market_rs_tasks as module
 
+    _patch_market_leases(monkeypatch)
     db = MagicMock()
     calendar = MagicMock()
     calendar.last_completed_trading_day.return_value = date(2026, 7, 29)
@@ -258,6 +322,19 @@ def test_bootstrap_balanced_market_rs_requires_successful_activation(monkeypatch
     completed.assert_called_once()
     failed.assert_not_called()
     db.close.assert_called_once_with()
+
+
+def test_bootstrap_balanced_market_rs_waits_while_another_task_holds_the_market(monkeypatch):
+    module, _db, _calendar, executor, started, _completed, _failed = (
+        _patch_bootstrap_rollout_dependencies(monkeypatch)
+    )
+    _patch_market_leases(monkeypatch, "US")
+
+    with pytest.raises(RuntimeError, match="waiting_for_market_workload:US"):
+        module.bootstrap_balanced_market_rs.run(market="US")
+
+    executor.execute.assert_not_called()
+    started.assert_not_called()
 
 
 def test_bootstrap_balanced_market_rs_uses_rollout_resolved_through_date(

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import date, timedelta
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.dialects import postgresql
@@ -17,7 +19,7 @@ from app.infra.query.feature_store_query import DetailsLevel
 from app.infra.query.sql_filter_compiler import apply_sql_sort
 from app.models.industry import IBDGroupPeerCache
 from app.models.scan_result import Scan, ScanResult
-from app.models.stock import StockFundamental
+from app.models.stock import StockFundamental, StockPrice
 from app.models.stock_universe import StockUniverse
 
 # (symbol, composite, minervini, canslim). IPO has only the IPO-uplifted
@@ -98,25 +100,67 @@ def test_peer_cache_top_symbol_is_the_best_fully_scored_row(session):
     assert (cache.top_symbol, cache.top_score) == ("BEST", 65.0)
 
 
-def test_chart_prewarm_warms_the_top_fully_scored_rows(session, monkeypatch):
+class _DictRedis:
+    def __init__(self):
+        self.values = {}
+
+    def get(self, key):
+        return self.values.get(key)
+
+    def setex(self, key, _ttl, value):
+        self.values[key] = value
+
+    def pipeline(self):
+        redis, keys = self, []
+
+        class _Pipeline:
+            def get(self, key):
+                keys.append(key)
+
+            def execute(self, raise_on_error=True):
+                return [redis.values.get(key) for key in keys]
+
+        return _Pipeline()
+
+
+def test_chart_prewarm_hydrates_the_top_rows_into_the_scan_market_from_the_database(
+    session, monkeypatch
+):
+    import app.services.price_cache_service as price_cache_module
     import app.tasks.cache_tasks as module
+    from app.services.bulk_data_fetcher import BulkDataFetcher
     from app.wiring import bootstrap
 
-    checked: list[str] = []
+    StockPrice.__table__.create(session.get_bind())
+    session.add_all(
+        StockPrice(
+            symbol=symbol, date=date.today() - timedelta(days=offset),
+            open=1.0, high=1.0, low=1.0, close=1.0, adj_close=1.0, volume=1,
+        )
+        for symbol, *_scores in ROWS
+        for offset in range(60)
+    )
+    session.query(Scan).filter(Scan.scan_id == "scan-1").update({"universe_market": "HK"})
+    session.commit()
 
-    class _PriceCache:
-        def get_cache_stats(self, symbol):
-            checked.append(symbol)
-            return {"redis_cached": True}
+    def provider_fetch(*_args, **_kwargs):
+        pytest.fail("the chart prewarm called a price provider")
 
+    redis = _DictRedis()
+    monkeypatch.setattr(BulkDataFetcher, "fetch_prices_in_batches", provider_fetch)
+    monkeypatch.setattr(price_cache_module, "get_bulk_redis_client", lambda: None)
+    price_cache = price_cache_module.PriceCacheService(
+        redis_client=redis, session_factory=sessionmaker(bind=session.get_bind())
+    )
+    monkeypatch.setattr(bootstrap, "get_price_cache", lambda: price_cache)
     monkeypatch.setattr(module, "SessionLocal", lambda: session)
-    monkeypatch.setattr(bootstrap, "get_price_cache", _PriceCache)
-    monkeypatch.setattr(module.prewarm_chart_cache_for_scan, "update_state", lambda **_kw: None)
 
-    result = module.prewarm_chart_cache_for_scan.run("scan-1", top_n=2)
+    module.prewarm_chart_cache_for_scan.run("scan-1", top_n=2)
 
-    assert checked == ["BEST", "CANSLIM"]
-    assert result["already_cached"] == 2
+    assert sorted(key for key in redis.values if key.endswith(":recent")) == [
+        "price:HK:BEST:recent",
+        "price:HK:CANSLIM:recent",
+    ]
 
 
 def _tier(table: str) -> str:

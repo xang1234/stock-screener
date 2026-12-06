@@ -287,6 +287,42 @@ class TestSnapshotCacheHelpers:
             now=100.0,
         ) == f'{{"index":{DAILY_SNAPSHOT_MEMORY_CACHE_MAX_ENTRIES}}}'
 
+    def test_memory_cache_survives_concurrent_request_threads(self):
+        import sys
+        import threading
+        import time
+
+        errors = []
+        stop = threading.Event()
+
+        def request_thread(worker):
+            # Each write moves the clock, so it expires and prunes older
+            # entries while the other threads insert and evict theirs.
+            tick = 0
+            try:
+                while not stop.is_set():
+                    tick += 1
+                    set_daily_snapshot_memory_cache(f"k{worker}-{tick}", "{}", ttl_seconds=5, now=float(tick))
+                    get_daily_snapshot_memory_cache(f"k{worker}-{tick - 3}", now=float(tick))
+            except Exception as exc:  # noqa: BLE001 - collected for the assertion
+                errors.append(exc)
+
+        # Switch threads every microsecond so a prune is interrupted mid-scan.
+        previous = sys.getswitchinterval()
+        sys.setswitchinterval(1e-6)
+        try:
+            threads = [threading.Thread(target=request_thread, args=(n,)) for n in range(4)]
+            for thread in threads:
+                thread.start()
+            time.sleep(0.3)
+            stop.set()
+            for thread in threads:
+                thread.join()
+        finally:
+            sys.setswitchinterval(previous)
+
+        assert errors == []
+
     def test_memory_cache_hit_does_not_touch_redis(self):
         key = daily_snapshot_cache_key("us", "scan-abc")
         set_daily_snapshot_memory_cache(key, '{"ok":true}', ttl_seconds=10, now=100.0)
@@ -1069,6 +1105,44 @@ class TestDailySnapshotResponseSchema:
         assert key_market["latest_close"] is None
         assert key_market["change_1d"] is None
         assert key_market["history"][-1]["close"] is None
+
+
+@pytest.mark.asyncio
+async def test_daily_snapshot_request_uses_one_database_session(monkeypatch):
+    import httpx
+    from fastapi import FastAPI
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+
+    import app.api.v1.market_scan as market_scan
+    from app.database import SessionLocal
+    from app.models.scan_result import Scan
+
+    # A completed scan, so the payload reads scan results through the UoW.
+    with SessionLocal() as db:
+        db.add(Scan(scan_id="scan-abc", status="completed", universe_market="US", universe_type="market"))
+        db.commit()
+    monkeypatch.setattr(daily_snapshot_service, "get_redis_client", lambda: None)
+    sessions = set()
+
+    def began(session, _transaction, _connection):
+        sessions.add(id(session))
+
+    api = FastAPI()
+    api.include_router(market_scan.router)
+    _clear_daily_snapshot_memory_cache()
+    event.listen(Session, "after_begin", began)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api), base_url="http://test"
+        ) as client:
+            response = await client.get("/daily-snapshot", params={"market": "US"})
+    finally:
+        event.remove(Session, "after_begin", began)
+        _clear_daily_snapshot_memory_cache()
+
+    assert response.status_code == 200
+    assert len(sessions) == 1
 
 
 def test_daily_snapshot_endpoint_builds_in_one_uow_and_answers_304(monkeypatch):
