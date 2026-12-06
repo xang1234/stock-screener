@@ -115,21 +115,40 @@ class TestPhase3PolicyFiltering:
 
         svc.finviz_service.get_finviz_only_fields.assert_not_called()
 
-    def test_market_map_is_forwarded_to_bulk_growth_extractor(self):
+    def test_yfinance_phase_fetches_each_market_under_its_own_market(self):
+        # The fetcher's breaker, 429 accounting, rate budget and backoff all
+        # key on ``market``; a mixed call with no market bypasses every one.
         svc = _make_service()
-        symbols = ["0700.HK", "7203.T", "AAPL"]
-        market_by_symbol = {"0700.HK": "HK", "7203.T": "JP", "AAPL": "US"}
+        calls = []
 
-        svc.fetch_fundamentals_batch(
+        def fetch_batch_fundamentals(batch_symbols, **kwargs):
+            calls.append((list(batch_symbols), kwargs.get("market")))
+            return {symbol: {"market_cap": 1.0} for symbol in batch_symbols}
+
+        svc.bulk_fetcher.fetch_batch_fundamentals.side_effect = fetch_batch_fundamentals
+        symbols = ["0700.HK", "7203.T", "0005.HK", "AAPL"]
+
+        result = svc.fetch_fundamentals_batch(
             symbols,
             include_technicals=False,
             include_finviz=False,
-            market_by_symbol=market_by_symbol,
+            market_by_symbol={"0700.HK": "HK", "7203.T": "JP", "0005.HK": "HK", "AAPL": "US"},
         )
 
-        assert svc.bulk_fetcher.fetch_batch_fundamentals.call_count == 1
+        assert calls == [
+            (["0700.HK", "0005.HK"], "HK"),
+            (["7203.T"], "JP"),
+            (["AAPL"], "US"),
+        ]
+        assert all(result[symbol]["market_cap"] == 1.0 for symbol in symbols)
+
+    def test_single_symbol_fetch_passes_its_market(self):
+        svc = _make_service()
+
+        svc.fetch_fundamentals("0700.HK", include_technicals=False, include_finviz=False)
+
         kwargs = svc.bulk_fetcher.fetch_batch_fundamentals.call_args.kwargs
-        assert kwargs.get("market_by_symbol") == market_by_symbol
+        assert kwargs.get("market") == "HK"
 
     def test_cn_symbols_use_cn_provider_path_and_skip_yfinance_batch(self):
         svc = _make_service()
@@ -365,3 +384,64 @@ def test_deadline_stops_yfinance_batches_and_trims_unattempted_symbols(monkeypat
 
     assert calls["deadline"] == 100.0
     assert list(result) == ["0001.HK"]
+
+
+def test_deadline_skips_later_market_groups(monkeypatch):
+    import app.services.hybrid_fundamentals_service as hybrid_module
+
+    clock = {"now": 0.0}
+    monkeypatch.setattr(hybrid_module.time, "monotonic", lambda: clock["now"])
+    svc = _make_service()
+    fetched_markets = []
+
+    def fetch_batch_fundamentals(symbols, **kwargs):
+        fetched_markets.append(kwargs.get("market"))
+        clock["now"] = 200.0
+        return {symbol: {"market_cap": 1.0} for symbol in symbols}
+
+    svc.bulk_fetcher.fetch_batch_fundamentals.side_effect = fetch_batch_fundamentals
+
+    result = svc.fetch_fundamentals_batch(
+        ["0001.HK", "7203.T"],
+        include_technicals=False,
+        include_finviz=False,
+        market_by_symbol={"0001.HK": "HK", "7203.T": "JP"},
+        deadline=100.0,
+    )
+
+    assert fetched_markets == ["HK"]
+    assert list(result) == ["0001.HK"]
+
+
+def test_deadline_stops_finviz_phase_and_keeps_fetched_results(monkeypatch):
+    import app.services.hybrid_fundamentals_service as hybrid_module
+
+    clock = {"now": 0.0}
+    monkeypatch.setattr(hybrid_module.time, "monotonic", lambda: clock["now"])
+    svc = _make_service()
+    svc.bulk_fetcher.fetch_batch_fundamentals.side_effect = (
+        lambda symbols, **kwargs: {symbol: {"market_cap": 1.0} for symbol in symbols}
+    )
+
+    def slow_finviz(symbol, market=None):
+        clock["now"] += 60.0
+        return {"short_float": 0.05}
+
+    svc.finviz_service.get_finviz_only_fields.side_effect = slow_finviz
+    symbols = ["AAPL", "MSFT", "NVDA", "AMZN"]
+
+    result = svc.fetch_fundamentals_batch(
+        symbols,
+        include_technicals=False,
+        include_finviz=True,
+        market_by_symbol={symbol: "US" for symbol in symbols},
+        deadline=100.0,
+    )
+
+    # Finviz runs at t=0 and t=60; nothing starts at t=120.
+    called = [call.args[0] for call in svc.finviz_service.get_finviz_only_fields.call_args_list]
+    assert called == ["AAPL", "MSFT"]
+    assert list(result) == symbols
+    assert result["MSFT"]["short_float"] == 0.05
+    assert "short_float" not in result["NVDA"]
+    assert result["NVDA"]["market_cap"] == 1.0
