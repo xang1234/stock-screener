@@ -90,6 +90,7 @@ class VCPDetector:
                     "end_idx": end_idx,
                     "duration": end_idx - start_idx,
                     "high_price": high_price,
+                    "end_price": window.iloc[end_idx],
                     "low_price": low_price,
                     "depth_pct": depth_pct,
                 })
@@ -360,17 +361,19 @@ class VCPDetector:
                 "ready_for_breakout": False
             }
 
-        # Pivot is the highest high of the last 2 bases (most recent consolidation)
-        pivot = max(base["high_price"] for base in bases[-2:])
+        # Pivot is the highest bounding peak of the last 2 bases (most recent consolidation)
+        pivot = max(max(base["high_price"], base.get("end_price", base["high_price"])) for base in bases[-2:])
 
         # Calculate distance from current price to pivot
-        if pivot > 0:
+        if pivot > 0 and current_price > 0:
             distance_pct = ((pivot - current_price) / current_price) * 100
+            pivot_distance_pct = ((pivot - current_price) / pivot) * 100
         else:
             distance_pct = None
+            pivot_distance_pct = None
 
-        # Ready from 3% below the pivot to about 5% past it; beyond that is a chase.
-        ready_for_breakout = distance_pct is not None and -5.0 <= distance_pct <= 3.0
+        # Ready from 3% below the pivot to 5% past it; beyond that is a chase.
+        ready_for_breakout = pivot_distance_pct is not None and -5.0 <= pivot_distance_pct <= 3.0
 
         return {
             "pivot": round(pivot, 2) if pivot else None,
@@ -425,7 +428,7 @@ class VCPDetector:
         ) if volumes is not None else (False, 0.0)
 
         # Check if price is tight near recent highs
-        recent_high = max([base["high_price"] for base in bases])
+        recent_high = max(max(base["high_price"], base.get("end_price", base["high_price"])) for base in bases)
         tight_near_highs, tightness_score = self.check_tightness_near_highs(
             current_price, recent_high
         )

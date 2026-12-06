@@ -124,7 +124,12 @@ class EPSRatingService:
         start_value = annual_eps[start_idx][1]
 
         # Handle edge cases
-        if start_value is None or end_value is None:
+        if (
+            start_value is None
+            or end_value is None
+            or not math.isfinite(start_value)
+            or not math.isfinite(end_value)
+        ):
             return None, 0
 
         # For negative to positive or very small denominators
@@ -214,9 +219,14 @@ class EPSRatingService:
                 offsets = np.abs((eps.index[position] - eps.index).days.to_numpy() - 365)
                 match = int(np.argmin(offsets))
                 recent, year_ago = eps.iloc[position], eps.iloc[match]
-                if offsets[match] > 45 or pd.isna(recent) or pd.isna(year_ago) or abs(year_ago) <= 0.01:
+                if offsets[match] > 45 or pd.isna(recent) or pd.isna(year_ago):
                     return None
-                growth = ((recent - year_ago) / abs(year_ago)) * 100
+                recent_val, year_ago_val = float(recent), float(year_ago)
+                if not math.isfinite(recent_val) or not math.isfinite(year_ago_val) or abs(year_ago_val) <= 0.01:
+                    return None
+                growth = ((recent_val - year_ago_val) / abs(year_ago_val)) * 100
+                if not math.isfinite(growth):
+                    return None
                 return round(max(self.MIN_GROWTH_PCT, min(self.MAX_GROWTH_PCT, growth)), 2)
 
             return yoy(0), yoy(1)

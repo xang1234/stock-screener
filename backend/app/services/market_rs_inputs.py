@@ -244,6 +244,7 @@ class MarketRsInputLoader:
                     StockPrice.date <= current_date,
                     StockPrice.adj_close.isnot(None),
                     StockPrice.adj_close > 0,
+                    StockPrice.adj_close < float("inf"),
                 )
                 .group_by(StockPrice.symbol)
                 .all()

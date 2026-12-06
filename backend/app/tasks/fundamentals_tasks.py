@@ -664,7 +664,10 @@ def calculate_eps_rating_percentiles(self):
 
             for symbol in batch:
                 try:
-                    cache.invalidate_cache(symbol, market=market_by_symbol[symbol])
+                    symbol_market = market_by_symbol[symbol]
+                    cache.invalidate_cache(symbol, market=symbol_market)
+                    if symbol_market != "US":
+                        cache.invalidate_cache(symbol, market="US")
                     cache_invalidated_count += 1
                 except Exception as e:
                     logger.warning(f"Failed to invalidate cache for {symbol}: {e}")
