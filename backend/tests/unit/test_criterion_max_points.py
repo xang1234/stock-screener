@@ -16,24 +16,7 @@ from app.use_cases.scanning.explain_stock import ExplainStockUseCase
 from tests.unit.conftest import _make_stub_stock_data
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "canslim",
-        "ipo",
-        pytest.param(
-            "minervini",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason=(
-                    "pre-existing: Minervini criteria top out at 90 (70 without "
-                    "VCP), yet the score is left unscaled with VCP and divided by "
-                    "80 without it, so a perfect stock scores 90 / 87.5"
-                ),
-            ),
-        ),
-    ],
-)
+@pytest.mark.parametrize("name", ["canslim", "ipo", "minervini"])
 def test_criterion_maxima_fill_the_100_point_scale(name):
     assert sum(CRITERION_MAX_POINTS_BY_SCREENER[name].values()) == 100
 
@@ -47,6 +30,16 @@ def _stock_data():
         ratings={"rs_rating": 85, "rs_rating_1m": 80, "rs_rating_3m": 85, "rs_rating_12m": 90},
     )
     return data
+
+
+def test_minervini_template_stock_without_vcp_scores_100():
+    # The stub is a steady 300-day uptrend with RS 85, so every non-VCP
+    # criterion earns its maximum.
+    result = screener_registry.get("minervini").scan_stock(
+        "TEST", _stock_data(), {"include_vcp": False}
+    )
+
+    assert result.score == 100
 
 
 @pytest.mark.parametrize("name", sorted(CRITERION_MAX_POINTS_BY_SCREENER))
