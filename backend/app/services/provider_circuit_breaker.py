@@ -69,8 +69,11 @@ if state == 'open' then
 end
 
 -- One probe at a time. The lease frees a probe whose caller never reports
--- back, and lasts at least 1 s because SET rejects EX 0.
-if redis.call('SET', KEYS[2], '1', 'NX', 'EX', math.max(math.ceil(cooldown), 1)) then
+-- back, and lasts at least 1 s because SET rejects EX 0. Refresh the state
+-- hash TTL so it cannot expire while the probe lease is still active.
+local lease = math.max(math.ceil(cooldown), 1)
+if redis.call('SET', KEYS[2], '1', 'NX', 'EX', lease) then
+    redis.call('EXPIRE', KEYS[1], math.max(lease * 2, 60))
     return {'half_open_probe', '0'}
 end
 return {'open', tostring(math.max(redis.call('PTTL', KEYS[2]), 0) / 1000)}
@@ -285,6 +288,22 @@ class ProviderCircuitBreaker:
                 "CircuitBreaker: closing %s:%s after successful probe",
                 provider, market_suffix(market),
             )
+
+    def release_probe(self, provider: str, market: Optional[str]) -> None:
+        """Release an unused half-open probe lease without reopening the circuit."""
+        if not self.enabled:
+            return
+        client = self._redis()
+        if client is None:
+            with self._fallback_lock:
+                entry = self._fallback_state.get(self._fallback_key(provider, market))
+                if entry and entry.get("state") == "half_open":
+                    entry.pop("probe_at", None)
+            return
+        try:
+            client.delete(self.probe_key(provider, market))
+        except Exception as exc:
+            logger.debug("CircuitBreaker.release_probe: Redis error: %s", exc)
 
     def reset(self, provider: str, market: Optional[str]) -> None:
         """Force-reset state (admin/test helper)."""

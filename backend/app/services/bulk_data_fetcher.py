@@ -1276,14 +1276,18 @@ class BulkDataFetcher:
             # Batch-level backoff: if >50% of batch hit rate limits, back off
             batch_failure_rate = batch_rate_limit_failures / len(batch_symbols) if batch_symbols else 0
             # A closed circuit trips on mostly rate-limited batches. A probe
-            # batch fails on any 429 or when nothing succeeded; either way it
-            # must resolve, or the circuit stays half-open.
-            probe_failed = breaker_state == "half_open_probe" and (
-                batch_rate_limit_failures or not batch_successes
+            # batch fails on any 429 or when nothing succeeded; if the deadline
+            # fired before symbol 0 ran, release the unused probe instead.
+            probe_failed = (
+                breaker_state == "half_open_probe"
+                and bool(batch_symbols)
+                and (batch_rate_limit_failures or not batch_successes)
             )
             circuit_opened = False
             if market is not None:
-                if batch_failure_rate > 0.5 or probe_failed:
+                if breaker_state == "half_open_probe" and not batch_symbols:
+                    breaker.release_probe("yfinance", market)
+                elif batch_failure_rate > 0.5 or probe_failed:
                     circuit_opened = breaker.record_429("yfinance", market)
                 elif batch_rate_limit_failures == 0 and batch_successes:
                     # A healthy batch resets the counter and promptly closes

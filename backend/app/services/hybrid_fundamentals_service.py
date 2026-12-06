@@ -279,6 +279,7 @@ class HybridFundamentalsService:
 
         # Phase 1: provider fundamentals. Native-first plans must use the
         # plan-aware single-symbol service because Yahoo is not primary there.
+        circuit_open = False
         if self._should_use_data_source_route(symbol):
             result.update(
                 self._fetch_plan_routed_fundamentals_payload(
@@ -293,18 +294,23 @@ class HybridFundamentalsService:
                 include_quarterly=True,
                 market=plan.market,
             )
-            if symbol in yf_data and not yf_data[symbol].get('has_error'):
-                result.update(yf_data[symbol])
+            entry = yf_data.get(symbol)
+            if entry:
+                if not entry.get('has_error'):
+                    result.update(entry)
+                elif entry.get('error_kind') == 'circuit_open':
+                    result.update(entry)
+                    circuit_open = True
 
         # Phase 2: Technical calculations from price cache
-        if include_technicals:
+        if include_technicals and not circuit_open:
             price_data = self.price_cache.get_historical_data(symbol, period='2y')
             if price_data is not None:
                 technicals = self.technical_calc.calculate_all(price_data)
                 result.update(technicals)
 
         # Phase 3: finviz-only fields
-        if include_finviz and plan.allows(routing_policy.PROVIDER_FINVIZ):
+        if include_finviz and not circuit_open and plan.allows(routing_policy.PROVIDER_FINVIZ):
             finviz_data = self.finviz_service.get_finviz_only_fields(symbol)
             if finviz_data:
                 result.update(finviz_data)
@@ -431,9 +437,16 @@ class HybridFundamentalsService:
                 if not symbols:
                     return {}
 
+        circuit_open_symbols: set[str] = set()
         for symbol in yfinance_symbols:
-            if symbol in yf_data and not yf_data[symbol].get('has_error'):
-                results[symbol].update(yf_data[symbol])
+            entry = yf_data.get(symbol)
+            if not entry:
+                continue
+            if not entry.get('has_error'):
+                results[symbol].update(entry)
+            elif entry.get('error_kind') == 'circuit_open':
+                results[symbol].update(entry)
+                circuit_open_symbols.add(symbol)
 
         phase1_time = time.time() - phase1_start
         yf_success = len([s for s in yfinance_symbols if s in yf_data and not yf_data.get(s, {}).get('has_error')])
@@ -450,12 +463,16 @@ class HybridFundamentalsService:
             logger.info("Phase 2: Calculating technical indicators...")
             phase2_start = time.time()
 
-            # Bulk fetch price data from cache
-            price_data_dict = self._technical_price_data(symbols, deadline)
+            tech_symbols = [s for s in symbols if s not in circuit_open_symbols]
+            price_data_dict = (
+                self._technical_price_data(tech_symbols, deadline)
+                if tech_symbols
+                else {}
+            )
 
             # Calculate technicals for each symbol
             tech_success = 0
-            for i, symbol in enumerate(symbols):
+            for i, symbol in enumerate(tech_symbols):
                 price_data = price_data_dict.get(symbol)
                 if price_data is not None and not price_data.empty:
                     technicals = self.technical_calc.calculate_all(price_data)
@@ -479,7 +496,8 @@ class HybridFundamentalsService:
             # HK/JP/TW symbols entirely rather than making doomed API calls.
             finviz_eligible = [
                 s for s in symbols
-                if self._fundamentals_plan_for_symbol(s, market_by_symbol).allows(
+                if s not in circuit_open_symbols
+                and self._fundamentals_plan_for_symbol(s, market_by_symbol).allows(
                     routing_policy.PROVIDER_FINVIZ
                 )
             ]
@@ -615,15 +633,18 @@ class HybridFundamentalsService:
             if not data:
                 provider_error_counts["empty_payload"] = provider_error_counts.get("empty_payload", 0) + 1
                 return
-            error = str(data.get("error") or "").lower()
-            if "404" in error or "quote not found" in error:
-                key = "yahoo_quote_not_found"
-            elif "no price data found" in error or "no data found" in error:
-                key = "yahoo_price_missing"
-            elif error:
-                key = "provider_fetch_error"
+            if data.get("error_kind") == "circuit_open":
+                key = "circuit_open"
             else:
-                key = "provider_fetch_error"
+                error = str(data.get("error") or "").lower()
+                if "404" in error or "quote not found" in error:
+                    key = "yahoo_quote_not_found"
+                elif "no price data found" in error or "no data found" in error:
+                    key = "yahoo_price_missing"
+                elif error:
+                    key = "provider_fetch_error"
+                else:
+                    key = "provider_fetch_error"
             provider_error_counts[key] = provider_error_counts.get(key, 0) + 1
 
         storable: Dict[str, Dict] = {}

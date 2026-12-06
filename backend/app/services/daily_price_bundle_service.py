@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import logging
 import math
 import shutil
 import tempfile
@@ -11,6 +12,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..config import settings
@@ -44,6 +46,8 @@ from .stock_price_persistence import persist_stock_price_mappings
 
 if TYPE_CHECKING:
     from .price_cache_service import PriceCacheService
+
+logger = logging.getLogger(__name__)
 
 
 class DailyPriceBundleService:
@@ -254,25 +258,25 @@ class DailyPriceBundleService:
         )
 
     def _symbols_without_rows_after(
-        self, db: Session, symbols: set[str], as_of: date
+        self, db: Session, max_imported_by_symbol: dict[str, date]
     ) -> list[str]:
         """Symbols whose newest stored row the bundle covered.
 
-        A row past ``as_of`` is a later fetch's bar, possibly a mid-session
-        partial one whose Redis fetch metadata is the only sign it is partial.
+        A stored row past a symbol's newest imported date came from a later
+        fetch, possibly a mid-session partial bar whose Redis fetch metadata
+        is the only sign it is partial.
         """
-        ordered = sorted(symbols)
+        ordered = sorted(max_imported_by_symbol)
         ahead: set[str] = set()
         for start in range(0, len(ordered), 500):
-            ahead.update(
-                symbol
-                for (symbol,) in db.query(StockPrice.symbol)
-                .filter(
-                    StockPrice.symbol.in_(ordered[start:start + 500]),
-                    StockPrice.date > as_of,
-                )
-                .distinct()
-            )
+            chunk = ordered[start:start + 500]
+            for symbol, latest_date in (
+                db.query(StockPrice.symbol, func.max(StockPrice.date))
+                .filter(StockPrice.symbol.in_(chunk))
+                .group_by(StockPrice.symbol)
+            ):
+                if latest_date is not None and latest_date > max_imported_by_symbol[symbol]:
+                    ahead.add(symbol)
         return [symbol for symbol in ordered if symbol not in ahead]
 
     def export_daily_price_bundle(
@@ -525,6 +529,7 @@ class DailyPriceBundleService:
         payload: dict[str, Any] = {}
         batch_rows: dict[str, list[dict[str, Any]]] = {}
         seen_symbols: set[str] = set()
+        max_imported_date_by_symbol: dict[str, date] = {}
         imported_symbols = 0
         imported_rows = 0
 
@@ -543,6 +548,12 @@ class DailyPriceBundleService:
                         StockPrice.date >= first_date,
                     ).delete(synchronize_session=False)
             self._persist_bundle_price_batch(db, dict(batch_rows))
+            for symbol, prices in batch_rows.items():
+                max_imported_date_by_symbol[symbol] = max(
+                    date.fromisoformat(str(price.get("date") or ""))
+                    for price in prices
+                    if isinstance(price, dict)
+                )
             batch_rows.clear()
 
         try:
@@ -591,12 +602,17 @@ class DailyPriceBundleService:
             raise
 
         if price_cache is not None:
-            price_cache.invalidate_symbols(
-                self._symbols_without_rows_after(
-                    db, seen_symbols, bundle_metadata.as_of_date
-                ),
-                market=bundle_metadata.market,
-            )
+            try:
+                price_cache.invalidate_symbols(
+                    self._symbols_without_rows_after(db, max_imported_date_by_symbol),
+                    market=bundle_metadata.market,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Post-commit Redis price cache invalidation failed for %s bundle: %s",
+                    bundle_metadata.market,
+                    exc,
+                )
 
         # Bundles currently ship 2y bars. Avoid overwriting the standard 5y Redis
         # cache entries with truncated history during import.

@@ -1311,14 +1311,32 @@ class FundamentalsCacheService:
                 logger.warning(f"Fundamentals chunk of {len(chunk)} failed, retrying per symbol: {exc}")
             finally:
                 db.close()
-            chunk_persisted = list(prepared) if committed else [
-                symbol
-                for symbol, (data, market) in prepared.items()
-                if self._store_in_database(
-                    symbol, data, data_source=data_source, market=market,
-                    update_ownership=not skip_ownership,
-                )
-            ]
+            if committed:
+                chunk_persisted = list(prepared)
+            else:
+                chunk_persisted = []
+                for symbol in chunk:
+                    entry = prepared.get(symbol)
+                    if entry is None:
+                        try:
+                            entry = self._prepare_for_storage(
+                                symbol, items[symbol], markets.get(symbol)
+                            )
+                        except Exception as exc:
+                            logger.warning(
+                                f"Not storing {symbol} fundamentals: {exc}", exc_info=True
+                            )
+                            continue
+                        prepared[symbol] = entry
+                    data, market = entry
+                    if self._store_in_database(
+                        symbol,
+                        data,
+                        data_source=data_source,
+                        market=market,
+                        update_ownership=not skip_ownership,
+                    ):
+                        chunk_persisted.append(symbol)
             self._store_many_in_redis([(symbol, *prepared[symbol]) for symbol in chunk_persisted])
             persisted.extend(chunk_persisted)
         return persisted
