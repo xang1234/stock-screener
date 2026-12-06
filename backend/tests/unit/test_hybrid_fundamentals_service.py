@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import sessionmaker
+
 
 def test_constructor_preserves_injected_finviz_limiter(
     monkeypatch,
@@ -38,6 +41,7 @@ def test_store_all_caches_uses_injected_session_factory(monkeypatch):
         finviz_service=finviz_service,
     )
     fundamentals_cache = MagicMock()
+    fundamentals_cache.store_batch.return_value = ["AAPL"]
     fake_db = MagicMock()
     session_factory = MagicMock(return_value=fake_db)
 
@@ -50,11 +54,11 @@ def test_store_all_caches_uses_injected_session_factory(monkeypatch):
         session_factory=session_factory,
     )
 
-    fundamentals_cache.store.assert_called_once_with(
-        "AAPL",
-        {"symbol": "AAPL", "market_cap": 1_000},
+    fundamentals_cache.store_batch.assert_called_once_with(
+        {"AAPL": {"symbol": "AAPL", "market_cap": 1_000}},
         data_source="hybrid",
-        market=None,
+        market_by_symbol={},
+        skip_ownership=True,
     )
     session_factory.assert_called_once_with()
     ownership_ctor.assert_called_once_with(fake_db)
@@ -79,7 +83,7 @@ def test_store_all_caches_counts_false_store_as_failed(monkeypatch):
         finviz_service=finviz_service,
     )
     fundamentals_cache = MagicMock()
-    fundamentals_cache.store.return_value = False
+    fundamentals_cache.store_batch.return_value = []
     fake_db = MagicMock()
 
     stats = service.store_all_caches(
@@ -91,11 +95,11 @@ def test_store_all_caches_counts_false_store_as_failed(monkeypatch):
         market_by_symbol={"0700.HK": "HK"},
     )
 
-    fundamentals_cache.store.assert_called_once_with(
-        "0700.HK",
-        {"symbol": "0700.HK", "market_cap": 1_000},
+    fundamentals_cache.store_batch.assert_called_once_with(
+        {"0700.HK": {"symbol": "0700.HK", "market_cap": 1_000}},
         data_source="hybrid",
-        market="HK",
+        market_by_symbol={"0700.HK": "HK"},
+        skip_ownership=True,
     )
     assert stats["fundamentals_stored"] == 0
     assert stats["persisted_symbols"] == 0
@@ -118,7 +122,7 @@ def test_store_all_caches_bulk_updates_only_persisted_symbols(monkeypatch):
         finviz_service=finviz_service,
     )
     fundamentals_cache = MagicMock()
-    fundamentals_cache.store.side_effect = [True, False]
+    fundamentals_cache.store_batch.return_value = ["AAPL"]
     fake_db = MagicMock()
 
     stats = service.store_all_caches(
@@ -137,3 +141,38 @@ def test_store_all_caches_bulk_updates_only_persisted_symbols(monkeypatch):
     assert stats["ownership_updated"] == 1
     assert stats["persisted_symbols"] == 1
     assert stats["failed_persistence_symbols"] == 1
+
+
+def test_store_all_caches_records_ownership_once_per_symbol(monkeypatch):
+    import app.services.hybrid_fundamentals_service as module
+    from app.database import Base
+    from app.services.fundamentals_cache_service import FundamentalsCacheService
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    commits = []
+    event.listen(engine, "commit", lambda _conn: commits.append(1))
+    ownership_writes = []
+    monkeypatch.setattr(
+        module.InstitutionalOwnershipService,
+        "update_ownership",
+        lambda _self, symbol, **_kwargs: ownership_writes.append(symbol) or False,
+    )
+    finviz_service = MagicMock()
+    finviz_service._rate_limiter = MagicMock()
+    service = module.HybridFundamentalsService(price_cache=MagicMock(), finviz_service=finviz_service)
+    cache = FundamentalsCacheService(redis_client=MagicMock(), session_factory=factory, fx_service=MagicMock())
+    symbols = ["AAPL", "MSFT", "NVDA"]
+
+    stats = service.store_all_caches(
+        {s: {"institutional_ownership": 50.0} for s in symbols},
+        cache,
+        session_factory=factory,
+        market_by_symbol={s: "US" for s in symbols},
+    )
+
+    assert stats["persisted_symbols"] == 3
+    assert sorted(ownership_writes) == symbols
+    # One chunk commit; the ownership spy writes no rows, so its commit is a no-op.
+    assert len(commits) == 1

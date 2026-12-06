@@ -290,7 +290,8 @@ class HybridFundamentalsService:
             yf_data = self.bulk_fetcher.fetch_batch_fundamentals(
                 [symbol],
                 batch_size=plan.step_for(routing_policy.PROVIDER_YFINANCE).batch_size or 1,
-                include_quarterly=True
+                include_quarterly=True,
+                market=plan.market,
             )
             if symbol in yf_data and not yf_data[symbol].get('has_error'):
                 result.update(yf_data[symbol])
@@ -388,25 +389,36 @@ class HybridFundamentalsService:
         logger.info("Phase 1: Fetching yfinance fundamentals...")
         phase1_start = time.time()
 
+        # One call per market: the fetcher's circuit breaker, 429 accounting,
+        # rate budget and backoff are all keyed on ``market``.
+        symbols_by_market: Dict[str, List[str]] = {}
+        for symbol in yfinance_symbols:
+            symbols_by_market.setdefault(
+                self._market_for_symbol(symbol, market_by_symbol), []
+            ).append(symbol)
         yf_data = {}
-        if yfinance_symbols:
-            yf_data = self.bulk_fetcher.fetch_batch_fundamentals(
-                yfinance_symbols,
+        yf_done = 0
+        for group_market, group in symbols_by_market.items():
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            yf_data.update(self.bulk_fetcher.fetch_batch_fundamentals(
+                group,
                 batch_size=self.yfinance_batch_size,
                 include_quarterly=True,
                 delay_between_batches=self.yfinance_delay_between_batches,
                 delay_per_ticker=self.yfinance_delay_per_ticker,
-                market_by_symbol=market_by_symbol,
+                market=group_market,
                 progress_callback=(
-                    lambda completed, yf_total: progress_callback(
-                        max(1, int(total * 0.3 * (completed / max(yf_total, 1)))),
+                    lambda completed, _group_total, done=yf_done: progress_callback(
+                        max(1, int(total * 0.3 * (done + completed) / len(yfinance_symbols))),
                         total,
                     )
                     if progress_callback
                     else None
                 ),
                 deadline=deadline,
-            )
+            ))
+            yf_done += len(group)
 
         if deadline is not None and time.monotonic() >= deadline:
             # Batches the deadline skipped return no entry (errors do).
@@ -496,6 +508,11 @@ class HybridFundamentalsService:
             from .provider_circuit_breaker import CircuitOpenError
 
             for i, symbol in enumerate(finviz_eligible):
+                if deadline is not None and time.monotonic() >= deadline:
+                    logger.warning(
+                        "Phase 3 stopped at %d/%d: deadline reached", i, finviz_total
+                    )
+                    break
                 # Resolve the symbol's market for per-market rate budgeting;
                 # finviz routing already constrained this to supported markets.
                 symbol_market = (market_by_symbol or {}).get(symbol) or "US"
@@ -576,7 +593,7 @@ class HybridFundamentalsService:
             results: Dict mapping symbols to their fundamental data
             fundamentals_cache: FundamentalsCacheService instance
             market_by_symbol: Optional {symbol: market_code} map. Passed
-                through to ``fundamentals_cache.store`` so T2 completeness
+                through to ``fundamentals_cache.store_batch`` so T2 completeness
                 scoring is market-aware without a per-symbol DB lookup.
 
         Returns:
@@ -592,8 +609,6 @@ class HybridFundamentalsService:
             'provider_error_counts': {},
         }
         markets = market_by_symbol or {}
-        persisted_symbols: list[str] = []
-
         provider_error_counts: dict[str, int] = {}
 
         def _record_provider_error(data: Dict | None) -> None:
@@ -611,32 +626,24 @@ class HybridFundamentalsService:
                 key = "provider_fetch_error"
             provider_error_counts[key] = provider_error_counts.get(key, 0) + 1
 
+        storable: Dict[str, Dict] = {}
         for symbol, data in results.items():
             if not data or data.get('has_error'):
                 stats['failed'] += 1
                 _record_provider_error(data)
-                continue
+            else:
+                storable[symbol] = data
 
-            try:
-                # Store in fundamentals cache (includes quarterly growth fields)
-                persisted = fundamentals_cache.store(
-                    symbol, data, data_source='hybrid',
-                    market=markets.get(symbol),
-                )
-                if persisted:
-                    stats['fundamentals_stored'] += 1
-                    stats['persisted_symbols'] += 1
-                    persisted_symbols.append(symbol)
-                    if include_quarterly:
-                        stats['quarterly_stored'] += 1
-                else:
-                    stats['failed'] += 1
-                    stats['failed_persistence_symbols'] += 1
-
-            except Exception as e:
-                logger.warning(f"Error storing {symbol}: {e}")
-                stats['failed'] += 1
-                stats['failed_persistence_symbols'] += 1
+        # Ownership history is written once, by the bulk update below.
+        persisted_symbols = fundamentals_cache.store_batch(
+            storable, data_source='hybrid', market_by_symbol=markets, skip_ownership=True,
+        )
+        unpersisted = len(storable) - len(persisted_symbols)
+        stats['fundamentals_stored'] = stats['persisted_symbols'] = len(persisted_symbols)
+        if include_quarterly:
+            stats['quarterly_stored'] = len(persisted_symbols)
+        stats['failed'] += unpersisted
+        stats['failed_persistence_symbols'] = unpersisted
 
         # Bulk update institutional ownership history (SCD2)
         db = None
