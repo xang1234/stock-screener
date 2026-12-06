@@ -22,6 +22,7 @@ from app.domain.relative_strength.price_validity import is_valid_adjusted_price
 from app.services.benchmark_registry_service import benchmark_registry
 from app.models.stock import StockPrice
 from app.services.market_calendar_service import MarketCalendarService
+from app.tasks.data_fetch_lock import serialized_data_fetch_task
 from app.tasks.market_queues import (
     SHARED_DATA_FETCH_QUEUE,
     data_fetch_queue_for_market,
@@ -158,12 +159,15 @@ def _refetch_prices(market: str, symbols: tuple[str, ...]) -> None:
     )
 
 
-@celery_app.task(
+@serialized_data_fetch_task(
+    celery_app,
+    "ensure_benchmark_prices",
     name="app.tasks.daily_market_pipeline_tasks.ensure_benchmark_prices",
     queue=SHARED_DATA_FETCH_QUEUE,
+    retry_on_lock_busy=True,
 )
 def ensure_benchmark_prices(
-    result: dict | None = None, *, market: str, as_of_date: str
+    self, result: dict | None = None, *, market: str, as_of_date: str
 ) -> dict:
     """Refetch the market's benchmark candidates once when the primary has no
     bar for ``as_of_date``, and add what the guard decides on to the price
@@ -174,9 +178,10 @@ def ensure_benchmark_prices(
     when its batch failed or skipped the primary. The re-run the guard
     queues on ``missing`` is the recovery for a close Yahoo publishes late.
 
-    Runs on the market's data_fetch queue so the refetch takes the provider
-    plan the daily refresh takes. A refresh that already failed passes
-    through untouched; its guard reports it.
+    Runs on the market's data_fetch queue under the daily refresh's leases,
+    so the refetch takes its provider plan, never overlaps another provider
+    fetch, and never rewrites prices a market job is reading. A refresh that
+    already failed passes through untouched; its guard reports it.
     """
     if _price_refresh_failed(result):
         return result

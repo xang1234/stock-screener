@@ -80,6 +80,10 @@ x-celery-env: &celery-env
   <<: *app-env
   TZ: ${CELERY_TIMEZONE:-America/New_York}
   CELERY_TIMEZONE: ${CELERY_TIMEZONE:-America/New_York}
+  # A worker process runs one task at a time, so its pool stays small; the
+  # backend keeps DB_POOL_SIZE/DB_MAX_OVERFLOW for concurrent requests.
+  DB_POOL_SIZE: ${CELERY_DB_POOL_SIZE:-2}
+  DB_MAX_OVERFLOW: ${CELERY_DB_MAX_OVERFLOW:-3}
 
 x-worker-common: &worker-common
   build: *backend-build

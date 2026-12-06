@@ -16,7 +16,6 @@ TARGET_MODULES = [
     ROOT / "app/services/assistant_gateway_service.py",
     ROOT / "app/services/cache/price_cache_freshness.py",
     ROOT / "app/services/cache/price_cache_warmup.py",
-    ROOT / "app/services/cache/price_cache_failure_telemetry.py",
     ROOT / "app/theme_platform/contracts.py",
 ]
 

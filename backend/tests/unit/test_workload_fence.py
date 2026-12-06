@@ -153,7 +153,7 @@ def test_decorated_task_waits_and_retries_after_losing_its_lease(mock_get_coordi
     mock_get_coordination.return_value = coordination
     retries = []
 
-    def _retry(*, exc=None, countdown=None, max_retries=None):
+    def _retry(*, exc=None, countdown=None, max_retries=None, **_extra):
         retries.append(exc)
         raise Retry(message=str(exc))
 

@@ -926,6 +926,7 @@ def build_daily_snapshot(
         bootstrap_coverage_report=effective_bootstrap_coverage_report,
         publish_pointer_key=publish_pointer_key,
         market=effective_market,
+        skip_group_metadata_enrichment=skip_ibd_metadata_enrichment,
     )
 
     try:
@@ -1024,6 +1025,9 @@ def build_daily_snapshot(
                 "status": "skipped",
                 "reason": "deferred",
             }
+        elif result.group_metadata is not None:
+            # The rows were inserted with their group fields before publication.
+            metadata_refresh_stats = result.group_metadata
         else:
             metadata_refresh_stats = _enrich_feature_run_with_ibd_metadata(
                 feature_run_id=result.run_id,

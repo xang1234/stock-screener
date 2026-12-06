@@ -9,7 +9,12 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from app.database import Base
 from app.infra.tasks.cancellation import DbCancellationToken
+from app.models.scan_result import Scan
 
 
 def _make_token(status: str = "running") -> tuple[DbCancellationToken, MagicMock]:
@@ -34,9 +39,6 @@ class _AbortedTransactionSession:
         self.fail_next_query = False
         self.aborted = False
         self.rollbacks = 0
-
-    def expire_all(self) -> None:
-        pass
 
     def query(self, *_args):
         if self.fail_next_query or self.aborted:
@@ -69,24 +71,6 @@ class TestDbCancellationToken:
         token, _ = _make_token(status="completed")
         assert token.is_cancelled() is False
 
-    def test_expire_all_called_before_query(self):
-        """Ensures the identity map is busted so we get a fresh DB read."""
-        token, mock_session = _make_token()
-
-        token.is_cancelled()
-
-        mock_session.expire_all.assert_called_once()
-        # expire_all should be called BEFORE the query
-        calls = [c[0] for c in mock_session.method_calls]
-        assert calls.index("expire_all") < calls.index("query")
-
-    def test_fail_open_on_db_error(self):
-        """DB errors should NOT cancel the scan (fail-open)."""
-        token, mock_session = _make_token()
-        mock_session.expire_all.side_effect = RuntimeError("connection lost")
-
-        assert token.is_cancelled() is False
-
     def test_fail_open_on_query_error(self):
         token, mock_session = _make_token()
         mock_session.query.side_effect = RuntimeError("query failed")
@@ -116,6 +100,29 @@ class TestDbCancellationToken:
             assert token.is_cancelled() is False
         mock_session.rollback.assert_called_once()
         assert "Failed to roll back" in caplog.text
+
+    def test_holds_no_connection_between_checks(self, tmp_path):
+        """A scan polls for 30+ minutes; an open read transaction would sit
+        IDLE IN TRANSACTION on a pooled connection the whole time."""
+        engine = create_engine(f"sqlite:///{tmp_path / 'scans.db'}")
+        Base.metadata.create_all(engine, tables=[Scan.__table__])
+        session_factory = sessionmaker(bind=engine)
+        with session_factory() as db:
+            db.add(Scan(scan_id="scan-001", status="running"))
+            db.commit()
+        token = DbCancellationToken(session_factory, "scan-001")
+
+        assert token.is_cancelled() is False
+        assert engine.pool.checkedout() == 0
+
+        with session_factory() as db:
+            db.query(Scan).filter(Scan.scan_id == "scan-001").update({"status": "cancelled"})
+            db.commit()
+
+        assert token.is_cancelled() is True
+        assert engine.pool.checkedout() == 0
+        token.close()
+        engine.dispose()
 
     def test_close_closes_session(self):
         token, mock_session = _make_token()

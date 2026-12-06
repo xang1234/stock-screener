@@ -10,6 +10,7 @@ from sqlalchemy.exc import DBAPIError
 TRANSIENT_DATABASE_RETRY_MAX_RETRIES = 12
 TRANSIENT_DATABASE_RETRY_BASE_SECONDS = 5
 TRANSIENT_DATABASE_RETRY_MAX_SECONDS = 60
+COORDINATION_WAIT_RETRIES_HEADER = "x_coordination_wait_retries"
 
 _TRANSIENT_DATABASE_MESSAGES = (
     "database system is not yet accepting connections",
@@ -42,6 +43,17 @@ def raise_if_transient_database_error(exc: Exception) -> None:
         raise exc
 
 
+def coordination_wait_retries(task: Any) -> int:
+    """Return prior lease-wait retries tracked in Celery request headers."""
+    headers = getattr(getattr(task, "request", None), "headers", None)
+    if not isinstance(headers, dict):
+        return 0
+    try:
+        return max(0, int(headers.get(COORDINATION_WAIT_RETRIES_HEADER) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def retry_transient_database_error(
     task: Any,
     task_name: str,
@@ -56,18 +68,27 @@ def retry_transient_database_error(
     if not is_transient_database_error(exc):
         return
 
-    retries = getattr(getattr(task, "request", None), "retries", 0) or 0
+    total_retries = getattr(getattr(task, "request", None), "retries", 0) or 0
+    wait_retries = min(coordination_wait_retries(task), total_retries)
+    failure_retries = total_retries - wait_retries
+    if failure_retries >= max_retries:
+        return
     countdown = min(
-        TRANSIENT_DATABASE_RETRY_BASE_SECONDS * (2 ** retries),
+        TRANSIENT_DATABASE_RETRY_BASE_SECONDS * (2 ** failure_retries),
         TRANSIENT_DATABASE_RETRY_MAX_SECONDS,
     )
+    effective_max_retries = wait_retries + max_retries
     logger.warning(
         "Transient database connection error in %s: %s. Retrying in %ss "
         "(attempt %s/%s).",
         task_name,
         exc,
         countdown,
-        retries + 1,
+        failure_retries + 1,
         max_retries,
     )
-    raise task.retry(exc=exc, countdown=countdown, max_retries=max_retries)
+    raise task.retry(
+        exc=exc,
+        countdown=countdown,
+        max_retries=effective_max_retries,
+    )

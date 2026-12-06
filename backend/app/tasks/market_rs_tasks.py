@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import date
 
+from celery.exceptions import MaxRetriesExceededError
 from sqlalchemy.exc import DBAPIError
 
 from app.celery_app import celery_app
@@ -23,9 +24,11 @@ from app.services.market_rs_rollout_contracts import (
 from app.services.market_rs_rollout_executor import MarketRsActivationRequest
 from app.tasks.market_queues import normalize_market
 from app.tasks.transient_database import (
+    coordination_wait_retries,
     is_transient_database_error,
     retry_transient_database_error,
 )
+from app.tasks.workload_coordination import serialized_market_workload
 from app.wiring.bootstrap import (
     get_market_calendar_service,
     get_market_rs_activation_executor,
@@ -95,17 +98,30 @@ def _failed_result(
     }
 
 
+_TRANSIENT_CONNECTION_MAX_RETRIES = 2
+
+
 def _retry_connection_failure(task, exc: Exception) -> None:
-    retries = getattr(getattr(task, "request", None), "retries", 0) or 0
-    countdown = min(5 * (2**retries), 60)
-    raise task.retry(exc=exc, countdown=countdown, max_retries=2)
+    total_retries = getattr(getattr(task, "request", None), "retries", 0) or 0
+    wait_retries = min(coordination_wait_retries(task), total_retries)
+    failure_retries = total_retries - wait_retries
+    countdown = min(5 * (2**failure_retries), 60)
+    raise task.retry(
+        exc=exc,
+        countdown=countdown,
+        max_retries=wait_retries + _TRANSIENT_CONNECTION_MAX_RETRIES,
+    )
 
 
 @celery_app.task(
     bind=True,
     name=BOOTSTRAP_BALANCED_MARKET_RS_TASK_NAME,
     soft_time_limit=7200,
-    max_retries=2,
+    max_retries=_TRANSIENT_CONNECTION_MAX_RETRIES,
+)
+@serialized_market_workload(
+    "bootstrap_balanced_market_rs",
+    transient_db_max_retries=_TRANSIENT_CONNECTION_MAX_RETRIES,
 )
 def bootstrap_balanced_market_rs(
     self,
@@ -162,8 +178,12 @@ def bootstrap_balanced_market_rs(
         if isinstance(exc, _TRANSIENT_CONNECTION_ERRORS) or (
             is_transient_database_error(exc)
         ):
-            _retry_connection_failure(self, exc)
-            raise AssertionError("unreachable") from exc
+            try:
+                _retry_connection_failure(self, exc)
+            except (MaxRetriesExceededError, *_TRANSIENT_CONNECTION_ERRORS, DBAPIError):
+                pass
+            else:
+                raise AssertionError("unreachable") from exc
         mark_market_activity_failed(
             db,
             market=market_code,
@@ -178,35 +198,20 @@ def bootstrap_balanced_market_rs(
         db.close()
 
 
-@celery_app.task(
-    bind=True,
-    name="app.tasks.market_rs_tasks.calculate_market_rs_snapshot",
-    soft_time_limit=3600,
-    max_retries=2,
+@serialized_market_workload(
+    "calculate_market_rs_snapshot",
+    transient_db_max_retries=_TRANSIENT_CONNECTION_MAX_RETRIES,
 )
-def calculate_market_rs_snapshot(
+def _calculate_market_rs_snapshot_serialized(
     self,
+    *,
     market: str,
     calculation_date: str | None = None,
     formula_version: str = BALANCED_RS_FORMULA_VERSION,
     activity_lifecycle: str | None = None,
     rebuild_incompatible: bool = True,
 ) -> dict[str, object]:
-    """Idempotently publish one exact-date balanced Market RS snapshot."""
-    raw_market = "" if market is None else str(market).strip().upper()
-    try:
-        market_code = normalize_market(market)
-        if market_code == "SHARED":
-            raise ValueError("Canonical Market RS requires an explicit market")
-    except ValueError as exc:
-        return _failed_result(
-            market=raw_market or "SHARED",
-            as_of_date=str(calculation_date),
-            formula_version=formula_version,
-            reason_code="invalid_market",
-            diagnostics={"error": str(exc)},
-        )
-
+    market_code = market
     calendar = get_market_calendar_service()
     try:
         as_of_date = (
@@ -292,7 +297,7 @@ def calculate_market_rs_snapshot(
             "calculate_market_rs_snapshot",
             exc,
             logger=logger,
-            max_retries=2,
+            max_retries=_TRANSIENT_CONNECTION_MAX_RETRIES,
         )
         return _failed_result(
             market=market_code,
@@ -316,3 +321,42 @@ def calculate_market_rs_snapshot(
         )
     finally:
         db.close()
+
+
+@celery_app.task(
+    bind=True,
+    name="app.tasks.market_rs_tasks.calculate_market_rs_snapshot",
+    soft_time_limit=3600,
+    max_retries=_TRANSIENT_CONNECTION_MAX_RETRIES,
+)
+def calculate_market_rs_snapshot(
+    self,
+    market: str,
+    calculation_date: str | None = None,
+    formula_version: str = BALANCED_RS_FORMULA_VERSION,
+    activity_lifecycle: str | None = None,
+    rebuild_incompatible: bool = True,
+) -> dict[str, object]:
+    """Idempotently publish one exact-date balanced Market RS snapshot."""
+    raw_market = "" if market is None else str(market).strip().upper()
+    try:
+        market_code = normalize_market(market)
+        if market_code == "SHARED":
+            raise ValueError("Canonical Market RS requires an explicit market")
+    except ValueError as exc:
+        return _failed_result(
+            market=raw_market or "SHARED",
+            as_of_date=str(calculation_date),
+            formula_version=formula_version,
+            reason_code="invalid_market",
+            diagnostics={"error": str(exc)},
+        )
+
+    return _calculate_market_rs_snapshot_serialized(
+        self,
+        market=market_code,
+        calculation_date=calculation_date,
+        formula_version=formula_version,
+        activity_lifecycle=activity_lifecycle,
+        rebuild_incompatible=rebuild_incompatible,
+    )

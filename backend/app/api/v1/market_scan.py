@@ -48,7 +48,6 @@ DEFAULT_KEY_MARKETS = key_market_watchlist_defaults("US")
 def get_daily_snapshot(
     request: Request,
     market: str = Query("US", description="Market code (e.g. US, HK, JP, TW)"),
-    db: Session = Depends(get_db),
     uow: Any = Depends(get_uow),
     use_case: Any = Depends(get_get_scan_results_use_case),
 ):
@@ -66,20 +65,22 @@ def get_daily_snapshot(
             detail=f"Unsupported market '{market}'. Expected one of: {supported}.",
         )
 
-    # Keyed on the latest scan run and the late breadth/exposure outputs:
-    # publishing either switches the key, so cached snapshots invalidate
-    # immediately (TTL is just a backstop).
-    scan = latest_completed_scan(db, code)
-    cache_key = daily_snapshot_cache_key(
-        code,
-        scan.scan_id if scan else None,
-        derived_outputs=derived_outputs_version(db, code),
-    )
+    # One session for the whole request: the cache key's reads and every
+    # section of a build share it, so the feature store probes the scan's run
+    # once instead of once per section.
+    with uow:
+        db = uow.session
+        # Keyed on the latest scan run and the late breadth/exposure outputs:
+        # publishing either switches the key, so cached snapshots invalidate
+        # immediately (TTL is just a backstop).
+        scan = latest_completed_scan(db, code)
+        cache_key = daily_snapshot_cache_key(
+            code,
+            scan.scan_id if scan else None,
+            derived_outputs=derived_outputs_version(db, code),
+        )
 
-    def build_payload_json() -> str:
-        # One session for every section, so the feature store probes the
-        # scan's run once instead of once per section.
-        with uow:
+        def build_payload_json() -> str:
             payload = build_daily_snapshot_payload(
                 db,
                 market=code,
@@ -88,10 +89,10 @@ def get_daily_snapshot(
                 uow=uow,
                 scan_results_use_case=use_case,
             )
-        DailySnapshotResponse.model_validate(payload)
-        return serialize_daily_snapshot_payload(payload)
+            DailySnapshotResponse.model_validate(payload)
+            return serialize_daily_snapshot_payload(payload)
 
-    payload_json, etag = get_or_build_daily_snapshot(cache_key, build_payload_json)
+        payload_json, etag = get_or_build_daily_snapshot(cache_key, build_payload_json)
     return etag_json_response(
         request, payload_json, etag, cache_control="private, max-age=60"
     )

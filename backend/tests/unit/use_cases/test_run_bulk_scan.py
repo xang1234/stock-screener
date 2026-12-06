@@ -6,8 +6,6 @@ No DB, no Redis, no Celery — pure domain logic testing.
 from __future__ import annotations
 
 from datetime import date
-import time
-from threading import Lock
 
 import pytest
 
@@ -741,65 +739,29 @@ class TestRunBulkScanHappyPath:
             (4, 2, 1),
         ]
 
-    @pytest.mark.parametrize("parallel_workers", [1, 4])
-    def test_duplicate_symbols_are_accounted_per_input_position(
-        self, parallel_workers
-    ):
+    def test_duplicate_input_symbols_are_scanned_once(self):
+        """A scan holds one row per symbol, so a repeated input is one stock."""
         scan_repo = FakeScanRepository()
         scan_repo.scans["s1"] = _make_scan("s1")
         result_repo = FakeScanResultRepository()
         uow = FakeUnitOfWork(scans=scan_repo, scan_results=result_repo)
-        progress = FakeProgressSink()
+        scanner = FakeScanner()
 
-        class DuplicateAwareScanner:
-            def __init__(self):
-                self._lock = Lock()
-                self._aapl_calls = 0
-
-            def get_merged_requirements(self, screener_names, criteria=None):
-                return {"needs": "price+fundamentals"}
-
-            def scan_stock_multi(self, symbol, screener_names, **_):
-                if symbol == "AAPL":
-                    with self._lock:
-                        self._aapl_calls += 1
-                        call_number = self._aapl_calls
-                    if parallel_workers > 1 and call_number == 1:
-                        time.sleep(0.05)
-                    if call_number == 2:
-                        return {"error": "duplicate failed independently"}
-                return {
-                    "composite_score": 80,
-                    "rating": "Buy",
-                    "passes_template": True,
-                }
-
-        result = RunBulkScanUseCase(
-            scanner=DuplicateAwareScanner(),
-            data_provider=FakeStockDataProvider(),
-        ).execute(
+        result = _make_use_case(scanner).execute(
             uow,
             RunBulkScanCommand(
-                scan_id="s1",
-                symbols=["AAPL", "aapl", "MSFT"],
-                chunk_size=3,
-                cache_only=True,
-                parallel_workers=parallel_workers,
+                scan_id="s1", symbols=["AAA", "BBB", "aaa"], chunk_size=2
             ),
-            progress,
+            FakeProgressSink(),
             FakeCancellationToken(),
         )
 
-        assert result.total_scanned == 3
-        assert result.passed == 2
-        assert result.failed == 1
-        assert [
-            symbol for _scan_id, symbol, _result in result_repo._persisted_results
-        ] == ["AAPL", "MSFT"]
-        assert [
-            (event.current, event.passed, event.failed)
-            for event in progress.events
-        ] == [(3, 2, 1)]
+        assert scanner.calls == ["AAA", "BBB"]
+        assert [symbol for _, symbol, _ in result_repo._persisted_results] == [
+            "AAA", "BBB",
+        ]
+        assert (result.total_scanned, result.passed) == (2, 2)
+        assert scan_repo.scans["s1"].total_stocks == 2
 
     def test_parallel_workers_open_one_compute_runner_per_scan(self):
         scan_repo = FakeScanRepository()
@@ -1129,15 +1091,17 @@ class TestResume:
         assert result.total_scanned == 4  # total including resumed
         assert result.status == ScanStatus.COMPLETED.value
 
-    def test_resume_preserves_passed_count(self):
-        """On resume, the passed counter should include prior passes."""
+    def test_resume_counts_prior_passes_from_persisted_rows(self):
+        """A crash leaves passed_stocks unwritten; the persisted rows hold the truth."""
         scan_repo = FakeScanRepository()
         scan = _make_scan("s1")
-        scan.passed_stocks = 5  # 5 passed in the previous partial run
+        scan.passed_stocks = None
         scan_repo.scans["s1"] = scan
 
         result_repo = FakeScanResultRepository()
-        result_repo._persisted_results = [("s1", f"SYM{i}", {}) for i in range(10)]
+        result_repo._persisted_results = [
+            ("s1", f"SYM{i}", {"passes_template": i < 5}) for i in range(10)
+        ]
         uow = FakeUnitOfWork(scans=scan_repo, scan_results=result_repo)
 
         # Scanner returns 2 more passing symbols
@@ -1178,6 +1142,106 @@ class TestResume:
 
         assert scanner.calls == []
         assert result.status == ScanStatus.COMPLETED.value
+
+    def test_resume_scans_only_symbols_without_a_persisted_row(self):
+        """BBB errored last run, so it has no row; CCC after it does."""
+        scan_repo = FakeScanRepository()
+        scan_repo.scans["s1"] = _make_scan("s1")
+        result_repo = FakeScanResultRepository()
+        result_repo._persisted_results = [
+            ("s1", "AAA", {"passes_template": True}),
+            ("s1", "CCC", {"passes_template": True}),
+        ]
+        uow = FakeUnitOfWork(scans=scan_repo, scan_results=result_repo)
+        scanner = FakeScanner()
+        progress = FakeProgressSink()
+
+        result = _make_use_case(scanner).execute(
+            uow,
+            RunBulkScanCommand(scan_id="s1", symbols=["AAA", "BBB", "CCC", "DDD"]),
+            progress,
+            FakeCancellationToken(),
+        )
+
+        assert scanner.calls == ["BBB", "DDD"]
+        assert sorted(symbol for _, symbol, _ in result_repo._persisted_results) == [
+            "AAA", "BBB", "CCC", "DDD",
+        ]
+        assert (result.total_scanned, result.passed) == (4, 4)
+        assert [(event.current, event.total) for event in progress.events] == [(4, 4)]
+
+    def test_crash_then_resume_finishes_with_the_true_passed_count(self):
+        scan_repo = FakeScanRepository()
+        scan_repo.scans["s1"] = _make_scan("s1")
+        result_repo = FakeScanResultRepository()
+        not_passing = {
+            "C": {
+                "composite_score": 40.0,
+                "rating": "Pass",
+                "passes_template": False,
+                "current_price": 10.0,
+            }
+        }
+        cmd = RunBulkScanCommand(
+            scan_id="s1", symbols=["A", "B", "C", "D", "E", "F"], chunk_size=2
+        )
+
+        class _WorkerLost(FakeProgressSink):
+            def emit(self, event):
+                raise RuntimeError("worker lost")
+
+        with pytest.raises(RuntimeError, match="worker lost"):
+            _make_use_case(FakeScanner(results=not_passing)).execute(
+                FakeUnitOfWork(scans=scan_repo, scan_results=result_repo),
+                cmd,
+                _WorkerLost(),
+                FakeCancellationToken(),
+            )
+        # The scan list reads passed_stocks; it covers the chunk already persisted.
+        assert scan_repo.scans["s1"].passed_stocks == 2
+
+        resumed_scanner = FakeScanner(results=not_passing)
+        result = _make_use_case(resumed_scanner).execute(
+            FakeUnitOfWork(scans=scan_repo, scan_results=result_repo),
+            cmd,
+            FakeProgressSink(),
+            FakeCancellationToken(),
+        )
+
+        assert resumed_scanner.calls == ["C", "D", "E", "F"]
+        assert result.passed == 5
+        assert scan_repo.scans["s1"].passed_stocks == 5
+
+    def test_cancel_issued_while_a_chunk_computes_is_honoured(self):
+        """Per-chunk progress writes must not overwrite a user's cancel."""
+        scan_repo = FakeScanRepository()
+        scan_repo.scans["s1"] = _make_scan("s1")
+        result_repo = FakeScanResultRepository()
+
+        class _CancelFromApiDuringC(FakeScanner):
+            def scan_stock_multi(self, symbol, *args, **kwargs):
+                if symbol == "C":
+                    scan_repo.scans["s1"].status = ScanStatus.CANCELLED.value
+                return super().scan_stock_multi(symbol, *args, **kwargs)
+
+        class _ReadsScanStatus(FakeCancellationToken):
+            def is_cancelled(self):
+                return scan_repo.scans["s1"].status == ScanStatus.CANCELLED.value
+
+        result = _make_use_case(_CancelFromApiDuringC()).execute(
+            FakeUnitOfWork(scans=scan_repo, scan_results=result_repo),
+            RunBulkScanCommand(
+                scan_id="s1", symbols=["A", "B", "C", "D", "E", "F"], chunk_size=2
+            ),
+            FakeProgressSink(),
+            _ReadsScanStatus(),
+        )
+
+        assert result.status == ScanStatus.CANCELLED.value
+        assert scan_repo.scans["s1"].status == ScanStatus.CANCELLED.value
+        assert [symbol for _, symbol, _ in result_repo._persisted_results] == [
+            "A", "B", "C", "D",
+        ]
 
 
 class TestErrorHandling:
@@ -1398,16 +1462,15 @@ class TestChunkPipeline:
         cancel_after=None,
         cancel_on_progress=False,
         already_done=(),
-        passed_before=0,
         in_process=False,
     ):
         journal: list = []
         scan_repo = _JournalingScanRepository(journal)
-        scan = _make_scan("s1")
-        scan.passed_stocks = passed_before
-        scan_repo.scans["s1"] = scan
+        scan_repo.scans["s1"] = _make_scan("s1")
         result_repo = _JournalingScanResultRepository(journal)
-        result_repo._persisted_results = [("s1", symbol, {}) for symbol in already_done]
+        result_repo._persisted_results = [
+            ("s1", symbol, {"passes_template": True}) for symbol in already_done
+        ]
         uow = FakeUnitOfWork(scans=scan_repo, scan_results=result_repo)
         progress = FakeProgressSink()
         scanner_results = {"C": {"error": "No data available"}}
@@ -1549,7 +1612,6 @@ class TestChunkPipeline:
             ["A", "B", "C", "D", "E", "F"],
             chunk_size=2,
             already_done=("A", "B"),
-            passed_before=2,
         )
 
         assert [entry for entry in journal if entry[0] == "submit"] == [

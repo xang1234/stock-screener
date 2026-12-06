@@ -134,10 +134,16 @@ def get_compare_feature_runs_use_case() -> CompareFeatureRunsUseCase:
 
 
 def get_build_daily_snapshot_use_case() -> BuildDailyFeatureSnapshotUseCase:
+    from app.config import settings
     from app.infra.tasks.scan_compute_pool import process_stock_scan_batch_runner
     from app.services.bootstrap_cache_coverage import (
         evaluate_bootstrap_cache_coverage,
     )
+    from app.services.feature_run_group_enrichment import (
+        FeatureRunGroupEnrichmentService,
+    )
+    from app.services.group_rank_snapshot_reader import GroupRankSnapshotReader
+    from app.services.market_taxonomy_service import get_market_taxonomy_service
     from app.use_cases.feature_store.build_daily_snapshot import (
         BuildDailyFeatureSnapshotUseCase,
     )
@@ -151,6 +157,12 @@ def get_build_daily_snapshot_use_case() -> BuildDailyFeatureSnapshotUseCase:
         market_rs_reader=runtime.market_rs_reader(),
         bootstrap_coverage_evaluator=evaluate_bootstrap_cache_coverage,
         scan_batch_runner_factory=process_stock_scan_batch_runner,
+        group_metadata_loader=FeatureRunGroupEnrichmentService(
+            session_factory=runtime.session_factory(),
+            taxonomy_service=get_market_taxonomy_service(),
+            snapshot_reader=GroupRankSnapshotReader(),
+            batch_size=settings.feature_metadata_repair_batch_size,
+        ),
     )
 
 

@@ -12,13 +12,16 @@ to ensure only one task fetches external data at a time.
 import logging
 import re
 from datetime import datetime, timezone
+from functools import partial
 from typing import Callable, List, Optional
 
 from celery.exceptions import SoftTimeLimitExceeded
+from sqlalchemy import func, select, update
 
 from ..celery_app import celery_app
 from ..config import settings
 from ..database import SessionLocal, is_corruption_error, safe_rollback
+from ..models.stock_universe import StockUniverse
 from ..services.benchmark_registry_service import benchmark_registry
 from ..services.cache_manager import CacheManager
 from ..services.failed_price_retry_runner import (
@@ -107,8 +110,6 @@ def _active_benchmark_markets(db, scope_market: Optional[str] = None) -> List[st
     beat entries call warm_spy_cache in parallel. Unknown scopes fall
     back to US (safe default that keeps legacy SPY consumers working).
     """
-    from ..models.stock_universe import StockUniverse
-
     supported = set(benchmark_registry.supported_markets())
     if scope_market is not None:
         scoped = scope_market.upper()
@@ -397,8 +398,6 @@ def warm_spy_cache(market: Optional[str] = None):
 
 def _universe_rows(db) -> list[tuple[str, bool, str]]:
     """(SYMBOL, is_active, MARKET) for every universe row in every market."""
-    from ..models.stock_universe import StockUniverse
-
     return [
         (str(symbol).strip().upper(), bool(is_active), str(market or "US").strip().upper())
         for symbol, is_active, market in db.query(
@@ -550,7 +549,6 @@ def weekly_full_refresh(self, market: str | None = None):
     failed_symbols = []
 
     try:
-        from ..models.stock_universe import StockUniverse
         cache_manager = CacheManager(db)
         bulk_fetcher = BulkDataFetcher()
 
@@ -891,6 +889,61 @@ def _classify_no_data_failure(error_message: str) -> bool:
     return is_no_data_price_failure(error_message)
 
 
+def _record_fetch_outcomes(
+    db,
+    stock_universe_service,
+    successes: List[str],
+    failures: List[str],
+    *,
+    no_data: set[str],
+    threshold: int,
+) -> List[str]:
+    """Write a batch's fetch outcomes in a few statements; return the symbols deactivated.
+
+    Only no-data failures that reach ``threshold`` go one by one, through the
+    service that records their status transition.
+    """
+    now = datetime.utcnow()
+    if successes:
+        db.execute(
+            update(StockUniverse)
+            .where(StockUniverse.symbol.in_(successes))
+            .values(last_fetch_success_at=now, consecutive_fetch_failures=0)
+        )
+    failure_count = func.coalesce(StockUniverse.consecutive_fetch_failures, 0)
+    candidates = no_data.intersection(failures)
+    due = set(
+        db.scalars(
+            select(StockUniverse.symbol).where(
+                StockUniverse.symbol.in_(candidates),
+                StockUniverse.active_filter(),
+                failure_count + 1 >= threshold,
+            )
+        )
+    ) if candidates else set()
+    counted = [symbol for symbol in failures if symbol not in due]
+    if counted:
+        db.execute(
+            update(StockUniverse)
+            .where(StockUniverse.symbol.in_(counted))
+            .values(last_fetch_failure_at=now, consecutive_fetch_failures=failure_count + 1)
+        )
+    deactivated = [
+        symbol
+        for symbol in sorted(due)
+        if stock_universe_service.record_fetch_failure(
+            db,
+            symbol,
+            reason="No-data provider response after consecutive fetch failures",
+            trigger_source="price_refresh",
+            no_data=True,
+            deactivate_threshold=threshold,
+        )["deactivated"]
+    ]
+    db.flush()
+    return deactivated
+
+
 def _track_symbol_failures(
     price_cache,
     successes: List[str],
@@ -901,67 +954,72 @@ def _track_symbol_failures(
     """
     Track per-symbol fetch failures and auto-deactivate persistently failing symbols.
 
-    Symbols that fail 5+ consecutive refreshes with no-data/delisted indicators
-    transition to inactive_no_data to stop wasting provider traffic.
+    Symbols whose consecutive fetch failures reach SYMBOL_FAILURE_THRESHOLD on
+    a no-data/delisted provider response transition to inactive_no_data to stop
+    wasting provider traffic.
 
     Args:
-        price_cache: PriceCacheService instance
+        price_cache: PriceCacheService instance (supplies the threshold)
         successes: Symbols that fetched successfully this batch
         failures: Symbols that failed this batch
         db: Optional SQLAlchemy session (if None, opens a new one)
     """
-    if not successes and not failures:
+    norm_successes = list(dict.fromkeys(
+        symbol.strip().upper() for symbol in successes if symbol and symbol.strip()
+    ))
+    norm_failures = list(dict.fromkeys(
+        symbol.strip().upper() for symbol in failures if symbol and symbol.strip()
+    ))
+    if not norm_successes and not norm_failures:
         return
 
-    failure_details = failure_details or {}
+    norm_details = {
+        symbol.strip().upper(): message
+        for symbol, message in (failure_details or {}).items()
+        if symbol and symbol.strip()
+    }
     owns_db = db is None
     if owns_db:
         db = SessionLocal()
 
     try:
-        # Clear failure counters for successful symbols
-        stock_universe_service = get_stock_universe_service()
-
+        record = partial(
+            _record_fetch_outcomes,
+            db,
+            get_stock_universe_service(),
+            no_data={
+                symbol for symbol in norm_failures
+                if _classify_no_data_failure(norm_details.get(symbol, ""))
+            },
+            threshold=price_cache.SYMBOL_FAILURE_THRESHOLD,
+        )
         skipped_corrupt_symbols: List[str] = []
 
-        for symbol in successes:
-            price_cache.clear_symbol_failure(symbol)
-            try:
-                with db.begin_nested():
-                    stock_universe_service.record_fetch_success(db, symbol)
-                    db.flush()
-            except Exception as exc:
-                if not is_corruption_error(exc):
-                    raise
-                skipped_corrupt_symbols.append(symbol)
-                db.expire_all()
-
-        deactivated = []
-        for symbol in failures:
-            count = price_cache.record_symbol_failure(symbol)
-            try:
-                with db.begin_nested():
-                    details = stock_universe_service.record_fetch_failure(
-                        db,
-                        symbol,
-                        reason=(
-                            "Repeated no-data provider responses"
-                            if _classify_no_data_failure(failure_details.get(symbol, ""))
-                            else "Repeated provider fetch failures"
-                        ),
-                        trigger_source="price_refresh",
-                        no_data=_classify_no_data_failure(failure_details.get(symbol, "")),
-                        deactivate_threshold=price_cache.SYMBOL_FAILURE_THRESHOLD,
-                    )
-                    db.flush()
-            except Exception as exc:
-                if not is_corruption_error(exc):
-                    raise
-                skipped_corrupt_symbols.append(symbol)
-                db.expire_all()
-                continue
-            if count >= price_cache.SYMBOL_FAILURE_THRESHOLD and details.get("deactivated"):
-                deactivated.append(symbol)
+        # One savepoint for the batch: a PostgreSQL backend caches only 64
+        # subtransactions, so one per symbol overflows to pg_subtrans.
+        try:
+            with db.begin_nested():
+                deactivated = record(norm_successes, norm_failures)
+        except Exception as exc:
+            if not is_corruption_error(exc):
+                raise
+            # Find the rows the database cannot write by retrying one by one.
+            db.expire_all()
+            deactivated = []
+            single_batches = [
+                (symbol, ([symbol], [])) for symbol in norm_successes
+            ] + [
+                (symbol, ([], [symbol])) for symbol in norm_failures
+            ]
+            for symbol, batch in single_batches:
+                try:
+                    with db.begin_nested():
+                        deactivated += record(*batch)
+                except Exception as symbol_exc:
+                    if not is_corruption_error(symbol_exc):
+                        raise
+                    skipped_corrupt_symbols.append(symbol)
+                    db.expire_all()
 
         try:
             db.commit()
@@ -971,7 +1029,7 @@ def _track_symbol_failures(
             logger.warning(
                 "Skipping stock_universe fetch tracking commit for %d symbols due to database "
                 "corruption signature: %s",
-                len(successes) + len(failures),
+                len(norm_successes) + len(norm_failures),
                 exc,
             )
             safe_rollback(db)
@@ -1066,8 +1124,6 @@ def _group_symbols_by_market(symbols: List[str]) -> List[tuple]:
     repair); an unscoped fetch defaults to the US plan. Falls back to a single
     unscoped group when the universe lookup fails.
     """
-    from ..models.stock_universe import StockUniverse
-
     try:
         db = SessionLocal()
         try:
@@ -1606,122 +1662,44 @@ def cleanup_old_price_data(self, keep_years: int = 5):
         db.close()
 
 
-@celery_app.task(bind=True, name='app.tasks.cache_tasks.prewarm_chart_cache_for_scan')
-def prewarm_chart_cache_for_scan(self, scan_id: str, top_n: int = 50):
-    """
-    Pre-warm chart cache for top results after a scan completes.
+@celery_app.task(name='app.tasks.cache_tasks.prewarm_chart_cache_for_scan')
+def prewarm_chart_cache_for_scan(scan_id: str, top_n: int = 50):
+    """Copy the top N results' stored prices into Redis after a scan completes.
 
-    This task is triggered after a scan completes to warm the price
-    cache for the top N results, so charts load instantly when
-    users view the scan results.
-
-    Args:
-        scan_id: UUID of completed scan
-        top_n: Number of top results to warm (default: 50)
-
-    Returns:
-        Dict with warming statistics
+    Runs on the general queue, so it never calls a price provider: the
+    cache-only read serves what the database holds and copies fresh rows into
+    the scan market's Redis namespace.
     """
     from ..infra.db.composite_rank import composite_rank_order
-    from ..models.scan_result import ScanResult
+    from ..models.scan_result import Scan, ScanResult
     from ..wiring.bootstrap import get_price_cache
 
-    logger.info("=" * 80)
-    logger.info(f"TASK: Pre-warming Chart Cache for Scan {scan_id}")
-    logger.info(f"Top {top_n} results will be warmed")
-    logger.info(f"Timestamp: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-    logger.info("=" * 80)
-
     db = SessionLocal()
-
     try:
-        # Get top N results ordered by composite score
-        top_results = db.query(ScanResult.symbol).filter(
-            ScanResult.scan_id == scan_id
-        ).order_by(
-            *composite_rank_order(ScanResult)
-        ).limit(top_n).all()
-
-        symbols = [r.symbol for r in top_results]
-
-        if not symbols:
-            logger.warning(f"No results found for scan {scan_id}")
-            return {
-                'scan_id': scan_id,
-                'warmed': 0,
-                'message': 'No scan results found',
-                'completed_at': datetime.now().isoformat()
-            }
-
-        logger.info(f"Warming chart cache for {len(symbols)} symbols: {symbols[:5]}...")
-
-        # Use PriceCacheService to warm the cache
-        price_cache = get_price_cache()
-        warmed = 0
-        failed = 0
-        already_cached = 0
-
-        # Process symbols with rate limiting to avoid overwhelming yfinance
-        for i, symbol in enumerate(symbols):
-            try:
-                # Check if already cached
-                cache_stats = price_cache.get_cache_stats(symbol)
-                if cache_stats.get('redis_cached'):
-                    already_cached += 1
-                    logger.debug(f"✓ {symbol}: Already cached")
-                    continue
-
-                # Fetch and cache (6mo period for charts)
-                data = price_cache.get_price_data(symbol, period='6mo')
-                if data is not None and not data.empty:
-                    warmed += 1
-                    logger.debug(f"✓ {symbol}: Warmed ({len(data)} rows)")
-                else:
-                    failed += 1
-                    logger.warning(f"✗ {symbol}: No data returned")
-
-            except Exception as e:
-                failed += 1
-                logger.warning(f"✗ {symbol}: Error - {e}")
-
-            # Update progress
-            progress = ((i + 1) / len(symbols)) * 100
-            self.update_state(
-                state='PROGRESS',
-                meta={
-                    'current': i + 1,
-                    'total': len(symbols),
-                    'percent': progress,
-                    'warmed': warmed,
-                    'failed': failed,
-                    'already_cached': already_cached
-                }
-            )
-
-        logger.info("=" * 80)
-        logger.info(f"✓ Chart cache warming completed for scan {scan_id}")
-        logger.info(f"  Warmed: {warmed}, Already Cached: {already_cached}, Failed: {failed}")
-        logger.info("=" * 80)
-
-        return {
-            'scan_id': scan_id,
-            'warmed': warmed,
-            'failed': failed,
-            'already_cached': already_cached,
-            'total': len(symbols),
-            'completed_at': datetime.now().isoformat()
-        }
-
-    except Exception as e:
-        logger.error(f"Error in prewarm_chart_cache_for_scan task: {e}", exc_info=True)
-        return {
-            'scan_id': scan_id,
-            'error': str(e),
-            'timestamp': datetime.now().isoformat()
-        }
-
+        market = db.query(Scan.universe_market).filter(Scan.scan_id == scan_id).scalar()
+        symbols = [
+            row.symbol
+            for row in db.query(ScanResult.symbol)
+            .filter(ScanResult.scan_id == scan_id)
+            .order_by(*composite_rank_order(ScanResult))
+            .limit(top_n)
+        ]
     finally:
         db.close()
+
+    prices = get_price_cache().get_many(symbols, period="2y", market=market, cache_only=True)
+    cached = sum(1 for frame in prices.values() if frame is not None and not frame.empty)
+    logger.info(
+        "Chart cache prewarm for scan %s (%s): %d of %d symbols cached",
+        scan_id, market, cached, len(symbols),
+    )
+    return {
+        'scan_id': scan_id,
+        'market': market,
+        'cached': cached,
+        'total': len(symbols),
+        'completed_at': datetime.now().isoformat(),
+    }
 
 
 @celery_app.task(bind=True, name='app.tasks.cache_tasks.cleanup_orphaned_scans')

@@ -95,8 +95,9 @@ class _FakeTask:
 
 
 class _FakeUseCase:
-    def __init__(self) -> None:
+    def __init__(self, group_metadata: dict | None = None) -> None:
         self.received_cmd = None
+        self.group_metadata = group_metadata
 
     def execute(self, *, uow, cmd, progress, cancel):
         self.received_cmd = cmd
@@ -112,6 +113,7 @@ class _FakeUseCase:
             dq_passed=True,
             warnings=(),
             failure_diagnostics={},
+            group_metadata=self.group_metadata,
         )
 
 
@@ -735,6 +737,7 @@ def test_build_daily_snapshot_can_defer_ibd_metadata_enrichment():
             skip_ibd_metadata_enrichment=True,
         )
 
+    assert fake_use_case.received_cmd.skip_group_metadata_enrichment is True
     assert result["status"] == "published"
     assert result["auto_scan_id"] == "auto-scan-001"
     assert result["metadata_refresh"] == {
@@ -749,6 +752,45 @@ def test_build_daily_snapshot_can_defer_ibd_metadata_enrichment():
         criteria=get_default_scan_profile("US")["criteria"],
         composite_method=get_default_scan_profile("US")["composite_method"],
     )
+
+
+def test_build_daily_snapshot_keeps_group_metadata_written_before_publish():
+    """Break caught: rewriting every published row that already carries its group fields."""
+    pre_publish_stats = {
+        "run_id": 11,
+        "ranking_date": "2026-03-16",
+        "total_rows": 2,
+        "updated_rows": 2,
+        "missing_industry_rows": 0,
+        "missing_rank_rows": 0,
+        "rs_formula_version": BALANCED_RS_FORMULA_VERSION,
+    }
+
+    with _snapshot_task_patches(
+        _FakeUseCase(group_metadata=pre_publish_stats)
+    ), patch(
+        "app.interfaces.tasks.feature_store_tasks._enrich_feature_run_with_ibd_metadata",
+        side_effect=AssertionError("rows were enriched before publication"),
+    ) as mock_enrich:
+        result = _TASK_BODY(_FakeTask(), as_of_date_str="2026-03-16")
+
+    assert result["status"] == "published"
+    assert result["metadata_refresh"] == pre_publish_stats
+    mock_enrich.assert_not_called()
+
+
+def test_build_daily_snapshot_enriches_after_publish_when_group_ranks_were_missing():
+    with _snapshot_task_patches(_FakeUseCase(group_metadata=None)), patch(
+        "app.interfaces.tasks.feature_store_tasks._enrich_feature_run_with_ibd_metadata",
+        return_value={"updated_rows": 2},
+    ) as mock_enrich:
+        result = _TASK_BODY(_FakeTask(), as_of_date_str="2026-03-16")
+
+    mock_enrich.assert_called_once_with(
+        feature_run_id=11,
+        ranking_date=date(2026, 3, 16),
+    )
+    assert result["metadata_refresh"] == {"updated_rows": 2}
 
 
 def test_build_daily_snapshot_static_daily_mode_requires_bulk_prefetch():

@@ -185,7 +185,8 @@ class RunBulkScanUseCase:
         progress: ProgressSink,
         cancel: CancellationToken,
     ) -> RunBulkScanResult:
-        total = len(cmd.symbols)
+        symbols = list(dict.fromkeys(symbol.upper() for symbol in cmd.symbols))
+        total = len(symbols)
         screener_names: list[str] = getattr(scan, "screener_types", None) or [
             "minervini"
         ]
@@ -210,9 +211,12 @@ class RunBulkScanUseCase:
                         exc_info=True,
                     )
 
-        # ── Checkpoint: skip already-persisted results ────────────
-        already_done = uow.scan_results.count_by_scan_id(cmd.scan_id)
-        remaining_symbols = cmd.symbols[already_done:]
+        # ── Checkpoint: skip symbols that already have a row ──────
+        # A symbol that errored has no row, so it is scanned again.
+        persisted_symbols = uow.scan_results.list_symbols_by_scan_id(cmd.scan_id)
+        remaining_symbols = [s for s in symbols if s not in persisted_symbols]
+        already_done = total - len(remaining_symbols)
+        already_passed = uow.scan_results.count_passed_by_scan_id(cmd.scan_id)
         default_market = str(
             getattr(scan, "universe_market", None) or "US"
         ).strip().upper()
@@ -229,13 +233,7 @@ class RunBulkScanUseCase:
                 total,
             )
             if self._market_rs_reader is not None:
-                audits = uow.scan_results.list_rs_audits_by_scan_id(cmd.scan_id)
-                if len(audits) != already_done:
-                    raise RuntimeError(
-                        f"Cannot resume scan {cmd.scan_id}: persisted result count "
-                        "does not match its Market RS audit rows"
-                    )
-                for audit in audits:
+                for audit in uow.scan_results.list_rs_audits_by_scan_id(cmd.scan_id):
                     if not audit.formula_version:
                         raise RuntimeError(
                             f"Cannot resume scan {cmd.scan_id}: {audit.symbol} has "
@@ -273,6 +271,7 @@ class RunBulkScanUseCase:
             cmd.scan_id,
             ScanStatus.RUNNING.value,
             total_stocks=total,
+            passed_stocks=already_passed,
         )
         uow.commit()
 
@@ -289,6 +288,7 @@ class RunBulkScanUseCase:
                 cancel,
                 remaining_symbols=remaining_symbols,
                 already_done=already_done,
+                already_passed=already_passed,
                 total=total,
                 screener_names=screener_names,
                 composite_method=composite_method,
@@ -308,6 +308,7 @@ class RunBulkScanUseCase:
         *,
         remaining_symbols: Sequence[str],
         already_done: int,
+        already_passed: int,
         total: int,
         screener_names: list[str],
         composite_method: str,
@@ -318,9 +319,7 @@ class RunBulkScanUseCase:
     ) -> RunBulkScanResult:
         in_process_runner = SerialStockScanBatchRunner(self._scanner)
         processed = already_done
-        # Restore passed count from the scan record so resume doesn't
-        # lose previously-accumulated passes.
-        passed = getattr(scan, "passed_stocks", 0) or 0
+        passed = already_passed
         failed = 0
         start_time = time.monotonic()
 
@@ -373,6 +372,9 @@ class RunBulkScanUseCase:
                 uow.scan_results.persist_orchestrator_results(
                     cmd.scan_id, chunk_results
                 )
+            # Commits with the chunk's rows. Set on the record rather than via
+            # update_status, which would rewrite status over a user's cancel.
+            scan.passed_stocks = passed
             uow.commit()
 
             elapsed = time.monotonic() - start_time
@@ -561,6 +563,8 @@ class RunBulkScanUseCase:
 
         if pending is not None:
             _finish(*pending)
+            if cancel.is_cancelled():
+                return _cancelled()
 
         # ── Completed ─────────────────────────────────────────────
         uow.scans.update_status(
@@ -569,6 +573,13 @@ class RunBulkScanUseCase:
             passed_stocks=passed,
         )
         uow.commit()
+
+        persisted_scan = uow.scans.get_by_scan_id(cmd.scan_id)
+        if (
+            persisted_scan is not None
+            and getattr(persisted_scan, "status", None) == ScanStatus.CANCELLED.value
+        ):
+            return _cancelled()
 
         logger.info(
             "Scan %s completed: %d scanned, %d passed, %d failed",

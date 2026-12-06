@@ -34,7 +34,6 @@ from ..utils.market_hours import (
     is_market_open, get_eastern_now, EASTERN, MARKET_CLOSE_TIME,
     is_trading_day, get_last_trading_day
 )
-from .cache.price_cache_failure_telemetry import PriceCacheFailureTelemetry
 from .cache.price_cache_freshness import (
     PriceCacheFreshnessPolicy,
     latest_fetch_metadata,
@@ -169,12 +168,6 @@ class PriceCacheService:
             redis_client=self._redis_client,
             metadata_key=WARMUP_METADATA_KEY,
             heartbeat_key=WARMUP_HEARTBEAT_KEY,
-        )
-        self._failure_telemetry = PriceCacheFailureTelemetry(
-            logger=logger,
-            redis_client=self._redis_client,
-            key_template=self.SYMBOL_FAILURE_KEY,
-            ttl_seconds=self.SYMBOL_FAILURE_TTL,
         )
 
     def get_historical_data(
@@ -2785,21 +2778,6 @@ class PriceCacheService:
 
         return stats
 
-    # --- Symbol failure tracking for auto-deactivation of delisted symbols ---
-
-    SYMBOL_FAILURE_KEY = "cache:symbol_failures:{symbol}"
+    # Consecutive fetch failures (stock_universe.consecutive_fetch_failures)
+    # before a no-data failure deactivates a symbol.
     SYMBOL_FAILURE_THRESHOLD = 5
-    SYMBOL_FAILURE_TTL = 86400 * 30  # 30 days
-
-    def record_symbol_failure(self, symbol: str) -> int:
-        """
-        Increment persistent failure counter for a symbol.
-
-        Returns the new failure count. When count >= SYMBOL_FAILURE_THRESHOLD,
-        the caller should deactivate the symbol in stock_universe.
-        """
-        return self._failure_telemetry.record_symbol_failure(symbol)
-
-    def clear_symbol_failure(self, symbol: str) -> None:
-        """Clear failure counter on successful fetch."""
-        self._failure_telemetry.clear_symbol_failure(symbol)

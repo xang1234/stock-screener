@@ -6,16 +6,19 @@ import logging
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import func
+from sqlalchemy import String, func, type_coerce
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from app.analysis.patterns.report import validate_setup_engine_report_payload
-from app.domain.common.query import PageSpec, SortSpec
+from app.domain.common.query import BooleanFilter, PageSpec, SortSpec
 from app.domain.relative_strength import BALANCED_RS_FORMULA_VERSION
 from app.domain.scanning.filter_expression_model import FilterExpression, QuerySpec
 from app.domain.scanning.models import FilterOptions, ResultPage, ScanResultItemDomain
 from app.domain.scanning.ports import ScanResultRepository, ScanResultRsAudit
 from app.infra.db.composite_rank import composite_rank_order
+from app.infra.db.portability import is_postgres, json_text
 from app.infra.query.scan_result_query import (
     apply_filter_expression,
     apply_sort_all,
@@ -312,10 +315,33 @@ class SqlScanResultRepository(ScanResultRepository):
         self._taxonomy_service = taxonomy_service or get_market_taxonomy_service()
 
     def bulk_insert(self, rows: list[dict]) -> int:
-        objects = [ScanResult(**row) for row in rows]
-        self._session.bulk_save_objects(objects)
-        self._session.flush()
-        return len(objects)
+        # Last row wins: Postgres rejects an ON CONFLICT that hits one row twice.
+        unique_rows = list({(row["scan_id"], row["symbol"]): row for row in rows}.values())
+        if not unique_rows:
+            return 0
+        insert = postgresql_insert if is_postgres(self._session) else sqlite_insert
+        batches_by_shape: dict[frozenset[str], list[dict]] = {}
+        for row in unique_rows:
+            batches_by_shape.setdefault(frozenset(row), []).append(row)
+        for keys, batch in batches_by_shape.items():
+            statement = insert(ScanResult)
+            update_cols = {
+                column: statement.excluded[column]
+                for column in keys
+                if column not in ("scan_id", "symbol")
+            }
+            stmt = (
+                statement.on_conflict_do_update(
+                    index_elements=("scan_id", "symbol"),
+                    set_=update_cols,
+                )
+                if update_cols
+                else statement.on_conflict_do_nothing(
+                    index_elements=("scan_id", "symbol"),
+                )
+            )
+            self._session.execute(stmt, batch)
+        return len(unique_rows)
 
     def persist_orchestrator_results(
         self, scan_id: str, results: list[tuple[str, dict]]
@@ -673,18 +699,35 @@ class SqlScanResultRepository(ScanResultRepository):
             or 0
         )
 
+    def list_symbols_by_scan_id(self, scan_id: str) -> frozenset[str]:
+        rows = self._session.query(ScanResult.symbol).filter(ScanResult.scan_id == scan_id)
+        return frozenset(symbol.upper() for (symbol,) in rows)
+
+    def count_passed_by_scan_id(self, scan_id: str) -> int:
+        query = self._session.query(func.count(ScanResult.id)).filter(
+            ScanResult.scan_id == scan_id
+        )
+        passes = FilterExpression(
+            required_conditions=(BooleanFilter("passes_template", True),)
+        )
+        return apply_filter_expression(query, passes).scalar() or 0
+
     def list_rs_audits_by_scan_id(
         self,
         scan_id: str,
     ) -> tuple[ScanResultRsAudit, ...]:
-        rows = (
-            self._session.query(ScanResult.symbol, ScanResult.details)
-            .filter(ScanResult.scan_id == scan_id)
-            .all()
-        )
+        # ->> yields text (or a bare SQLite scalar), not JSON to decode.
+        rows = self._session.query(
+            ScanResult.symbol,
+            type_coerce(json_text(ScanResult.details, ("rs_formula_version",)), String),
+            type_coerce(json_text(ScanResult.details, ("market_rs_run_id",)), String),
+        ).filter(ScanResult.scan_id == scan_id)
         return tuple(
-            ScanResultRsAudit.from_payload(symbol, details)
-            for symbol, details in rows
+            ScanResultRsAudit.from_payload(
+                symbol,
+                {"rs_formula_version": formula_version, "market_rs_run_id": run_id},
+            )
+            for symbol, formula_version, run_id in rows
         )
 
     def query(

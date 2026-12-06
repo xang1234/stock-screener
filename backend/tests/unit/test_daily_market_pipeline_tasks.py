@@ -1310,11 +1310,62 @@ def test_guard_market_rs_accepts_exact_completed_balanced_run():
 # --- The primary benchmark's as-of bar: refetch once, then a bounded re-run ---
 
 
+class _FetchLeases:
+    """In-memory data-fetch lock and workload leases, as Redis holds them."""
+
+    def __init__(self, *busy_markets):
+        self.market_holders = {market: "other-task" for market in busy_markets}
+
+    # DataFetchLock
+    def acquire(self, task_name, task_id, *, market):
+        return True, False
+
+    def renew(self, task_id, *, market):
+        return True
+
+    def release(self, task_id, *, market):
+        return True
+
+    # WorkloadCoordination
+    def acquire_market_workload(self, task_name, task_id, *, market):
+        if market in self.market_holders:
+            return False, False
+        self.market_holders[market] = task_id
+        return True, False
+
+    def renew_market_workload(self, task_id, *, market):
+        return self.market_holders.get(market) == task_id
+
+    def release_market_workload(self, task_id, *, market):
+        return self.market_holders.pop(market, None) == task_id
+
+    def get_market_workload_holder(self, market):
+        return {"task_name": "calculate_daily_breadth", "task_id": self.market_holders[market]}
+
+    def acquire_external_fetch(self, task_name, task_id):
+        return True, False
+
+    def renew_external_fetch(self, task_id):
+        return True
+
+    def release_external_fetch(self, task_id):
+        return True
+
+
+def _patch_fetch_leases(monkeypatch, *busy_markets):
+    leases = _FetchLeases(*busy_markets)
+    monkeypatch.setattr("app.wiring.bootstrap.get_data_fetch_lock", lambda: leases)
+    monkeypatch.setattr("app.wiring.bootstrap.get_workload_coordination", lambda: leases)
+    return leases
+
+
 def _price_rows(monkeypatch, module, rows):
-    """Point the module's SessionLocal at an in-memory StockPrice table.
+    """Point every SessionLocal at an in-memory StockPrice table, with free fetch leases.
 
     ``rows`` are (symbol, date, adj_close). Every ``SessionLocal()`` opens a new
-    connection, so the engine shares one connection across them.
+    connection, so the engine shares one connection across them. The lease
+    fence claims and checks its generation through ``app.database``, so that
+    factory is pointed at the same engine.
     """
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
@@ -1322,13 +1373,16 @@ def _price_rows(monkeypatch, module, rows):
 
     from app.database import Base
     from app.models.stock import StockPrice
+    from app.models.workload_fence import WorkloadFence
 
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool,
     )
-    Base.metadata.create_all(engine, tables=[StockPrice.__table__])
+    Base.metadata.create_all(engine, tables=[StockPrice.__table__, WorkloadFence.__table__])
     session_factory = sessionmaker(bind=engine)
     monkeypatch.setattr(module, "SessionLocal", session_factory)
+    monkeypatch.setattr("app.database.SessionLocal", session_factory)
+    _patch_fetch_leases(monkeypatch)
 
     def insert(symbol, day, adj_close):
         with session_factory() as session:
@@ -1464,6 +1518,68 @@ def test_ensure_benchmark_prices_leaves_a_failed_refresh_for_its_guard(monkeypat
     result = module.ensure_benchmark_prices.run(failed, market="US", as_of_date="2026-03-16")
 
     assert result == {"status": "failed", "error": "boom", "refreshed": 0, "failed": 10}
+    assert fetches == []
+
+
+def test_ensure_benchmark_prices_refetches_only_under_the_external_fetch_lease(monkeypatch):
+    from app.tasks import daily_market_pipeline_tasks as module
+    from app.tasks.lease_renewal import holds_external_fetch_lease
+
+    _price_rows(monkeypatch, module, [])
+    leased = []
+    monkeypatch.setattr(
+        module, "_refetch_prices", lambda market, symbols: leased.append(holds_external_fetch_lease())
+    )
+
+    module.ensure_benchmark_prices.run(
+        {"status": "completed", "refreshed": 10, "total": 10}, market="US", as_of_date="2026-03-16",
+    )
+
+    assert leased == [True]
+
+
+def test_ensure_benchmark_prices_waits_while_another_task_holds_the_market(monkeypatch):
+    from app.tasks import daily_market_pipeline_tasks as module
+
+    _price_rows(monkeypatch, module, [])
+    _patch_fetch_leases(monkeypatch, "US")
+    fetches = []
+    monkeypatch.setattr(module, "_refetch_prices", lambda market, symbols: fetches.append(symbols))
+
+    # Called directly, Celery's retry re-raises the wait reason.
+    with pytest.raises(RuntimeError, match="waiting_for_market_workload:US"):
+        module.ensure_benchmark_prices.run(
+            {"status": "completed", "refreshed": 10, "total": 10}, market="US", as_of_date="2026-03-16",
+        )
+
+    assert fetches == []
+
+
+def test_ensure_benchmark_prices_retries_when_data_fetch_lock_is_busy(monkeypatch):
+    from app.tasks import daily_market_pipeline_tasks as module
+
+    _price_rows(monkeypatch, module, [])
+
+    class _BusyDataFetchLock:
+        def acquire(self, _task_name, _task_id, *, market=None):
+            return False, False
+
+        def get_current_task(self, *, market=None):
+            return {"task_name": "smart_refresh_cache", "task_id": "other-task"}
+
+        def get_current_holder(self, *, market=None):
+            return {"task_name": "smart_refresh_cache", "task_id": "other-task"}
+
+    monkeypatch.setattr("app.wiring.bootstrap.get_data_fetch_lock", lambda: _BusyDataFetchLock())
+    fetches = []
+    monkeypatch.setattr(module, "_refetch_prices", lambda market, symbols: fetches.append(symbols))
+
+    # Must retry rather than returning already_running (which would make guard_price_refresh abort the pipeline).
+    with pytest.raises(RuntimeError, match="waiting_for_data_fetch_lock:us"):
+        module.ensure_benchmark_prices.run(
+            {"status": "completed", "refreshed": 10, "total": 10}, market="US", as_of_date="2026-03-16",
+        )
+
     assert fetches == []
 
 

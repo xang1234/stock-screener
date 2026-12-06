@@ -14,6 +14,7 @@ import abc
 import functools
 from dataclasses import dataclass, field
 from datetime import date
+from decimal import Decimal, InvalidOperation
 from typing import Callable, ContextManager, Mapping, Protocol, Sequence
 
 from app.domain.relative_strength import (
@@ -38,6 +39,32 @@ from .models import (
 # ---------------------------------------------------------------------------
 
 
+def _parse_market_rs_run_id(raw_run_id: object) -> int | None:
+    if raw_run_id is None:
+        return None
+    if isinstance(raw_run_id, bool):
+        raise ValueError(f"Invalid market_rs_run_id: {raw_run_id!r}")
+    if isinstance(raw_run_id, int):
+        return raw_run_id
+    if isinstance(raw_run_id, float):
+        if raw_run_id.is_integer():
+            return int(raw_run_id)
+        raise ValueError(f"Non-integer market_rs_run_id: {raw_run_id!r}")
+    text = str(raw_run_id).strip()
+    if not text:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        try:
+            dec = Decimal(text)
+        except InvalidOperation as exc:
+            raise ValueError(f"Invalid market_rs_run_id: {raw_run_id!r}") from exc
+        if not dec.is_finite() or dec != dec.to_integral_value():
+            raise ValueError(f"Non-integer market_rs_run_id: {raw_run_id!r}")
+        return int(dec)
+
+
 @dataclass(frozen=True)
 class ScanResultRsAudit:
     """Market RS publication identity persisted with one scan-result row."""
@@ -54,8 +81,7 @@ class ScanResultRsAudit:
     ) -> "ScanResultRsAudit":
         details = payload or {}
         formula_version = str(details.get("rs_formula_version") or "").strip()
-        raw_run_id = details.get("market_rs_run_id")
-        run_id = int(raw_run_id) if raw_run_id is not None else None
+        run_id = _parse_market_rs_run_id(details.get("market_rs_run_id"))
         return cls(
             symbol=str(symbol).strip().upper(),
             formula_version=formula_version or None,
@@ -114,6 +140,7 @@ class ScanResultRepository(abc.ABC):
 
     @abc.abstractmethod
     def bulk_insert(self, rows: list[dict]) -> int:
+        """Write rows, replacing any stored row with the same (scan_id, symbol)."""
         ...
 
     @abc.abstractmethod
@@ -122,18 +149,31 @@ class ScanResultRepository(abc.ABC):
     ) -> int:
         """Persist raw orchestrator output, handling field mapping internally.
 
+        A symbol already stored for *scan_id*, or repeated in *results*, keeps
+        one row holding its last result.
+
         Args:
             scan_id: Scan identifier.
             results: ``[(symbol, result_dict), ...]`` pairs from orchestrator.
 
         Returns:
-            Number of results persisted.
+            Number of rows written.
         """
         ...
 
     @abc.abstractmethod
     def count_by_scan_id(self, scan_id: str) -> int:
         """Return the number of results already stored for *scan_id*."""
+        ...
+
+    @abc.abstractmethod
+    def list_symbols_by_scan_id(self, scan_id: str) -> frozenset[str]:
+        """Return the upper-case symbols already stored for *scan_id*."""
+        ...
+
+    @abc.abstractmethod
+    def count_passed_by_scan_id(self, scan_id: str) -> int:
+        """Return how many stored results for *scan_id* pass the template."""
         ...
 
     @abc.abstractmethod

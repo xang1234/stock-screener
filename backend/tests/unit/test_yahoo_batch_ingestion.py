@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from datetime import date, datetime, timedelta
-import sqlite3
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 import pandas as pd
@@ -34,7 +33,6 @@ import app.services.bulk_data_fetcher as bulk_data_fetcher_module
 import app.services.provider_adapters.price_plan_executor as price_plan_executor_module
 from app.services.bulk_data_fetcher import BulkDataFetcher
 from app.services.price_cache_service import PriceCacheService
-from app.services.stock_universe_service import StockUniverseService
 from app.tasks.cache_tasks import (
     _force_refresh_stale_intraday_impl,
     _track_symbol_failures,
@@ -1249,47 +1247,187 @@ def test_get_many_reloads_after_close_if_redis_meta_marks_intraday_stale(monkeyp
     assert float(result["AAPL"]["Close"].iloc[-1]) == 200.0
 
 
-def test_track_symbol_failures_commits_success_only_counter_resets(monkeypatch):
-    engine = create_engine("sqlite:///:memory:")
-    Base.metadata.create_all(engine)
-    TestingSessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+class _ThresholdOnlyPriceCache:
+    """All the failure tracker reads from the price cache: no per-symbol Redis counters."""
 
+    SYMBOL_FAILURE_THRESHOLD = 5
+
+
+_NO_DATA = "Possibly delisted; no data found"
+
+
+def _universe_rows(monkeypatch, rows):
+    """An in-memory universe of (symbol, consecutive_fetch_failures) active rows."""
     import app.tasks.cache_tasks as module
 
-    _patch_cache_tasks_session_factory(monkeypatch, module, TestingSessionLocal)
-
-    db = TestingSessionLocal()
-    db.add(
-        StockUniverse(
-            symbol="AAPL",
-            exchange="NASDAQ",
-            is_active=True,
-            status=UNIVERSE_STATUS_ACTIVE,
-            status_reason="active",
-            consecutive_fetch_failures=2,
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    session_factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    _patch_cache_tasks_session_factory(monkeypatch, module, session_factory)
+    with session_factory() as db:
+        db.add_all(
+            StockUniverse(
+                symbol=symbol,
+                exchange="NASDAQ",
+                is_active=True,
+                status=UNIVERSE_STATUS_ACTIVE,
+                status_reason="active",
+                consecutive_fetch_failures=failures,
+            )
+            for symbol, failures in rows
         )
+        db.commit()
+    return engine, session_factory
+
+
+def _universe_state(session_factory):
+    with session_factory() as db:
+        return {
+            row.symbol: (row.consecutive_fetch_failures, row.status, row.last_fetch_success_at is not None)
+            for row in db.query(StockUniverse)
+        }
+
+
+def test_track_symbol_failures_records_a_large_batch_without_a_savepoint_per_symbol(monkeypatch):
+    successes = [f"OK{i}" for i in range(70)]
+    failures = [f"BAD{i}" for i in range(70)]
+    engine, session_factory = _universe_rows(monkeypatch, [(s, 2) for s in successes + failures])
+    savepoints = []
+    event.listen(engine, "savepoint", lambda _conn, name: savepoints.append(name))
+
+    _track_symbol_failures(
+        _ThresholdOnlyPriceCache(),
+        successes=successes,
+        failures=failures,
+        failure_details={symbol: "HTTP Error 500" for symbol in failures},
     )
-    db.commit()
-    db.close()
 
-    class _StubPriceCache:
-        SYMBOL_FAILURE_THRESHOLD = 5
+    state = _universe_state(session_factory)
+    assert {state[s] for s in successes} == {(0, UNIVERSE_STATUS_ACTIVE, True)}
+    assert {state[s] for s in failures} == {(3, UNIVERSE_STATUS_ACTIVE, False)}
+    # A PostgreSQL backend caches 64 subtransactions; more overflow to pg_subtrans.
+    assert len(savepoints) <= 1
 
-        @staticmethod
-        def clear_symbol_failure(symbol):
-            return None
 
-        @staticmethod
-        def record_symbol_failure(symbol):
-            return 0
+def test_track_symbol_failures_deactivates_no_data_symbols_at_the_threshold(monkeypatch):
+    _engine, session_factory = _universe_rows(monkeypatch, [("DEAD", 4), ("SICK", 3), ("FLAKY", 4)])
 
-    _track_symbol_failures(_StubPriceCache(), successes=["AAPL"], failures=[])
+    _track_symbol_failures(
+        _ThresholdOnlyPriceCache(),
+        successes=[],
+        failures=["DEAD", "SICK", "FLAKY"],
+        failure_details={"DEAD": _NO_DATA, "SICK": _NO_DATA, "FLAKY": "HTTP Error 500"},
+    )
 
-    db = TestingSessionLocal()
-    record = db.query(StockUniverse).filter(StockUniverse.symbol == "AAPL").one()
-    assert record.consecutive_fetch_failures == 0
-    assert record.last_fetch_success_at is not None
-    db.close()
+    assert _universe_state(session_factory) == {
+        "DEAD": (5, UNIVERSE_STATUS_INACTIVE_NO_DATA, False),
+        "SICK": (4, UNIVERSE_STATUS_ACTIVE, False),
+        "FLAKY": (5, UNIVERSE_STATUS_ACTIVE, False),
+    }
+
+
+def test_track_symbol_failures_isolates_a_row_the_database_cannot_update(monkeypatch):
+    engine, session_factory = _universe_rows(monkeypatch, [("AAPL", 2), ("MSFT", 2), ("DEAD", 4)])
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "CREATE TRIGGER corrupt_msft BEFORE UPDATE ON stock_universe WHEN OLD.symbol = 'MSFT' "
+            "BEGIN SELECT RAISE(ABORT, 'database disk image is malformed'); END"
+        )
+
+    _track_symbol_failures(
+        _ThresholdOnlyPriceCache(),
+        successes=["AAPL", "MSFT"],
+        failures=["DEAD"],
+        failure_details={"DEAD": _NO_DATA},
+    )
+
+    assert _universe_state(session_factory) == {
+        "AAPL": (0, UNIVERSE_STATUS_ACTIVE, True),
+        "MSFT": (2, UNIVERSE_STATUS_ACTIVE, False),
+        "DEAD": (5, UNIVERSE_STATUS_INACTIVE_NO_DATA, False),
+    }
+
+
+def test_track_symbol_failures_normalizes_lowercase_symbols(monkeypatch):
+    _engine, session_factory = _universe_rows(monkeypatch, [("AAPL", 2), ("DEAD", 4), ("SICK", 1)])
+
+    _track_symbol_failures(
+        _ThresholdOnlyPriceCache(),
+        successes=[" aapl "],
+        failures=["dead", "sick"],
+        failure_details={"dead": _NO_DATA, "sick": "HTTP Error 500"},
+    )
+
+    assert _universe_state(session_factory) == {
+        "AAPL": (0, UNIVERSE_STATUS_ACTIVE, True),
+        "DEAD": (5, UNIVERSE_STATUS_INACTIVE_NO_DATA, False),
+        "SICK": (2, UNIVERSE_STATUS_ACTIVE, False),
+    }
+
+
+def test_track_symbol_failures_mixed_transient_and_no_data_matches_universe_service(
+    monkeypatch,
+):
+    _engine, session_factory = _universe_rows(
+        monkeypatch, [("TRANSIENT_THEN_NODATA", 0), ("NODATA_THEN_TRANSIENT", 0)]
+    )
+    cache = _ThresholdOnlyPriceCache()
+
+    for _ in range(4):
+        _track_symbol_failures(
+            cache,
+            successes=[],
+            failures=["TRANSIENT_THEN_NODATA", "NODATA_THEN_TRANSIENT"],
+            failure_details={
+                "TRANSIENT_THEN_NODATA": "HTTP Error 500",
+                "NODATA_THEN_TRANSIENT": _NO_DATA,
+            },
+        )
+
+    _track_symbol_failures(
+        cache,
+        successes=[],
+        failures=["TRANSIENT_THEN_NODATA", "NODATA_THEN_TRANSIENT"],
+        failure_details={
+            "TRANSIENT_THEN_NODATA": _NO_DATA,
+            "NODATA_THEN_TRANSIENT": "HTTP Error 500",
+        },
+    )
+
+    assert _universe_state(session_factory) == {
+        "TRANSIENT_THEN_NODATA": (5, UNIVERSE_STATUS_INACTIVE_NO_DATA, False),
+        "NODATA_THEN_TRANSIENT": (5, UNIVERSE_STATUS_ACTIVE, False),
+    }
+
+
+def test_track_symbol_failures_deduplicates_normalized_symbols_in_both_paths(monkeypatch):
+    # Bulk path: duplicate normalized failure increments once (3 -> 4, stays active).
+    _engine, session_factory = _universe_rows(monkeypatch, [("AAA", 3)])
+    _track_symbol_failures(
+        _ThresholdOnlyPriceCache(),
+        successes=[],
+        failures=["aaa", " AAA "],
+        failure_details={"aaa": _NO_DATA},
+    )
+    assert _universe_state(session_factory) == {"AAA": (4, UNIVERSE_STATUS_ACTIVE, False)}
+
+    # Corruption fallback path: duplicate normalized failure also increments once (3 -> 4, stays active).
+    engine2, session_factory2 = _universe_rows(monkeypatch, [("AAA", 3), ("BAD", 0)])
+    with engine2.begin() as conn:
+        conn.exec_driver_sql(
+            "CREATE TRIGGER corrupt_bad BEFORE UPDATE ON stock_universe WHEN OLD.symbol = 'BAD' "
+            "BEGIN SELECT RAISE(ABORT, 'database disk image is malformed'); END"
+        )
+    _track_symbol_failures(
+        _ThresholdOnlyPriceCache(),
+        successes=["BAD"],
+        failures=["aaa", " AAA "],
+        failure_details={"aaa": _NO_DATA},
+    )
+    assert _universe_state(session_factory2) == {
+        "AAA": (4, UNIVERSE_STATUS_ACTIVE, False),
+        "BAD": (0, UNIVERSE_STATUS_ACTIVE, False),
+    }
 
 
 def test_get_many_without_redis_uses_bulk_database_fallback(monkeypatch):
@@ -1678,109 +1816,6 @@ def test_get_from_database_includes_persisted_adjusted_close():
 
     assert frame is not None
     assert frame["Adj Close"].tolist() == [9.5] * 60
-
-
-def test_track_symbol_failures_skips_corrupt_symbol_updates_and_commits_others(monkeypatch):
-    engine = create_engine("sqlite:///:memory:")
-    Base.metadata.create_all(engine)
-    TestingSessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
-
-    import app.tasks.cache_tasks as module
-    _patch_cache_tasks_session_factory(monkeypatch, module, TestingSessionLocal)
-
-    db = TestingSessionLocal()
-    db.add_all(
-        [
-            StockUniverse(
-                symbol="AAPL",
-                exchange="NASDAQ",
-                is_active=True,
-                status=UNIVERSE_STATUS_ACTIVE,
-                status_reason="active",
-                consecutive_fetch_failures=2,
-            ),
-            StockUniverse(
-                symbol="MSFT",
-                exchange="NASDAQ",
-                is_active=True,
-                status=UNIVERSE_STATUS_ACTIVE,
-                status_reason="active",
-                consecutive_fetch_failures=2,
-            ),
-        ]
-    )
-    db.commit()
-    db.close()
-
-    stock_universe_service = StockUniverseService()
-    original = stock_universe_service.record_fetch_success
-
-    def corrupt_one_symbol(session, symbol):
-        if symbol == "MSFT":
-            raise sqlite3.DatabaseError("database disk image is malformed")
-        return original(session, symbol)
-
-    monkeypatch.setattr(stock_universe_service, "record_fetch_success", corrupt_one_symbol)
-    monkeypatch.setattr(module, "get_stock_universe_service", lambda: stock_universe_service)
-
-    class _StubPriceCache:
-        SYMBOL_FAILURE_THRESHOLD = 5
-
-        @staticmethod
-        def clear_symbol_failure(symbol):
-            return None
-
-        @staticmethod
-        def record_symbol_failure(symbol):
-            return 0
-
-    _track_symbol_failures(_StubPriceCache(), successes=["AAPL", "MSFT"], failures=[])
-
-    db = TestingSessionLocal()
-    aapl = db.query(StockUniverse).filter(StockUniverse.symbol == "AAPL").one()
-    msft = db.query(StockUniverse).filter(StockUniverse.symbol == "MSFT").one()
-    assert aapl.consecutive_fetch_failures == 0
-    assert aapl.last_fetch_success_at is not None
-    assert msft.consecutive_fetch_failures == 2
-    assert msft.last_fetch_success_at is None
-    db.close()
-
-
-def test_track_symbol_failures_passes_updated_deactivation_threshold(monkeypatch):
-    import app.tasks.cache_tasks as module
-
-    captured = {}
-
-    def record_fetch_failure(db, symbol, **kwargs):
-        captured["symbol"] = symbol
-        captured["deactivate_threshold"] = kwargs["deactivate_threshold"]
-        return {"deactivated": kwargs["deactivate_threshold"] <= 5}
-
-    stock_universe_service = StockUniverseService()
-    monkeypatch.setattr(stock_universe_service, "record_fetch_failure", record_fetch_failure)
-    monkeypatch.setattr(module, "get_stock_universe_service", lambda: stock_universe_service)
-
-    class _StubPriceCache:
-        SYMBOL_FAILURE_THRESHOLD = 5
-
-        @staticmethod
-        def clear_symbol_failure(symbol):
-            return None
-
-        @staticmethod
-        def record_symbol_failure(symbol):
-            return 5
-
-    fake_db = MagicMock()
-    _track_symbol_failures(
-        _StubPriceCache(),
-        successes=[],
-        failures=["AAPL"],
-        db=fake_db,
-        failure_details={"AAPL": "Possibly delisted; no data found"},
-    )
-
-    assert captured == {"symbol": "AAPL", "deactivate_threshold": 5}
 
 
 def test_force_refresh_stale_intraday_fetches_each_market_with_its_provider_plan(monkeypatch):
