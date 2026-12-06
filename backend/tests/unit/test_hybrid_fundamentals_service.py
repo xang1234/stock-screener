@@ -261,3 +261,170 @@ def test_single_symbol_fetch_propagates_circuit_open_and_skips_later_phases():
     assert result["error_kind"] == "circuit_open"
     price_cache.get_historical_data.assert_not_called()
     finviz_service.get_finviz_only_fields.assert_not_called()
+
+
+def test_triggering_429_batch_preserves_stored_fundamentals():
+    from datetime import date
+    import app.services.hybrid_fundamentals_service as module
+    from app.database import Base
+    from app.models.stock import StockFundamental
+    from app.services.fundamentals_cache_service import FundamentalsCacheService
+    from app.services.fx_service import FXQuote
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    fx = MagicMock()
+    fx.get_usd_rate.return_value = FXQuote(
+        from_currency="USD", to_currency="USD", rate=1.0, as_of_date=date(2026, 12, 4), source="identity"
+    )
+    cache = FundamentalsCacheService(redis_client=MagicMock(), session_factory=factory, fx_service=fx)
+    assert cache.store("AAPL", {"pe_ratio": 25.0, "sector": "Technology"}, market="US") is True
+
+    finviz_service = MagicMock()
+    finviz_service._rate_limiter = MagicMock()
+    price_cache = MagicMock()
+    service = module.HybridFundamentalsService(price_cache=price_cache, finviz_service=finviz_service)
+    service.bulk_fetcher = MagicMock()
+    # The batch that trips the breaker carries a generic 429 error, not error_kind="circuit_open".
+    service.bulk_fetcher.fetch_batch_fundamentals.return_value = {
+        "AAPL": {
+            "has_error": True,
+            "error": "429 Too Many Requests",
+        }
+    }
+
+    batch_results = service.fetch_fundamentals_batch(
+        ["AAPL"],
+        include_technicals=True,
+        include_finviz=True,
+        market_by_symbol={"AAPL": "US"},
+    )
+    stats = service.store_all_caches(
+        batch_results,
+        cache,
+        session_factory=factory,
+        market_by_symbol={"AAPL": "US"},
+    )
+
+    assert batch_results["AAPL"]["has_error"] is True
+    price_cache.get_many_cached_only.assert_not_called()
+    finviz_service.get_finviz_only_fields.assert_not_called()
+    assert stats["persisted_symbols"] == 0
+    assert stats["failed"] == 1
+    assert stats["provider_error_counts"] == {"provider_fetch_error": 1}
+
+    db = factory()
+    try:
+        stored = db.query(StockFundamental).filter_by(symbol="AAPL").one()
+        assert stored.pe_ratio == 25.0
+        assert stored.sector == "Technology"
+    finally:
+        db.close()
+
+
+def test_phase3_deadline_skip_preserves_existing_finviz_fields_in_db_and_redis(monkeypatch):
+    from datetime import date
+    from types import SimpleNamespace
+    import app.services.hybrid_fundamentals_service as module
+    from app.database import Base
+    from app.models.stock import StockFundamental
+    from app.services.cache.redis_codec import decode_dict
+    from app.services.fundamentals_cache_service import FundamentalsCacheService
+    from app.services.fx_service import FXQuote
+
+    class _FakeRedis:
+        def __init__(self):
+            self.data = {}
+
+        def setex(self, key, _ttl, value):
+            self.data[key] = value
+
+        def pipeline(self):
+            redis_self = self
+
+            class _Pipe:
+                def __init__(self):
+                    self._ops = []
+
+                def setex(self, *args):
+                    self._ops.append(args)
+
+                def execute(self):
+                    for args in self._ops:
+                        redis_self.setex(*args)
+                    return [True] * len(self._ops)
+
+            return _Pipe()
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    fx = MagicMock()
+    fx.get_usd_rate.return_value = FXQuote(
+        from_currency="USD", to_currency="USD", rate=1.0, as_of_date=date(2026, 12, 4), source="identity"
+    )
+    fake_redis = _FakeRedis()
+    cache = FundamentalsCacheService(redis_client=fake_redis, session_factory=factory, fx_service=fx)
+    assert cache.store(
+        "NVDA",
+        {
+            "pe_ratio": 40.0,
+            "sector": "Technology",
+            "description_finviz": "GPU leader",
+            "sales_past_5y": 32.5,
+            "short_float": 2.1,
+        },
+        market="US",
+    ) is True
+
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock.now)
+
+    finviz_service = MagicMock()
+    finviz_service._rate_limiter = MagicMock()
+
+    def slow_finviz(symbol, market=None):
+        del market
+        clock.now = 100.0  # Advance past deadline after MSFT so NVDA is skipped.
+        return {"short_float": 0.5, "description_finviz": f"desc {symbol}"}
+
+    finviz_service.get_finviz_only_fields.side_effect = slow_finviz
+    service = module.HybridFundamentalsService(price_cache=MagicMock(), finviz_service=finviz_service)
+    service.bulk_fetcher = MagicMock()
+    service.bulk_fetcher.fetch_batch_fundamentals.return_value = {
+        "MSFT": {"pe_ratio": 30.0, "sector": "Technology"},
+        "NVDA": {"pe_ratio": 45.0, "sector": "Technology"},
+    }
+
+    batch_results = service.fetch_fundamentals_batch(
+        ["MSFT", "NVDA"],
+        include_technicals=False,
+        include_finviz=True,
+        market_by_symbol={"MSFT": "US", "NVDA": "US"},
+        deadline=50.0,
+    )
+    stats = service.store_all_caches(
+        batch_results,
+        cache,
+        session_factory=factory,
+        market_by_symbol={"MSFT": "US", "NVDA": "US"},
+    )
+
+    assert stats["persisted_symbols"] == 2
+    db = factory()
+    try:
+        nvda = db.query(StockFundamental).filter_by(symbol="NVDA").one()
+        assert nvda.pe_ratio == 45.0
+        assert nvda.description_finviz == "GPU leader"
+        assert nvda.sales_past_5y == 32.5
+        assert nvda.short_float == 2.1
+    finally:
+        db.close()
+
+    cached_nvda = decode_dict(fake_redis.data[cache._redis_data_key("NVDA", "US")])
+    assert cached_nvda["pe_ratio"] == 45.0
+    assert cached_nvda["description_finviz"] == "GPU leader"
+    assert cached_nvda["sales_past_5y"] == 32.5
+    assert cached_nvda["short_float"] == 2.1
+    assert "_preserve_finviz_fields" not in cached_nvda

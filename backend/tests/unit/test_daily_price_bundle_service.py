@@ -486,6 +486,12 @@ class _DictRedis:
     def __init__(self, values):
         self.values = dict(values)
 
+    def get(self, key):
+        return self.values.get(key)
+
+    def mget(self, keys):
+        return [self.values.get(key) for key in keys]
+
     def delete(self, *keys):
         for key in keys:
             self.values.pop(key, None)
@@ -602,14 +608,47 @@ def test_import_daily_price_bundle_survives_post_commit_invalidation_error(monke
         "_symbols_without_rows_after",
         MagicMock(side_effect=RuntimeError("db connection dropped")),
     )
+    rollback_spy = MagicMock(wraps=db.rollback)
+    monkeypatch.setattr(db, "rollback", rollback_spy)
     bundle_path = tmp_path / "daily-price-hk.json"
     _write_hk_bundle(service, bundle_path)
 
     result = service.import_daily_price_bundle(db, input_path=bundle_path, price_cache=price_cache)
 
     assert result["imported_symbols"] == 1
-    db.rollback()
+    assert rollback_spy.call_count >= 1
     assert db.query(StockPrice).filter(StockPrice.symbol == "0700.HK").count() == 1
+    db.close()
+
+
+def test_import_daily_price_bundle_skips_invalidation_when_concurrent_writer_updates_redis(
+    monkeypatch, tmp_path
+):
+    session_factory = _make_session()
+    db = session_factory()
+    old_keys = {f"price:HK:0700.HK:{part}": b"old" for part in ("recent", "fetch_meta")}
+    redis_client = _DictRedis(old_keys)
+    price_cache = PriceCacheService(redis_client=redis_client, session_factory=session_factory)
+    service = DailyPriceBundleService()
+    original_guard = service._symbols_without_rows_after
+
+    def guard_with_concurrent_writer(session, max_imported_by_symbol):
+        eligible = original_guard(session, max_imported_by_symbol)
+        # Concurrent intraday writer publishes a newer partial bar marker after the DB check.
+        redis_client.values["price:HK:0700.HK:recent"] = b"new-partial-frame"
+        redis_client.values["price:HK:0700.HK:fetch_meta"] = b"new-partial-meta"
+        return eligible
+
+    monkeypatch.setattr(service, "_symbols_without_rows_after", guard_with_concurrent_writer)
+    bundle_path = tmp_path / "daily-price-hk.json"
+    _write_hk_bundle(service, bundle_path)
+
+    service.import_daily_price_bundle(db, input_path=bundle_path, price_cache=price_cache)
+
+    assert redis_client.values == {
+        "price:HK:0700.HK:recent": b"new-partial-frame",
+        "price:HK:0700.HK:fetch_meta": b"new-partial-meta",
+    }
     db.close()
 
 

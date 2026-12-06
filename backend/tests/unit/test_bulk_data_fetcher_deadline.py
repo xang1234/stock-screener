@@ -83,7 +83,7 @@ def test_deadline_before_first_symbol_releases_half_open_probe_without_reopening
         lambda symbols: SimpleNamespace(tickers={s: _NoYahoo() for s in symbols.split()}),
     )
     breaker = MagicMock()
-    breaker.check.return_value = "half_open_probe"
+    breaker.acquire_probe.return_value = ("half_open_probe", "tok-1")
     monkeypatch.setattr(breaker_module, "get_circuit_breaker", lambda: breaker)
     fetcher = BulkDataFetcher(rate_limiter=SimpleNamespace(wait=lambda *a, **k: None))
 
@@ -100,4 +100,80 @@ def test_deadline_before_first_symbol_releases_half_open_probe_without_reopening
     assert results == {}
     breaker.record_429.assert_not_called()
     breaker.record_success.assert_not_called()
-    breaker.release_probe.assert_called_once_with("yfinance", "US")
+    breaker.release_probe.assert_called_once_with("yfinance", "US", probe_token="tok-1")
+
+
+def test_cancellation_releases_half_open_probe_in_fundamentals_and_prices(monkeypatch):
+    from unittest.mock import patch
+    import app.services.provider_circuit_breaker as breaker_module
+    from app.services.provider_circuit_breaker import ProviderCircuitBreaker
+
+    class _FakeLeaseLost(BaseException):
+        pass
+
+    with patch("app.services.provider_circuit_breaker.settings") as s:
+        s.circuit_breaker_enabled = True
+        s.circuit_breaker_threshold = 1
+        s.circuit_breaker_cooldown_us = 0
+        breaker = ProviderCircuitBreaker(redis_client_factory=lambda: None)
+        monkeypatch.setattr(breaker_module, "get_circuit_breaker", lambda: breaker)
+        fetcher = BulkDataFetcher(rate_limiter=SimpleNamespace(wait=lambda *a, **k: None, wait_for_market=lambda *a, **k: None))
+
+        # Fundamentals path
+        breaker.record_429("yfinance", "US")
+        monkeypatch.setattr(bulk_module, "_new_yf_tickers", lambda _s: (_ for _ in ()).throw(_FakeLeaseLost("lost")))
+        with pytest.raises(_FakeLeaseLost):
+            fetcher.fetch_batch_fundamentals(["AAPL"], batch_size=1, delay_between_batches=0, delay_per_ticker=0, market="US")
+        state, token = breaker.acquire_probe("yfinance", "US")
+        assert state == "half_open_probe"
+        breaker.release_probe("yfinance", "US", probe_token=token)
+
+        # Prices path
+        monkeypatch.setattr(
+            fetcher,
+            "_fetch_price_batch_with_retries",
+            lambda *_a, **_k: (_ for _ in ()).throw(_FakeLeaseLost("lost")),
+        )
+        with pytest.raises(_FakeLeaseLost):
+            fetcher._fetch_yfinance_prices_in_batches(["AAPL"], period="1y", start_batch_size=1, market="US")
+        state, _ = breaker.acquire_probe("yfinance", "US")
+        assert state == "half_open_probe"
+
+
+def test_phase1_skips_waits_after_deadline_and_skips_final_batch_backoff(monkeypatch):
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(bulk_module.time, "monotonic", lambda: clock.now)
+    sleeps = []
+    monkeypatch.setattr(bulk_module.time, "sleep", lambda seconds: sleeps.append(seconds))
+    waits = []
+
+    class _RateLimitedTicker:
+        @property
+        def info(self):
+            clock.now += 20.0
+            raise RuntimeError("429 Too Many Requests")
+
+    monkeypatch.setattr(
+        bulk_module,
+        "_new_yf_tickers",
+        lambda symbols: SimpleNamespace(tickers={s: _RateLimitedTicker() for s in symbols.split()}),
+    )
+    fetcher = BulkDataFetcher(
+        rate_limiter=SimpleNamespace(
+            wait=lambda *a, **k: waits.append("wait"),
+            wait_for_market=lambda *a, **k: waits.append("wait_for_market"),
+        )
+    )
+
+    fetcher.fetch_batch_fundamentals(
+        ["A", "B"],
+        batch_size=2,
+        include_quarterly=False,
+        delay_between_batches=5.0,
+        delay_per_ticker=1.0,
+        deadline=15.0,
+    )
+
+    # A's fetch advanced clock to 20s (>= 15s deadline), so inter-ticker wait and final-batch backoff are skipped.
+    assert waits == []
+    assert sleeps == []

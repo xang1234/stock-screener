@@ -394,6 +394,91 @@ class TestRedisKeys:
             breaker.release_probe("finviz", "US")
             assert breaker.check("finviz", "US") == "half_open_probe"
 
+    def test_expired_probe_cannot_release_or_resolve_replacement_probe(
+        self, new_breaker, monkeypatch
+    ):
+        clock = _fake_clock(monkeypatch)
+        with patch("app.services.provider_circuit_breaker.settings") as s:
+            s.circuit_breaker_enabled = True
+            s.circuit_breaker_threshold = 1
+            s.circuit_breaker_cooldown_us = 1
+            breaker = new_breaker()
+            breaker.record_429("finviz", "US")
+            clock.now = 1002.0
+
+            state_a, token_a = breaker.acquire_probe("finviz", "US")
+            assert state_a == "half_open_probe"
+            assert token_a
+
+            # Wait for A's 1s lease to expire in both memory and real Redis.
+            clock.now = 1005.0
+            time.sleep(1.1)
+
+            state_b, token_b = breaker.acquire_probe("finviz", "US")
+            assert state_b == "half_open_probe"
+            assert token_b and token_b != token_a
+
+            # A's stale release, success, and 429 must not disturb B's probe.
+            breaker.release_probe("finviz", "US", probe_token=token_a)
+            assert breaker.acquire_probe("finviz", "US")[0] == "open"
+
+            breaker.record_success("finviz", "US", probe_token=token_a)
+            assert breaker.acquire_probe("finviz", "US")[0] == "open"
+
+            breaker.record_429("finviz", "US", probe_token=token_a)
+            assert breaker.acquire_probe("finviz", "US")[0] == "open"
+
+            # B's own completion closes the circuit.
+            breaker.record_success("finviz", "US", probe_token=token_b)
+            assert breaker.acquire_probe("finviz", "US")[0] == "closed"
+
+    def test_reports_while_open_leave_cooldown_unchanged_in_both_backends(
+        self, new_breaker, monkeypatch
+    ):
+        clock = _fake_clock(monkeypatch)
+        with patch("app.services.provider_circuit_breaker.settings") as s:
+            s.circuit_breaker_enabled = True
+            s.circuit_breaker_threshold = 1
+            s.circuit_breaker_cooldown_us = 60
+            breaker = new_breaker()
+            breaker.record_429("finviz", "US")
+            clock.now = 1030.0
+            breaker.record_429("finviz", "US")
+            breaker.record_success("finviz", "US")
+            with pytest.raises(CircuitOpenError) as exc_info:
+                breaker.raise_if_open("finviz", "US")
+            assert exc_info.value.reopens_in_s == pytest.approx(30.0, abs=1.0)
+
+    def test_finviz_rate_limited_call_releases_probe_when_rate_limiter_wait_raises(
+        self, new_breaker, monkeypatch
+    ):
+        import app.services.provider_circuit_breaker as breaker_module
+        from app.services.finviz_service import FinvizService
+        from app.services.rate_limiter import RateLimitTimeoutError
+
+        clock = _fake_clock(monkeypatch)
+        with patch("app.services.provider_circuit_breaker.settings") as s:
+            s.circuit_breaker_enabled = True
+            s.circuit_breaker_threshold = 1
+            s.circuit_breaker_cooldown_us = 60
+            breaker = new_breaker()
+            breaker.record_429("finviz", "US")
+            clock.now = 1060.0
+            monkeypatch.setattr(breaker_module, "get_circuit_breaker", lambda: breaker)
+
+            class _TimingOutLimiter:
+                def wait_for_market(self, *_args, **_kwargs):
+                    raise RateLimitTimeoutError("timed out waiting for slot")
+
+            service = FinvizService(rate_limiter=_TimingOutLimiter())
+            with pytest.raises(RateLimitTimeoutError):
+                service._rate_limited_call(lambda: "ok", market="US")
+
+            # Probe must be released so the next caller can probe immediately.
+            state, token = breaker.acquire_probe("finviz", "US")
+            assert state == "half_open_probe"
+            assert token
+
 
 class TestKeyHelpers:
     def test_state_key_format(self):

@@ -189,3 +189,37 @@ def test_store_batch_retries_per_symbol_when_preload_select_fails():
     assert persisted == ["AAPL", "MSFT"]
     assert _stored_symbols(factory) == ["AAPL", "MSFT"]
     assert _cached_symbols(service, redis, list(items)) == ["AAPL", "MSFT"]
+
+
+def test_store_batch_updates_ownership_when_enabled_and_isolates_prepare_error(monkeypatch):
+    import app.services.fundamentals_cache_service as module
+
+    service, factory, redis, _ = _service()
+    ownership_calls = []
+    monkeypatch.setattr(
+        module.InstitutionalOwnershipService,
+        "bulk_update",
+        lambda _self, rows, **_kw: ownership_calls.append([r["symbol"] for r in rows]) or len(rows),
+    )
+    original_prepare = service._prepare_for_storage
+
+    def fail_bad_prepare(symbol, *args, **kwargs):
+        if symbol == "BADPREP":
+            raise ValueError("bad prepare payload")
+        return original_prepare(symbol, *args, **kwargs)
+
+    monkeypatch.setattr(service, "_prepare_for_storage", fail_bad_prepare)
+
+    items = {
+        "AAPL": {"pe_ratio": 20.0, "institutional_ownership": 60.0},
+        "BADPREP": {"pe_ratio": 10.0},
+        "MSFT": {"pe_ratio": 30.0, "institutional_ownership": 70.0},
+    }
+    persisted = service.store_batch(
+        items, market_by_symbol={s: "US" for s in items}, skip_ownership=False
+    )
+
+    assert persisted == ["AAPL", "MSFT"]
+    assert ownership_calls == [["AAPL", "MSFT"]]
+    assert _stored_symbols(factory) == ["AAPL", "MSFT"]
+    assert _cached_symbols(service, redis, list(items)) == ["AAPL", "MSFT"]
