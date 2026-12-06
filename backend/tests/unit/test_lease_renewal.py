@@ -116,7 +116,7 @@ def test_market_workload_retries_instead_of_running_when_lease_lost_on_entry(
     mock_get_coordination.return_value = coordination
     retries = []
 
-    def _retry(*, exc=None, countdown=None, max_retries=None):
+    def _retry(*, exc=None, countdown=None, max_retries=None, **_extra):
         retries.append(str(exc))
         raise Retry(message=str(exc))
 
@@ -153,7 +153,7 @@ def test_data_fetch_retries_instead_of_running_when_lease_lost_on_entry(
     mock_get_coordination.return_value = coordination
     retries = []
 
-    def _retry(*, exc=None, countdown=None, max_retries=None):
+    def _retry(*, exc=None, countdown=None, max_retries=None, **_extra):
         retries.append(str(exc))
         raise Retry(message=str(exc))
 

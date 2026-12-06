@@ -24,7 +24,7 @@ from app.services.market_rs_rollout_contracts import (
 from app.services.market_rs_rollout_executor import MarketRsActivationRequest
 from app.tasks.market_queues import normalize_market
 from app.tasks.transient_database import (
-    TRANSIENT_DATABASE_RETRY_MAX_RETRIES,
+    coordination_wait_retries,
     is_transient_database_error,
     retry_transient_database_error,
 )
@@ -98,13 +98,18 @@ def _failed_result(
     }
 
 
+_TRANSIENT_CONNECTION_MAX_RETRIES = 2
+
+
 def _retry_connection_failure(task, exc: Exception) -> None:
-    retries = getattr(getattr(task, "request", None), "retries", 0) or 0
-    countdown = min(5 * (2**retries), 60)
+    total_retries = getattr(getattr(task, "request", None), "retries", 0) or 0
+    wait_retries = min(coordination_wait_retries(task), total_retries)
+    failure_retries = total_retries - wait_retries
+    countdown = min(5 * (2**failure_retries), 60)
     raise task.retry(
         exc=exc,
         countdown=countdown,
-        max_retries=TRANSIENT_DATABASE_RETRY_MAX_RETRIES,
+        max_retries=wait_retries + _TRANSIENT_CONNECTION_MAX_RETRIES,
     )
 
 
@@ -112,7 +117,7 @@ def _retry_connection_failure(task, exc: Exception) -> None:
     bind=True,
     name=BOOTSTRAP_BALANCED_MARKET_RS_TASK_NAME,
     soft_time_limit=7200,
-    max_retries=TRANSIENT_DATABASE_RETRY_MAX_RETRIES,
+    max_retries=_TRANSIENT_CONNECTION_MAX_RETRIES,
 )
 @serialized_market_workload("bootstrap_balanced_market_rs")
 def bootstrap_balanced_market_rs(
@@ -194,7 +199,7 @@ def bootstrap_balanced_market_rs(
     bind=True,
     name="app.tasks.market_rs_tasks.calculate_market_rs_snapshot",
     soft_time_limit=3600,
-    max_retries=TRANSIENT_DATABASE_RETRY_MAX_RETRIES,
+    max_retries=_TRANSIENT_CONNECTION_MAX_RETRIES,
 )
 @serialized_market_workload("calculate_market_rs_snapshot")
 def calculate_market_rs_snapshot(
@@ -305,7 +310,7 @@ def calculate_market_rs_snapshot(
             "calculate_market_rs_snapshot",
             exc,
             logger=logger,
-            max_retries=TRANSIENT_DATABASE_RETRY_MAX_RETRIES,
+            max_retries=_TRANSIENT_CONNECTION_MAX_RETRIES,
         )
         return _failed_result(
             market=market_code,

@@ -113,12 +113,13 @@ def test_serialized_market_workload_retries_with_coordination_retry_budget(
 
     retry_calls = []
 
-    def _retry(*, exc=None, countdown=None, max_retries=None):
+    def _retry(*, exc=None, countdown=None, max_retries=None, headers=None):
         retry_calls.append(
             {
                 "exc": exc,
                 "countdown": countdown,
                 "max_retries": max_retries,
+                "headers": headers,
             }
         )
         raise Retry(message=str(exc))
@@ -141,6 +142,7 @@ def test_serialized_market_workload_retries_with_coordination_retry_budget(
     assert body_called is False
     assert retry_calls[0]["countdown"] == 30
     assert retry_calls[0]["max_retries"] == 10_000
+    assert retry_calls[0]["headers"] == {"x_coordination_wait_retries": 2}
     assert "waiting_for_market_workload:US" in str(retry_calls[0]["exc"])
 
 
@@ -156,12 +158,13 @@ def test_serialized_market_workload_retries_transient_postgres_recovery(
 
     retry_calls = []
 
-    def _retry(*, exc=None, countdown=None, max_retries=None):
+    def _retry(*, exc=None, countdown=None, max_retries=None, headers=None):
         retry_calls.append(
             {
                 "exc": exc,
                 "countdown": countdown,
                 "max_retries": max_retries,
+                "headers": headers,
             }
         )
         raise Retry(message=str(exc))
@@ -210,7 +213,7 @@ def test_serialized_data_fetch_retries_when_external_fetch_lease_is_busy(
     }
     mock_get_coordination.return_value = mock_coordination
 
-    def _retry(*, exc=None, countdown=None, max_retries=None):
+    def _retry(*, exc=None, countdown=None, max_retries=None, **_extra):
         raise Retry(message=str(exc))
 
     task = SimpleNamespace(

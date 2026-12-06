@@ -926,6 +926,7 @@ def build_daily_snapshot(
         bootstrap_coverage_report=effective_bootstrap_coverage_report,
         publish_pointer_key=publish_pointer_key,
         market=effective_market,
+        skip_group_metadata_enrichment=skip_ibd_metadata_enrichment,
     )
 
     try:

@@ -141,7 +141,7 @@ def test_rs_audits_come_from_sql_without_loading_details(db_session, repo):
 def test_list_symbols_by_scan_id_uppercases_stored_symbols(db_session, repo):
     db_session.add(
         ScanResult(
-            scan_id="s-lower",
+            scan_id="s1",
             symbol="aapl",
             composite_score=80.0,
             details={"passes_template": True},
@@ -149,7 +149,7 @@ def test_list_symbols_by_scan_id_uppercases_stored_symbols(db_session, repo):
     )
     db_session.commit()
 
-    assert repo.list_symbols_by_scan_id("s-lower") == frozenset({"AAPL"})
+    assert repo.list_symbols_by_scan_id("s1") == frozenset({"AAPL"})
 
 
 def test_sqlalchemy_per_chunk_passed_stocks_update_preserves_concurrent_cancel(tmp_path):

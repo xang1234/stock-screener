@@ -643,6 +643,8 @@ def test_calculate_market_rs_snapshot_invalid_market_returns_structured_error(mo
 
 
 def test_bootstrap_balanced_market_rs_transient_retry_survives_prior_lease_waits(monkeypatch):
+    from app.tasks.transient_database import COORDINATION_WAIT_RETRIES_HEADER
+
     module, _db, _calendar, executor, _started, _completed, failed = (
         _patch_bootstrap_rollout_dependencies(monkeypatch)
     )
@@ -651,13 +653,17 @@ def test_bootstrap_balanced_market_rs_transient_retry_survives_prior_lease_waits
 
     def fake_retry(*, exc, countdown, max_retries):
         retry_calls.append((exc, countdown, max_retries))
-        if retries_seen >= max_retries:
+        if retries_seen + 1 > max_retries:
             raise RuntimeError("max retries exceeded")
         raise RuntimeError("scheduled retry")
 
-    retries_seen = 2
+    retries_seen = 15
     monkeypatch.setattr(module.bootstrap_balanced_market_rs, "retry", fake_retry)
-    module.bootstrap_balanced_market_rs.push_request(id="task-rs-1", retries=retries_seen)
+    module.bootstrap_balanced_market_rs.push_request(
+        id="task-rs-1",
+        retries=retries_seen,
+        headers={COORDINATION_WAIT_RETRIES_HEADER: 15},
+    )
     try:
         with pytest.raises(RuntimeError, match="scheduled retry"):
             module.bootstrap_balanced_market_rs.run(market="US")
@@ -665,8 +671,40 @@ def test_bootstrap_balanced_market_rs_transient_retry_survives_prior_lease_waits
         module.bootstrap_balanced_market_rs.pop_request()
 
     assert len(retry_calls) == 1
-    assert retry_calls[0][2] > 2
+    assert retry_calls[0][1] == 5
+    assert retry_calls[0][2] == 17
     failed.assert_not_called()
+
+
+def test_market_rs_tasks_resolve_positional_market_lease(monkeypatch):
+    module, _db, _calendar, executor, _started, _completed, _failed = (
+        _patch_bootstrap_rollout_dependencies(monkeypatch)
+    )
+    acquired_markets = []
+
+    class _RecordingCoord:
+        def acquire_market_workload(self, task_name, task_id, *, market=None):
+            acquired_markets.append((task_name, market))
+            return True, False
+
+        def release_market_workload(self, task_id, *, market=None):
+            return True
+
+        def renew_market_workload(self, task_id, *, market=None):
+            return True
+
+    monkeypatch.setattr(
+        "app.wiring.bootstrap.get_workload_coordination", lambda: _RecordingCoord()
+    )
+    executor.execute.return_value = SimpleNamespace(to_dict=lambda: {"market": "US"})
+
+    module.bootstrap_balanced_market_rs.run("US")
+    module.calculate_market_rs_snapshot.run("HK", "2026-04-10")
+
+    assert acquired_markets == [
+        ("bootstrap_balanced_market_rs", "US"),
+        ("calculate_market_rs_snapshot", "HK"),
+    ]
 
 
 def test_bootstrap_balanced_market_rs_marks_activity_failed_when_retries_exhausted(

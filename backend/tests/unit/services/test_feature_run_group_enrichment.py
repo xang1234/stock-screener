@@ -487,7 +487,14 @@ class _TradingCalendar:
         return True
 
 
-def _build_snapshot(factory, *, market: str, sql_run_id: int, group_metadata_loader):
+def _build_snapshot(
+    factory,
+    *,
+    market: str,
+    sql_run_id: int,
+    group_metadata_loader,
+    skip_group_metadata_enrichment: bool = False,
+):
     """Run the daily snapshot use case; the in-memory run is always id 1."""
     symbols = _MARKETS[market]["symbols"]
     feature_runs = _RowsAtPublish(factory, sql_run_id)
@@ -520,6 +527,7 @@ def _build_snapshot(factory, *, market: str, sql_run_id: int, group_metadata_loa
             screener_names=["minervini"],
             universe_def={"name": "test"},
             market=market,
+            skip_group_metadata_enrichment=skip_group_metadata_enrichment,
         ),
         FakeProgressSink(),
         FakeCancellationToken(),
@@ -677,4 +685,28 @@ def test_non_us_enrichment_reads_feature_rows_no_more_than_us_enrichment():
         return sum("stock_feature_daily.details_json" in s for s in statements)
 
     assert full_row_reads("HK", 2) == full_row_reads("US", 1)
+    engine.dispose()
+
+
+def test_skip_group_metadata_enrichment_skips_prepublish_loader():
+    from unittest.mock import MagicMock
+
+    engine = create_engine("sqlite:///:memory:")
+    _tables(engine)
+    factory = sessionmaker(bind=engine)
+    loader = MagicMock()
+    loader.load_for_snapshot.side_effect = AssertionError(
+        "loader should not run when group metadata enrichment is deferred"
+    )
+
+    result, _rows = _build_snapshot(
+        factory,
+        market="US",
+        sql_run_id=1,
+        group_metadata_loader=loader,
+        skip_group_metadata_enrichment=True,
+    )
+
+    assert result.group_metadata is None
+    loader.load_for_snapshot.assert_not_called()
     engine.dispose()

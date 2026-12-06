@@ -2778,6 +2778,6 @@ class PriceCacheService:
 
         return stats
 
-    # Consecutive no-data refreshes (stock_universe.consecutive_fetch_failures)
-    # that deactivate a delisted symbol.
+    # Consecutive fetch failures (stock_universe.consecutive_fetch_failures)
+    # before a no-data failure deactivates a symbol.
     SYMBOL_FAILURE_THRESHOLD = 5

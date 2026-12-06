@@ -737,6 +737,7 @@ def test_build_daily_snapshot_can_defer_ibd_metadata_enrichment():
             skip_ibd_metadata_enrichment=True,
         )
 
+    assert fake_use_case.received_cmd.skip_group_metadata_enrichment is True
     assert result["status"] == "published"
     assert result["auto_scan_id"] == "auto-scan-001"
     assert result["metadata_refresh"] == {

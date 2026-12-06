@@ -425,7 +425,7 @@ class TestSerializedDataFetchDecorator:
 
         retry_calls = []
 
-        def _retry(*, exc=None, countdown=None, max_retries=None):
+        def _retry(*, exc=None, countdown=None, max_retries=None, **_extra):
             retry_calls.append(
                 {
                     "exc": exc,
@@ -477,7 +477,7 @@ class TestSerializedDataFetchDecorator:
 
         retry_calls = []
 
-        def _retry(*, exc=None, countdown=None, max_retries=None):
+        def _retry(*, exc=None, countdown=None, max_retries=None, **_extra):
             retry_calls.append(
                 {
                     "exc": exc,
@@ -531,7 +531,7 @@ class TestSerializedDataFetchDecorator:
 
         retry_calls = []
 
-        def _retry(*, exc=None, countdown=None, max_retries=None):
+        def _retry(*, exc=None, countdown=None, max_retries=None, **_extra):
             retry_calls.append(
                 {
                     "exc": exc,

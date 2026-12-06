@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from functools import wraps
+import inspect
 import json
 import logging
 import time
@@ -28,7 +29,11 @@ from .lease_renewal import (
     lease_ttl_seconds,
 )
 from .market_queues import SUPPORTED_MARKETS, market_suffix, normalize_market
-from .transient_database import retry_transient_database_error
+from .transient_database import (
+    COORDINATION_WAIT_RETRIES_HEADER,
+    coordination_wait_retries,
+    retry_transient_database_error,
+)
 from .workload_fence import LeaseLost, workload_fence
 
 EXTERNAL_FETCH_GLOBAL_KEY = "external_fetch_global"
@@ -401,12 +406,22 @@ class WorkloadCoordination:
 
 
 def _coordination_retry(task: Any, message: str) -> None:
-    retries = getattr(getattr(task, "request", None), "retries", 0) or 0
-    countdown = min(15 * (2 ** retries), 300)
+    request = getattr(task, "request", None)
+    total_retries = getattr(request, "retries", 0) or 0
+    raw_headers = getattr(request, "headers", None)
+    headers = dict(raw_headers) if isinstance(raw_headers, dict) else {}
+    if COORDINATION_WAIT_RETRIES_HEADER in headers:
+        wait_retries = min(coordination_wait_retries(task), total_retries)
+    else:
+        wait_retries = total_retries
+    failure_retries = total_retries - wait_retries
+    countdown = min(15 * (2 ** wait_retries), 300)
+    headers[COORDINATION_WAIT_RETRIES_HEADER] = wait_retries + 1
     raise task.retry(
         exc=RuntimeError(message),
         countdown=countdown,
-        max_retries=COORDINATION_WAIT_MAX_RETRIES,
+        max_retries=COORDINATION_WAIT_MAX_RETRIES + failure_retries,
+        headers=headers,
     )
 
 
@@ -431,12 +446,24 @@ def serialized_market_workload(task_name: str):
     """Serialize compute/write work per market without the global fetch lease."""
 
     def decorator(func):
+        signature = inspect.signature(func)
+
+        def _resolve_market(call_args, call_kwargs) -> Optional[str]:
+            if "market" in call_kwargs:
+                return call_kwargs["market"]
+            try:
+                bound = signature.bind_partial(*call_args, **call_kwargs)
+            except TypeError:
+                return None
+            bound.apply_defaults()
+            return bound.arguments.get("market")
+
         @wraps(func)
         def wrapper(*args, **kwargs):
             if _SERIALIZED_MARKET_WORKLOAD_DISABLED.get():
                 return func(*args, **kwargs)
 
-            market_value: Optional[str] = kwargs.get("market")
+            market_value: Optional[str] = _resolve_market(args, kwargs)
             try:
                 lease_key = _market_workload_key(market_value)
             except ValueError:

@@ -1365,6 +1365,41 @@ def test_track_symbol_failures_normalizes_lowercase_symbols(monkeypatch):
     }
 
 
+def test_track_symbol_failures_mixed_transient_and_no_data_matches_universe_service(
+    monkeypatch,
+):
+    _engine, session_factory = _universe_rows(
+        monkeypatch, [("TRANSIENT_THEN_NODATA", 0), ("NODATA_THEN_TRANSIENT", 0)]
+    )
+    cache = _ThresholdOnlyPriceCache()
+
+    for _ in range(4):
+        _track_symbol_failures(
+            cache,
+            successes=[],
+            failures=["TRANSIENT_THEN_NODATA", "NODATA_THEN_TRANSIENT"],
+            failure_details={
+                "TRANSIENT_THEN_NODATA": "HTTP Error 500",
+                "NODATA_THEN_TRANSIENT": _NO_DATA,
+            },
+        )
+
+    _track_symbol_failures(
+        cache,
+        successes=[],
+        failures=["TRANSIENT_THEN_NODATA", "NODATA_THEN_TRANSIENT"],
+        failure_details={
+            "TRANSIENT_THEN_NODATA": _NO_DATA,
+            "NODATA_THEN_TRANSIENT": "HTTP Error 500",
+        },
+    )
+
+    assert _universe_state(session_factory) == {
+        "TRANSIENT_THEN_NODATA": (5, UNIVERSE_STATUS_INACTIVE_NO_DATA, False),
+        "NODATA_THEN_TRANSIENT": (5, UNIVERSE_STATUS_ACTIVE, False),
+    }
+
+
 def test_get_many_without_redis_uses_bulk_database_fallback(monkeypatch):
     service = PriceCacheService(redis_client=None, session_factory=lambda: MagicMock())
     service._redis_client = None

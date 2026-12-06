@@ -232,6 +232,7 @@ class BuildDailySnapshotCommand:
     bootstrap_coverage_report: dict | None = None
     publish_pointer_key: str = "latest_published"
     market: str = "US"
+    skip_group_metadata_enrichment: bool = False
 
     # DQ thresholds (overridable per-invocation)
     dq_thresholds: DQThresholds = field(default_factory=DQThresholds)
@@ -653,6 +654,7 @@ class BuildDailyFeatureSnapshotUseCase:
                 ranking_date=cmd.as_of_date,
             )
             if self._group_metadata_loader is not None
+            and not cmd.skip_group_metadata_enrichment
             else None
         )
 
