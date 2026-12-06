@@ -2581,7 +2581,7 @@ class PriceCacheService:
                     )
                 ))
                 cleared += len(chunk)
-        except redis.exceptions.RedisError as exc:
+        except Exception as exc:
             logger.error(
                 "Invalidated %d of %d symbols' Redis price keys before a Redis error: %s",
                 cleared,
