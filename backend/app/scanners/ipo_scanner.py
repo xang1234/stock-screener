@@ -360,7 +360,7 @@ class IPOScanner(BaseStockScreener):
                 "max_points": self.CRITERION_MAX_POINTS["price_stability"],
                 "daily_volatility_pct": round(daily_volatility_pct, 2),
                 "annualized_volatility": round(annualized_volatility, 2),
-                "passes": daily_volatility_pct < 5,
+                "passes": bool(daily_volatility_pct < 5),
                 "reason": f"Daily volatility (90d): {daily_volatility_pct:.1f}%"
             }
 
