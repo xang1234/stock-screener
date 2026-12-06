@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
+from app.analysis.patterns import normalization
 from app.analysis.patterns.aggregator import DetectorExecutionTrace
 from app.analysis.patterns.models import validate_setup_engine_payload
 from app.scanners.base_screener import DataRequirements, ScreenerResult, StockData
@@ -182,6 +183,32 @@ class TestScanWithSyntheticData:
 
         payload = result.details["setup_engine"]
         assert isinstance(payload["candidates"], list)
+
+    def test_detectors_share_one_normalized_frame_per_timeframe(self, monkeypatch):
+        data = _make_stock_data(num_days=350)
+        normalized = []
+
+        def recording_normalize(frame, **kwargs):
+            result = real_normalize(frame, **kwargs)
+            normalized.append(result)
+            return result
+
+        real_normalize = normalization.normalize_ohlcv_frame
+        monkeypatch.setattr(normalization, "normalize_ohlcv_frame", recording_normalize)
+
+        SetupEngineScanner().scan_stock("SYNTH", data)
+
+        frames = {
+            timeframe: {id(r.frame): r.frame for r in normalized if r.timeframe == timeframe}
+            for timeframe in ("daily", "weekly")
+        }
+        assert len(frames["daily"]) == 1
+        assert len(frames["weekly"]) == 1
+        (shared_daily,) = frames["daily"].values()
+        pd.testing.assert_frame_equal(
+            shared_daily,
+            real_normalize(data.price_data, timeframe="daily", min_bars=0).frame,
+        )
 
 
 def _make_nr7_setup_data(last_bar_volume: float) -> StockData:

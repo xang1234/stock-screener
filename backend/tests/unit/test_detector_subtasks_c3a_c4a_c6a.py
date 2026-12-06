@@ -864,3 +864,178 @@ def test_first_pullback_depth_uses_span_min_low_across_multiple_tests():
     assert best["metrics"]["tests_count"] == 2
     assert best["metrics"]["pullback_span_low"] == 98.6
     assert best["metrics"]["pullback_depth_points"] > latest_touch_depth
+
+
+def _htf_multi_run_frame() -> pd.DataFrame:
+    close = np.concatenate(
+        [
+            np.linspace(40.0, 44.0, 120),
+            np.linspace(44.0, 100.0, 22),
+            np.linspace(99.0, 92.0, 10),
+            np.linspace(92.0, 96.0, 60),
+            np.linspace(96.0, 260.0, 36),
+            np.linspace(258.0, 240.0, 8),
+            np.linspace(240.0, 245.0, 14),
+        ]
+    )
+    volume = np.concatenate(
+        [
+            np.full(120, 1.0e6),
+            np.full(22, 3.0e6),
+            np.full(10, 9.0e5),
+            np.full(60, 1.0e6),
+            np.full(36, 3.0e6),
+            np.full(8, 8.0e5),
+            np.full(14, 9.0e5),
+        ]
+    )
+    index = pd.bdate_range("2024-01-02", periods=len(close))
+    return _ohlcv_frame(index=index, close=close, volume=volume)
+
+
+def _cup_multi_frame() -> pd.DataFrame:
+    weeks = np.arange(160)
+    cycle = 0.5 - 0.5 * np.cos(2 * np.pi * weeks / 9.0)
+    close = 60.0 * 1.003**weeks * (1.0 - 0.12 * cycle)
+    volume = 1.0e6 * (1.0 + 0.3 * np.cos(2 * np.pi * weeks / 9.0))
+    index = pd.date_range("2022-01-07", periods=len(close), freq="W-FRI")
+    return _ohlcv_frame(index=index, close=close, volume=volume)
+
+
+def _htf_input(frame: pd.DataFrame) -> PatternDetectorInput:
+    return PatternDetectorInput(
+        symbol="HTF",
+        timeframe="daily",
+        daily_bars=len(frame),
+        weekly_bars=60,
+        features={"daily_ohlcv": frame},
+    )
+
+
+def _cup_input(frame: pd.DataFrame) -> PatternDetectorInput:
+    return PatternDetectorInput(
+        symbol="CUP",
+        timeframe="weekly",
+        daily_bars=800,
+        weekly_bars=len(frame),
+        features={"weekly_ohlcv": frame},
+    )
+
+
+def _htf_summary(candidate) -> tuple:
+    metrics = candidate["metrics"]
+    return (
+        metrics["pole_rank"],
+        metrics["pole_start_date"],
+        metrics["pole_end_date"],
+        metrics["flag_start_date"],
+        metrics["flag_end_date"],
+        candidate["pivot_price"],
+        candidate["quality_score"],
+        candidate["readiness_score"],
+        candidate["confidence"],
+    )
+
+
+def _cup_summary(candidate) -> tuple:
+    metrics = candidate["metrics"]
+    return (
+        metrics["cup_rank"],
+        metrics["left_lip_date"],
+        metrics["cup_low_date"],
+        metrics["right_lip_date"],
+        metrics["handle_start_date"],
+        metrics["handle_end_date"],
+        candidate["pivot_price"],
+        candidate["quality_score"],
+        candidate["readiness_score"],
+        candidate["confidence"],
+    )
+
+
+def _counting(monkeypatch, module, name):
+    real = getattr(module, name)
+    calls = {"count": 0}
+
+    def wrapper(*args, **kwargs):
+        calls["count"] += 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, wrapper)
+    return calls
+
+
+def test_high_tight_flag_ranks_poles_across_the_whole_history():
+    result = HighTightFlagDetector().detect_safe(
+        _htf_input(_htf_multi_run_frame()), DEFAULT_SETUP_ENGINE_PARAMETERS
+    )
+
+    assert result.outcome == DetectorOutcome.DETECTED
+    assert result.warnings == ()
+    assert result.candidates[0]["metrics"]["pole_window_bars"] == 40
+    assert [_htf_summary(c) for c in result.candidates] == [
+        (1, "2024-10-18", "2024-12-12", "2024-12-13", "2024-12-17", 260.58, 85.27910266109667, 71.025, 0.8445961502481585),
+        (2, "2024-10-21", "2024-12-12", "2024-12-13", "2024-12-17", 260.58, 85.27910266109667, 71.025, 0.8444665882701227),
+        (3, "2024-10-22", "2024-12-12", "2024-12-13", "2024-12-17", 260.58, 85.27910266109667, 71.025, 0.8443372094185576),
+        (4, "2024-10-24", "2024-12-12", "2024-12-13", "2024-12-17", 260.58, 85.27910266109667, 71.025, 0.8442080133054835),
+        (5, "2024-10-23", "2024-12-12", "2024-12-13", "2024-12-17", 260.58, 85.27910266109667, 71.025, 0.8442080133054835),
+    ]
+
+
+def test_high_tight_flag_stops_evaluating_poles_after_fifth_candidate(monkeypatch):
+    flag_searches = _counting(monkeypatch, htf_module, "_find_best_flag_candidate")
+
+    result = HighTightFlagDetector().detect_safe(
+        _htf_input(_htf_multi_run_frame()), DEFAULT_SETUP_ENGINE_PARAMETERS
+    )
+
+    assert len(result.candidates) == 5
+    assert flag_searches["count"] == result.candidates[-1]["metrics"]["pole_rank"]
+
+
+def test_high_tight_flag_reports_rejections_in_rank_order_when_no_flag_qualifies():
+    bars = 300
+    frame = _ohlcv_frame(
+        index=pd.bdate_range("2023-01-02", periods=bars),
+        close=20.0 * 1.036 ** np.arange(bars),
+        volume=1.0e5 * 1.02 ** np.arange(bars),
+    )
+
+    result = HighTightFlagDetector().detect_safe(
+        _htf_input(frame), DEFAULT_SETUP_ENGINE_PARAMETERS
+    )
+
+    assert result.outcome == DetectorOutcome.NOT_DETECTED
+    assert result.failed_checks == (
+        "not_detected",
+        "flag_missing_structure",
+        "flag_volume_rejected",
+        "flag_depth_rejected",
+    )
+
+
+def test_cup_with_handle_ranks_cups_across_the_whole_history():
+    result = CupHandleDetector().detect_safe(
+        _cup_input(_cup_multi_frame()), DEFAULT_SETUP_ENGINE_PARAMETERS
+    )
+
+    assert result.outcome == DetectorOutcome.DETECTED
+    assert result.warnings == ()
+    assert [_cup_summary(c) for c in result.candidates] == [
+        (17, "2024-08-09", "2024-09-06", "2024-12-13", "2024-12-20", "2025-01-03", 94.77128735341934, 84.29428546124215, 83.86768777995474, 0.720646692553315),
+        (18, "2024-06-07", "2024-07-05", "2024-10-11", "2024-10-18", "2024-11-01", 92.25042653059215, 84.29428546124197, 73.06768777995475, 0.7095697694763896),
+        (19, "2024-06-07", "2024-07-05", "2024-12-13", "2024-12-20", "2025-01-03", 94.77128735341934, 81.86739120443694, 83.90261207913494, 0.6697606651016704),
+        (20, "2024-04-05", "2024-05-03", "2024-08-09", "2024-08-16", "2024-08-30", 89.79661913149194, 84.29428546124208, 62.267687779954755, 0.6984928463994687),
+        (21, "2024-04-05", "2024-05-03", "2024-12-13", "2024-12-20", "2025-01-03", 94.77128735341934, 80.82158620837373, 83.91841030975128, 0.6478603922191163),
+    ]
+
+
+def test_cup_with_handle_stops_evaluating_cups_after_fifth_candidate(monkeypatch):
+    handle_searches = _counting(monkeypatch, cup_module, "_find_best_handle_candidate")
+
+    result = CupHandleDetector().detect_safe(
+        _cup_input(_cup_multi_frame()), DEFAULT_SETUP_ENGINE_PARAMETERS
+    )
+
+    assert len(result.candidates) == 5
+    assert handle_searches["count"] == result.candidates[-1]["metrics"]["cup_rank"]

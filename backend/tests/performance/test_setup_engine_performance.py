@@ -22,10 +22,12 @@ import pytest
 
 from app.analysis.patterns.aggregator import SetupEngineAggregator
 from app.analysis.patterns.config import DEFAULT_SETUP_ENGINE_PARAMETERS
+from app.analysis.patterns.cup_handle import CupHandleDetector
 from app.analysis.patterns.detectors import (
     PatternDetectorInput,
     default_pattern_detectors,
 )
+from app.analysis.patterns.high_tight_flag import HighTightFlagDetector
 from app.analysis.patterns.readiness import compute_breakout_readiness_features
 from app.analysis.patterns.technicals import resample_ohlcv
 from app.scanners.base_screener import StockData
@@ -380,7 +382,77 @@ class TestScannerBudget:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# 5. Detector Count Guard
+# 5. Long-History Candidate Searches
+# ═══════════════════════════════════════════════════════════════════════════
+
+# A 1260-bar series rising 3.6% a day makes nearly every 20-40 bar window an
+# HTF pole (~25k, thousands with valid flags); a 7-week oscillation over ten
+# years yields hundreds of cup structures. Both detectors rank candidates and
+# keep five, so runtime must not grow with the number of valid candidates.
+LONG_HISTORY_BUDGET_MS = 1000
+
+
+def _ohlcv_from_close(close: np.ndarray, index: pd.DatetimeIndex) -> pd.DataFrame:
+    rng = np.random.default_rng(42)
+    spread = 1.0 + np.abs(rng.normal(0.0, 0.012, len(close)))
+    return pd.DataFrame(
+        {
+            "Open": close,
+            "High": close * spread,
+            "Low": close / spread,
+            "Close": close,
+            "Volume": rng.integers(200_000, 3_000_000, len(close)).astype(float),
+        },
+        index=index,
+    )
+
+
+def _timed_detect(detector, feature_key: str, frame: pd.DataFrame) -> float:
+    detector_input = PatternDetectorInput(
+        symbol="LONG",
+        timeframe="daily" if feature_key == "daily_ohlcv" else "weekly",
+        daily_bars=len(frame) if feature_key == "daily_ohlcv" else 1300,
+        weekly_bars=len(frame) if feature_key == "weekly_ohlcv" else 260,
+        features={feature_key: frame},
+    )
+    t0 = time.perf_counter()
+    result = detector.detect_safe(detector_input, DEFAULT_SETUP_ENGINE_PARAMETERS)
+    elapsed_ms = (time.perf_counter() - t0) * 1000
+    assert len(result.candidates) == 5
+    return elapsed_ms
+
+
+@pytest.mark.performance
+class TestLongHistoryBudgets:
+    """Candidate searches stay bounded on long, pattern-dense histories."""
+
+    def test_high_tight_flag_with_a_pole_in_every_window(self):
+        bars = 1260
+        frame = _ohlcv_from_close(
+            20.0 * 1.036 ** np.arange(bars),
+            pd.bdate_range("2016-01-04", periods=bars),
+        )
+        elapsed_ms = _timed_detect(HighTightFlagDetector(), "daily_ohlcv", frame)
+        assert elapsed_ms < LONG_HISTORY_BUDGET_MS, (
+            f"high_tight_flag took {elapsed_ms:.1f}ms on {bars} bars "
+            f"(budget: {LONG_HISTORY_BUDGET_MS}ms)"
+        )
+
+    def test_cup_with_handle_over_ten_years_of_swings(self):
+        weeks = np.arange(520)
+        frame = _ohlcv_from_close(
+            60.0 * (1.0 + 0.25 * np.sin(weeks * 2 * np.pi / 7)) * 1.002**weeks,
+            pd.date_range("2016-01-01", periods=len(weeks), freq="W-FRI"),
+        )
+        elapsed_ms = _timed_detect(CupHandleDetector(), "weekly_ohlcv", frame)
+        assert elapsed_ms < LONG_HISTORY_BUDGET_MS / 4, (
+            f"cup_with_handle took {elapsed_ms:.1f}ms on {len(weeks)} weeks "
+            f"(budget: {LONG_HISTORY_BUDGET_MS / 4:.0f}ms)"
+        )
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 6. Detector Count Guard
 # ═══════════════════════════════════════════════════════════════════════════
 
 
