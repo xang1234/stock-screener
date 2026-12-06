@@ -73,23 +73,29 @@ class FinvizService:
 
         breaker = get_circuit_breaker()
         # Raise CircuitOpenError when the market is paused; ``half_open_probe``
-        # falls through and is the single permitted probe call.
-        breaker.raise_if_open("finviz", market)
-
-        if market is not None:
-            self._rate_limiter.wait_for_market("finviz", market)
-        else:
-            self._rate_limiter.wait("finviz", min_interval_s=settings.finviz_rate_limit_interval)
-
+        # returns an ownership token for the single permitted probe call.
+        probe_token = breaker.acquire_probe_or_raise("finviz", market)
+        probe_resolved = False
         try:
-            result = func(*args, **kwargs)
-        except Exception as exc:
-            if _is_finviz_rate_limit_error(exc):
-                breaker.record_429("finviz", market)
-            raise
-        else:
-            breaker.record_success("finviz", market)
-            return result
+            if market is not None:
+                self._rate_limiter.wait_for_market("finviz", market)
+            else:
+                self._rate_limiter.wait("finviz", min_interval_s=settings.finviz_rate_limit_interval)
+
+            try:
+                result = func(*args, **kwargs)
+            except Exception as exc:
+                if _is_finviz_rate_limit_error(exc):
+                    breaker.record_429("finviz", market, probe_token=probe_token)
+                    probe_resolved = True
+                raise
+            else:
+                breaker.record_success("finviz", market, probe_token=probe_token)
+                probe_resolved = True
+                return result
+        finally:
+            if probe_token and not probe_resolved:
+                breaker.release_probe("finviz", market, probe_token=probe_token)
 
     def get_fundamentals(self, symbol: str) -> Optional[Dict]:
         """

@@ -12,6 +12,7 @@ docs/learning_loop/adr_ll2_e1_canonical_price_contract_v1.md
 """
 import json
 import logging
+import uuid
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Optional, Dict, Iterable, List, Callable, Mapping
 from datetime import datetime, timedelta, date, timezone
@@ -2551,6 +2552,141 @@ class PriceCacheService:
     def invalidate_cache(self, symbol: str, market: str | None = None) -> None:
         """Invalidate cached data for one symbol (see ``invalidate_symbols``)."""
         self.invalidate_symbols([symbol], market=market)
+
+    _LUA_DELETE_SYMBOLS_IF_UNCHANGED = """
+    local per_symbol = tonumber(ARGV[1])
+    local nil_sentinel = ARGV[2]
+    local cleared = 0
+    for i = 1, #KEYS, per_symbol do
+        local unchanged = true
+        for j = 0, per_symbol - 1 do
+            local cur = redis.call('GET', KEYS[i + j])
+            local exp = ARGV[2 + i + j]
+            if exp == nil_sentinel then
+                if cur ~= false then
+                    unchanged = false
+                    break
+                end
+            elseif cur ~= exp then
+                unchanged = false
+                break
+            end
+        end
+        if unchanged then
+            for j = 0, per_symbol - 1 do
+                redis.call('DEL', KEYS[i + j])
+            end
+            cleared = cleared + 1
+        end
+    end
+    return cleared
+    """
+
+    def _invalidation_keys_for_symbol(
+        self, symbol: str, key_markets: tuple[str, ...]
+    ) -> tuple[str, ...]:
+        return tuple(
+            key
+            for key_market in key_markets
+            for key in (
+                self._redis_recent_key(symbol, market=key_market),
+                self._redis_last_update_key(symbol, market=key_market),
+                self._redis_fetch_meta_key(symbol, market=key_market),
+            )
+        )
+
+    def snapshot_symbol_keys(
+        self, symbols: Iterable[str], *, market: str | None = None
+    ) -> Optional[dict[str, Any]]:
+        """Read current Redis values for ``symbols`` before a DB freshness check.
+
+        Returns ``None`` when Redis is unavailable or the client does not
+        support reads; raises on transient read errors so callers skip
+        conditional invalidation rather than deleting blindly.
+        """
+        if not self._redis_client:
+            return None
+        if not hasattr(self._redis_client, "mget") and not hasattr(self._redis_client, "get"):
+            return None
+        symbols_list = list(symbols)
+        if not symbols_list:
+            return {}
+        key_markets = tuple(dict.fromkeys((self._cache_policy.normalize_market(market), "US")))
+        chunk_size = max(1, int(getattr(settings, "redis_pipeline_chunk_size", 500) or 500))
+        snapshot: dict[str, Any] = {}
+        for start in range(0, len(symbols_list), chunk_size):
+            chunk = symbols_list[start:start + chunk_size]
+            keys = [
+                key
+                for symbol in chunk
+                for key in self._invalidation_keys_for_symbol(symbol, key_markets)
+            ]
+            if hasattr(self._redis_client, "mget"):
+                values = self._redis_client.mget(keys)
+            else:
+                values = [self._redis_client.get(key) for key in keys]
+            for key, value in zip(keys, values):
+                snapshot[key] = value
+        return snapshot
+
+    def invalidate_symbols_if_unchanged(
+        self,
+        symbols: Iterable[str],
+        snapshot: Optional[Mapping[str, Any]],
+        *,
+        market: str | None = None,
+    ) -> int:
+        """Delete each symbol's Redis price keys only if unchanged since ``snapshot``.
+
+        Prevents a bundle import from deleting a newer partial bar's frame or
+        ``fetch_meta`` published by a concurrent writer between the DB check
+        and Redis invalidation.
+        """
+        if not self._redis_client:
+            return 0
+        if snapshot is None:
+            return self.invalidate_symbols(symbols, market=market)
+        symbols_list = list(symbols)
+        if not symbols_list:
+            return 0
+        key_markets = tuple(dict.fromkeys((self._cache_policy.normalize_market(market), "US")))
+        per_symbol = 3 * len(key_markets)
+        chunk_size = max(1, int(getattr(settings, "redis_pipeline_chunk_size", 500) or 500))
+        cleared = 0
+        try:
+            if hasattr(self._redis_client, "register_script"):
+                script = self._redis_client.register_script(self._LUA_DELETE_SYMBOLS_IF_UNCHANGED)
+                nil_token = f"__nil__:{uuid.uuid4().hex}"
+                # Match bytes vs str encoding used by the client's responses.
+                use_bytes = any(isinstance(v, bytes) for v in snapshot.values())
+                nil_sentinel: Any = nil_token.encode() if use_bytes else nil_token
+                for start in range(0, len(symbols_list), chunk_size):
+                    chunk = symbols_list[start:start + chunk_size]
+                    keys = [
+                        key
+                        for symbol in chunk
+                        for key in self._invalidation_keys_for_symbol(symbol, key_markets)
+                    ]
+                    args: list[Any] = [per_symbol, nil_sentinel]
+                    for key in keys:
+                        val = snapshot.get(key)
+                        args.append(nil_sentinel if val is None else val)
+                    cleared += int(script(keys=keys, args=args) or 0)
+            else:
+                for symbol in symbols_list:
+                    sym_keys = self._invalidation_keys_for_symbol(symbol, key_markets)
+                    if all(self._redis_client.get(k) == snapshot.get(k) for k in sym_keys):
+                        self._redis_client.delete(*sym_keys)
+                        cleared += 1
+        except Exception as exc:
+            logger.error(
+                "Conditionally invalidated %d of %d symbols' Redis price keys before a Redis error: %s",
+                cleared,
+                len(symbols_list),
+                exc,
+                exc_info=True,
+            )
+        return cleared
 
     def invalidate_symbols(self, symbols: Iterable[str], *, market: str | None = None) -> int:
         """Delete the Redis frame, last update and fetch metadata of ``symbols``.

@@ -113,6 +113,17 @@ _WRITE_KEY_BY_COLUMN = {
 _KEEP_ON_NONE_COLUMNS = frozenset({
     "market_cap", "shares_outstanding", "avg_volume", "market_cap_usd", "adv_usd", "fx_metadata",
 })
+# Columns supplied by Finviz; preserved from the existing row when Phase 3 is
+# skipped (deadline, open circuit, or Yahoo-only refresh).
+_FINVIZ_COLUMNS = frozenset({
+    "short_float", "short_ratio", "short_interest",
+    "insider_transactions", "institutional_transactions",
+    "eps_next_y", "eps_next_5y", "eps_next_q",
+    "lt_debt_to_equity", "roic", "price_to_cash", "price_to_fcf",
+    "recommendation", "sales_past_5y", "description_finviz",
+    "finviz_snapshot_revision", "finviz_snapshot_at",
+})
+_INTERNAL_PAYLOAD_KEYS = frozenset({"_preserve_finviz_fields"})
 # Payloads carry these as ISO strings.
 _TIMESTAMP_COLUMNS = frozenset({
     "finviz_snapshot_at", "yahoo_profile_refreshed_at", "yahoo_statements_refreshed_at",
@@ -761,13 +772,19 @@ class FundamentalsCacheService:
             self._redis_client.setex(
                 redis_key,
                 self._cache_policy.ttl_seconds("fundamentals", market=market),
-                encode_dict(data),
+                encode_dict(self._redis_payload(data)),
             )
 
             logger.debug(f"Cached {symbol} fundamental data in Redis (TTL: 7 days)")
 
         except Exception as e:
             logger.error(f"Error storing {symbol} in Redis: {e}", exc_info=True)
+
+    @staticmethod
+    def _redis_payload(data: Dict) -> Dict:
+        if any(key in data for key in _INTERNAL_PAYLOAD_KEYS):
+            return {k: v for k, v in data.items() if k not in _INTERNAL_PAYLOAD_KEYS}
+        return data
 
     def _store_many_in_redis(self, entries: list[tuple[str, Dict, Optional[str]]]) -> None:
         """Pipeline ``(symbol, data, market)`` writes; a Redis failure never fails persistence."""
@@ -779,7 +796,7 @@ class FundamentalsCacheService:
                 pipeline.setex(
                     self._redis_data_key(symbol, market),
                     self._cache_policy.ttl_seconds("fundamentals", market=market),
-                    encode_dict(data),
+                    encode_dict(self._redis_payload(data)),
                 )
             pipeline.execute()
         except Exception as e:
@@ -864,6 +881,29 @@ class FundamentalsCacheService:
         market: Optional[str],
     ) -> None:
         """Copy ``data`` onto ``record``, adding a new row to ``db`` when it is None."""
+        # When Finviz was skipped for this symbol (deadline, open circuit, or
+        # Yahoo-only refresh), copy stored Finviz fields back onto ``data`` so
+        # both PostgreSQL and Redis keep them and completeness stays accurate.
+        if data.get("_preserve_finviz_fields") and record is not None:
+            preserved_any = False
+            for column in _FINVIZ_COLUMNS:
+                key = _WRITE_KEY_BY_COLUMN.get(column, column)
+                if data.get(key) is not None:
+                    continue
+                existing_val = getattr(record, column, None)
+                if existing_val is not None:
+                    data[key] = (
+                        existing_val.isoformat()
+                        if column in _TIMESTAMP_COLUMNS
+                        else existing_val
+                    )
+                    preserved_any = True
+            if preserved_any:
+                data["field_completeness_score"] = compute_completeness_score(data, market)
+                data["field_provenance"] = derive_field_provenance(data, market)
+                if data.get("description_finviz"):
+                    data["description"] = data["description_finviz"]
+
         # Prefer pre-computed values from the dict (attached by
         # ``_enrich_with_quality_metadata`` on the write path); only
         # recompute if the caller reached this method without going

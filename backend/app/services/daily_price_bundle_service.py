@@ -603,11 +603,24 @@ class DailyPriceBundleService:
 
         if price_cache is not None:
             try:
-                price_cache.invalidate_symbols(
-                    self._symbols_without_rows_after(db, max_imported_date_by_symbol),
+                snapshot = price_cache.snapshot_symbol_keys(
+                    max_imported_date_by_symbol,
+                    market=bundle_metadata.market,
+                )
+                eligible = self._symbols_without_rows_after(db, max_imported_date_by_symbol)
+                # Close the read-only guard transaction before Redis I/O so the
+                # caller's session is neither aborted nor held idle in transaction.
+                db.rollback()
+                price_cache.invalidate_symbols_if_unchanged(
+                    eligible,
+                    snapshot,
                     market=bundle_metadata.market,
                 )
             except Exception as exc:
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
                 logger.warning(
                     "Post-commit Redis price cache invalidation failed for %s bundle: %s",
                     bundle_metadata.market,

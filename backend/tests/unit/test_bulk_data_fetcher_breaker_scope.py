@@ -214,7 +214,7 @@ def _price_result(symbol, error=None, error_kind=None):
 def test_price_probe_batch_always_resolves_the_probe(monkeypatch, outcome, expected):
     # A probe left unreported holds the half-open lock until its lease runs out.
     breaker = MagicMock()
-    breaker.check.return_value = "half_open_probe"
+    breaker.acquire_probe.return_value = ("half_open_probe", "tok-probe")
     monkeypatch.setattr(breaker_module, "get_circuit_breaker", lambda: breaker)
     fetcher = BulkDataFetcher(rate_limiter=SimpleNamespace(wait_for_market=lambda *a, **k: None))
     batch_size = fetcher.MIN_PRICE_BATCH_SIZE

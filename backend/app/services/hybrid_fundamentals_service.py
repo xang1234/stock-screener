@@ -279,7 +279,7 @@ class HybridFundamentalsService:
 
         # Phase 1: provider fundamentals. Native-first plans must use the
         # plan-aware single-symbol service because Yahoo is not primary there.
-        circuit_open = False
+        phase1_failed = False
         if self._should_use_data_source_route(symbol):
             result.update(
                 self._fetch_plan_routed_fundamentals_payload(
@@ -296,24 +296,27 @@ class HybridFundamentalsService:
             )
             entry = yf_data.get(symbol)
             if entry:
-                if not entry.get('has_error'):
-                    result.update(entry)
-                elif entry.get('error_kind') == 'circuit_open':
-                    result.update(entry)
-                    circuit_open = True
+                result.update(entry)
+                if entry.get('has_error'):
+                    phase1_failed = True
 
         # Phase 2: Technical calculations from price cache
-        if include_technicals and not circuit_open:
+        if include_technicals and not phase1_failed:
             price_data = self.price_cache.get_historical_data(symbol, period='2y')
             if price_data is not None:
                 technicals = self.technical_calc.calculate_all(price_data)
                 result.update(technicals)
 
         # Phase 3: finviz-only fields
-        if include_finviz and not circuit_open and plan.allows(routing_policy.PROVIDER_FINVIZ):
-            finviz_data = self.finviz_service.get_finviz_only_fields(symbol)
-            if finviz_data:
-                result.update(finviz_data)
+        if not phase1_failed and plan.allows(routing_policy.PROVIDER_FINVIZ):
+            if include_finviz:
+                finviz_data = self.finviz_service.get_finviz_only_fields(symbol)
+                if finviz_data:
+                    result.update(finviz_data)
+                else:
+                    result['_preserve_finviz_fields'] = True
+            else:
+                result['_preserve_finviz_fields'] = True
 
         # Add metadata
         result['symbol'] = symbol
@@ -437,16 +440,14 @@ class HybridFundamentalsService:
                 if not symbols:
                     return {}
 
-        circuit_open_symbols: set[str] = set()
+        failed_phase1_symbols: set[str] = set()
         for symbol in yfinance_symbols:
             entry = yf_data.get(symbol)
             if not entry:
                 continue
-            if not entry.get('has_error'):
-                results[symbol].update(entry)
-            elif entry.get('error_kind') == 'circuit_open':
-                results[symbol].update(entry)
-                circuit_open_symbols.add(symbol)
+            results[symbol].update(entry)
+            if entry.get('has_error'):
+                failed_phase1_symbols.add(symbol)
 
         phase1_time = time.time() - phase1_start
         yf_success = len([s for s in yfinance_symbols if s in yf_data and not yf_data.get(s, {}).get('has_error')])
@@ -463,7 +464,7 @@ class HybridFundamentalsService:
             logger.info("Phase 2: Calculating technical indicators...")
             phase2_start = time.time()
 
-            tech_symbols = [s for s in symbols if s not in circuit_open_symbols]
+            tech_symbols = [s for s in symbols if s not in failed_phase1_symbols]
             price_data_dict = (
                 self._technical_price_data(tech_symbols, deadline)
                 if tech_symbols
@@ -491,16 +492,14 @@ class HybridFundamentalsService:
         # ============================================================
         # Phase 3: Fetch finviz-only fields (~1-1.5 hours)
         # ============================================================
+        finviz_eligible = [
+            s for s in symbols
+            if s not in failed_phase1_symbols
+            and self._fundamentals_plan_for_symbol(s, market_by_symbol).allows(
+                routing_policy.PROVIDER_FINVIZ
+            )
+        ]
         if include_finviz:
-            # Filter symbols by routing policy: finviz is US-only, so skip
-            # HK/JP/TW symbols entirely rather than making doomed API calls.
-            finviz_eligible = [
-                s for s in symbols
-                if s not in circuit_open_symbols
-                and self._fundamentals_plan_for_symbol(s, market_by_symbol).allows(
-                    routing_policy.PROVIDER_FINVIZ
-                )
-            ]
             skipped = len(symbols) - len(finviz_eligible)
             if skipped:
                 logger.info(
@@ -530,6 +529,8 @@ class HybridFundamentalsService:
                     logger.warning(
                         "Phase 3 stopped at %d/%d: deadline reached", i, finviz_total
                     )
+                    for skipped_symbol in finviz_eligible[i:]:
+                        results[skipped_symbol]['_preserve_finviz_fields'] = True
                     break
                 # Resolve the symbol's market for per-market rate budgeting;
                 # finviz routing already constrained this to supported markets.
@@ -543,10 +544,14 @@ class HybridFundamentalsService:
                         "Phase 3 aborted at %d/%d: circuit open for finviz:%s",
                         i, finviz_total, symbol_market.lower(),
                     )
+                    for skipped_symbol in finviz_eligible[i:]:
+                        results[skipped_symbol]['_preserve_finviz_fields'] = True
                     break
                 if finviz_data:
                     results[symbol].update(finviz_data)
                     finviz_success += 1
+                else:
+                    results[symbol]['_preserve_finviz_fields'] = True
 
                 if i > 0 and i % 50 == 0 and finviz_total > 0:
                     elapsed = time.time() - phase3_start
@@ -571,8 +576,11 @@ class HybridFundamentalsService:
             if progress_callback:
                 # Always emit completion even when finviz_eligible is empty.
                 progress_callback(total, total)
-        elif progress_callback:
-            progress_callback(total, total)
+        else:
+            for skipped_symbol in finviz_eligible:
+                results[skipped_symbol]['_preserve_finviz_fields'] = True
+            if progress_callback:
+                progress_callback(total, total)
 
         # Add metadata to all results
         for symbol in symbols:

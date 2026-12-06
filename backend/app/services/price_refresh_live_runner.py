@@ -69,8 +69,8 @@ class LivePriceRefreshRunner:
 
         def renew_lock() -> None:
             nonlocal lock_renewed_at
-            lock_renewed_at = time.monotonic()
             self._extend_lock(task, market=market)
+            lock_renewed_at = time.monotonic()
 
         # Mid-batch progress cannot tell successes from failures yet, so it
         # reports the totals of the batches that have finished.

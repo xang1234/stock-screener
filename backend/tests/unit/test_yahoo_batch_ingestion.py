@@ -637,7 +637,7 @@ def test_fetch_prices_in_batches_shrinks_on_attempted_transient_failures(monkeyp
     fetcher = BulkDataFetcher()
     observed_batch_sizes = []
     breaker = MagicMock()
-    breaker.check.return_value = "closed"
+    breaker.acquire_probe.return_value = ("closed", "")
 
     def fake_fetch_price_batch_with_retries(batch_symbols, *, period, initial_batch_size, market=None):
         _ = period
@@ -689,7 +689,7 @@ def test_fetch_prices_in_batches_shrinks_on_attempted_transient_failures(monkeyp
 
     assert observed_batch_sizes[:2] == [50, 25]
     assert results["0001.T"]["error_kind"] == "no_price_data"
-    breaker.record_429.assert_called_once_with("yfinance", "JP")
+    breaker.record_429.assert_called_once_with("yfinance", "JP", probe_token="")
 
 
 def test_fetch_prices_in_batches_ignores_invalid_only_batches_for_growth(monkeypatch):
@@ -697,7 +697,7 @@ def test_fetch_prices_in_batches_ignores_invalid_only_batches_for_growth(monkeyp
     observed_batches: list[tuple[list[str], int]] = []
     waits: list[tuple[tuple, dict]] = []
     breaker = MagicMock()
-    breaker.check.return_value = "closed"
+    breaker.acquire_probe.return_value = ("closed", "")
 
     def fake_fetch_price_batch_with_retries(
         batch_symbols,
@@ -759,7 +759,7 @@ def test_fetch_prices_in_batches_ignores_invalid_only_batches_for_growth(monkeyp
         if batch_symbols[0].startswith("SYM")
     ]
     assert valid_batch_sizes == [25]
-    breaker.record_success.assert_called_once_with("yfinance", "JP")
+    breaker.record_success.assert_called_once_with("yfinance", "JP", probe_token="")
 
 
 def test_fetch_prices_in_batches_uses_krx_first_for_korea(monkeypatch):

@@ -837,7 +837,10 @@ class BulkDataFetcher:
             # Bail out early when the per-market circuit is open — no point
             # spinning through 30+ second internal retries when we know the
             # provider is throttling this market.
-            breaker_state = breaker.check("yfinance", market) if market is not None else "closed"
+            if market is not None:
+                breaker_state, probe_token = breaker.acquire_probe("yfinance", market)
+            else:
+                breaker_state, probe_token = "closed", None
             if breaker_state == "open":
                 logger.warning(
                     "Yahoo circuit open for market=%s; aborting price fetch "
@@ -854,30 +857,38 @@ class BulkDataFetcher:
                 break
 
             batch_symbols = fetch_symbols[batch_start:batch_start + batch_size]
+            probe_resolved = False
             try:
-                batch_results = self._fetch_price_batch_with_retries(
-                    batch_symbols,
-                    period=period,
-                    initial_batch_size=batch_size,
-                    market=market,
-                )
-            except Exception:
-                if breaker_state == "half_open_probe":
-                    breaker.record_429("yfinance", market)
-                raise
-            combined_results.update(batch_results)
+                try:
+                    batch_results = self._fetch_price_batch_with_retries(
+                        batch_symbols,
+                        period=period,
+                        initial_batch_size=batch_size,
+                        market=market,
+                    )
+                except Exception:
+                    if breaker_state == "half_open_probe":
+                        breaker.record_429("yfinance", market, probe_token=probe_token)
+                        probe_resolved = True
+                    raise
+                combined_results.update(batch_results)
 
-            failure_metric = self._price_failure_metric(batch_results)
-            failure_rate = failure_metric.transient_failure_rate
-            healthy = failure_metric.provider_signal_count > 0 and failure_rate < 0.02
-            # Sustained transient failure pulses the breaker, which trips after
-            # consecutive batches. A probe resolves either way: anything short
-            # of healthy reopens the circuit.
-            if market is not None:
-                if failure_rate > 0.20 or (breaker_state == "half_open_probe" and not healthy):
-                    breaker.record_429("yfinance", market)
-                elif healthy:
-                    breaker.record_success("yfinance", market)
+                failure_metric = self._price_failure_metric(batch_results)
+                failure_rate = failure_metric.transient_failure_rate
+                healthy = failure_metric.provider_signal_count > 0 and failure_rate < 0.02
+                # Sustained transient failure pulses the breaker, which trips after
+                # consecutive batches. A probe resolves either way: anything short
+                # of healthy reopens the circuit.
+                if market is not None:
+                    if failure_rate > 0.20 or (breaker_state == "half_open_probe" and not healthy):
+                        breaker.record_429("yfinance", market, probe_token=probe_token)
+                        probe_resolved = True
+                    elif healthy:
+                        breaker.record_success("yfinance", market, probe_token=probe_token)
+                        probe_resolved = True
+            finally:
+                if market is not None and breaker_state == "half_open_probe" and not probe_resolved:
+                    breaker.release_probe("yfinance", market, probe_token=probe_token)
             if failure_rate > 0.20:
                 success_streak = 0
                 batch_size = max(self.MIN_PRICE_BATCH_SIZE, batch_size // 2)
@@ -1182,7 +1193,10 @@ class BulkDataFetcher:
                 break
 
             # Short-circuit doomed batches when the per-market breaker is open.
-            breaker_state = breaker.check("yfinance", market) if market is not None else "closed"
+            if market is not None:
+                breaker_state, probe_token = breaker.acquire_probe("yfinance", market)
+            else:
+                breaker_state, probe_token = "closed", None
             if breaker_state == "open":
                 logger.warning(
                     "Yahoo circuit open for market=%s; skipping remaining %d batches",
@@ -1201,110 +1215,126 @@ class BulkDataFetcher:
             batch_rate_limit_failures = 0
             batch_successes = 0
             deadline_reached = False
+            probe_resolved = False
 
             try:
-                # Use yf.Tickers for efficient batch fetching
-                tickers = _new_yf_tickers(' '.join(batch_symbols))
-
-                for i, symbol in enumerate(batch_symbols):
-                    if deadline is not None and time.monotonic() >= deadline:
-                        logger.warning(
-                            "Fundamentals deadline reached; skipping remaining %d symbols",
-                            len(symbols) - (start_idx + i),
-                        )
-                        # The rest of this batch counts as unstarted below.
-                        deadline_reached = True
-                        batch_symbols = batch_symbols[:i]
-                        end_idx = start_idx + i
-                        break
-                    try:
-                        ticker = tickers.tickers[symbol]
-
-                        # Get info (fundamentals)
-                        info = ticker.info
-                        fundamentals = self._extract_fundamentals(ticker, info)
-
-                        # Optionally get quarterly growth
-                        if include_quarterly:
-                            quarterly = self._extract_quarterly_growth(
-                                ticker,
-                                market=(market_by_symbol or {}).get(symbol) or market,
-                            )
-                            fundamentals.update(quarterly)
-
-                            # Also extract EPS rating data
-                            eps_rating_data = self._extract_eps_rating_data(ticker)
-                            fundamentals.update(eps_rating_data)
-
-                        all_results[symbol] = fundamentals
-                        batch_successes += 1
-
-                    except Exception as e:
-                        logger.warning(f"Error fetching fundamentals for {symbol}: {e}")
-                        all_results[symbol] = {'has_error': True, 'error': str(e)}
-                        if self._is_rate_limit_error(str(e)):
-                            batch_rate_limit_failures += 1
-                            if market is not None:
-                                from .rate_budget_policy import get_rate_budget_policy
-                                get_rate_budget_policy().record_429("yfinance", market)
-
-                    # Rate limit between individual ticker fetches within batch
-                    if i < len(batch_symbols) - 1 and delay_per_ticker > 0:
-                        if market is not None:
-                            self._rate_limiter.wait_for_market("yfinance", market)
-                        else:
-                            self._rate_limiter.wait("yfinance", min_interval_s=delay_per_ticker)
-
-            except Exception as e:
-                logger.error(f"Batch error: {e}")
-                for symbol in batch_symbols:
-                    all_results[symbol] = {'has_error': True, 'error': str(e)}
-                if self._is_rate_limit_error(str(e)):
-                    batch_rate_limit_failures = len(batch_symbols)
-
-            if progress_callback:
                 try:
-                    progress_callback(end_idx, len(symbols))
-                except Exception as exc:
-                    logger.warning(
-                        "Ignoring progress callback failure at batch %d/%d: %s",
-                        batch_num + 1,
-                        total_batches,
-                        exc,
-                    )
+                    # Use yf.Tickers for efficient batch fetching
+                    tickers = _new_yf_tickers(' '.join(batch_symbols))
 
-            # Batch-level backoff: if >50% of batch hit rate limits, back off
-            batch_failure_rate = batch_rate_limit_failures / len(batch_symbols) if batch_symbols else 0
-            # A closed circuit trips on mostly rate-limited batches. A probe
-            # batch fails on any 429 or when nothing succeeded; if the deadline
-            # fired before symbol 0 ran, release the unused probe instead.
-            probe_failed = (
-                breaker_state == "half_open_probe"
-                and bool(batch_symbols)
-                and (batch_rate_limit_failures or not batch_successes)
-            )
-            circuit_opened = False
-            if market is not None:
-                if breaker_state == "half_open_probe" and not batch_symbols:
-                    breaker.release_probe("yfinance", market)
-                elif batch_failure_rate > 0.5 or probe_failed:
-                    circuit_opened = breaker.record_429("yfinance", market)
-                elif batch_rate_limit_failures == 0 and batch_successes:
-                    # A healthy batch resets the counter and promptly closes
-                    # a half-open circuit.
-                    breaker.record_success("yfinance", market)
+                    for i, symbol in enumerate(batch_symbols):
+                        if deadline is not None and time.monotonic() >= deadline:
+                            logger.warning(
+                                "Fundamentals deadline reached; skipping remaining %d symbols",
+                                len(symbols) - (start_idx + i),
+                            )
+                            # The rest of this batch counts as unstarted below.
+                            deadline_reached = True
+                            batch_symbols = batch_symbols[:i]
+                            end_idx = start_idx + i
+                            break
+                        try:
+                            ticker = tickers.tickers[symbol]
+
+                            # Get info (fundamentals)
+                            info = ticker.info
+                            fundamentals = self._extract_fundamentals(ticker, info)
+
+                            # Optionally get quarterly growth
+                            if include_quarterly:
+                                quarterly = self._extract_quarterly_growth(
+                                    ticker,
+                                    market=(market_by_symbol or {}).get(symbol) or market,
+                                )
+                                fundamentals.update(quarterly)
+
+                                # Also extract EPS rating data
+                                eps_rating_data = self._extract_eps_rating_data(ticker)
+                                fundamentals.update(eps_rating_data)
+
+                            all_results[symbol] = fundamentals
+                            batch_successes += 1
+
+                        except Exception as e:
+                            logger.warning(f"Error fetching fundamentals for {symbol}: {e}")
+                            all_results[symbol] = {'has_error': True, 'error': str(e)}
+                            if self._is_rate_limit_error(str(e)):
+                                batch_rate_limit_failures += 1
+                                if market is not None:
+                                    from .rate_budget_policy import get_rate_budget_policy
+                                    get_rate_budget_policy().record_429("yfinance", market)
+
+                        # Rate limit between individual ticker fetches within batch
+                        if i < len(batch_symbols) - 1 and delay_per_ticker > 0:
+                            if deadline is not None and time.monotonic() >= deadline:
+                                continue
+                            if market is not None:
+                                self._rate_limiter.wait_for_market("yfinance", market)
+                            else:
+                                self._rate_limiter.wait("yfinance", min_interval_s=delay_per_ticker)
+
+                except Exception as e:
+                    logger.error(f"Batch error: {e}")
+                    for symbol in batch_symbols:
+                        all_results[symbol] = {'has_error': True, 'error': str(e)}
+                    if self._is_rate_limit_error(str(e)):
+                        batch_rate_limit_failures = len(batch_symbols)
+
+                if progress_callback:
+                    try:
+                        progress_callback(end_idx, len(symbols))
+                    except Exception as exc:
+                        logger.warning(
+                            "Ignoring progress callback failure at batch %d/%d: %s",
+                            batch_num + 1,
+                            total_batches,
+                            exc,
+                        )
+
+                # Batch-level backoff: if >50% of batch hit rate limits, back off
+                batch_failure_rate = batch_rate_limit_failures / len(batch_symbols) if batch_symbols else 0
+                # A closed circuit trips on mostly rate-limited batches. A probe
+                # batch fails on any 429 or when nothing succeeded; if the deadline
+                # fired before symbol 0 ran, release the unused probe instead.
+                probe_failed = (
+                    breaker_state == "half_open_probe"
+                    and bool(batch_symbols)
+                    and (batch_rate_limit_failures or not batch_successes)
+                )
+                circuit_opened = False
+                if market is not None:
+                    if breaker_state == "half_open_probe" and not batch_symbols:
+                        breaker.release_probe("yfinance", market, probe_token=probe_token)
+                        probe_resolved = True
+                    elif batch_failure_rate > 0.5 or probe_failed:
+                        circuit_opened = breaker.record_429("yfinance", market, probe_token=probe_token)
+                        probe_resolved = True
+                    elif batch_rate_limit_failures == 0 and batch_successes:
+                        # A healthy batch resets the counter and promptly closes
+                        # a half-open circuit.
+                        breaker.record_success("yfinance", market, probe_token=probe_token)
+                        probe_resolved = True
+            finally:
+                if market is not None and breaker_state == "half_open_probe" and not probe_resolved:
+                    breaker.release_probe("yfinance", market, probe_token=probe_token)
+
             if deadline_reached:
                 break
             if batch_failure_rate > 0.5:
                 consecutive_backoffs += 1
-                if circuit_opened:
+                if circuit_opened or batch_num + 1 >= total_batches:
                     # Backing off for as long as the cooldown would turn the next
-                    # batch into a probe; the next pass skips the rest instead.
+                    # batch into a probe; no sleep needed after the final batch.
                     continue
                 backoff_time = min(
                     backoff_base_s * (backoff_factor ** (consecutive_backoffs - 1)),
                     backoff_max_s,
                 )
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    backoff_time = min(backoff_time, remaining)
                 logger.warning(
                     f"Rate limited: {batch_rate_limit_failures}/{len(batch_symbols)} symbols in batch {batch_num + 1}. "
                     f"Backing off {backoff_time}s before next batch (market={market or 'shared'})."
