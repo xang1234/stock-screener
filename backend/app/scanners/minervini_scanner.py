@@ -139,16 +139,11 @@ class MinerviniScanner(BaseStockScreener):
                 if precomputed is not None and precomputed.volume_chrono is not None
                 else price_data["Volume"].reset_index(drop=True)
             )
-            spy_prices_chrono = (
-                precomputed.benchmark_close_chrono
-                if precomputed is not None and precomputed.benchmark_close_chrono is not None
-                else spy_data["Close"].reset_index(drop=True)
-            )
 
             # Calculate RS Sparkline data (30-day stock/SPY ratio trend)
             rs_sparkline_result = self.rs_sparkline_calc.calculate_rs_sparkline(
-                prices_chrono,
-                spy_prices_chrono
+                price_data["Close"],
+                spy_data["Close"]
             )
 
             # Calculate Price Sparkline data (30-day normalized price trend)
@@ -328,8 +323,8 @@ class MinerviniScanner(BaseStockScreener):
 
             # Calculate Beta and Beta-Adjusted RS metrics
             beta_metrics = self.beta_calc.calculate_all_beta_metrics(
-                prices_chrono,
-                spy_prices_chrono,
+                price_data["Close"],
+                spy_data["Close"],
                 rs_rating=rs_ratings['rs_rating'],
                 rs_rating_1m=rs_ratings['rs_rating_1m'],
                 rs_rating_3m=rs_ratings['rs_rating_3m'],
