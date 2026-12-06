@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from datetime import date, datetime, timedelta
 import sqlite3
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 import pandas as pd
 import pytest
@@ -163,11 +164,15 @@ def test_fetch_price_batch_with_retries_degrades_batch_size(monkeypatch):
     assert sleeps == [30]
 
 
+# Retry sub-batches wait on the rate limiter; these tests record backoff sleeps only.
+_NO_PACING = SimpleNamespace(wait=lambda *a, **k: None, wait_for_market=lambda *a, **k: None)
+
+
 def test_fetch_price_batch_with_retries_uses_in_market_backoff(monkeypatch):
     """IN passes through RateBudgetPolicy backoff (base_s=60, factor=2.0,
     max_s=600) so its retry waits land at 60/120/240s instead of the legacy
     30/60/120s schedule applied to shared/unmarked callers."""
-    fetcher = BulkDataFetcher()
+    fetcher = BulkDataFetcher(rate_limiter=_NO_PACING)
     calls: list[list[str]] = []
     sleeps: list[float] = []
     symbols = [f"SYM{i}.NS" for i in range(60)]
@@ -284,7 +289,7 @@ def test_fetch_price_batch_with_retries_refetches_only_failed_symbols(monkeypatc
 
 
 def test_fetch_price_batch_with_retries_keeps_successes_when_retries_exhaust(monkeypatch):
-    fetcher = BulkDataFetcher()
+    fetcher = BulkDataFetcher(rate_limiter=_NO_PACING)
     calls: list[list[str]] = []
     sleeps: list[float] = []
     symbols = [f"SYM{i}" for i in range(150)]
