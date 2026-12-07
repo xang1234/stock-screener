@@ -430,6 +430,15 @@ class FeatureStoreRepository(abc.ABC):
         """
         ...
 
+    def refresh_planner_stats(self) -> None:
+        """Best-effort refresh of database planner stats after publishing a run.
+
+        Default no-op so non-SQL and test implementations do not need to
+        override it. PostgreSQL implementations run a lightweight column
+        ``ANALYZE`` on ``stock_feature_daily (run_id)`` so newly published
+        ``run_id`` values enter planner MCV statistics immediately.
+        """
+
 
 # ---------------------------------------------------------------------------
 # Public API

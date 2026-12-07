@@ -13,6 +13,7 @@ from enum import Enum
 from typing import Any
 
 from ..common.errors import InvalidTransitionError
+from ..scanning.opportunity_summary import OpportunityStateSummary
 
 
 # ---------------------------------------------------------------------------
@@ -80,6 +81,7 @@ class RunStats:
     failed_symbols: int
     duration_seconds: float
     passed_symbols: int | None = None
+    opportunity_state_summary: OpportunityStateSummary | None = None
 
     def __post_init__(self) -> None:
         if self.duration_seconds < 0:

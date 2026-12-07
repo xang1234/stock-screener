@@ -1138,3 +1138,109 @@ class TestQueryRunDetails:
     def test_raises_for_unknown_run(self, repo: SqlFeatureStoreRepository):
         with pytest.raises(EntityNotFoundError):
             repo.query_run_details(99999)
+
+
+class TestRefreshPlannerStats:
+    def test_skips_non_postgresql_backends(
+        self, repo: SqlFeatureStoreRepository, session: Session
+    ):
+        from sqlalchemy import event
+
+        statements: list[str] = []
+        engine = session.get_bind()
+
+        def _capture(_c, _cur, stmt, *_a):
+            statements.append(stmt)
+
+        event.listen(engine, "before_cursor_execute", _capture)
+        try:
+            repo.refresh_planner_stats()
+        finally:
+            event.remove(engine, "before_cursor_execute", _capture)
+
+        assert statements == []
+
+    def test_executes_targeted_analyze_on_postgresql_engine(self, monkeypatch):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+
+        from app.infra.db.repositories import feature_store_repo as mod
+
+        executed: list[str] = []
+        committed = False
+
+        class _FakeConn:
+            def execute(self, stmt):
+                executed.append(str(stmt))
+
+        class _FakeEngine:
+            dialect = SimpleNamespace(name="postgresql")
+
+            @contextmanager
+            def begin(self):
+                nonlocal committed
+                yield _FakeConn()
+                committed = True
+
+        monkeypatch.setattr(mod, "Engine", _FakeEngine)
+        fake_session = SimpleNamespace(get_bind=lambda: _FakeEngine())
+
+        SqlFeatureStoreRepository(fake_session).refresh_planner_stats()
+
+        assert committed is True
+        assert executed == [
+            "SET LOCAL lock_timeout = '5s'",
+            "ANALYZE stock_feature_daily (run_id)",
+        ]
+
+    def test_executes_targeted_analyze_inside_savepoint_on_connection_bind(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+
+        executed: list[str] = []
+        used_savepoint = False
+
+        class _FakeConnection:
+            dialect = SimpleNamespace(name="postgresql")
+
+            @contextmanager
+            def begin_nested(self):
+                nonlocal used_savepoint
+                used_savepoint = True
+                yield self
+
+            def execute(self, stmt):
+                executed.append(str(stmt))
+
+        fake_session = SimpleNamespace(get_bind=lambda: _FakeConnection())
+        SqlFeatureStoreRepository(fake_session).refresh_planner_stats()
+
+        assert used_savepoint is True
+        assert executed == [
+            "SET LOCAL lock_timeout = '5s'",
+            "ANALYZE stock_feature_daily (run_id)",
+        ]
+
+    def test_logs_warning_and_does_not_raise_when_analyze_fails(
+        self, monkeypatch, caplog
+    ):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+
+        from app.infra.db.repositories import feature_store_repo as mod
+
+        class _FailingEngine:
+            dialect = SimpleNamespace(name="postgresql")
+
+            @contextmanager
+            def begin(self):
+                raise RuntimeError("lock timeout exceeded")
+                yield  # pragma: no cover
+
+        monkeypatch.setattr(mod, "Engine", _FailingEngine)
+        fake_session = SimpleNamespace(get_bind=lambda: _FailingEngine())
+
+        with caplog.at_level("WARNING", logger=mod.logger.name):
+            SqlFeatureStoreRepository(fake_session).refresh_planner_stats()
+
+        assert "ANALYZE stock_feature_daily (run_id) failed" in caplog.text

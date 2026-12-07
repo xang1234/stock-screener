@@ -758,11 +758,15 @@ def test_opportunity_summary_migration_matches_the_repository_shape():
                         return 1
 
                 return _ProbeResult()
-            captured.append(
-                str(statement.compile(dialect=postgresql.dialect())).replace(
-                    "stock_feature_daily.", ""
-                )
-            )
+            compiled = str(statement.compile(dialect=postgresql.dialect()))
+            if "FROM feature_runs" in compiled:
+                class _NoPersistedSummary:
+                    @staticmethod
+                    def one_or_none():
+                        return None
+
+                return _NoPersistedSummary()
+            captured.append(compiled.replace("stock_feature_daily.", ""))
 
             class _Result:
                 @staticmethod

@@ -17,6 +17,7 @@ from app.domain.feature_store.models import (
     validate_transition,
 )
 from app.domain.feature_store.ports import FeatureRunRepository
+from app.domain.scanning.opportunity_summary import OpportunityStateSummary
 from app.infra.db.models.feature_store import (
     FeatureRun,
     FeatureRunPointer,
@@ -66,13 +67,7 @@ class SqlFeatureRunRepository(FeatureRunRepository):
 
         row.status = RunStatus.COMPLETED.value
         row.completed_at = datetime.now(timezone.utc)
-        row.stats_json = {
-            "total_symbols": stats.total_symbols,
-            "processed_symbols": stats.processed_symbols,
-            "failed_symbols": stats.failed_symbols,
-            "duration_seconds": stats.duration_seconds,
-            "passed_symbols": stats.passed_symbols,
-        }
+        row.stats_json = self._serialize_stats(stats)
         row.warnings_json = list(warnings)
         self._session.flush()
         return self._to_domain(row)
@@ -88,13 +83,7 @@ class SqlFeatureRunRepository(FeatureRunRepository):
 
         row.status = RunStatus.FAILED.value
         row.completed_at = datetime.now(timezone.utc)
-        row.stats_json = {
-            "total_symbols": stats.total_symbols,
-            "processed_symbols": stats.processed_symbols,
-            "failed_symbols": stats.failed_symbols,
-            "duration_seconds": stats.duration_seconds,
-            "passed_symbols": stats.passed_symbols,
-        }
+        row.stats_json = self._serialize_stats(stats)
         row.warnings_json = list(warnings)
         self._session.flush()
         return self._to_domain(row)
@@ -337,6 +326,21 @@ class SqlFeatureRunRepository(FeatureRunRepository):
         return row
 
     @staticmethod
+    def _serialize_stats(stats: RunStats) -> dict:
+        payload = {
+            "total_symbols": stats.total_symbols,
+            "processed_symbols": stats.processed_symbols,
+            "failed_symbols": stats.failed_symbols,
+            "duration_seconds": stats.duration_seconds,
+            "passed_symbols": stats.passed_symbols,
+        }
+        if stats.opportunity_state_summary is not None:
+            payload["opportunity_state_summary"] = (
+                stats.opportunity_state_summary.to_dict()
+            )
+        return payload
+
+    @staticmethod
     def _to_domain(row: FeatureRun) -> FeatureRunDomain:
         """Map ORM model to domain value object."""
         stats = None
@@ -347,6 +351,9 @@ class SqlFeatureRunRepository(FeatureRunRepository):
                 failed_symbols=row.stats_json["failed_symbols"],
                 duration_seconds=row.stats_json["duration_seconds"],
                 passed_symbols=row.stats_json.get("passed_symbols"),
+                opportunity_state_summary=OpportunityStateSummary.from_dict(
+                    row.stats_json.get("opportunity_state_summary")
+                ),
             )
 
         warnings: tuple[str, ...] = ()

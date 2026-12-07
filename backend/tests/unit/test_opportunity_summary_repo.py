@@ -424,13 +424,15 @@ def test_feature_run_issues_a_single_statement():
             event.remove(engine, "before_cursor_execute", capture)
 
     # The probe is the catalog lookup. SQLite has no ``pg_index``, so the probe
-    # is skipped and the one statement is the grouped fallback. The guarantee
-    # is that the shape is chosen once and issued once, not split per state.
-    assert len(statements) == 1, statements
+    # is skipped and the one aggregation statement is the grouped fallback after
+    # the feature_runs PK lookup for a persisted summary. The guarantee is that
+    # the shape is chosen once and issued once, not split per state.
     assert not any("pg_index" in s for s in statements), statements
-    counted = [s for s in statements if "pg_index" not in s]
-    assert len(counted) == 1, statements
-    assert "GROUP BY" not in counted[0].upper() or "JSON_EXTRACT" in counted[0], counted[0]
+    run_lookups = [s for s in statements if "feature_runs" in s.lower()]
+    aggregation = [s for s in statements if "stock_feature_daily" in s.lower()]
+    assert len(run_lookups) == 1, statements
+    assert len(aggregation) == 1, statements
+    assert "GROUP BY" not in aggregation[0].upper() or "JSON_EXTRACT" in aggregation[0], aggregation[0]
 
 
 # ── The fallback when the count index is missing or unusable ──────────────
@@ -483,7 +485,7 @@ def test_feature_run_falls_back_to_grouping_without_the_index(monkeypatch):
     assert fallen_back == expected
     assert fallen_back.rows_total == 4
     assert fallen_back.survivor_count == 2
-    shapes = [s for s in statements if "pg_index" not in s]
+    shapes = [s for s in statements if "stock_feature_daily" in s.lower()]
     assert len(shapes) == 1, statements
     assert "GROUP BY" in shapes[0].upper(), (
         "the fallback did not group; the counted shape ran without its index: "
@@ -518,8 +520,9 @@ def test_feature_run_uses_the_counted_shape_when_the_index_is_usable(monkeypatch
             event.remove(engine, "before_cursor_execute", capture)
 
     assert summary.rows_total == 1
-    assert len(statements) == 1, statements
-    assert "GROUP BY" not in statements[0].upper(), statements[0]
+    aggregation = [s for s in statements if "stock_feature_daily" in s.lower()]
+    assert len(aggregation) == 1, statements
+    assert "GROUP BY" not in aggregation[0].upper(), aggregation[0]
 
 
 def test_index_probe_treats_an_unreadable_catalog_as_not_usable():
@@ -811,6 +814,209 @@ def test_index_probe_skips_the_catalog_query_off_postgresql(caplog):
             assert mod._count_index_is_usable(session) is False
         assert statements == []
         assert "index probe failed" not in caplog.text
+    finally:
+        session.close()
+        engine.dispose()
+
+
+# ── Persisted feature-run summary fast path ───────────────────────────────
+
+
+def test_persisted_feature_run_summary_skips_stock_feature_daily_scan(monkeypatch):
+    """Completed/published runs with a persisted summary serve in one PK lookup."""
+    from app.domain.scanning.opportunity_summary import (
+        OpportunityStateSummaryAccumulator,
+    )
+
+    rows = [
+        ("READY", {"correction_survivor": True, "action_state": "setup_ready"}),
+        ("WATCH-SURV", {"correction_survivor": True, "action_state": "watch"}),
+        ("WATCH-NON", {"correction_survivor": False, "action_state": "watch"}),
+        ("UNKNOWN-SURV", {"correction_survivor": True, "action_state": "nope"}),
+        ("MISSING", {"correction_survivor": False}),
+    ]
+    acc = OpportunityStateSummaryAccumulator()
+    for symbol, details in rows:
+        acc.record(symbol, details)
+    persisted = acc.build()
+
+    def _boom(_session):
+        raise AssertionError("index probe must not run when persisted summary is used")
+
+    monkeypatch.setattr(
+        "app.infra.db.repositories.opportunity_summary_repo._count_index_is_usable",
+        _boom,
+    )
+
+    with _feature_session_with(rows) as session:
+        run = session.get(FeatureRun, 7)
+        run.stats_json = {
+            "total_symbols": len(rows),
+            "processed_symbols": len(rows),
+            "failed_symbols": 0,
+            "duration_seconds": 1.0,
+            "opportunity_state_summary": persisted.to_dict(),
+        }
+        session.commit()
+
+        statements: list[str] = []
+        event.listen(
+            session.get_bind(),
+            "before_cursor_execute",
+            lambda _c, _cur, stmt, *_a: statements.append(stmt),
+        )
+        summary = SqlOpportunityStateSummaryRepository(session).for_feature_run(7)
+
+    assert summary == persisted
+    assert len(statements) == 1, statements
+    assert "feature_runs" in statements[0].lower()
+    assert not any("stock_feature_daily" in s.lower() for s in statements), statements
+
+
+def test_accumulator_matches_sql_aggregation_across_edge_cases():
+    """Python accumulator and SQL paths classify every edge case identically."""
+    import numpy as np
+
+    from app.domain.scanning.opportunity_summary import (
+        OpportunityStateSummaryAccumulator,
+    )
+
+    raw_rows = [
+        ("REAL-TRUE", {"correction_survivor": True, "action_state": "setup_ready"}),
+        ("REAL-FALSE", {"correction_survivor": False, "action_state": "watch"}),
+        ("STR-TRUE", {"correction_survivor": "TRUE", "action_state": "early_breakout"}),
+        ("STR-ONE", {"correction_survivor": "1", "action_state": "watch"}),
+        ("STR-FALSE", {"correction_survivor": "false", "action_state": "watch"}),
+        ("INT-1", {"correction_survivor": 1, "action_state": "watch"}),
+        ("INT-2", {"correction_survivor": 2, "action_state": "watch"}),
+        ("FLOAT-1", {"correction_survivor": 1.0, "action_state": "watch"}),
+        ("YES-TEXT", {"correction_survivor": "yes", "action_state": "watch"}),
+        ("UNKNOWN", {"correction_survivor": True, "action_state": "not-a-state"}),
+        ("MISSING", {"correction_survivor": True}),
+        ("EMPTY", {}),
+        ("NONE-DETAILS", None),
+        ("NP-TRUE", {"correction_survivor": np.bool_(True), "action_state": "setup_ready"}),
+        ("NP-ONE", {"correction_survivor": np.int64(1), "action_state": "watch"}),
+        ("NP-ZERO", {"correction_survivor": np.int64(0), "action_state": "watch"}),
+    ]
+
+    acc = OpportunityStateSummaryAccumulator()
+    # Simulate an earlier upsert for REAL-TRUE that gets overwritten by the final row.
+    acc.record("REAL-TRUE", {"correction_survivor": False, "action_state": "data_limited"})
+    for symbol, details in raw_rows:
+        acc.record(symbol, details)
+    accumulated = acc.build()
+
+    # Compare against real SQL aggregation on the same persisted JSON rows.
+    from app.infra.serialization import convert_numpy_types
+
+    sql_rows = [(symbol, convert_numpy_types(details)) for symbol, details in raw_rows]
+    with _feature_session_with(sql_rows) as session:
+        via_sql = SqlOpportunityStateSummaryRepository(session).for_feature_run(7)
+
+    assert accumulated == via_sql
+    assert accumulated.rows_total == len(raw_rows)
+    assert accumulated.survivor_count == 8
+
+
+def test_persisted_summary_falls_back_when_running_or_malformed():
+    """Still-running runs and invalid stats payloads must fall back to SQL."""
+    from app.domain.scanning.opportunity_summary import OpportunityStateSummary
+
+    rows = [
+        ("A", {"correction_survivor": True, "action_state": "setup_ready"}),
+        ("B", {"correction_survivor": False, "action_state": "watch"}),
+    ]
+    bad_summary = OpportunityStateSummary(
+        rows_total=999,
+        survivor_count=999,
+        action_state_counts={ActionState.WATCH: 999},
+        survivor_action_state_counts={ActionState.WATCH: 999},
+    )
+
+    # 1. Running run ignores persisted summary and reads live rows.
+    with _feature_session_with(rows) as session:
+        run = session.get(FeatureRun, 7)
+        run.status = "running"
+        run.stats_json = {"opportunity_state_summary": bad_summary.to_dict()}
+        session.commit()
+        summary = SqlOpportunityStateSummaryRepository(session).for_feature_run(7)
+    assert summary.rows_total == 2
+    assert summary.survivor_count == 1
+
+    # 2. Malformed/outdated payloads fail validation and fall back to SQL.
+    valid_dict = bad_summary.to_dict()
+    invalid_payloads = [
+        "not-a-dict",
+        {**valid_dict, "schema_version": 999},
+        {**valid_dict, "schema_version": True},
+        {**valid_dict, "rows_total": True},
+        {**valid_dict, "survivor_count": 1000},
+        {
+            **valid_dict,
+            "action_state_counts": {
+                k: v
+                for k, v in valid_dict["action_state_counts"].items()
+                if k != ActionState.WATCH.value
+            },
+        },
+        {
+            **valid_dict,
+            "survivor_action_state_counts": {
+                **valid_dict["survivor_action_state_counts"],
+                ActionState.SETUP_READY.value: 1,
+            },
+        },
+    ]
+    for payload in invalid_payloads:
+        assert OpportunityStateSummary.from_dict(payload) is None
+
+    with _feature_session_with(rows) as session:
+        run = session.get(FeatureRun, 7)
+        run.stats_json = {"opportunity_state_summary": invalid_payloads[1]}
+        session.commit()
+        summary = SqlOpportunityStateSummaryRepository(session).for_feature_run(7)
+    assert summary.rows_total == 2
+    assert summary.survivor_count == 1
+    assert summary.action_state_counts[ActionState.SETUP_READY] == 1
+
+
+def test_persisted_summary_lookup_does_not_flush_pending_writes():
+    """Reading FeatureRun.stats_json must not flush staged writes on the UoW."""
+    from sqlalchemy.orm import sessionmaker
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine, autoflush=False)()
+    try:
+        session.add(
+            FeatureRun(
+                id=7,
+                as_of_date=date(2026, 9, 25),
+                run_type="daily_snapshot",
+                status="published",
+            )
+        )
+        session.commit()
+
+        flushes: list[str] = []
+        event.listen(session, "before_flush", lambda *_: flushes.append("flushed"))
+        session.add(
+            StockFeatureDaily(
+                run_id=7,
+                symbol="STAGED",
+                as_of_date=date(2026, 9, 25),
+                details_json={"correction_survivor": True, "action_state": "watch"},
+            )
+        )
+
+        from app.infra.db.repositories.opportunity_summary_repo import (
+            _read_persisted_feature_run_summary,
+        )
+
+        assert _read_persisted_feature_run_summary(session, 7) is None
+        assert not flushes
+        assert len(session.new) == 1
     finally:
         session.close()
         engine.dispose()

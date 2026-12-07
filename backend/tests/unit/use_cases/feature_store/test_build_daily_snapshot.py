@@ -1973,3 +1973,56 @@ class TestChunkPipeline:
             (2, 2, 0),
             (4, 3, 1),
         ]
+
+
+class TestPersistedOpportunityStateSummary:
+    @_PATCH_TRADING_DAY
+    def test_persists_opportunity_state_summary_on_completed_run(self, _mock_td):
+        from app.domain.scanning.opportunity_state import ActionState
+
+        results = {
+            "AAPL": {
+                "composite_score": 88.0,
+                "rating": "Strong Buy",
+                "passes_template": True,
+                "correction_survivor": True,
+                "action_state": "setup_ready",
+            },
+            "MSFT": {
+                "composite_score": 76.0,
+                "rating": "Buy",
+                "passes_template": True,
+                "correction_survivor": True,
+                "action_state": "watch",
+            },
+            "NVDA": {
+                "composite_score": 60.0,
+                "rating": "Watch",
+                "passes_template": False,
+                "correction_survivor": False,
+                "action_state": "watch",
+            },
+            "BAD": {"error": "missing price data"},
+        }
+        uow, scanner = _make_uow(
+            symbols=["AAPL", "MSFT", "NVDA", "BAD"],
+            scanner_results=results,
+        )
+        use_case = BuildDailyFeatureSnapshotUseCase(scanner=scanner)
+        result = use_case.execute(
+            uow,
+            _make_cmd(chunk_size=2),
+            FakeProgressSink(),
+            FakeCancellationToken(),
+        )
+
+        run = uow.feature_runs.get_run(result.run_id)
+        assert run.stats is not None
+        summary = run.stats.opportunity_state_summary
+        assert summary is not None
+        assert summary.rows_total == 3
+        assert summary.survivor_count == 2
+        assert summary.action_state_counts[ActionState.SETUP_READY] == 1
+        assert summary.action_state_counts[ActionState.WATCH] == 2
+        assert summary.survivor_action_state_counts[ActionState.SETUP_READY] == 1
+        assert summary.survivor_action_state_counts[ActionState.WATCH] == 1
