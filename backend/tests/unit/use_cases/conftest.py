@@ -871,6 +871,10 @@ class FakeFeatureStoreRepository(FeatureStoreRepository):
         self.last_get_by_symbol_for_run_args: dict | None = None
         self.last_query_run_symbols_args: dict | None = None
         self.last_get_setup_payload_for_run_args: dict | None = None
+        self.planner_stats_refreshes: int = 0
+
+    def refresh_planner_stats(self) -> None:
+        self.planner_stats_refreshes += 1
 
     def upsert_snapshot_rows(self, run_id, rows) -> int:
         existing = {r.symbol: r for r in self._rows.get(run_id, [])}

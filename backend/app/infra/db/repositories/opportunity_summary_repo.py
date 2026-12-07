@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
+from collections.abc import Mapping
+from contextlib import nullcontext
 
 from sqlalchemy import (
     ColumnElement,
@@ -17,9 +19,10 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.domain.feature_store.models import RunStatus
 from app.domain.scanning.opportunity_state import ActionState
 from app.domain.scanning.opportunity_summary import OpportunityStateSummary
-from app.infra.db.models.feature_store import StockFeatureDaily
+from app.infra.db.models.feature_store import FeatureRun, StockFeatureDaily
 from app.infra.db.portability import json_text
 from app.models.scan_result import ScanResult
 
@@ -218,13 +221,52 @@ def counted_opportunity_predicates() -> tuple[ColumnElement, ColumnElement]:
     )
 
 
-class SqlOpportunityStateSummaryRepository:
-    """Reads the opportunity projection from the feature store, two ways.
+def _read_persisted_feature_run_summary(
+    session: Session,
+    run_id: int,
+) -> OpportunityStateSummary | None:
+    """Return the precomputed summary stored on ``feature_runs.stats_json``.
 
-    ``for_feature_run`` counts the projection with both keys in the ``WHERE``
-    clause; ``for_scan``/``_aggregate`` group it. Both classify a row through
-    the shared ``survivor_predicate``, so the shape differs but the answer
-    cannot.
+    Published/completed feature runs are immutable with respect to
+    ``action_state`` and ``correction_survivor``. Reading the persisted summary
+    turns ``for_feature_run`` into a single primary-key lookup instead of
+    scanning ``stock_feature_daily`` (where common states still heap-scan
+    TOASTed 64 kB ``details_json`` blobs even with fresh planner stats).
+
+    Returns ``None`` for still-running runs, legacy runs without a persisted
+    summary, or any payload that fails strict schema/invariant validation so
+    the caller falls back transparently to live SQL aggregation.
+    """
+    with getattr(session, "no_autoflush", nullcontext()):
+        row = session.execute(
+            select(FeatureRun.status, FeatureRun.stats_json).where(
+                FeatureRun.id == run_id
+            )
+        ).one_or_none()
+    if row is None or row.status == RunStatus.RUNNING.value:
+        return None
+    if not isinstance(row.stats_json, Mapping):
+        return None
+    raw_summary = row.stats_json.get("opportunity_state_summary")
+    if raw_summary is None:
+        return None
+    parsed = OpportunityStateSummary.from_dict(raw_summary)
+    if parsed is None:
+        logger.info(
+            "Opportunity summary: persisted stats_json summary invalid for run %s; "
+            "falling back to SQL aggregation",
+            run_id,
+        )
+    return parsed
+
+
+class SqlOpportunityStateSummaryRepository:
+    """Reads the opportunity projection from the feature store.
+
+    ``for_feature_run`` prefers the precomputed summary persisted in
+    ``feature_runs.stats_json`` at completion, falling back to the counted or
+    grouped SQL paths for legacy or running snapshots. ``for_scan``/``_aggregate``
+    group legacy scan rows through the shared ``survivor_predicate``.
     """
 
     def __init__(self, session: Session) -> None:
@@ -239,30 +281,33 @@ class SqlOpportunityStateSummaryRepository:
         )
 
     def for_feature_run(self, run_id: int) -> OpportunityStateSummary:
-        """Aggregate the opportunity projection for one feature-store run.
+        """Read the opportunity projection for one feature-store run.
 
-        Counted rather than grouped: the feature-store table is large enough per
-        run that the grouped shape's per-row document reads dominate the Daily
-        Snapshot build. See ``_count_feature_run``.
-
-        Falls back to the grouped shape when the index the counted path needs is
-        absent or unusable. Both shapes return the same summary, so the caller
-        only sees a latency difference -- and the counted shape without its index
-        is the slow one.
+        Prefers the precomputed summary persisted in ``feature_runs.stats_json``
+        at run completion (O(1) PK lookup, zero ``stock_feature_daily`` scan).
+        Falls back to the counted or grouped SQL aggregation for legacy runs
+        without a persisted summary or still-running snapshots.
         """
+        normalized_run_id = int(run_id)
+        persisted = _read_persisted_feature_run_summary(
+            self._session, normalized_run_id
+        )
+        if persisted is not None:
+            return persisted
+
         if not _count_index_is_usable(self._session):
             logger.warning(
                 "Opportunity summary: %s is missing or unusable; falling back to the "
                 "grouped aggregate for run %s",
                 _COUNT_INDEX_NAME,
-                run_id,
+                normalized_run_id,
             )
             return self._aggregate(
                 model=StockFeatureDaily,
                 details=StockFeatureDaily.details_json,
-                predicate=StockFeatureDaily.run_id == int(run_id),
+                predicate=StockFeatureDaily.run_id == normalized_run_id,
             )
-        return self._count_feature_run(int(run_id))
+        return self._count_feature_run(normalized_run_id)
 
     def _count_feature_run(self, run_id: int) -> OpportunityStateSummary:
         """Count the projection with both keys in the ``WHERE`` clause.

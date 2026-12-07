@@ -121,6 +121,7 @@ class TestHappyPath:
         assert result.status == RunStatus.PUBLISHED.value
         assert result.dq_passed is True
         assert result.run_id == run_id
+        assert uow.feature_store.planner_stats_refreshes == 1
 
     def test_all_five_dq_checks_in_report(self):
         uow, run_id = _make_uow_with_completed_run()
@@ -145,6 +146,7 @@ class TestQuarantine:
 
         assert result.status == RunStatus.QUARANTINED.value
         assert result.dq_passed is False
+        assert uow.feature_store.planner_stats_refreshes == 0
 
 
 # ---------------------------------------------------------------------------
@@ -171,6 +173,7 @@ class TestForcePublish:
 
         assert result.status == RunStatus.PUBLISHED.value
         assert result.dq_passed is False
+        assert uow.feature_store.planner_stats_refreshes == 1
 
     def test_force_publish_includes_original_warnings(self):
         uow, run_id = _make_uow_with_completed_run()

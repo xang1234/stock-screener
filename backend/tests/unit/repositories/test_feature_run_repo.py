@@ -103,6 +103,37 @@ class TestMarkCompleted:
         assert result.stats is not None
         assert result.stats.passed_symbols == 60
 
+    def test_stats_round_trip_opportunity_state_summary(
+        self, repo: SqlFeatureRunRepository, session: Session
+    ):
+        from app.domain.scanning.opportunity_state import ActionState
+        from app.domain.scanning.opportunity_summary import OpportunityStateSummary
+
+        summary = OpportunityStateSummary(
+            rows_total=10,
+            survivor_count=3,
+            action_state_counts={ActionState.SETUP_READY: 2, ActionState.WATCH: 5},
+            survivor_action_state_counts={ActionState.SETUP_READY: 1, ActionState.WATCH: 2},
+        )
+        run = repo.start_run(date(2026, 2, 17), RunType.DAILY_SNAPSHOT)
+        stats = RunStats(
+            total_symbols=10,
+            processed_symbols=10,
+            failed_symbols=0,
+            duration_seconds=4.2,
+            passed_symbols=4,
+            opportunity_state_summary=summary,
+        )
+
+        result = repo.mark_completed(run.id, stats)
+
+        assert result.stats == stats
+        assert hash(result.stats) == hash(stats)
+        row = session.get(FeatureRun, run.id)
+        assert row is not None
+        assert row.stats_json["opportunity_state_summary"] == summary.to_dict()
+        assert repo.get_run(run.id).stats == stats
+
     def test_nonexistent_raises_not_found(self, repo: SqlFeatureRunRepository):
         with pytest.raises(EntityNotFoundError):
             repo.mark_completed(9999, _make_stats())

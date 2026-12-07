@@ -46,6 +46,7 @@ from app.domain.scanning.materialization import (
 )
 from app.domain.scanning.models import ProgressEvent
 from app.domain.scanning.opportunity_state.model import OPPORTUNITY_PROJECTION_KEYS
+from app.domain.scanning.opportunity_summary import OpportunityStateSummaryAccumulator
 from app.domain.scanning.ports import (
     CancellationToken,
     MarketRsReader,
@@ -631,6 +632,7 @@ class BuildDailyFeatureSnapshotUseCase:
         start_time = time.monotonic()
         in_process_runner = SerialStockScanBatchRunner(self._scanner)
         failure_diagnostics = FailureDiagnosticsCollector()
+        opportunity_summary_accumulator = OpportunityStateSummaryAccumulator()
         effective_chunk_size = (
             cmd.static_chunk_size
             if cmd.require_bulk_prefetch and cmd.static_chunk_size is not None
@@ -800,6 +802,8 @@ class BuildDailyFeatureSnapshotUseCase:
                 _assert_chunk_opportunity_projections(chunk_rows)
                 uow.feature_store.upsert_snapshot_rows(run_id, chunk_rows)
             uow.commit()
+            for row in chunk_rows:
+                opportunity_summary_accumulator.record(row.symbol, row.details)
 
             elapsed = time.monotonic() - start_time
             throughput = (
@@ -832,6 +836,7 @@ class BuildDailyFeatureSnapshotUseCase:
                 failed_symbols=progress_state.failed_symbols,
                 duration_seconds=round(duration, 2),
                 passed_symbols=progress_state.passed_symbols,
+                opportunity_state_summary=opportunity_summary_accumulator.build(),
             )
             uow.feature_runs.mark_completed(
                 run_id, stats, warnings=("Cancelled by user",)
@@ -957,6 +962,7 @@ class BuildDailyFeatureSnapshotUseCase:
             failed_symbols=progress_state.failed_symbols,
             duration_seconds=round(duration, 2),
             passed_symbols=progress_state.passed_symbols,
+            opportunity_state_summary=opportunity_summary_accumulator.build(),
         )
         uow.feature_runs.mark_completed(run_id, stats)
         uow.commit()

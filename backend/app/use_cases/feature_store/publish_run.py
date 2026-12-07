@@ -88,6 +88,7 @@ class PublishFeatureRunUseCase:
             else:
                 uow.feature_runs.publish_atomically(cmd.run_id, pointer_key=cmd.pointer_key)
             uow.commit()
+            uow.feature_store.refresh_planner_stats()
             logger.info("Run %d force-published by admin", cmd.run_id)
             return PublishRunResult(
                 run_id=cmd.run_id,
@@ -129,6 +130,7 @@ class PublishFeatureRunUseCase:
             else:
                 uow.feature_runs.publish_atomically(cmd.run_id, pointer_key=cmd.pointer_key)
             uow.commit()
+            uow.feature_store.refresh_planner_stats()
             logger.info("Run %d published", cmd.run_id)
             return PublishRunResult(
                 run_id=cmd.run_id,

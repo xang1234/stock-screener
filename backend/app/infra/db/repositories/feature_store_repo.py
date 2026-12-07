@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import Text, case, cast, exists, func, type_coerce
+from sqlalchemy import Text, case, cast, exists, func, text, type_coerce
 from sqlalchemy.dialects.postgresql import JSONB, array
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from app.domain.common.errors import EntityNotFoundError
@@ -55,7 +57,18 @@ from app.models.stock import StockFundamental
 from app.models.stock_universe import StockUniverse
 from app.services.growth_cadence_service import build_row_field_availability
 
+logger = logging.getLogger(__name__)
+
 _BATCH_SIZE = 500
+# Below PostgreSQL's default 1s deadlock_timeout so a publish-time ANALYZE
+# backs off instead of cancelling an in-progress autovacuum on the table.
+_PLANNER_STATS_LOCK_TIMEOUT = "900ms"
+_PLANNER_STATS_STATEMENT_TIMEOUT = "30s"
+_ANALYZE_RUN_ID_SQL = text("ANALYZE stock_feature_daily (run_id)")
+_SET_LOCK_TIMEOUT_SQL = text(f"SET LOCAL lock_timeout = '{_PLANNER_STATS_LOCK_TIMEOUT}'")
+_SET_STATEMENT_TIMEOUT_SQL = text(
+    f"SET LOCAL statement_timeout = '{_PLANNER_STATS_STATEMENT_TIMEOUT}'"
+)
 
 _FEATURE_JOINED_COLUMNS = (
     StockUniverse.name,
@@ -887,6 +900,36 @@ class SqlFeatureStoreRepository(FeatureStoreRepository):
             .all()
         )
         return {r.symbol: (r.composite_score, r.overall_rating) for r in rows}
+
+    def refresh_planner_stats(self) -> None:
+        """Refresh PostgreSQL ``run_id`` MCV statistics after publishing a run.
+
+        Each daily snapshot inserts ~10k rows under a brand-new ``run_id`` that
+        is absent from ``pg_stats.most_common_vals`` until ``ANALYZE`` runs.
+        Without it, PostgreSQL estimates ``rows=1`` for ``WHERE run_id = <new>``
+        and falls back to ``ix_stock_feature_daily_run_id`` + heap filtering
+        over TOASTed ``details_json``.
+
+        Targeted column ``ANALYZE stock_feature_daily (run_id)`` updates
+        ``reltuples`` and ``run_id`` MCVs in <1s without recomputing the
+        table's ~30 JSON expression indexes (which takes minutes for bare
+        ``ANALYZE stock_feature_daily``). Runs on an isolated ``Engine``
+        transaction with bounded ``lock_timeout`` and ``statement_timeout``,
+        and never fails publish.
+        """
+        try:
+            bind = self._session.get_bind()
+            if not isinstance(bind, Engine) or bind.dialect.name != "postgresql":
+                return
+            with bind.begin() as conn:
+                conn.execute(_SET_LOCK_TIMEOUT_SQL)
+                conn.execute(_SET_STATEMENT_TIMEOUT_SQL)
+                conn.execute(_ANALYZE_RUN_ID_SQL)
+        except Exception as exc:  # noqa: BLE001 - best-effort maintenance must not fail publish
+            logger.warning(
+                "Best-effort ANALYZE stock_feature_daily (run_id) failed: %s",
+                exc,
+            )
 
     @staticmethod
     def _to_domain_row(row: StockFeatureDaily) -> FeatureRow:
