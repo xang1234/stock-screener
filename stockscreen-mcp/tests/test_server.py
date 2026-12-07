@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import pytest
 from mcp import Client
 
-from stockscreen_mcp import server
+from stockscreen_mcp import __version__, server
 
 from conftest import PRESETS, condition, horizon_block, preset
 
@@ -29,7 +29,7 @@ async def call_error(tool, **arguments):
     return result.content[0].text
 
 
-async def test_every_tool_is_listed_as_read_only():
+async def test_every_tool_is_listed_as_read_only_with_an_output_schema():
     async with Client(server.mcp) as client:
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
 
@@ -39,10 +39,53 @@ async def test_every_tool_is_listed_as_read_only():
     }
     for tool in tools.values():
         assert tool.annotations.read_only_hint is True
+        assert tool.annotations.destructive_hint is False
+        assert tool.annotations.idempotent_hint is True
+        assert tool.output_schema is not None and tool.output_schema["type"] == "object"
+        assert "result" not in tool.output_schema.get("properties", {}), tool.name
         assert tool.description
         undocumented = [p for p, s in tool.input_schema.get("properties", {}).items()
                         if not str(s.get("description", "")).strip()]
         assert not undocumented, f"{tool.name}: {undocumented}"
+
+
+async def test_the_server_names_its_title_version_and_site():
+    async with Client(server.mcp) as client:
+        info = client.server_info
+
+    assert (info.name, info.title, info.version, info.website_url) == (
+        "stockscreen", "Stock Screener", __version__, server.SITE_URL,
+    )
+
+
+async def test_output_schemas_require_what_every_call_returns_and_mark_the_rest_optional():
+    async with Client(server.mcp) as client:
+        tools = {tool.name: tool.output_schema for tool in (await client.list_tools()).tools}
+
+    assert set(tools["run_screen"]["required"]) == {
+        "market", "as_of_date", "screen", "total_matches", "offset", "has_more", "sorted_by", "rows",
+    }
+    assert {"screens", "match"} <= tools["run_screen"]["properties"].keys()
+    assert "how_to_read" not in tools["what_changed"]["required"]
+    assert tools["get_stock"]["additionalProperties"] is True
+    assert set(tools["get_stock"]["required"]) == {"symbol", "as_of_date", "passes_screens", "missing_key_fields"}
+
+
+async def test_structured_results_keep_every_key_the_tool_returns(use_fake_data):
+    # The SDK keeps only declared keys, so a key missing from a model would vanish without an error.
+    checks = [
+        ("list_markets", {}), ("list_screens", {"include_rules": True}), ("describe_fields", {"fields": ["stage"]}),
+        ("run_screen", {"screens": ["minervini"], "columns": ["stage"]}), ("get_stock", {"symbol": "AAA"}),
+        ("search_stocks", {"query": "a"}), ("compare_stocks", {"symbols": ["AAA", "ZZZ"]}),
+        ("audit_stocks", {"symbols": ["AAA", "CCC"], "detail": True}), ("market_overview", {}),
+        ("market_overview", {"market": "AU"}), ("group_rankings", {}), ("group_rankings", {"group": "Semiconductors"}),
+        ("screen_track_record", {}),
+    ]
+    async with Client(server.mcp) as client:
+        for tool, arguments in checks:
+            result = await client.call_tool(tool, arguments)
+            assert not result.is_error, (tool, result.content)
+            assert result.structured_content == json.loads(result.content[0].text), tool
 
 
 async def test_list_markets_reports_dates_status_and_features():

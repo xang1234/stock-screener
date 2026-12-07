@@ -16,8 +16,23 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from . import __version__
 from .data import HEAVY_FIELDS, SEARCH_FIELDS, StaticData
 from .history import TRACKED_FIELDS, History, diff, pick_sessions
+from .models import (
+    AuditResult,
+    CompareResult,
+    FieldsResult,
+    GroupRankingsResult,
+    MarketsResult,
+    OverviewResult,
+    ScreenRunResult,
+    ScreensResult,
+    SearchResult,
+    StockDetailResult,
+    TrackRecordResult,
+    WhatChangedResult,
+)
 from .screens import (
     evaluate_expression,
     explain_expression,
@@ -54,7 +69,9 @@ Daily stock-screening data from the open-source stock-screener project
 - This is educational screening data, not investment advice.
 """
 
-mcp = MCPServer("stockscreen", instructions=INSTRUCTIONS)
+mcp = MCPServer(
+    "stockscreen", title="Stock Screener", instructions=INSTRUCTIONS, website_url=SITE_URL, version=__version__,
+)
 data = StaticData()
 history = History()
 
@@ -63,7 +80,7 @@ def _packaged_text(name: str) -> str:
     return files("stockscreen_mcp").joinpath(name).read_text("utf-8")
 
 
-READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=True)
+READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=True)
 FIELD_DICTIONARY = json.loads(_packaged_text("fields.json"))
 Market = Annotated[str, Field(description="Market code, e.g. US, HK, JP, IN, DE. See list_markets.")]
 IncludeNotes = Annotated[bool, Field(
@@ -311,7 +328,7 @@ def _visible_presets(code: str, scan: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 @mcp.tool(annotations=READ_ONLY)
-def list_markets() -> dict[str, Any]:
+def list_markets() -> MarketsResult:
     """List the markets that have published data, so you know which market codes the other tools accept
     and how fresh each one is.
 
@@ -354,7 +371,7 @@ def list_screens(
     market: Market = "US",
     screen: Annotated[str | None, Field(description="One preset id, to return only that screen with its rules.")] = None,
     include_rules: Annotated[bool, Field(description="Add each screen's required rules; `screen` always has them.")] = False,
-) -> dict[str, Any]:
+) -> ScreensResult:
     """Preset screens (Minervini, CANSLIM, VCP, chart patterns, momentum...) with how many stocks each
     matches today.
 
@@ -404,7 +421,7 @@ def describe_fields(
     group: Annotated[str | None, Field(
         description="Only the fields in this group, e.g. fundamentals. The response lists every group.",
     )] = None,
-) -> dict[str, Any]:
+) -> FieldsResult:
     """Define scan fields and count what a market's rows hold for them.
 
     Call it before quoting or filtering on a field you have not used, because names mislead: volume is
@@ -558,7 +575,7 @@ def run_screen(
         description="Fields to return on each row, after symbol; defaults to a standard set plus the fields the "
         "screen filters and sorts on.",
     )] = None,
-) -> dict[str, Any]:
+) -> ScreenRunResult:
     """Run a preset screen and/or custom filters over a market's full daily scan (every listed stock).
 
     A preset matches exactly the stocks the project's website shows for it. Filters are
@@ -596,7 +613,7 @@ def run_screen(
 def get_stock(
     symbol: Annotated[str, Field(description="Ticker as listed in that market, e.g. NVDA, 0700.HK, 7203.T.")],
     market: Market = "US",
-) -> dict[str, Any]:
+) -> StockDetailResult:
     """Everything the daily scan knows about one stock: RS ratings, stage, scores, growth, group rank,
     setup/pattern fields, and which preset screens it currently passes.
 
@@ -609,12 +626,12 @@ def get_stock(
     if row is None:
         raise ToolError(f"{wanted} not found in the {market.upper()} scan. Check the symbol and market.")
     stock = {k: v for k, v in row.items() if k not in HIDDEN_STOCK_FIELDS and v is not None}
-    return {
+    return StockDetailResult.model_validate({
         **stock,
         "as_of_date": scan.get("as_of_date"),
         "passes_screens": _passes(market, scan, row),
         "missing_key_fields": [field for field in KEY_STOCK_FIELDS if row.get(field) is None],
-    }
+    })
 
 
 def _passes(market: str, scan: dict[str, Any], row: dict[str, Any]) -> list[str]:
@@ -630,7 +647,7 @@ def search_stocks(
         description="Market code to search, e.g. US or HK; defaults to every market with a published scan.",
     )] = None,
     limit: Annotated[int, Field(ge=1, le=50, description="Matches to return; total_matches counts all.")] = 20,
-) -> dict[str, Any]:
+) -> SearchResult:
     """Find stocks by ticker or company name when you do not know the exact symbol or market.
 
     Use it before get_stock, compare_stocks or audit_stocks when the user names a company, a ticker
@@ -684,7 +701,7 @@ def compare_stocks(
         description="Fields to compare, in order; defaults to price, moves, RS, stage, scores, group, growth, size, "
         "liquidity and setup fields.",
     )] = None,
-) -> dict[str, Any]:
+) -> CompareResult:
     """Line up several stocks in one market on the same fields, with the preset screens each passes.
 
     Use it to compare candidates or holdings field by field. Use get_stock for every field on one
@@ -741,7 +758,7 @@ def audit_stocks(
             "Responses over 80,000 characters are refused with a hint of how many symbols fit."
         ),
     )] = False,
-) -> dict[str, Any]:
+) -> AuditResult:
     """Check a watchlist or holdings against the preset screens in one call: which screens each stock
     passes, and which it nearly passes.
 
@@ -840,7 +857,7 @@ def screen_track_record(
     )] = None,
     horizon: Annotated[int, Field(description="Sessions each pick is held: 5, 20 or 60.")] = 20,
     include_notes: IncludeNotes = True,
-) -> dict[str, Any]:
+) -> TrackRecordResult:
     """What happened after stocks newly entered each preset screen, at one holding period.
 
     Use it to judge how much weight a screen's output deserves, or to see whether a screen has a
@@ -925,7 +942,7 @@ def what_changed(
         ge=1, le=100, description="Symbols listed per list in each screen, such as entered or new_to_publish.",
     )] = 25,
     include_notes: IncludeNotes = True,
-) -> dict[str, Any]:
+) -> WhatChangedResult:
     """What changed in a market between two archived sessions. It lists the stocks that entered and left each
     preset screen, and for named symbols the screens they moved into and out of, the tracked fields that changed,
     and the tracked fields null in both sessions.
@@ -988,7 +1005,7 @@ def what_changed(
 
 
 @mcp.tool(annotations=READ_ONLY)
-def market_overview(market: Market = "US") -> dict[str, Any]:
+def market_overview(market: Market = "US") -> OverviewResult:
     """Market health in one call: exposure score and stance (distribution days, follow-through day,
     trend), StockBee-style breadth (4% movers, 5/10-day ratios, T2108, 52-week highs/lows),
     key index/asset moves, and the strongest industry groups."""
@@ -1051,7 +1068,7 @@ def group_rankings(
     limit: Annotated[int, Field(
         ge=1, le=200, description="Groups to return, or with `group`, constituent stocks to return.",
     )] = 20,
-) -> dict[str, Any]:
+) -> GroupRankingsResult:
     """Rank a market's IBD-style industry groups by their stocks' relative strength (1 = strongest),
     with 1W/1M/3M/6M rank changes and this week's biggest movers.
 
@@ -1145,6 +1162,17 @@ def review_watchlist(
         "Call `market_overview` for the regime, `audit_stocks` for the screens each stock passes and nearly passes, "
         "`group_rankings` to see whether its group leads, and `get_stock` for any name that needs more detail. "
         f"{CLOSING_INSTRUCTIONS}"
+    )
+
+
+@mcp.prompt()
+def daily_brief(market: Market = "US") -> str:
+    """Brief one market's day: the regime, what entered and left the screens, and the leading groups."""
+    return (
+        f"Write a daily brief for the {market.upper()} market. Read the stockscreen://skill resource first. "
+        "Call `market_overview` for the regime and breadth, `what_changed` for the stocks that entered and left each "
+        "screen since the previous session, reading its warnings before naming a stock, and `group_rankings` for the "
+        f"leading and improving groups. {CLOSING_INSTRUCTIONS}"
     )
 
 
