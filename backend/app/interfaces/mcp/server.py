@@ -16,6 +16,7 @@ from .market_copilot import MarketCopilotService
 logger = logging.getLogger(__name__)
 
 SUPPORTED_PROTOCOL_VERSIONS = (
+    "2025-11-25",
     "2025-11-05",
     "2025-06-18",
     "2025-03-26",

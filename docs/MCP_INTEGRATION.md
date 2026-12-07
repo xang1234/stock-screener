@@ -81,7 +81,7 @@ released by that market's or the global public pointer).
 
 | Tool | Which run |
 |------|-----------|
-| `stock_lookup`, `stock_snapshot` | The symbol's market. `technicals.run_source` names the step that chose the run: `market_pointer`, `global_pointer` or `published_run`. US breadth is dated by the US run. |
+| `stock_lookup`, `stock_snapshot` | The symbol's market. `technicals.run_source` names the step that chose the run: `market_pointer`, `global_pointer` or `published_run`. When `include_explanation=true`, `stock_snapshot` explains that same resolved run. US breadth is dated by the US run. |
 | `watchlist_snapshot` | Each symbol's own market. `run` is the run most of its symbols map to; when the symbols span several runs, `runs_by_market` lists each one and `citations` cites each one. A symbol outside the active universe is rated in `run`. |
 | `market_overview` | With `market`, that market's run, compared with that market's previous run. Without it, the newest published run, still compared only with a run of the same market. |
 | `compare_feature_runs` | With `market`, that market's latest two runs. Without it, the newest run and the previous run of its market. Explicit `run_a`/`run_b` are diffed as given. |

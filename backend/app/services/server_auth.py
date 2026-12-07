@@ -120,7 +120,9 @@ def password_matches(candidate: str | None) -> bool:
         return False
     supplied = str(candidate)
     secret = _server_auth_password()
-    return bool(secret) and hmac.compare_digest(supplied, secret)
+    return bool(secret) and hmac.compare_digest(
+        supplied.encode("utf-8"), secret.encode("utf-8")
+    )
 
 
 def mcp_api_key_matches(candidate: str | None) -> bool:
@@ -129,7 +131,9 @@ def mcp_api_key_matches(candidate: str | None) -> bool:
         return False
     supplied = str(candidate).strip()
     secret = _mcp_api_key()
-    return bool(secret) and bool(supplied) and hmac.compare_digest(supplied, secret)
+    return bool(secret) and bool(supplied) and hmac.compare_digest(
+        supplied.encode("utf-8"), secret.encode("utf-8")
+    )
 
 
 def request_is_authenticated(request: Request | None) -> bool:

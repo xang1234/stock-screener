@@ -378,22 +378,24 @@ class TestMcpHttpTransport:
                 "id": 14,
                 "method": "initialize",
                 "params": {
-                    "protocolVersion": "2025-11-05",
+                    "protocolVersion": "2025-11-25",
                     "capabilities": {},
                     "clientInfo": {"name": "pytest-http", "version": "1.0"},
                 },
             },
+            # Unknown header on initialize must not block body-based negotiation.
+            headers={"MCP-Protocol-Version": "2099-01-01"},
         )
         assert init_resp.status_code == 200
-        assert init_resp.headers["mcp-protocol-version"] == "2025-11-05"
+        assert init_resp.headers["mcp-protocol-version"] == "2025-11-25"
 
         ping_resp = await client.post(
             "/mcp",
             json={"jsonrpc": "2.0", "id": 15, "method": "ping"},
-            headers={"MCP-Protocol-Version": "2025-11-05"},
+            headers={"MCP-Protocol-Version": "2025-11-25"},
         )
         assert ping_resp.status_code == 200
-        assert ping_resp.headers["mcp-protocol-version"] == "2025-11-05"
+        assert ping_resp.headers["mcp-protocol-version"] == "2025-11-25"
 
         for method in ("post", "get", "delete"):
             kwargs = {"json": {"jsonrpc": "2.0", "id": 16, "method": "ping"}} if method == "post" else {}
@@ -508,3 +510,17 @@ class TestMcpHttpAuth:
 
         monkeypatch.setattr(server_auth.settings, "mcp_api_key", "")
         assert (await client.post("/mcp", json=_PING)).status_code == 503
+
+    async def test_cross_header_and_non_ascii_secrets_return_401_not_500(self, client, monkeypatch):
+        from app.services import server_auth
+
+        monkeypatch.setattr(server_auth.settings, "mcp_api_key", "scoped-mcp-key")
+
+        assert (await client.post("/mcp", json=_PING, headers={"x-server-auth": "scoped-mcp-key"})).status_code == 401
+        assert (await client.post("/mcp", json=_PING, headers={"x-mcp-api-key": "mcp-secret"})).status_code == 401
+        assert (
+            await client.post("/mcp", json=_PING, headers=httpx.Headers([(b"x-mcp-api-key", b"caf\xe9")]))
+        ).status_code == 401
+        assert (
+            await client.post("/mcp", json=_PING, headers=httpx.Headers([(b"x-server-auth", b"caf\xe9")]))
+        ).status_code == 401

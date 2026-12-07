@@ -1998,6 +1998,7 @@ class MarketCopilotService:
                         "market_breadth": breadth.date.isoformat() if breadth is not None else None,
                         "theme_metrics": run_date.isoformat() if has_theme_metrics and run_date else None,
                         "earnings_calendar": _EARNINGS_SOURCE if args.include_earnings else None,
+                        "fundamentals": "stock_fundamentals" if args.include_earnings else None,
                     }.items()
                     if value is not None
                 },

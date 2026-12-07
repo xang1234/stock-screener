@@ -83,14 +83,12 @@ async def mcp_post(request: Request) -> Response:
     Accepts a single JSON-RPC message, dispatches via the shared server
     instance, and returns the JSON-RPC response.
     """
-    header_version, version_error = _validate_protocol_version(request)
-    if version_error is not None:
-        return version_error
-    response_version = header_version or DEFAULT_PROTOCOL_VERSION
-
     try:
         body = await request.json()
     except Exception:
+        header_version, version_error = _validate_protocol_version(request)
+        if version_error is not None:
+            return version_error
         return JSONResponse(
             content={
                 "jsonrpc": "2.0",
@@ -99,10 +97,13 @@ async def mcp_post(request: Request) -> Response:
             },
             status_code=400,
             media_type="application/json",
-            headers={MCP_PROTOCOL_VERSION_HEADER: response_version},
+            headers={MCP_PROTOCOL_VERSION_HEADER: header_version or DEFAULT_PROTOCOL_VERSION},
         )
 
     if not isinstance(body, dict):
+        header_version, version_error = _validate_protocol_version(request)
+        if version_error is not None:
+            return version_error
         return JSONResponse(
             content={
                 "jsonrpc": "2.0",
@@ -111,8 +112,15 @@ async def mcp_post(request: Request) -> Response:
             },
             status_code=400,
             media_type="application/json",
-            headers={MCP_PROTOCOL_VERSION_HEADER: response_version},
+            headers={MCP_PROTOCOL_VERSION_HEADER: header_version or DEFAULT_PROTOCOL_VERSION},
         )
+
+    header_version: str | None = None
+    if body.get("method") != "initialize":
+        header_version, version_error = _validate_protocol_version(request)
+        if version_error is not None:
+            return version_error
+    response_version = header_version or DEFAULT_PROTOCOL_VERSION
 
     server = _get_server_from_app_state(request)
     response = await run_in_threadpool(server.dispatch, body)

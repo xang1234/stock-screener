@@ -578,8 +578,30 @@ def test_stock_snapshot_include_earnings_and_explanation(session_factory):
     assert payload["explanation"]["rating"] == "Strong Buy"
     assert payload["explanation"]["screener_explanations"]
     assert payload["freshness"]["sources"]["earnings_calendar"] == "xang_yahoo_calendar"
+    assert payload["freshness"]["sources"]["fundamentals"] == "stock_fundamentals"
     citation_sources = {c["source"] for c in payload["citations"]}
     assert {"stock_fundamentals", "feature_run"}.issubset(citation_sources)
+
+
+def test_stock_snapshot_include_explanation_without_run_returns_none(session_factory):
+    with session_factory() as db:
+        db.query(FeatureRun).update({FeatureRun.status: "failed"})
+        db.commit()
+
+    service = MarketCopilotService(
+        session_factory,
+        SimpleNamespace(
+            mcp_watchlist_writes_enabled=False,
+            mcp_server_name="stockscreen-market-copilot",
+        ),
+    )
+
+    payload = _tool_payload(
+        service.call_tool("stock_snapshot", {"symbol": "NVDA", "include_explanation": True})
+    )
+
+    assert payload["technicals"] is None
+    assert payload["explanation"] is None
 
 
 def test_stock_snapshot_unknown_symbol_with_optional_flags(read_only_service):
