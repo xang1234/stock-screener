@@ -20,6 +20,7 @@ from app.infra.db.repositories.market_rs_repo import MarketRsRunRepository
 from app.models.stock import StockPrice
 from app.services.market_rs_backfill_service import MarketRsBackfillService
 from app.services.market_rs_inputs import (
+    PRICE_PANEL_CHUNK_SESSIONS,
     MarketRsInputLoader,
     MarketRsInputUnavailable,
     MarketRsPricePanel,
@@ -298,7 +299,7 @@ def test_earliest_backfillable_date_never_probes_dates_without_a_full_lookback(
 
 def test_backfill_loads_anchor_prices_in_bounded_chunks(db_session):
     service = _service(_loader(_seed_complete(db_session)))
-    dates = 30
+    dates = 35
 
     with _price_queries(db_session) as statements:
         report = service.backfill(
@@ -306,14 +307,10 @@ def test_backfill_loads_anchor_prices_in_bounded_chunks(db_session):
         )
 
     assert report.completed_count == dates
-    # Row-loading queries: start date, one probe chunk, then one chunk per ten backfilled dates.
-    # Exact 1-row fingerprint revalidation queries guard against concurrent price edits across commits.
-    row_loads = [
-        s
-        for s in statements
-        if "/* panel_revalidate */" not in s.lower() and "string_agg(" not in s.lower()
-    ]
-    assert len(row_loads) == 2 + math.ceil(dates / 10)
+    # Row-loading queries: start date, plus bounded chunks (reusing the panel warmed
+    # during earliest_backfillable_date rather than discarding the first chunk).
+    row_loads = [s for s in statements if "/* panel_revalidate */" not in s.lower()]
+    assert len(row_loads) == 1 + math.ceil(dates / PRICE_PANEL_CHUNK_SESSIONS)
 
 
 def test_panel_revalidates_and_reloads_when_prices_change_in_new_transaction(db_session):
@@ -369,13 +366,46 @@ def test_panel_revalidates_and_reloads_when_two_symbols_swap_prices_in_new_trans
     assert panel_second == fresh_second
 
 
-def test_postgresql_fingerprint_sql_compilation_and_float8_encoding():
-    import hashlib
-    import struct
+def test_postgresql_fingerprint_sql_and_panel_xor_paths():
     from sqlalchemy.dialects import postgresql
-    from app.services.market_rs_inputs import _valid_adjusted_prices_match_db
+    from app.services.market_rs_inputs import (
+        _PG_REVALIDATE_SLICE_SQL,
+        _PG_SELECT_VALID_PRICES_SQL,
+        _PG_SELECT_VALID_PRICES_WITH_HASHES_SQL,
+        _postgresql_slice_fingerprint_matches,
+    )
 
-    captured: list[str] = []
+    for sql_obj in (
+        _PG_SELECT_VALID_PRICES_SQL,
+        _PG_SELECT_VALID_PRICES_WITH_HASHES_SQL,
+        _PG_REVALIDATE_SLICE_SQL,
+    ):
+        sql = str(sql_obj)
+        assert "symbol = ANY(:syms)" in sql
+        assert "date = ANY(:dates)" in sql
+
+    reval_sql = str(_PG_REVALIDATE_SLICE_SQL)
+    assert "/* panel_revalidate */" in reval_sql
+    assert "BIT_XOR(hashtextextended(" in reval_sql
+    assert "float8send(adj_close::double precision)" in reval_sql
+    assert "string_agg(" not in reval_sql.lower()
+
+    # Verify MarketRsPricePanel fast-path (same universe), subset-path (delisted symbol),
+    # and invalidation-on-mismatch using signed 64-bit negative hashes.
+    day1, day2 = SESSIONS[LOOKBACK], SESSIONS[LOOKBACK + 1]
+    a1 = set(_Calendar.session_anchors(MARKET, day1, offsets=tuple(HORIZON_SESSIONS.values())).values())
+    a2 = set(_Calendar.session_anchors(MARKET, day2, offsets=tuple(HORIZON_SESSIONS.values())).values())
+    all_dates = sorted(a1 | a2)
+
+    # Signed 64-bit hashes including negatives to validate Python/PG two's-complement XOR parity.
+    store: dict[tuple[str, date], tuple[float, int, int]] = {}
+    for sym_idx, sym in enumerate(("AAPL", "MSFT", "GOOG")):
+        for d_idx, d in enumerate(all_dates):
+            h0 = -((sym_idx + 1) * 1_000_000_007 + d_idx * 31)
+            h1 = ((sym_idx + 1) * 982_451_653) ^ (d_idx * 97)
+            store[(sym, d)] = (100.0 + sym_idx + d_idx * 0.1, h0, h1)
+
+    executed: list[str] = []
 
     class _FakePGSession:
         bind = type("_Bind", (), {"dialect": postgresql.dialect()})()
@@ -383,32 +413,63 @@ def test_postgresql_fingerprint_sql_compilation_and_float8_encoding():
         def get_bind(self, mapper=None):
             return self.bind
 
-        def query(self, expr):
-            compiled = str(expr.compile(dialect=postgresql.dialect()))
-            captured.append(compiled)
+        def execute(self, stmt, params):
+            sql_text = str(stmt)
+            executed.append(sql_text)
+            syms = set(params["syms"])
+            dates = set(params["dates"])
+            matching = [
+                (sym, d, *vals)
+                for (sym, d), vals in store.items()
+                if sym in syms and d in dates
+            ]
+            if "/* panel_revalidate */" in sql_text:
+                cnt = len(matching)
+                x0 = 0
+                x1 = 0
+                for _s, _d, _adj, h0, h1 in matching:
+                    x0 ^= h0
+                    x1 ^= h1
 
-            class _Q:
-                def filter(self, *args):
-                    return self
+                class _One:
+                    def one(self):
+                        return (cnt, x0, x1)
 
-                def scalar(self):
-                    payload = f"AAPL|2026-07-02|{struct.pack('>d', 123.5).hex()}"
-                    return hashlib.md5(payload.encode("utf-8")).hexdigest()
+                return _One()
 
-            return _Q()
+            class _Many:
+                def fetchall(self):
+                    return matching
 
-    assert _valid_adjusted_prices_match_db(
-        _FakePGSession(),
-        ("AAPL",),
-        {date(2026, 7, 2)},
-        {("AAPL", date(2026, 7, 2)): 123.5},
+            return _Many()
+
+    pg_db = _FakePGSession()
+    assert _postgresql_slice_fingerprint_matches(
+        pg_db, ("AAPL",), {day1}, expected_count=1, expected_xor0=store[("AAPL", day1)][1], expected_xor1=store[("AAPL", day1)][2]
     )
-    assert len(captured) == 1
-    sql = captured[0]
-    assert 'COLLATE "C"' in sql
-    assert "float8send(CAST(stock_prices.adj_close AS DOUBLE PRECISION))" in sql
-    assert "string_agg(" in sql
-    assert "md5(coalesce(" in sql
+
+    executed.clear()
+    panel = MarketRsPricePanel(market=MARKET, sessions=(day1, day2), market_calendar=_Calendar())
+    # 1. Initial chunk load for ("AAPL", "MSFT", "GOOG")
+    p1 = panel.prices(pg_db, ("AAPL", "MSFT", "GOOG"), a1)
+    assert len(p1) == 3 * len(a1)
+    assert len(executed) == 1 and "/* panel_revalidate */" not in executed[0]
+
+    # 2. Same universe on day2 -> fast O(anchors) XOR path, 1 revalidation query, 0 row loads
+    p2 = panel.prices(pg_db, ("AAPL", "MSFT", "GOOG"), a2)
+    assert len(p2) == 3 * len(a2)
+    assert len(executed) == 2 and "/* panel_revalidate */" in executed[-1]
+
+    # 3. Subset universe ("AAPL", "MSFT") -> subset XOR path, 1 revalidation query, 0 row loads
+    p3 = panel.prices(pg_db, ("AAPL", "MSFT"), a2)
+    assert len(p3) == 2 * len(a2)
+    assert len(executed) == 3 and "/* panel_revalidate */" in executed[-1]
+
+    # 4. Mutate AAPL on day2 -> revalidation fails and reloads fresh value
+    store[("AAPL", day2)] = (777.0, 12345, -67890)
+    p4 = panel.prices(pg_db, ("AAPL", "MSFT"), a2)
+    assert p4[("AAPL", day2)] == 777.0
+    assert len(executed) == 5  # 1 failed revalidate + 1 fresh reload
 
 
 def test_panel_detects_tiny_price_edit_and_same_transaction_updates(db_session):
@@ -446,3 +507,27 @@ def test_panel_detects_tiny_price_edit_and_same_transaction_updates(db_session):
     assert not _valid_adjusted_prices_match_db(
         db_session, (REGULAR[0],), {day2}, {(REGULAR[0], day2): 1.0}
     )
+
+
+def test_backfill_honors_class_level_monkeypatch_of_earliest_backfillable_date(
+    db_session, monkeypatch
+):
+    service = _service(_loader(_seed_complete(db_session)))
+    forced_first_valid = SESSIONS[LOOKBACK + 5]
+    through_date = SESSIONS[LOOKBACK + 7]
+    calls: list[tuple[str, date]] = []
+
+    def _patched_earliest(self, db, *, market, through_date):
+        calls.append((market, through_date))
+        return forced_first_valid
+
+    monkeypatch.setattr(
+        MarketRsBackfillService, "earliest_backfillable_date", _patched_earliest
+    )
+
+    report = service.backfill(db_session, market=MARKET, through_date=through_date)
+
+    assert calls == [(MARKET, through_date)]
+    assert report.first_valid_date == forced_first_valid
+    assert report.candidate_count == 3
+    assert report.completed_count == 3
