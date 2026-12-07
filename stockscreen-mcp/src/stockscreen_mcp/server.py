@@ -9,15 +9,34 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from importlib.resources import files
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
-from .data import HEAVY_FIELDS, StaticData
+from . import __version__
+from .data import HEAVY_FIELDS, SEARCH_FIELDS, StaticData
 from .history import TRACKED_FIELDS, History, diff, pick_sessions
+from .models import (
+    AuditResult,
+    CompareResult,
+    FieldsResult,
+    GroupRankingsResult,
+    MarketsResult,
+    OverviewResult,
+    ScreenRunResult,
+    ScreensResult,
+    SearchResult,
+    StockDetailResult,
+    TrackRecordResult,
+    WhatChangedResult,
+)
 from .screens import (
     evaluate_expression,
     explain_expression,
@@ -25,6 +44,7 @@ from .screens import (
     filters_to_conditions,
     preset_requires_opportunity_state,
     row_value,
+    search_rows,
     sort_rows,
 )
 
@@ -40,20 +60,26 @@ Daily stock-screening data from the open-source stock-screener project
 - rs_rating, rs_rating_1m/3m/12m are 1-99 relative-strength percentiles within
   the stock's own market (99 = strongest). Group ranks are IBD-style industry
   groups ranked by their stocks' RS (1 = strongest).
-- Start with list_screens / run_screen for candidates, get_stock for one ticker,
+- Start with list_screens / run_screen for candidates, search_stocks to find a ticker or
+  company in any market, get_stock for one ticker, compare_stocks to line several up,
   audit_stocks to check a watchlist or holdings against the screens, market_overview
   for market health and breadth, group_rankings for leading groups.
+- run_screen combines several screens (match all or any), filters with min/max, equals,
+  in or contains, pages with offset and has_more, and picks row fields with columns.
 - screen_track_record reports how stocks did after newly entering a screen, one holding
   period per call. Follow its how_to_read note when quoting the numbers.
 - what_changed compares two archived sessions, listing the stocks that entered and left each
   screen and the field changes of named stocks. Read its warnings before attributing a move to a stock.
+  It and screen_track_record take include_notes=False to skip how_to_read once you have read it.
 - Call describe_fields before quoting or filtering on an unfamiliar field. Names mislead, and what
   rows hold varies by market.
 - The stockscreen://skill resource teaches the full workflow and reading rules.
 - This is educational screening data, not investment advice.
 """
 
-mcp = MCPServer("stockscreen", instructions=INSTRUCTIONS)
+mcp = MCPServer(
+    "stockscreen", title="Stock Screener", instructions=INSTRUCTIONS, website_url=SITE_URL, version=__version__,
+)
 data = StaticData()
 history = History()
 
@@ -62,9 +88,12 @@ def _packaged_text(name: str) -> str:
     return files("stockscreen_mcp").joinpath(name).read_text("utf-8")
 
 
-READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=True)
+READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=True)
 FIELD_DICTIONARY = json.loads(_packaged_text("fields.json"))
 Market = Annotated[str, Field(description="Market code, e.g. US, HK, JP, IN, DE. See list_markets.")]
+IncludeNotes = Annotated[bool, Field(
+    description="Include how_to_read, the notes that define every field. Leave it on until you have read them once.",
+)]
 
 # Columns shown for every screen row, before the fields used to filter and sort.
 ROW_FIELDS = (
@@ -74,6 +103,7 @@ ROW_FIELDS = (
     "market_cap_usd",
 )
 HIDDEN_STOCK_FIELDS = frozenset(name for name, e in FIELD_DICTIONARY["fields"].items() if e.get("internal"))
+UNRETURNED_FIELDS = HIDDEN_STOCK_FIELDS | HEAVY_FIELDS
 BREADTH_FIELDS = (
     "date", "stocks_up_4pct", "stocks_down_4pct", "ratio_5day", "ratio_10day", "advancing_count",
     "declining_count", "new_high_52week_count", "new_low_52week_count", "t2108_pct",
@@ -88,6 +118,18 @@ GROUP_STOCK_FIELDS = (
 SNAPSHOT_FIELDS = (
     "company_name", "current_price", "price_change_1d", "rs_rating", "rs_rating_3m", "stage", "composite_score",
     "ibd_industry_group", "ibd_group_rank",
+)
+COMPARE_FIELDS = (
+    "company_name", "current_price", "currency", "price_change_1d", "perf_week", "perf_month", "rs_rating",
+    "rs_rating_1m", "rs_rating_3m", "rs_rating_12m", "stage", "composite_score", "minervini_score", "canslim_score",
+    "ibd_industry_group", "ibd_group_rank", "eps_growth_qq", "sales_growth_qq", "growth_metric_basis",
+    "week_52_high_distance", "market_cap_usd", "adv_usd", "se_pattern_primary", "se_setup_ready", "se_pivot_price",
+    "se_distance_to_pivot_pct", "action_state",
+)
+KEY_STOCK_FIELDS = (
+    "rs_rating", "rs_rating_3m", "stage", "composite_score", "minervini_score", "canslim_score", "ibd_industry_group",
+    "ibd_group_rank", "eps_growth_qq", "sales_growth_qq", "growth_metric_basis", "se_pattern_primary",
+    "se_pivot_price", "action_state", "market_cap_usd", "adv_usd",
 )
 # Claude Code truncates tool results past 25,000 tokens by default, which is about 77,500 to 82,000 characters of
 # numeric indent-2 JSON at 3.1 to 3.28 characters per token (cl100k estimates). The worst 50-symbol audit summary
@@ -181,7 +223,10 @@ WHAT_CHANGED_NOTES = (
 
 
 class Filter(BaseModel):
-    """One condition on a scan field. Use min/max for numbers, equals for booleans or text."""
+    """One condition on a scan field: min and/or max for numbers, equals for one exact value, in for any of
+    several, contains for a substring of text. Use exactly one of these."""
+
+    model_config = ConfigDict(populate_by_name=True)
 
     field: str = Field(description=(
         "Scan field, e.g. rs_rating, rs_rating_3m, stage (1-4), ibd_group_rank, eps_growth_qq, "
@@ -191,7 +236,27 @@ class Filter(BaseModel):
     ))
     min: float | None = Field(default=None, description="Inclusive lower bound.")
     max: float | None = Field(default=None, description="Inclusive upper bound.")
-    equals: bool | str | float | None = Field(default=None, description="Exact value; overrides min/max.")
+    equals: bool | str | float | None = Field(default=None, description="Exact value.")
+    in_: list[bool | str | float] | None = Field(
+        default=None, alias="in", min_length=1, description="Match any of these exact values.",
+    )
+    contains: str | None = Field(default=None, min_length=1, description="Case-insensitive substring match.")
+
+    @model_validator(mode="after")
+    def _one_operator(self) -> Filter:
+        operators = [
+            name for name, used in (
+                ("min/max", self.min is not None or self.max is not None),
+                ("equals", self.equals is not None),
+                ("in", self.in_ is not None),
+                ("contains", self.contains is not None),
+            ) if used
+        ]
+        if not operators:
+            raise ValueError(f"Filter on {self.field!r}: Set one of min/max, equals, in or contains.")
+        if len(operators) > 1:
+            raise ValueError(f"Filter on {self.field!r}: Use only one of {', '.join(operators)}.")
+        return self
 
 
 @dataclass(frozen=True)
@@ -201,6 +266,7 @@ class ScreenResult:
     market: str
     as_of_date: str | None
     preset: dict[str, Any] | None
+    presets: list[dict[str, Any]]
     sort_by: str
     descending: bool
     columns: list[str]
@@ -211,13 +277,17 @@ class ScreenResult:
         return len(self.rows)
 
 
+def _finite(value: Any) -> Any:
+    """None for inf/NaN (e.g. listing_aware_volume), which are not valid JSON."""
+    return None if isinstance(value, float) and not math.isfinite(value) else value
+
+
 def _pick(row: dict[str, Any], fields: tuple[str, ...] | list[str]) -> dict[str, Any]:
     picked = {}
     for field in fields:
-        value = row_value(row, field)
-        if value is None or (isinstance(value, float) and not math.isfinite(value)):
-            continue  # inf/NaN (e.g. listing_aware_volume) are not valid JSON
-        picked[field] = value
+        value = _finite(row_value(row, field))
+        if value is not None:
+            picked[field] = value
     return picked
 
 
@@ -265,7 +335,7 @@ def _visible_presets(code: str, scan: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 @mcp.tool(annotations=READ_ONLY)
-def list_markets() -> dict[str, Any]:
+def list_markets() -> MarketsResult:
     """List the markets that have published data, so you know which market codes the other tools accept
     and how fresh each one is.
 
@@ -275,7 +345,7 @@ def list_markets() -> dict[str, Any]:
     Each market returns its code (pass it as `market` to the other tools), name, as_of_date (the
     trading day the data covers), status ("current"; "late" if it is behind its latest completed
     session or its next update is over a day overdue; or "unknown"), and features: which of "scan"
-    (run_screen, get_stock, list_screens, audit_stocks), "breadth" (market_overview breadth), "groups"
+    (run_screen, search_stocks, get_stock, compare_stocks, list_screens, audit_stocks), "breadth" (market_overview breadth), "groups"
     (group_rankings) and "track_record" (screen_track_record) are published for it. unavailable_markets
     lists markets that failed this publish. Takes no arguments. Results are cached for up to 10 minutes;
     markets are published after their close by two scheduled runs, one for Asia and one for US/Europe.
@@ -304,21 +374,32 @@ def list_markets() -> dict[str, Any]:
 
 
 @mcp.tool(annotations=READ_ONLY)
-def list_screens(market: Market = "US") -> dict[str, Any]:
-    """Preset screens (Minervini, CANSLIM, VCP, chart patterns, momentum...) with their exact rules.
+def list_screens(
+    market: Market = "US",
+    screen: Annotated[str | None, Field(description="One preset id, to return only that screen with its rules.")] = None,
+    include_rules: Annotated[bool, Field(description="Add each screen's required rules; `screen` always has them.")] = False,
+) -> ScreensResult:
+    """Preset screens (Minervini, CANSLIM, VCP, chart patterns, momentum...) with how many stocks each
+    matches today.
 
-    Pass a screen's id to run_screen or audit_stocks.
+    Each screen returns its id (pass it to run_screen, audit_stocks or screen_track_record), name,
+    description, its default sort, and match_count, the stocks it matches in this publish. Pass
+    include_rules=True, or `screen` for one screen, to add rules, the exact required conditions.
     """
-    scan, _ = data.scan(market)
+    scan, rows = data.scan(market)
+    presets = _find_presets(market, scan, [screen]) if screen is not None else _visible_presets(market, scan)
+    # ponytail: counts every preset per call, about 0.4s over the 10,050 US rows; cache per publish if it matters.
     screens = [
         {
             "id": p["id"],
             "name": p["name"],
             "description": p.get("description"),
-            "rules": p["filter_expression"]["required"]["conditions"],
-            "sorted_by": f"{p.get('sort_by')} {p.get('sort_order', 'desc')}",
+            "sort_by": p.get("sort_by"),
+            "sort_order": p.get("sort_order", "desc"),
+            "match_count": sum(evaluate_expression(row, p["filter_expression"]) for row in rows),
+            **({"rules": p["filter_expression"]["required"]["conditions"]} if include_rules or screen else {}),
         }
-        for p in _visible_presets(market, scan)
+        for p in presets
     ]
     return {"market": market.upper(), "as_of_date": scan.get("as_of_date"), "screens": screens}
 
@@ -347,7 +428,7 @@ def describe_fields(
     group: Annotated[str | None, Field(
         description="Only the fields in this group, e.g. fundamentals. The response lists every group.",
     )] = None,
-) -> dict[str, Any]:
+) -> FieldsResult:
     """Define scan fields and count what a market's rows hold for them.
 
     Call it before quoting or filtering on a field you have not used, because names mislead: volume is
@@ -373,9 +454,7 @@ def describe_fields(
         raise ToolError(f"Unknown group {group!r}. Groups: {', '.join(groups)}.")
     for name in fields or []:
         if name not in known:
-            close = difflib.get_close_matches(name, list(known), n=5)
-            hint = f" Did you mean: {', '.join(close)}?" if close else ""
-            raise ToolError(f"Unknown field {name!r}.{hint}")
+            raise _unknown_field(name, list(known))
     scan, rows = data.scan(market)
     names = fields or [name for name in known if name not in HIDDEN_STOCK_FIELDS]
     return {
@@ -391,41 +470,71 @@ def describe_fields(
     }
 
 
+def _unknown_field(name: str, candidates: list[str]) -> ToolError:
+    close = difflib.get_close_matches(name, candidates, n=5)
+    hint = f" Did you mean: {', '.join(close)}?" if close else ""
+    return ToolError(f"Unknown field {name!r}.{hint}")
+
+
+def _public_fields(names: list[str]) -> list[str]:
+    """Caller-named fields, deduplicated in order, each one the tools can return."""
+    known = FIELD_DICTIONARY["fields"]
+    for name in names:
+        if name not in known:
+            raise _unknown_field(name, [n for n in known if n not in UNRETURNED_FIELDS])
+        if name in UNRETURNED_FIELDS:
+            raise ToolError(f"{name!r} is not returned by the tools; describe_fields says what it holds.")
+    return list(dict.fromkeys(names))
+
+
+def _find_presets(market: str, scan: dict[str, Any], wanted: list[str]) -> list[dict[str, Any]]:
+    """Visible presets by id in any case, deduplicated in the caller's order."""
+    presets = {p["id"].lower(): p for p in _visible_presets(market, scan)}
+    found = []
+    for screen in wanted:
+        key = screen.strip().lower()
+        if key not in presets:
+            close = difflib.get_close_matches(key, list(presets), n=5)
+            hint = f" Did you mean: {', '.join(close)}?" if close else ""
+            raise ToolError(f"Unknown screen {screen!r}.{hint} Available: {', '.join(presets)}.")
+        found.append(presets[key])
+    return list({p["id"]: p for p in found}.values())
+
+
 def match_screen(
     market: str,
     screen: str | None = None,
     filters: list[Filter] | None = None,
     sort_by: str | None = None,
     descending: bool = True,
+    *,
+    screens: list[str] | None = None,
+    match: Literal["all", "any"] = "all",
 ) -> ScreenResult:
-    if screen is None and not filters:
-        raise ToolError("Pass a screen (see list_screens) or filters, or both.")
+    if screen is not None and screens:
+        raise ToolError("Pass either `screen` or `screens`, not both.")
+    if screen is None and not screens and not filters:
+        raise ToolError("Pass a screen or screens (see list_screens), filters, or both.")
     scan, rows = data.scan(market)
 
-    preset = None
-    if screen is not None:
-        presets = {p["id"].lower(): p for p in _visible_presets(market, scan)}
-        wanted = screen.strip().lower()
-        preset = presets.get(wanted)
-        if preset is None:
-            close = difflib.get_close_matches(wanted, list(presets), n=5)
-            hint = f" Did you mean: {', '.join(close)}?" if close else ""
-            raise ToolError(f"Unknown screen {screen!r}.{hint} Available: {', '.join(presets)}.")
+    selected = _find_presets(market, scan, [screen] if screen is not None else screens or [])
+    preset = selected[0] if screen is not None else None
 
-    filter_dicts = [f.model_dump() for f in filters or []]
+    filter_dicts = [f.model_dump(by_alias=True) for f in filters or []]
     row_fields = set().union(*(row.keys() for row in rows))
     # Filters accept the evaluator's aliases; sorting reads raw row fields, as on the site.
     filter_fields = row_fields | {"price", "perf_week", "perf_month", "market_cap_usd"}
     checks = [(f["field"], filter_fields) for f in filter_dicts] + ([(sort_by, row_fields)] if sort_by else [])
     for field, known in checks:
         if field not in known:
-            close = difflib.get_close_matches(field, sorted(known), n=5)
-            hint = f" Did you mean: {', '.join(close)}?" if close else ""
-            raise ToolError(f"Unknown field {field!r}.{hint}")
-    # The whole preset expression (groups included), AND every custom filter.
+            raise _unknown_field(field, sorted(known))
     custom = {"required": {"match": "all", "conditions": filters_to_conditions(filter_dicts)}, "groups": []}
-    expressions = [preset["filter_expression"], custom] if preset else [custom]
-    matches = [row for row in rows if all(evaluate_expression(row, e) for e in expressions)]
+    join = any if match == "any" else all
+    matches = [
+        row for row in rows
+        if evaluate_expression(row, custom)
+        and (not selected or join(evaluate_expression(row, p["filter_expression"]) for p in selected))
+    ]
 
     site_order = sort_by is None
     if site_order:
@@ -434,12 +543,13 @@ def match_screen(
         descending = ((preset or {}).get("sort_order") or default_sort.get("order", "desc")) == "desc"
     matches = sort_rows(matches, sort_by, descending=descending, site_order=site_order)
 
-    used = [field for e in expressions for field in expression_fields(e)]
+    used = [field for e in (*(p["filter_expression"] for p in selected), custom) for field in expression_fields(e)]
     extra = [f for f in (*used, sort_by) if f not in ROW_FIELDS]
     return ScreenResult(
         market=market.upper(),
         as_of_date=scan.get("as_of_date"),
         preset=preset,
+        presets=selected,
         sort_by=sort_by,
         descending=descending,
         columns=[*ROW_FIELDS, *dict.fromkeys(extra)],
@@ -451,42 +561,189 @@ def match_screen(
 def run_screen(
     market: Market = "US",
     screen: Annotated[str | None, Field(description="Preset id from list_screens, e.g. minervini, canslim, vcp.")] = None,
+    screens: Annotated[list[str] | None, Field(
+        min_length=1, description="Several preset ids, combined by `match`. Use instead of `screen`.",
+    )] = None,
+    match: Annotated[Literal["all", "any"], Field(
+        description="With `screens`: all keeps stocks passing every screen, any those passing at least one.",
+    )] = "all",
     filters: Annotated[list[Filter] | None, Field(description="Extra conditions, all of which must hold.")] = None,
-    sort_by: Annotated[str | None, Field(description="Field to sort by; defaults to the screen's own sort.")] = None,
+    sort_by: Annotated[str | None, Field(
+        description="Field to sort by; defaults to the screen's own sort, or the market's with `screens`.",
+    )] = None,
     descending: Annotated[bool, Field(description="Direction for sort_by; ignored without sort_by.")] = True,
     limit: Annotated[int, Field(ge=1, le=100, description="Rows to return; total_matches counts all.")] = 25,
-) -> dict[str, Any]:
+    offset: Annotated[int, Field(ge=0, description="Matches to skip before the first row, to page with has_more.")] = 0,
+    columns: Annotated[list[str] | None, Field(
+        min_length=1,
+        description="Fields to return on each row, after symbol; defaults to a standard set plus the fields the "
+        "screen filters and sorts on.",
+    )] = None,
+) -> ScreenRunResult:
     """Run a preset screen and/or custom filters over a market's full daily scan (every listed stock).
 
     A preset matches exactly the stocks the project's website shows for it. Filters are
-    combined with AND, including with the preset.
+    combined with AND, including with the preset. Pass `screens` with match="all" for stocks that
+    pass every listed screen, or match="any" for stocks that pass at least one.
+
+    A filter uses one operator: min and/or max, equals, in (any of several values) or contains
+    (case-insensitive substring). Page with offset and has_more; total_matches counts every match.
+    Responses over 80,000 characters are refused; pass a lower limit or fewer columns.
     """
-    result = match_screen(market, screen, filters, sort_by, descending)
-    return {
+    shown = ["symbol", *_public_fields(columns)] if columns else None
+    result = match_screen(market, screen, filters, sort_by, descending, screens=screens, match=match)
+    page = result.rows[offset : offset + limit]
+    response = {
         "market": result.market,
         "as_of_date": result.as_of_date,
         "screen": result.preset["name"] if result.preset else None,
+        **({"screens": [p["id"] for p in result.presets], "match": match} if screens else {}),
         "total_matches": result.total,
+        "offset": offset,
+        "has_more": offset + len(page) < result.total,
         "sorted_by": f"{result.sort_by} {'desc' if result.descending else 'asc'}",
-        "rows": [_pick(row, result.columns) for row in result.rows[:limit]],
+        "rows": [_pick(row, list(dict.fromkeys(shown or result.columns))) for row in page],
     }
+    size = _response_chars(response)
+    if size > MAX_RESPONSE_CHARS:
+        raise ToolError(
+            f"{len(page)} rows would return {size:,} characters; the limit is {MAX_RESPONSE_CHARS:,}. "
+            "Pass a lower `limit` or fewer `columns`."
+        )
+    return response
 
 
 @mcp.tool(annotations=READ_ONLY)
 def get_stock(
     symbol: Annotated[str, Field(description="Ticker as listed in that market, e.g. NVDA, 0700.HK, 7203.T.")],
     market: Market = "US",
-) -> dict[str, Any]:
+) -> StockDetailResult:
     """Everything the daily scan knows about one stock: RS ratings, stage, scores, growth, group rank,
-    setup/pattern fields, and which preset screens it currently passes."""
+    setup/pattern fields, and which preset screens it currently passes.
+
+    Fields with no value are left out. missing_key_fields names the commonly quoted fields this row
+    lacks, so say they are missing rather than reading the gap as a weak score.
+    """
     scan, rows = data.scan(market)
     wanted = symbol.strip().upper()
     row = next((r for r in rows if str(r.get("symbol", "")).upper() == wanted), None)
     if row is None:
         raise ToolError(f"{wanted} not found in the {market.upper()} scan. Check the symbol and market.")
-    passes = [p["id"] for p in _visible_presets(market, scan) if evaluate_expression(row, p["filter_expression"])]
     stock = {k: v for k, v in row.items() if k not in HIDDEN_STOCK_FIELDS and v is not None}
-    return {**stock, "as_of_date": scan.get("as_of_date"), "passes_screens": passes}
+    return StockDetailResult.model_validate({
+        **stock,
+        "as_of_date": scan.get("as_of_date"),
+        "passes_screens": _passes(market, scan, row),
+        "missing_key_fields": [field for field in KEY_STOCK_FIELDS if row.get(field) is None],
+    })
+
+
+def _passes(market: str, scan: dict[str, Any], row: dict[str, Any]) -> list[str]:
+    return [p["id"] for p in _visible_presets(market, scan) if evaluate_expression(row, p["filter_expression"])]
+
+
+@mcp.tool(annotations=READ_ONLY)
+def search_stocks(
+    query: Annotated[str, Field(
+        min_length=1, description="Ticker or company name, or part of one, e.g. NVDA, 700, Toyota, semicon.",
+    )],
+    market: Annotated[str | None, Field(
+        description="Market code to search, e.g. US or HK; defaults to every market with a published scan.",
+    )] = None,
+    limit: Annotated[int, Field(ge=1, le=50, description="Matches to return; total_matches counts all.")] = 20,
+) -> SearchResult:
+    """Find stocks by ticker or company name when you do not know the exact symbol or market.
+
+    Use it before get_stock, compare_stocks or audit_stocks when the user names a company, a ticker
+    without its exchange suffix (SAP for SAP.DE, 7203 for 7203.T, 700 for 0700.HK), or no market.
+
+    Matches rank exact tickers first, then ticker prefixes, then company names that start a word
+    with the query, then any substring. Within one market ties go to higher rs_rating then
+    market_cap_usd; across markets ties go to market_cap_usd so rs_rating is never compared across
+    markets. Each match carries its market and that market's as_of_date, so pass both on to the
+    other tools. rs_rating is a percentile within its own market and does not compare across markets.
+    """
+    text = query.strip()
+    if not text:
+        raise ToolError("query is blank; pass a ticker or part of a company name.")
+    if market is None:
+        markets = data.manifest()["markets"]
+        codes = [
+            code for code, entry in sorted(markets.items())
+            if entry.get("features", {}).get("scan") and entry.get("pages", {}).get("scan")
+        ]
+    else:
+        codes = [market.strip().upper()]
+    found = []
+    for code in codes:
+        as_of_date, entries = data.search_index(code)
+        found += [
+            {"market": code, "as_of_date": as_of_date, **_pick(entry, SEARCH_FIELDS)}
+            for entry in search_rows(entries, text)
+        ]
+    ranked = search_rows(found, text, rank_by_rs=False) if len(codes) > 1 else found
+    result = {
+        "query": text,
+        "markets_searched": codes,
+        "total_matches": len(ranked),
+        "truncated": len(ranked) > limit,
+        "matches": ranked[:limit],
+    }
+    size = _response_chars(result)
+    if size > MAX_RESPONSE_CHARS:
+        raise ToolError(
+            f"{len(result['matches'])} matches would return {size:,} characters; the limit is {MAX_RESPONSE_CHARS:,}. Pass a lower `limit`."
+        )
+    return result
+
+
+@mcp.tool(annotations=READ_ONLY)
+def compare_stocks(
+    symbols: Annotated[list[str], Field(
+        min_length=1, max_length=25, description="Tickers to line up side by side in this market, e.g. NVDA, AMD.",
+    )],
+    market: Market = "US",
+    fields: Annotated[list[str] | None, Field(
+        min_length=1,
+        description="Fields to compare, in order; defaults to price, moves, RS, stage, scores, group, growth, size, "
+        "liquidity and setup fields.",
+    )] = None,
+) -> CompareResult:
+    """Line up several stocks in one market on the same fields, with the preset screens each passes.
+
+    Use it to compare candidates or holdings field by field. Use get_stock for every field on one
+    symbol and audit_stocks for near misses against the screens.
+
+    Each stock returns values, with every chosen field in order and null where the row has no value,
+    and passes_screens in list_screens order. fields echoes the chosen fields. Symbols absent from the
+    market's scan are listed in not_found. Responses over 80,000 characters are refused.
+    """
+    chosen = _public_fields(fields) if fields else list(COMPARE_FIELDS)
+    scan, rows = data.scan(market)
+    by_symbol = {str(r.get("symbol", "")).upper(): r for r in rows}
+    requested = list(dict.fromkeys(s.strip().upper() for s in symbols))
+    stocks = [
+        {
+            "symbol": row["symbol"],
+            "values": {field: _finite(row_value(row, field)) for field in chosen},
+            "passes_screens": _passes(market, scan, row),
+        }
+        for row in (by_symbol[s] for s in requested if s in by_symbol)
+    ]
+    result = {
+        "market": market.upper(),
+        "as_of_date": scan.get("as_of_date"),
+        "fields": chosen,
+        "stocks": stocks,
+        "not_found": [s for s in requested if s not in by_symbol],
+    }
+    size = _response_chars(result)
+    if size > MAX_RESPONSE_CHARS:
+        raise ToolError(
+            f"{len(stocks)} symbols over {len(chosen)} fields would return {size:,} characters; the limit is "
+            f"{MAX_RESPONSE_CHARS:,}. Pass fewer symbols or fewer `fields`."
+        )
+    return result
 
 
 def _near_miss(rule: dict[str, Any]) -> str:
@@ -508,7 +765,7 @@ def audit_stocks(
             "Responses over 80,000 characters are refused with a hint of how many symbols fit."
         ),
     )] = False,
-) -> dict[str, Any]:
+) -> AuditResult:
     """Check a watchlist or holdings against the preset screens in one call: which screens each stock
     passes, and which it nearly passes.
 
@@ -606,7 +863,8 @@ def screen_track_record(
         ),
     )] = None,
     horizon: Annotated[int, Field(description="Sessions each pick is held: 5, 20 or 60.")] = 20,
-) -> dict[str, Any]:
+    include_notes: IncludeNotes = True,
+) -> TrackRecordResult:
     """What happened after stocks newly entered each preset screen, at one holding period.
 
     Use it to judge how much weight a screen's output deserves, or to see whether a screen has a
@@ -614,7 +872,8 @@ def screen_track_record(
     horizon=5 or horizon=60 for the others.
 
     Rows in `cohorts` keep the published order, which is not a ranking. how_to_read in each result
-    defines the fields; read it before quoting a number.
+    defines the fields; read it before quoting a number. Pass include_notes=False on later calls once
+    you have read it.
 
     Any response over 80,000 characters of JSON is refused with an error; pass `screen` for one
     screen's rows.
@@ -657,7 +916,7 @@ def screen_track_record(
         "ledger_through": board["ledger_through"],
         "missing_sessions": board["missing_sessions"],
         "horizon_sessions": horizon,
-        "how_to_read": TRACK_RECORD_NOTES,
+        **({"how_to_read": TRACK_RECORD_NOTES} if include_notes else {}),
         "cohorts": [_track_record_row(c, horizon) for c in cohorts],
     }
     size = _response_chars(result)
@@ -689,7 +948,8 @@ def what_changed(
     limit: Annotated[int, Field(
         ge=1, le=100, description="Symbols listed per list in each screen, such as entered or new_to_publish.",
     )] = 25,
-) -> dict[str, Any]:
+    include_notes: IncludeNotes = True,
+) -> WhatChangedResult:
     """What changed in a market between two archived sessions. It lists the stocks that entered and left each
     preset screen, and for named symbols the screens they moved into and out of, the tracked fields that changed,
     and the tracked fields null in both sessions.
@@ -705,7 +965,8 @@ def what_changed(
 
     Read `warnings` before attributing a move to a stock, because a rule change, an RS universe or formula change,
     the stage fix or a session read from a retained build can move a stock that did nothing. how_to_read in each
-    result defines the fields.
+    result defines the fields; pass include_notes=False on later calls once you have read it. warnings always
+    come back.
 
     The archive holds each session as first published, from when recording started. A date before the first
     archived session is an error that names it. Any response over 80,000 characters of JSON is refused; pass
@@ -734,7 +995,7 @@ def what_changed(
             history.session(code, older), history.session(code, newer), archived, newest_publish,
             screen=screen, symbols=symbols, limit=limit,
         ),
-        "how_to_read": WHAT_CHANGED_NOTES,
+        **({"how_to_read": WHAT_CHANGED_NOTES} if include_notes else {}),
     }
     if manifest is None:
         result["warnings"].append(
@@ -751,7 +1012,7 @@ def what_changed(
 
 
 @mcp.tool(annotations=READ_ONLY)
-def market_overview(market: Market = "US") -> dict[str, Any]:
+def market_overview(market: Market = "US") -> OverviewResult:
     """Market health in one call: exposure score and stance (distribution days, follow-through day,
     trend), StockBee-style breadth (4% movers, 5/10-day ratios, T2108, 52-week highs/lows),
     key index/asset moves, and the strongest industry groups."""
@@ -814,7 +1075,7 @@ def group_rankings(
     limit: Annotated[int, Field(
         ge=1, le=200, description="Groups to return, or with `group`, constituent stocks to return.",
     )] = 20,
-) -> dict[str, Any]:
+) -> GroupRankingsResult:
     """Rank a market's IBD-style industry groups by their stocks' relative strength (1 = strongest),
     with 1W/1M/3M/6M rank changes and this week's biggest movers.
 
@@ -912,6 +1173,17 @@ def review_watchlist(
 
 
 @mcp.prompt()
+def daily_brief(market: Market = "US") -> str:
+    """Brief one market's day: the regime, what entered and left the screens, and the leading groups."""
+    return (
+        f"Write a daily brief for the {market.upper()} market. Read the stockscreen://skill resource first. "
+        "Call `market_overview` for the regime and breadth, `what_changed` for the stocks that entered and left each "
+        "screen since the previous session, reading its warnings before naming a stock, and `group_rankings` for the "
+        f"leading and improving groups. {CLOSING_INSTRUCTIONS}"
+    )
+
+
+@mcp.prompt()
 def find_candidates(market: Market = "US") -> str:
     """Find screening candidates in a market, from the regime down to individual names."""
     return (
@@ -919,6 +1191,36 @@ def find_candidates(market: Market = "US") -> str:
         "Call `market_overview` for the regime, `list_screens` and `screen_track_record` to choose screens, "
         "`run_screen` for the matches, `group_rankings` to confirm leadership, and `get_stock` for the finalists. "
         f"{CLOSING_INSTRUCTIONS}"
+    )
+
+
+@mcp.custom_route("/health", methods=["GET"])
+async def health(request: Request) -> JSONResponse:
+    """Liveness only. It never reads the publish, so container health checks stay fast and work offline."""
+    return JSONResponse({"status": "ok", "server": "stockscreen", "version": __version__})
+
+
+def create_http_app(
+    *,
+    path: str = "/mcp",
+    host: str = "127.0.0.1",
+    json_response: bool = True,
+    stateless_http: bool = True,
+    transport_security: TransportSecuritySettings | None = None,
+) -> Starlette:
+    """The server as a Streamable HTTP ASGI app with GET /health.
+
+    Stateless by default: each POST stands alone, so any replica behind a load balancer can answer it.
+    Without transport_security, a loopback `host` accepts only local Host and Origin headers, against DNS
+    rebinding, and any other `host` accepts every name, as a server behind a reverse proxy must.
+    """
+    if not path.startswith("/"):
+        raise ValueError("path must start with '/'")
+    if path == "/health":
+        raise ValueError("path cannot be '/health', which is reserved for the health check")
+    return mcp.streamable_http_app(
+        streamable_http_path=path, json_response=json_response, stateless_http=stateless_http,
+        transport_security=transport_security, host=host,
     )
 
 

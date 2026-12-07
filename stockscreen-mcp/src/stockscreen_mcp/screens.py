@@ -258,11 +258,15 @@ def preset_requires_opportunity_state(preset: dict[str, Any]) -> bool:
 
 
 def filters_to_conditions(filters: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Tool-facing {field, min, max, equals} filters as frontend expression conditions."""
+    """Tool-facing {field, min, max, equals, in, contains} filters as frontend expression conditions."""
     conditions = []
     for f in filters:
         equals = f.get("equals")
-        if isinstance(equals, bool):
+        if f.get("in") is not None:
+            conditions.append({"field": f["field"], "kind": "categorical", "values": list(f["in"]), "mode": "include"})
+        elif f.get("contains") is not None:
+            conditions.append({"field": f["field"], "kind": "text", "pattern": f["contains"]})
+        elif isinstance(equals, bool):
             conditions.append({"field": f["field"], "kind": "boolean", "value": equals})
         elif isinstance(equals, str):
             conditions.append({"field": f["field"], "kind": "categorical", "values": [equals], "mode": "include"})
@@ -327,3 +331,41 @@ def sort_rows(
         return _compare_values(left.get("symbol"), right.get("symbol"))
 
     return sorted(rows, key=functools.cmp_to_key(compare))
+
+
+def _search_tier(entry: dict[str, Any], query: str) -> int | None:
+    """0 exact ticker, 1 ticker prefix, 2 name prefix or word prefix, 3 substring, None no match."""
+    symbol = str(entry.get("symbol") or "").upper()
+    name = str(entry.get("company_name") or "").casefold()
+    wanted, folded = query.upper(), query.casefold()
+    base = symbol.partition(".")[0]
+    # HK codes drop leading zeros in common use: 700 is 0700.HK.
+    same_number = base.isdigit() and wanted.isdigit() and base.lstrip("0") == wanted.lstrip("0")
+    if wanted in (symbol, base) or same_number:
+        return 0
+    if symbol.startswith(wanted):
+        return 1
+    if re.search(r"(?:^|\W)" + re.escape(folded), name):
+        return 2
+    if wanted in symbol or folded in name:
+        return 3
+    return None
+
+
+def search_rows(entries: list[dict[str, Any]], query: str, *, rank_by_rs: bool = True) -> list[dict[str, Any]]:
+    """Entries whose symbol or company_name match query, best first: by tier, then optionally
+    rs_rating, then market_cap_usd descending with nulls last, then symbol and market."""
+    query = query.strip()
+    if not query:
+        return []
+    ranked = []
+    for entry in entries:
+        tier = _search_tier(entry, query)
+        if tier is None:
+            continue
+        rs, cap = entry.get("rs_rating"), entry.get("market_cap_usd")
+        rs_key = (rs is None, -(rs or 0)) if rank_by_rs else ()
+        key = (tier, *rs_key, cap is None, -(cap or 0), str(entry.get("symbol") or ""), str(entry.get("market") or ""))
+        ranked.append((key, entry))
+    ranked.sort(key=lambda pair: pair[0])
+    return [entry for _, entry in ranked]

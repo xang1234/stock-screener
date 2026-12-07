@@ -8,9 +8,9 @@ from datetime import datetime, timezone
 import pytest
 from mcp import Client
 
-from stockscreen_mcp import server
+from stockscreen_mcp import __version__, server
 
-from conftest import condition, horizon_block, preset
+from conftest import PRESETS, condition, horizon_block, preset
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("use_fake_data")]
 
@@ -29,20 +29,63 @@ async def call_error(tool, **arguments):
     return result.content[0].text
 
 
-async def test_every_tool_is_listed_as_read_only():
+async def test_every_tool_is_listed_as_read_only_with_an_output_schema():
     async with Client(server.mcp) as client:
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
 
     assert set(tools) == {
         "list_markets", "list_screens", "run_screen", "get_stock", "audit_stocks", "market_overview",
-        "group_rankings", "screen_track_record", "describe_fields", "what_changed",
+        "group_rankings", "screen_track_record", "describe_fields", "what_changed", "search_stocks", "compare_stocks",
     }
     for tool in tools.values():
         assert tool.annotations.read_only_hint is True
+        assert tool.annotations.destructive_hint is False
+        assert tool.annotations.idempotent_hint is True
+        assert tool.output_schema is not None and tool.output_schema["type"] == "object"
+        assert "result" not in tool.output_schema.get("properties", {}), tool.name
         assert tool.description
         undocumented = [p for p, s in tool.input_schema.get("properties", {}).items()
                         if not str(s.get("description", "")).strip()]
         assert not undocumented, f"{tool.name}: {undocumented}"
+
+
+async def test_the_server_names_its_title_version_and_site():
+    async with Client(server.mcp) as client:
+        info = client.server_info
+
+    assert (info.name, info.title, info.version, info.website_url) == (
+        "stockscreen", "Stock Screener", __version__, server.SITE_URL,
+    )
+
+
+async def test_output_schemas_require_what_every_call_returns_and_mark_the_rest_optional():
+    async with Client(server.mcp) as client:
+        tools = {tool.name: tool.output_schema for tool in (await client.list_tools()).tools}
+
+    assert set(tools["run_screen"]["required"]) == {
+        "market", "as_of_date", "screen", "total_matches", "offset", "has_more", "sorted_by", "rows",
+    }
+    assert {"screens", "match"} <= tools["run_screen"]["properties"].keys()
+    assert "how_to_read" not in tools["what_changed"]["required"]
+    assert tools["get_stock"]["additionalProperties"] is True
+    assert set(tools["get_stock"]["required"]) == {"symbol", "as_of_date", "passes_screens", "missing_key_fields"}
+
+
+async def test_structured_results_keep_every_key_the_tool_returns(use_fake_data):
+    # The SDK keeps only declared keys, so a key missing from a model would vanish without an error.
+    checks = [
+        ("list_markets", {}), ("list_screens", {"include_rules": True}), ("describe_fields", {"fields": ["stage"]}),
+        ("run_screen", {"screens": ["minervini"], "columns": ["stage"]}), ("get_stock", {"symbol": "AAA"}),
+        ("search_stocks", {"query": "a"}), ("compare_stocks", {"symbols": ["AAA", "ZZZ"]}),
+        ("audit_stocks", {"symbols": ["AAA", "CCC"], "detail": True}), ("market_overview", {}),
+        ("market_overview", {"market": "AU"}), ("group_rankings", {}), ("group_rankings", {"group": "Semiconductors"}),
+        ("screen_track_record", {}),
+    ]
+    async with Client(server.mcp) as client:
+        for tool, arguments in checks:
+            result = await client.call_tool(tool, arguments)
+            assert not result.is_error, (tool, result.content)
+            assert result.structured_content == json.loads(result.content[0].text), tool
 
 
 async def test_list_markets_reports_dates_status_and_features():
@@ -66,6 +109,43 @@ async def test_list_screens_hides_opportunity_presets_where_the_site_does():
     assert au == {"minervini", "se_cup_handle"}
 
 
+async def test_list_screens_is_compact_with_each_screens_match_count():
+    result = await call("list_screens", market="US")
+
+    assert result == {
+        "market": "US",
+        "as_of_date": "2026-10-09",
+        "screens": [
+            {"id": "minervini", "name": "Minervini Trend Template", "description": "Minervini Trend Template description",
+             "sort_by": "minervini_score", "sort_order": "desc", "match_count": 2},
+            {"id": "correction_survivors", "name": "Correction Survivors",
+             "description": "Correction Survivors description", "sort_by": "composite_score", "sort_order": "desc",
+             "match_count": 1},
+            {"id": "se_cup_handle", "name": "Cup with Handle", "description": "Cup with Handle description",
+             "sort_by": "composite_score", "sort_order": "desc", "match_count": 1},
+        ],
+    }
+    for screen in result["screens"]:
+        assert screen["match_count"] == (await call("run_screen", screen=screen["id"]))["total_matches"]
+
+
+async def test_list_screens_adds_rules_on_request_or_for_one_screen():
+    every = await call("list_screens", include_rules=True)
+    one = await call("list_screens", screen=" MINERVINI ")
+
+    assert [s["rules"] for s in every["screens"]] == [
+        p["filter_expression"]["required"]["conditions"] for p in PRESETS
+    ]
+    assert one["screens"] == [{**every["screens"][0], "match_count": 2}]
+
+
+async def test_list_screens_unknown_screen_suggests_ids():
+    assert await call_error("list_screens", screen="minerva") == (
+        "Error executing tool list_screens: Unknown screen 'minerva'. Did you mean: minervini? "
+        "Available: minervini, correction_survivors, se_cup_handle."
+    )
+
+
 async def test_preset_screen_matches_and_sorts_like_the_site():
     result = await call("run_screen", market="US", screen="minervini")
 
@@ -86,6 +166,8 @@ async def test_run_screen_returns_exactly_this_projection():
         "as_of_date": "2026-10-09",
         "screen": "Minervini Trend Template",
         "total_matches": 2,
+        "offset": 0,
+        "has_more": True,
         "sorted_by": "minervini_score desc",
         "rows": [{
             "symbol": "AAA", "company_name": "AAA Corp", "current_price": 10.0, "rs_rating": 95, "stage": 2,
@@ -93,6 +175,106 @@ async def test_run_screen_returns_exactly_this_projection():
             "ibd_group_rank": 3, "eps_growth_qq": 40.0, "ma_alignment": True,
         }],
     }
+
+
+def symbols_of(result):
+    return [row["symbol"] for row in result["rows"]]
+
+
+async def test_in_filter_matches_any_listed_value():
+    result = await call("run_screen", filters=[{"field": "ibd_industry_group", "in": ["Software", "Semiconductors"]}])
+
+    assert symbols_of(result) == ["CCC", "AAA", "BBB"]
+
+
+async def test_contains_filter_matches_a_substring_in_any_case():
+    result = await call("run_screen", filters=[{"field": "company_name", "contains": "bbb CO"}])
+
+    assert symbols_of(result) == ["BBB"]
+
+
+@pytest.mark.parametrize(
+    ("spec", "message"),
+    [
+        ({"equals": 2, "min": 1}, "Use only one of min/max, equals"),
+        ({"in": [2], "contains": "x"}, "Use only one of in, contains"),
+        ({}, "Set one of min/max, equals, in or contains"),
+        ({"in": []}, "at least 1 item"),
+        ({"contains": ""}, "at least 1 character"),
+    ],
+)
+async def test_a_filter_needs_exactly_one_operator(spec, message):
+    assert message in await call_error("run_screen", filters=[{"field": "stage", **spec}])
+
+
+async def test_screens_match_all_or_any_and_sort_by_the_market_default():
+    both = await call("run_screen", screens=["minervini", "se_cup_handle"])
+    either = await call("run_screen", screens=["minervini", "se_cup_handle"], match="any")
+
+    assert symbols_of(both) == ["AAA"]
+    assert (both["screen"], both["screens"], both["match"]) == (None, ["minervini", "se_cup_handle"], "all")
+    assert symbols_of(either) == ["AAA", "BBB"]
+    assert (either["match"], either["sorted_by"]) == ("any", "composite_score desc")
+
+
+async def test_screens_are_deduplicated_in_caller_order_and_combine_with_filters():
+    result = await call(
+        "run_screen", screens=["se_cup_handle", "MINERVINI", " minervini "], match="any",
+        filters=[{"field": "rs_rating", "max": 80}],
+    )
+
+    assert result["screens"] == ["se_cup_handle", "minervini"]
+    assert symbols_of(result) == ["BBB"]
+
+
+async def test_screens_reject_a_single_screen_too_and_unknown_ids():
+    assert "either `screen` or `screens`" in await call_error("run_screen", screen="minervini", screens=["vcp"])
+    assert await call_error("run_screen", screens=["minervini", "minerva"]) == (
+        "Error executing tool run_screen: Unknown screen 'minerva'. Did you mean: minervini? "
+        "Available: minervini, correction_survivors, se_cup_handle."
+    )
+
+
+async def test_offset_pages_through_every_match():
+    stage_two = [{"field": "stage", "equals": 2}]
+    first = await call("run_screen", filters=stage_two, limit=2)
+    second = await call("run_screen", filters=stage_two, limit=2, offset=2)
+    past = await call("run_screen", filters=stage_two, offset=10)
+
+    assert (symbols_of(first), first["offset"], first["has_more"]) == (["AAA", "DDD"], 0, True)
+    assert (symbols_of(second), second["offset"], second["has_more"]) == (["BBB", "EEE"], 2, False)
+    assert (past["rows"], past["total_matches"], past["has_more"]) == ([], 4, False)
+    assert "offset" in await call_error("run_screen", filters=stage_two, offset=-1)
+
+
+async def test_columns_choose_the_row_fields_with_symbol_first():
+    result = await call("run_screen", screen="minervini", columns=["rs_rating", "symbol", "price", "rs_rating"])
+
+    assert result["rows"] == [
+        {"symbol": "AAA", "rs_rating": 95, "price": 10.0},
+        {"symbol": "BBB", "rs_rating": 75, "price": 10.0},
+    ]
+    assert [list(row) for row in result["rows"]] == [["symbol", "rs_rating", "price"]] * 2
+
+
+@pytest.mark.parametrize(
+    ("column", "message"),
+    [
+        ("rs_ratng", "Unknown field 'rs_ratng'. Did you mean: rs_rating"),
+        ("scan_mode", "'scan_mode' is not returned by the tools"),
+        ("price_sparkline_data", "'price_sparkline_data' is not returned by the tools"),
+    ],
+)
+async def test_columns_reject_unknown_internal_and_dropped_fields(column, message):
+    assert message in await call_error("run_screen", screen="minervini", columns=[column])
+
+
+async def test_a_page_too_large_for_the_client_is_refused(monkeypatch):
+    monkeypatch.setattr(server, "MAX_RESPONSE_CHARS", 200)
+
+    message = await call_error("run_screen", screen="minervini")
+
+    assert message.endswith("Pass a lower `limit` or fewer `columns`.")
 
 
 async def test_custom_filters_combine_with_a_preset_and_show_their_fields():
@@ -133,6 +315,21 @@ async def test_get_stock_returns_the_row_and_the_screens_it_passes():
     assert result["passes_screens"] == ["minervini", "correction_survivors", "se_cup_handle"]
     assert "field_availability" not in result
     assert "not found" in await call_error("get_stock", symbol="ZZZ", market="US")
+
+
+async def test_get_stock_lists_the_key_fields_its_row_lacks(use_fake_data):
+    _, rows = use_fake_data.scan("US")
+    next(r for r in rows if r["symbol"] == "AAA").update(canslim_score=None, adv_usd=1e9)
+
+    result = await call("get_stock", symbol="AAA")
+
+    assert result["missing_key_fields"] == [
+        "rs_rating_3m", "canslim_score", "sales_growth_qq", "growth_metric_basis", "se_pivot_price", "action_state",
+        "market_cap_usd",
+    ]
+    assert [f for f in server.KEY_STOCK_FIELDS if f not in result["missing_key_fields"]] == [
+        f for f in server.KEY_STOCK_FIELDS if f in result
+    ]
 
 
 async def test_market_overview_summarises_health_breadth_and_groups():
@@ -504,6 +701,14 @@ async def test_track_record_returns_one_horizon_for_every_cohort_in_file_order()
     }
 
 
+async def test_track_record_can_leave_out_its_notes():
+    full = await call("screen_track_record")
+    short = await call("screen_track_record", include_notes=False)
+
+    full.pop("how_to_read")
+    assert short == full
+
+
 async def test_track_record_horizon_picks_that_block_and_screen_ignores_case():
     result = await call("screen_track_record", market="us", screen=" MiNeRvInI ", horizon=5)
 
@@ -639,3 +844,100 @@ async def test_track_record_note_mentions_every_field_it_returns(fake_publish):
     assert set(server.TRACK_RECORD_STATS) <= row.keys()
     words = set(re.findall(r"\w+", result["how_to_read"]))
     assert (result.keys() - {"market", "how_to_read"}) | row.keys() <= words
+
+
+AAA_SEARCH = {
+    "symbol": "AAA", "company_name": "AAA Corp", "exchange": "XNAS", "current_price": 10.0, "rs_rating": 95,
+    "stage": 2, "ibd_industry_group": "Semiconductors", "ibd_group_rank": 3,
+}
+
+
+async def test_search_stocks_looks_in_every_scanned_market_by_default():
+    result = await call("search_stocks", query="aaa")
+
+    assert result == {
+        "query": "aaa",
+        "markets_searched": ["AU", "HK", "US"],
+        "total_matches": 3,
+        "truncated": False,
+        "matches": [
+            {"market": code, "as_of_date": "2026-10-09", **AAA_SEARCH} for code in ("AU", "HK", "US")
+        ],
+    }
+
+
+async def test_search_stocks_in_one_market_ranks_names_by_rs_and_says_when_it_cuts():
+    result = await call("search_stocks", query=" corp ", market="us", limit=2)
+
+    assert (result["query"], result["markets_searched"]) == ("corp", ["US"])
+    assert (result["total_matches"], result["truncated"]) == (5, True)
+    assert [m["symbol"] for m in result["matches"]] == ["CCC", "AAA"]
+
+
+async def test_cross_market_search_ranks_ties_by_market_cap_not_rs(fake_publish):
+    for slug, rs, cap in (("us", 99, 10e9), ("hk", 50, 500e9), ("au", 95, 1e9)):
+        for row in fake_publish.files[f"g/1/markets/{slug}/scan/chunks/chunk-0001.json"]["rows"]:
+            if row["symbol"] == "AAA":
+                row["rs_rating"], row["market_cap_usd"] = rs, cap
+
+    result = await call("search_stocks", query="aaa")
+
+    assert [m["market"] for m in result["matches"]] == ["HK", "US", "AU"]
+
+
+async def test_search_stocks_skips_markets_without_a_scan(fake_publish):
+    del fake_publish.manifest["markets"]["AU"]["pages"]["scan"]
+    fake_publish.manifest["markets"]["AU"]["features"]["scan"] = False
+
+    assert (await call("search_stocks", query="aaa"))["markets_searched"] == ["HK", "US"]
+
+
+async def test_search_stocks_rejects_a_blank_query_and_an_unknown_market():
+    assert "query is blank" in await call_error("search_stocks", query="   ")
+    assert "Unknown market 'ZZ'" in await call_error("search_stocks", query="aaa", market="zz")
+
+
+async def test_compare_stocks_lines_up_the_default_fields_in_caller_order():
+    result = await call("compare_stocks", symbols=["ccc", " AAA ", "zzz", "aaa"])
+
+    assert (result["market"], result["as_of_date"]) == ("US", "2026-10-09")
+    assert result["fields"] == list(server.COMPARE_FIELDS)
+    assert [s["symbol"] for s in result["stocks"]] == ["CCC", "AAA"]
+    assert result["not_found"] == ["ZZZ"]
+    ccc, aaa = result["stocks"]
+    assert list(aaa["values"]) == list(server.COMPARE_FIELDS)
+    assert (aaa["values"]["rs_rating"], aaa["values"]["eps_growth_qq"], aaa["values"]["perf_month"]) == (95, 40.0, None)
+    assert aaa["passes_screens"] == ["minervini", "correction_survivors", "se_cup_handle"]
+    assert (ccc["values"]["stage"], ccc["passes_screens"]) == (3, [])
+
+
+async def test_compare_stocks_returns_the_chosen_fields_and_nulls_non_finite_numbers(use_fake_data):
+    _, rows = use_fake_data.scan("US")
+    next(r for r in rows if r["symbol"] == "AAA")["current_price"] = float("nan")
+
+    result = await call("compare_stocks", symbols=["AAA"], fields=["stage", "current_price", "price", "stage"])
+
+    assert result["fields"] == ["stage", "current_price", "price"]
+    assert result["stocks"][0]["values"] == {"stage": 2, "current_price": None, "price": None}
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        ({"symbols": ["AAA"], "fields": ["rs_ratng"]}, "Unknown field 'rs_ratng'. Did you mean: rs_rating"),
+        ({"symbols": ["AAA"], "fields": ["data_status"]}, "'data_status' is not returned by the tools"),
+        ({"symbols": ["AAA"], "fields": ["rs_sparkline_data"]}, "'rs_sparkline_data' is not returned by the tools"),
+        ({"symbols": []}, "symbols"),
+        ({"symbols": [f"S{i}" for i in range(26)]}, "symbols"),
+    ],
+)
+async def test_compare_stocks_refuses_bad_fields_and_symbol_lists(arguments, message):
+    assert message in await call_error("compare_stocks", **arguments)
+
+
+async def test_compare_stocks_refuses_a_response_too_large_for_the_client(monkeypatch):
+    monkeypatch.setattr(server, "MAX_RESPONSE_CHARS", 300)
+
+    message = await call_error("compare_stocks", symbols=["AAA", "BBB"])
+
+    assert message.endswith("Pass fewer symbols or fewer `fields`.")

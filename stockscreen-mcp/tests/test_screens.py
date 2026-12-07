@@ -10,6 +10,7 @@ from stockscreen_mcp.screens import (
     explain_condition,
     explain_expression,
     filters_to_conditions,
+    search_rows,
     preset_requires_opportunity_state,
     sort_rows,
 )
@@ -63,12 +64,16 @@ def test_filters_become_frontend_conditions():
         {"field": "stage", "min": 2, "max": 2},
         {"field": "ma_alignment", "equals": True},
         {"field": "se_pattern_primary", "equals": "cup_handle"},
+        {"field": "ibd_industry_group", "in": ["Software", "Semiconductors"]},
+        {"field": "company_name", "contains": "corp"},
     ])
     assert conditions == [
         {"field": "rs_rating", "kind": "range", "min": 90, "max": None},
         {"field": "stage", "kind": "range", "min": 2, "max": 2},
         {"field": "ma_alignment", "kind": "boolean", "value": True},
         {"field": "se_pattern_primary", "kind": "categorical", "values": ["cup_handle"], "mode": "include"},
+        {"field": "ibd_industry_group", "kind": "categorical", "values": ["Software", "Semiconductors"], "mode": "include"},
+        {"field": "company_name", "kind": "text", "pattern": "corp"},
     ]
 
 
@@ -223,3 +228,48 @@ def test_a_long_invalid_digit_run_is_rejected_in_linear_time():
     start = time.process_time()
     assert evaluate_condition({"x": "1" * 50_000 + "x"}, condition("x", "range", min=70, max=None)) is True
     assert time.process_time() - start < 5
+
+
+SEARCH_ENTRIES = [
+    {"symbol": "SAP.DE", "company_name": "SAP SE", "rs_rating": 60},
+    {"symbol": "0700.HK", "company_name": "Tencent Holdings", "rs_rating": 80},
+    {"symbol": "7203.T", "company_name": "Toyota Motor Corp", "rs_rating": 70},
+    {"symbol": "SAPR", "company_name": "Sapiens Intl", "rs_rating": 90},
+    {"symbol": "ASAP", "company_name": "Waitr Holdings", "rs_rating": 99},
+    {"symbol": "XYZ", "company_name": "Big Sap Farms", "rs_rating": None},
+    {"symbol": "HSAP", "company_name": "Hsap Co"},
+]
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        # exact base ticker, symbol prefix, name word, then substrings by RS
+        ("sap", ["SAP.DE", "SAPR", "XYZ", "ASAP", "HSAP"]),
+        (" Sap ", ["SAP.DE", "SAPR", "XYZ", "ASAP", "HSAP"]),
+        ("700", ["0700.HK"]),
+        ("0700", ["0700.HK"]),
+        ("0700.hk", ["0700.HK"]),
+        ("7203", ["7203.T"]),
+        ("tencent", ["0700.HK"]),
+        ("holdings", ["ASAP", "0700.HK"]),
+        ("motor corp", ["7203.T"]),
+        ("nothing like it", []),
+        ("   ", []),
+    ],
+)
+def test_search_ranks_exact_tickers_then_prefixes_then_names_then_substrings(query, expected):
+    assert symbols(search_rows(SEARCH_ENTRIES, query)) == expected
+
+
+def test_search_breaks_ties_by_rs_then_market_cap_then_symbol_with_nulls_last():
+    entries = [
+        {"symbol": "B1", "rs_rating": 80, "market_cap_usd": 1.0},
+        {"symbol": "A1", "rs_rating": 80, "market_cap_usd": 1.0},
+        {"symbol": "C1", "rs_rating": 80, "market_cap_usd": 5.0},
+        {"symbol": "D1", "rs_rating": None, "market_cap_usd": 9.0},
+        {"symbol": "F1", "rs_rating": 80},
+        {"symbol": "E1", "rs_rating": 90},
+    ]
+
+    assert symbols(search_rows(entries, "1")) == ["E1", "C1", "A1", "B1", "F1", "D1"]

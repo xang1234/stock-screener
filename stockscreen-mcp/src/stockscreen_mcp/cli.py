@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
 
 from . import server
 
@@ -204,10 +205,45 @@ def _positive_int(text: str) -> int:
     return value
 
 
+def _port(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a whole number") from None
+    if not 1 <= value <= 65535:
+        raise argparse.ArgumentTypeError("must be between 1 and 65535")
+    return value
+
+
+def _endpoint_path(text: str) -> str:
+    if not text.startswith("/"):
+        raise argparse.ArgumentTypeError("must start with '/'")
+    if text == "/health":
+        raise argparse.ArgumentTypeError("'/health' is reserved for the health check")
+    return text
+
+
+def _serve(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    security = None
+    if args.allowed_host:
+        security = TransportSecuritySettings(
+            allowed_hosts=args.allowed_host,
+            allowed_origins=[f"{scheme}://{host}" for host in args.allowed_host for scheme in ("https", "http")],
+        )
+    app = server.create_http_app(
+        path=args.path, host=args.host, json_response=args.json_response, transport_security=security,
+    )
+    uvicorn.run(app, host=args.host, port=args.port)
+    return 0
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="stockscreen-mcp",
-        description="Daily stock screens in the terminal. With no arguments, runs the MCP server over stdio.",
+        description="Daily stock screens in the terminal. With no arguments, runs the MCP server over stdio; "
+        "`serve` runs it over Streamable HTTP.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     screen = commands.add_parser("screen", help="List a market's screens, or run one.")
@@ -220,6 +256,23 @@ def _parser() -> argparse.ArgumentParser:
         "--tradingview", nargs="?", const="", metavar="FILE",
         help="Write every match as a TradingView watchlist, ignoring --limit. Use - for stdout.",
     )
+    serve = commands.add_parser("serve", help="Run the MCP server over stateless Streamable HTTP.")
+    serve.add_argument("--host", default="127.0.0.1", help="Address to bind (default: 127.0.0.1).")
+    serve.add_argument("--port", type=_port, default=8000, help="Port to bind (default: 8000).")
+    serve.add_argument("--path", type=_endpoint_path, default="/mcp", help="Endpoint path (default: /mcp).")
+    responses = serve.add_mutually_exclusive_group()
+    responses.add_argument(
+        "--json-response", dest="json_response", action="store_true", default=True,
+        help="Answer each request with one JSON body (the default).",
+    )
+    responses.add_argument(
+        "--sse-response", dest="json_response", action="store_false", help="Answer as a server-sent event stream.",
+    )
+    serve.add_argument(
+        "--allowed-host", action="append", metavar="HOST",
+        help="Accept only this Host header, such as stocks.example.com or localhost:*; repeat for more. "
+        "By default 127.0.0.1 accepts only local names and any other address accepts every name.",
+    )
     return parser
 
 
@@ -231,6 +284,8 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.command == "serve":
+        return _serve(args)
     if args.screen is None and (args.json or args.tradingview is not None):
         parser.error("--json and --tradingview need a screen id, such as: screen minervini --json")
 

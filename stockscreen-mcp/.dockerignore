@@ -1,0 +1,6 @@
+.venv
+dist
+mcpb
+tests
+**/__pycache__
+.pytest_cache

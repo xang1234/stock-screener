@@ -24,7 +24,10 @@ def test_every_fixture_key_and_preset_rule_is_defined():
 
 
 def test_every_field_a_tool_returns_by_name_is_defined():
-    returned = {*server.ROW_FIELDS, *server.SNAPSHOT_FIELDS, *server.GROUP_STOCK_FIELDS}
+    returned = {
+        *server.ROW_FIELDS, *server.SNAPSHOT_FIELDS, *server.GROUP_STOCK_FIELDS, *server.SEARCH_FIELDS,
+        *server.COMPARE_FIELDS, *server.KEY_STOCK_FIELDS,
+    }
     assert sorted(returned - FIELDS.keys()) == []
 
 
@@ -265,8 +268,10 @@ async def test_prompts_name_only_real_tools_and_point_at_the_skill():
         tools = await _tool_names(client)
         watchlist = (await client.get_prompt("review_watchlist", {"symbols": "NVDA, AAPL", "market": "jp"})).messages
         candidates = (await client.get_prompt("find_candidates", {})).messages
+        brief = (await client.get_prompt("daily_brief", {"market": "hk"})).messages
     watchlist_text = watchlist[0].content.text
     candidates_text = candidates[0].content.text
+    brief_text = brief[0].content.text
 
     assert "Review these JP stocks: NVDA, AAPL." in watchlist_text
     assert "candidates in the US market" in candidates_text
@@ -277,20 +282,26 @@ async def test_prompts_name_only_real_tools_and_point_at_the_skill():
         "market_overview", "list_screens", "screen_track_record", "run_screen", "group_rankings", "get_stock",
         "describe_fields",
     }
-    assert sorted((_backticked_names(watchlist_text) | _backticked_names(candidates_text)) - tools) == []
+    assert "brief for the HK market" in brief_text
+    assert _backticked_names(brief_text) == {"market_overview", "what_changed", "group_rankings", "describe_fields"}
+    assert "as_of_date" in brief_text and "not investment advice" in brief_text
+    named = _backticked_names(watchlist_text) | _backticked_names(candidates_text) | _backticked_names(brief_text)
+    assert sorted(named - tools) == []
     assert "stockscreen://skill" in watchlist_text
     assert "stockscreen://skill" in candidates_text
+    assert "stockscreen://skill" in brief_text
 
 
 async def test_prompts_document_their_arguments():
     async with Client(server.mcp) as client:
         prompts = {p.name: p for p in (await client.list_prompts()).prompts}
-    assert sorted(prompts) == ["find_candidates", "review_watchlist"]
+    assert sorted(prompts) == ["daily_brief", "find_candidates", "review_watchlist"]
     arguments = {(p.name, a.name, a.required) for p in prompts.values() for a in p.arguments}
     assert arguments == {
         ("review_watchlist", "symbols", True),
         ("review_watchlist", "market", False),
         ("find_candidates", "market", False),
+        ("daily_brief", "market", False),
     }
     assert all(a.description for p in prompts.values() for a in p.arguments)
 
