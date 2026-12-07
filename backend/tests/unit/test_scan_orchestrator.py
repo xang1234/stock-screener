@@ -27,7 +27,7 @@ from app.scanners.base_screener import (
     ScreenerResult,
     StockData,
 )
-from app.scanners.scan_orchestrator import ScanOrchestrator
+from app.scanners.scan_orchestrator import ScanOrchestrator, _setup_engine_has_history
 from app.scanners.scan_result_assembler import ScanResultAssembler
 from app.scanners.screener_registry import ScreenerRegistry
 
@@ -932,3 +932,24 @@ class TestScanOrchestratorDataFlow:
 
         assert provider.prepare_data_called is False
         assert result["composite_score"] == 75.0
+
+
+def test_setup_engine_history_counts_a_local_holiday_week_as_complete():
+    # 259 bars ending Thursday 2026-03-19: 51 full weeks plus Mon-Thu of the
+    # week Japan closes Friday for the Vernal Equinox. NYSE trades that Friday.
+    index = pd.bdate_range(end="2026-03-19", periods=259)
+    price_data = pd.DataFrame(
+        {"Open": 100.0, "High": 101.0, "Low": 99.0, "Close": 100.0, "Volume": 1_000.0},
+        index=index,
+    )
+
+    def stock(market: str) -> StockData:
+        return StockData(
+            symbol="7203",
+            price_data=price_data,
+            benchmark_data=pd.DataFrame(),
+            market=market,
+        )
+
+    assert _setup_engine_has_history(stock("JP")) is True
+    assert _setup_engine_has_history(stock("US")) is False

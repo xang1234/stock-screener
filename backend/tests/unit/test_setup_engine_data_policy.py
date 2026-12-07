@@ -89,3 +89,40 @@ def test_policy_daily_bar_boundary_252_is_ok():
         current_week_sessions=5,
     )
     assert result["status"] == "ok"
+
+
+def test_policy_holiday_week_is_complete_once_every_scheduled_session_traded():
+    result = evaluate_setup_engine_data_policy(
+        daily_bars=300,
+        weekly_bars=80,
+        benchmark_bars=260,
+        current_week_sessions=4,
+        expected_current_week_sessions=4,
+    )
+    assert result["checks"]["current_week_complete"] is True
+    assert result["status"] == "ok"
+    assert result["requires_weekly_exclude_current"] is False
+
+
+def test_policy_holiday_week_mid_week_stays_incomplete():
+    result = evaluate_setup_engine_data_policy(
+        daily_bars=300,
+        weekly_bars=80,
+        benchmark_bars=260,
+        current_week_sessions=3,
+        expected_current_week_sessions=4,
+    )
+    assert result["checks"]["current_week_complete"] is False
+    assert result["status"] == "degraded"
+
+
+def test_policy_full_week_with_a_missed_session_stays_incomplete():
+    result = evaluate_setup_engine_data_policy(
+        daily_bars=300,
+        weekly_bars=80,
+        benchmark_bars=260,
+        current_week_sessions=4,
+        expected_current_week_sessions=5,
+    )
+    assert result["checks"]["current_week_complete"] is False
+    assert result["status"] == "degraded"
