@@ -102,7 +102,11 @@ def fit_factor_model(
     model: str,
     hac_lags: int | None = None,
 ) -> FactorFit:
-    """OLS of the portfolio's excess return on ``model``'s factors, with Newey-West t-stats."""
+    """OLS of the portfolio's excess return on ``model``'s factors, with Newey-West t-stats.
+
+    Raises ``np.linalg.LinAlgError`` for a degenerate fit: constant or collinear factors, an
+    excess return that never moves, or a zero standard error.
+    """
     names = FACTOR_MODELS[model]
     # Sorted, since the Newey-West lags pair each day with the days before it.
     data = portfolio[["ret"]].join(factors[[*names, "rf"]], how="inner").dropna().sort_index()
@@ -116,6 +120,9 @@ def fit_factor_model(
 
     y = (data["ret"] - data["rf"]).to_numpy()
     x = np.column_stack([np.ones(n_days), data[list(names)].to_numpy()])
+    centered = y - y.mean()
+    if np.linalg.matrix_rank(x) < n_regressors or not centered.any():
+        raise np.linalg.LinAlgError(f"{model} needs a varying excess return and independent factors")
     coef, *_ = np.linalg.lstsq(x, y, rcond=None)
     resid = y - x @ coef
     lags = int(4 * (n_days / 100) ** (2 / 9)) if hac_lags is None else hac_lags
@@ -126,13 +133,16 @@ def fit_factor_model(
         autocov = scores[lag:].T @ scores[:-lag]
         meat += (1 - lag / (lags + 1)) * (autocov + autocov.T)
     bread = np.linalg.inv(x.T @ x)
-    t = coef / np.sqrt(np.diag(bread @ meat @ bread))
+    variance = np.diag(bread @ meat @ bread)
+    if not (variance > 0).all():
+        raise np.linalg.LinAlgError(f"{model} has a zero standard error, so its t-stats are undefined")
+    t = coef / np.sqrt(variance)
 
-    centered = y - y.mean()
     return FactorFit(
         model=model,
         alpha_daily=float(coef[0]),
-        alpha_annualized_pct=float(((1 + coef[0]) ** TRADING_DAYS_PER_YEAR - 1) * 100),
+        # A daily alpha at or below -100% loses everything; a negative base would flip the sign.
+        alpha_annualized_pct=float((max(1 + coef[0], 0.0) ** TRADING_DAYS_PER_YEAR - 1) * 100),
         alpha_t=float(t[0]),
         loadings=dict(zip(names, map(float, coef[1:]))),
         t_stats=dict(zip(names, map(float, t[1:]))),
