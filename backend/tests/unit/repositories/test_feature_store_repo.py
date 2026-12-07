@@ -1189,25 +1189,18 @@ class TestRefreshPlannerStats:
 
         assert committed is True
         assert executed == [
-            "SET LOCAL lock_timeout = '5s'",
+            "SET LOCAL lock_timeout = '900ms'",
+            "SET LOCAL statement_timeout = '30s'",
             "ANALYZE stock_feature_daily (run_id)",
         ]
 
-    def test_executes_targeted_analyze_inside_savepoint_on_connection_bind(self):
-        from contextlib import contextmanager
+    def test_skips_non_engine_connection_binds(self):
         from types import SimpleNamespace
 
         executed: list[str] = []
-        used_savepoint = False
 
         class _FakeConnection:
             dialect = SimpleNamespace(name="postgresql")
-
-            @contextmanager
-            def begin_nested(self):
-                nonlocal used_savepoint
-                used_savepoint = True
-                yield self
 
             def execute(self, stmt):
                 executed.append(str(stmt))
@@ -1215,11 +1208,21 @@ class TestRefreshPlannerStats:
         fake_session = SimpleNamespace(get_bind=lambda: _FakeConnection())
         SqlFeatureStoreRepository(fake_session).refresh_planner_stats()
 
-        assert used_savepoint is True
-        assert executed == [
-            "SET LOCAL lock_timeout = '5s'",
-            "ANALYZE stock_feature_daily (run_id)",
-        ]
+        assert executed == []
+
+    def test_logs_warning_and_does_not_raise_when_get_bind_fails(self, caplog):
+        from types import SimpleNamespace
+
+        from app.infra.db.repositories import feature_store_repo as mod
+
+        def _unbound():
+            raise RuntimeError("Session is not bound")
+
+        fake_session = SimpleNamespace(get_bind=_unbound)
+        with caplog.at_level("WARNING", logger=mod.logger.name):
+            SqlFeatureStoreRepository(fake_session).refresh_planner_stats()
+
+        assert "ANALYZE stock_feature_daily (run_id) failed" in caplog.text
 
     def test_logs_warning_and_does_not_raise_when_analyze_fails(
         self, monkeypatch, caplog

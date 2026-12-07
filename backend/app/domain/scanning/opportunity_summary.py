@@ -16,20 +16,28 @@ def _is_non_negative_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-def is_correction_survivor_value(value: Any) -> bool:
-    """Match SQL ``lower(details ->> 'correction_survivor') IN ('true', '1')``.
+def _unwrap_zero_dim_scalar(value: Any) -> Any:
+    """Unwrap 0-d numpy-style scalars via ``.item()`` without importing numpy.
 
-    Unwraps numpy-style scalars via ``.item()`` without importing numpy, since
-    ``convert_numpy_types`` normalizes those before JSON persistence.
+    Matches ``json_safe`` / ``convert_numpy_types``: 1-d arrays like
+    ``np.array([True])`` serialize as JSON arrays rather than scalars, so only
+    0-d scalars (``shape == ()``) are unwrapped.
     """
-    if not isinstance(value, (bool, int, float, str, bytes)) and callable(
-        getattr(value, "item", None)
+    if (
+        not isinstance(value, (bool, int, float, str, bytes))
+        and getattr(value, "shape", None) == ()
+        and callable(getattr(value, "item", None))
     ):
         try:
-            value = value.item()
+            return value.item()
         except (TypeError, ValueError):
             pass
+    return value
 
+
+def is_correction_survivor_value(value: Any) -> bool:
+    """Match SQL ``lower(details ->> 'correction_survivor') IN ('true', '1')``."""
+    value = _unwrap_zero_dim_scalar(value)
     if isinstance(value, bool):
         return value
     if isinstance(value, int):
@@ -40,6 +48,7 @@ def is_correction_survivor_value(value: Any) -> bool:
 
 
 def _parse_action_state(value: Any) -> ActionState | None:
+    value = _unwrap_zero_dim_scalar(value)
     if not isinstance(value, str):
         return None
     try:
@@ -140,9 +149,13 @@ class OpportunityStateSummary:
             action_state_counts[state] = state_count
             survivor_action_state_counts[state] = survivor_state_count
 
+        known_state_total = sum(action_state_counts.values())
+        known_survivor_total = sum(survivor_action_state_counts.values())
         if (
-            sum(action_state_counts.values()) > rows_total
-            or sum(survivor_action_state_counts.values()) > survivor_count
+            known_state_total > rows_total
+            or known_survivor_total > survivor_count
+            or (known_state_total - known_survivor_total)
+            > (rows_total - survivor_count)
         ):
             return None
 

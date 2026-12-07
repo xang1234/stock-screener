@@ -247,18 +247,26 @@ def _read_persisted_feature_run_summary(
         return None
     if not isinstance(row.stats_json, Mapping):
         return None
-    return OpportunityStateSummary.from_dict(
-        row.stats_json.get("opportunity_state_summary")
-    )
+    raw_summary = row.stats_json.get("opportunity_state_summary")
+    if raw_summary is None:
+        return None
+    parsed = OpportunityStateSummary.from_dict(raw_summary)
+    if parsed is None:
+        logger.info(
+            "Opportunity summary: persisted stats_json summary invalid for run %s; "
+            "falling back to SQL aggregation",
+            run_id,
+        )
+    return parsed
 
 
 class SqlOpportunityStateSummaryRepository:
-    """Reads the opportunity projection from the feature store, two ways.
+    """Reads the opportunity projection from the feature store.
 
-    ``for_feature_run`` counts the projection with both keys in the ``WHERE``
-    clause; ``for_scan``/``_aggregate`` group it. Both classify a row through
-    the shared ``survivor_predicate``, so the shape differs but the answer
-    cannot.
+    ``for_feature_run`` prefers the precomputed summary persisted in
+    ``feature_runs.stats_json`` at completion, falling back to the counted or
+    grouped SQL paths for legacy or running snapshots. ``for_scan``/``_aggregate``
+    group legacy scan rows through the shared ``survivor_predicate``.
     """
 
     def __init__(self, session: Session) -> None:

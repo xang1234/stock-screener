@@ -7,7 +7,7 @@ data quality, and publish policy — independently of any infrastructure
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from enum import Enum
 from typing import Any
@@ -81,7 +81,9 @@ class RunStats:
     failed_symbols: int
     duration_seconds: float
     passed_symbols: int | None = None
-    opportunity_state_summary: OpportunityStateSummary | None = None
+    opportunity_state_summary: OpportunityStateSummary | None = field(
+        default=None, hash=False
+    )
 
     def __post_init__(self) -> None:
         if self.duration_seconds < 0:

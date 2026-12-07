@@ -128,6 +128,7 @@ class TestMarkCompleted:
         result = repo.mark_completed(run.id, stats)
 
         assert result.stats == stats
+        assert hash(result.stats) == hash(stats)
         row = session.get(FeatureRun, run.id)
         assert row is not None
         assert row.stats_json["opportunity_state_summary"] == summary.to_dict()

@@ -60,9 +60,15 @@ from app.services.growth_cadence_service import build_row_field_availability
 logger = logging.getLogger(__name__)
 
 _BATCH_SIZE = 500
-_PLANNER_STATS_LOCK_TIMEOUT = "5s"
+# Below PostgreSQL's default 1s deadlock_timeout so a publish-time ANALYZE
+# backs off instead of cancelling an in-progress autovacuum on the table.
+_PLANNER_STATS_LOCK_TIMEOUT = "900ms"
+_PLANNER_STATS_STATEMENT_TIMEOUT = "30s"
 _ANALYZE_RUN_ID_SQL = text("ANALYZE stock_feature_daily (run_id)")
 _SET_LOCK_TIMEOUT_SQL = text(f"SET LOCAL lock_timeout = '{_PLANNER_STATS_LOCK_TIMEOUT}'")
+_SET_STATEMENT_TIMEOUT_SQL = text(
+    f"SET LOCAL statement_timeout = '{_PLANNER_STATS_STATEMENT_TIMEOUT}'"
+)
 
 _FEATURE_JOINED_COLUMNS = (
     StockUniverse.name,
@@ -907,22 +913,18 @@ class SqlFeatureStoreRepository(FeatureStoreRepository):
         Targeted column ``ANALYZE stock_feature_daily (run_id)`` updates
         ``reltuples`` and ``run_id`` MCVs in <1s without recomputing the
         table's ~30 JSON expression indexes (which takes minutes for bare
-        ``ANALYZE stock_feature_daily``). Runs on an isolated transaction with
-        a bounded ``lock_timeout`` and never fails publish.
+        ``ANALYZE stock_feature_daily``). Runs on an isolated ``Engine``
+        transaction with bounded ``lock_timeout`` and ``statement_timeout``,
+        and never fails publish.
         """
-        bind = self._session.get_bind()
-        if bind is None or bind.dialect.name != "postgresql":
-            return
-
         try:
-            if isinstance(bind, Engine):
-                with bind.begin() as conn:
-                    conn.execute(_SET_LOCK_TIMEOUT_SQL)
-                    conn.execute(_ANALYZE_RUN_ID_SQL)
-            else:
-                with bind.begin_nested():
-                    bind.execute(_SET_LOCK_TIMEOUT_SQL)
-                    bind.execute(_ANALYZE_RUN_ID_SQL)
+            bind = self._session.get_bind()
+            if not isinstance(bind, Engine) or bind.dialect.name != "postgresql":
+                return
+            with bind.begin() as conn:
+                conn.execute(_SET_LOCK_TIMEOUT_SQL)
+                conn.execute(_SET_STATEMENT_TIMEOUT_SQL)
+                conn.execute(_ANALYZE_RUN_ID_SQL)
         except Exception as exc:  # noqa: BLE001 - best-effort maintenance must not fail publish
             logger.warning(
                 "Best-effort ANALYZE stock_feature_daily (run_id) failed: %s",

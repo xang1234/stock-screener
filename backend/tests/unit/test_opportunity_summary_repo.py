@@ -2,6 +2,7 @@
 
 from datetime import date
 
+import pytest
 from sqlalchemy import case, create_engine, event, func
 from sqlalchemy.orm import Session
 
@@ -873,12 +874,20 @@ def test_persisted_feature_run_summary_skips_stock_feature_daily_scan(monkeypatc
     assert not any("stock_feature_daily" in s.lower() for s in statements), statements
 
 
-def test_accumulator_matches_sql_aggregation_across_edge_cases():
-    """Python accumulator and SQL paths classify every edge case identically."""
+@pytest.mark.parametrize("counted_path", [False, True])
+def test_accumulator_matches_sql_aggregation_across_edge_cases(
+    monkeypatch, counted_path
+):
+    """Python accumulator matches both grouped and counted SQL paths across edge cases."""
     import numpy as np
 
     from app.domain.scanning.opportunity_summary import (
         OpportunityStateSummaryAccumulator,
+    )
+
+    monkeypatch.setattr(
+        "app.infra.db.repositories.opportunity_summary_repo._count_index_is_usable",
+        lambda _session: counted_path,
     )
 
     raw_rows = [
@@ -898,6 +907,8 @@ def test_accumulator_matches_sql_aggregation_across_edge_cases():
         ("NP-TRUE", {"correction_survivor": np.bool_(True), "action_state": "setup_ready"}),
         ("NP-ONE", {"correction_survivor": np.int64(1), "action_state": "watch"}),
         ("NP-ZERO", {"correction_survivor": np.int64(0), "action_state": "watch"}),
+        ("NP-1D-ARR", {"correction_survivor": np.array([True]), "action_state": "watch"}),
+        ("NP-0D-STATE", {"correction_survivor": True, "action_state": np.array("watch")}),
     ]
 
     acc = OpportunityStateSummaryAccumulator()
@@ -916,12 +927,13 @@ def test_accumulator_matches_sql_aggregation_across_edge_cases():
 
     assert accumulated == via_sql
     assert accumulated.rows_total == len(raw_rows)
-    assert accumulated.survivor_count == 8
+    assert accumulated.survivor_count == 9
 
 
-def test_persisted_summary_falls_back_when_running_or_malformed():
+def test_persisted_summary_falls_back_when_running_or_malformed(caplog):
     """Still-running runs and invalid stats payloads must fall back to SQL."""
     from app.domain.scanning.opportunity_summary import OpportunityStateSummary
+    from app.infra.db.repositories import opportunity_summary_repo as mod
 
     rows = [
         ("A", {"correction_survivor": True, "action_state": "setup_ready"}),
@@ -944,8 +956,9 @@ def test_persisted_summary_falls_back_when_running_or_malformed():
     assert summary.rows_total == 2
     assert summary.survivor_count == 1
 
-    # 2. Malformed/outdated payloads fail validation and fall back to SQL.
+    # 2. Malformed/outdated/inconsistent payloads fail validation and fall back to SQL.
     valid_dict = bad_summary.to_dict()
+    zero_states = {state.value: 0 for state in ActionState}
     invalid_payloads = [
         "not-a-dict",
         {**valid_dict, "schema_version": 999},
@@ -967,27 +980,37 @@ def test_persisted_summary_falls_back_when_running_or_malformed():
                 ActionState.SETUP_READY.value: 1,
             },
         },
+        # Impossible non-survivor total: 1 row, 1 survivor, 1 WATCH, 0 survivor WATCH.
+        {
+            "schema_version": 1,
+            "rows_total": 1,
+            "survivor_count": 1,
+            "action_state_counts": {**zero_states, ActionState.WATCH.value: 1},
+            "survivor_action_state_counts": zero_states,
+        },
     ]
     for payload in invalid_payloads:
         assert OpportunityStateSummary.from_dict(payload) is None
 
     with _feature_session_with(rows) as session:
         run = session.get(FeatureRun, 7)
-        run.stats_json = {"opportunity_state_summary": invalid_payloads[1]}
+        run.stats_json = {"opportunity_state_summary": invalid_payloads[-1]}
         session.commit()
-        summary = SqlOpportunityStateSummaryRepository(session).for_feature_run(7)
+        with caplog.at_level("INFO", logger=mod.logger.name):
+            summary = SqlOpportunityStateSummaryRepository(session).for_feature_run(7)
     assert summary.rows_total == 2
     assert summary.survivor_count == 1
     assert summary.action_state_counts[ActionState.SETUP_READY] == 1
+    assert "persisted stats_json summary invalid for run 7" in caplog.text
 
 
 def test_persisted_summary_lookup_does_not_flush_pending_writes():
-    """Reading FeatureRun.stats_json must not flush staged writes on the UoW."""
+    """Reading FeatureRun.stats_json must not flush staged writes even with autoflush=True."""
     from sqlalchemy.orm import sessionmaker
 
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
-    session = sessionmaker(bind=engine, autoflush=False)()
+    session = sessionmaker(bind=engine, autoflush=True)()
     try:
         session.add(
             FeatureRun(
@@ -1019,4 +1042,82 @@ def test_persisted_summary_lookup_does_not_flush_pending_writes():
         assert len(session.new) == 1
     finally:
         session.close()
+        engine.dispose()
+
+
+def test_end_to_end_sql_uow_persisted_summary_matches_forced_sql_aggregate():
+    """Real SqlUnitOfWork completion persists a summary identical to live SQL."""
+    from sqlalchemy.orm import sessionmaker
+
+    from app.domain.feature_store.models import FeatureRowWrite, RunStats, RunType
+    from app.domain.scanning.opportunity_summary import (
+        OpportunityStateSummaryAccumulator,
+    )
+    from app.infra.db.uow import SqlUnitOfWork
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    session_factory = sessionmaker(bind=engine, autoflush=False)
+    try:
+        rows = [
+            FeatureRowWrite(
+                symbol="AAPL",
+                as_of_date=date(2026, 9, 25),
+                composite_score=85.0,
+                overall_rating=4,
+                passes_count=2,
+                details={"correction_survivor": True, "action_state": "setup_ready"},
+            ),
+            FeatureRowWrite(
+                symbol="MSFT",
+                as_of_date=date(2026, 9, 25),
+                composite_score=70.0,
+                overall_rating=3,
+                passes_count=1,
+                details={"correction_survivor": False, "action_state": "watch"},
+            ),
+            FeatureRowWrite(
+                symbol="NVDA",
+                as_of_date=date(2026, 9, 25),
+                composite_score=65.0,
+                overall_rating=3,
+                passes_count=1,
+                details={"correction_survivor": True, "action_state": "unknown_state"},
+            ),
+        ]
+        acc = OpportunityStateSummaryAccumulator()
+        with SqlUnitOfWork(session_factory) as uow:
+            run = uow.feature_runs.start_run(
+                as_of_date=date(2026, 9, 25),
+                run_type=RunType.DAILY_SNAPSHOT,
+            )
+            uow.feature_store.upsert_snapshot_rows(run.id, rows)
+            for row in rows:
+                acc.record(row.symbol, row.details)
+            uow.feature_runs.mark_completed(
+                run.id,
+                RunStats(
+                    total_symbols=len(rows),
+                    processed_symbols=len(rows),
+                    failed_symbols=0,
+                    duration_seconds=1.2,
+                    opportunity_state_summary=acc.build(),
+                ),
+            )
+            uow.feature_runs.publish_atomically(run.id)
+            uow.commit()
+            run_id = run.id
+
+        with SqlUnitOfWork(session_factory) as uow:
+            via_persisted = uow.opportunity_summaries.for_feature_run(run_id)
+            via_sql = uow.opportunity_summaries._aggregate(
+                model=StockFeatureDaily,
+                details=StockFeatureDaily.details_json,
+                predicate=StockFeatureDaily.run_id == run_id,
+            )
+
+        assert via_persisted == via_sql
+        assert via_persisted.rows_total == 3
+        assert via_persisted.survivor_count == 2
+    finally:
         engine.dispose()
