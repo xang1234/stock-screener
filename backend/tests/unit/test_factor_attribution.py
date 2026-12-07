@@ -284,8 +284,23 @@ def _capm_inputs(ret, mkt) -> tuple[pd.DataFrame, pd.DataFrame]:
         # A portfolio that never moves leaves R² and every t-stat undefined.
         (np.zeros(60), np.random.default_rng(1).normal(0, 0.01, 60)),
         (np.full(60, 0.0123), np.random.default_rng(1).normal(0, 0.01, 60)),
+        (np.full(60, 0.1), np.random.default_rng(1).normal(0, 0.01, 60)),
+        (np.full(30, 0.0123), np.random.default_rng(1).normal(0, 0.01, 30)),
+        (np.full(60, -0.0002), np.random.default_rng(1).normal(0, 0.01, 60)),
+        (
+            np.concatenate([[np.inf], np.random.default_rng(2).normal(0, 0.01, 59)]),
+            np.random.default_rng(1).normal(0, 0.01, 60),
+        ),
     ],
-    ids=["flat-factor", "flat-zero-portfolio", "flat-nonzero-portfolio"],
+    ids=[
+        "flat-factor",
+        "flat-zero-portfolio",
+        "flat-nonzero-portfolio",
+        "flat-0.1-rounding",
+        "flat-n30-rounding",
+        "flat-rf-rounding",
+        "infinite-return",
+    ],
 )
 def test_a_degenerate_fit_raises_the_singular_error_callers_catch(ret, mkt):
     portfolio, factors = _capm_inputs(ret, mkt)

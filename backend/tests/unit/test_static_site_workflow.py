@@ -184,11 +184,14 @@ def test_static_site_fallback_candidate_install_restores_incumbent_on_failure(
     original_rename = Path.rename
 
     def flaky_rename(self, target):
-        if (
+        is_stage = (
             self.parent == target_dir.parent
             and self.name.startswith(f".{target_dir.name}.stage-")
-            and Path(target) == target_dir
-        ):
+        ) or (
+            self.parent.parent == target_dir.parent
+            and self.parent.name.startswith(f".{target_dir.name}.stage-")
+        )
+        if is_stage and Path(target) == target_dir:
             raise OSError("install failed")
         return original_rename(self, target)
 

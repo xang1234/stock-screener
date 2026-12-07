@@ -123,7 +123,11 @@ def keep_leases_alive(
         return lost
 
     def beat() -> None:
-        while active and not stop.wait(interval):
+        while active:
+            earliest_expiry = min(confirmed_at[entry] + ttl for entry in active)
+            wait_for = min(interval, max(0.0, earliest_expiry - time.monotonic()))
+            if stop.wait(wait_for):
+                return
             if renew_all():
                 lost_event.set()
 

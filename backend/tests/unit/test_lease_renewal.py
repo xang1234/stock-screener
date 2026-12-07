@@ -227,6 +227,20 @@ def test_renewal_errors_outlasting_the_ttl_signal_the_lease_lost():
         assert renew.call_count == calls_at_loss
 
 
+def test_renewal_wakes_at_ttl_expiry_instead_of_overshooting_by_another_interval():
+    # With a production-like interval (ttl/2 or longer), a failed beat just
+    # before TTL expiry must not sleep another full interval past expiry.
+    renew = MagicMock(side_effect=[True] + [ConnectionError("redis down")] * 100)
+    started = time.monotonic()
+
+    with keep_leases_alive(
+        [("market_workload:us", renew)], interval_seconds=0.5, ttl_seconds=0.12
+    ) as lease_lost:
+        assert lease_lost.wait(0.4)
+        elapsed = time.monotonic() - started
+        assert elapsed < 0.35
+
+
 def test_an_entry_renewal_error_prevents_the_body_from_starting():
     # The entry check fails closed: an unconfirmed lease may already belong
     # to another worker.

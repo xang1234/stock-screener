@@ -120,8 +120,15 @@ def fit_factor_model(
 
     y = (data["ret"] - data["rf"]).to_numpy()
     x = np.column_stack([np.ones(n_days), data[list(names)].to_numpy()])
+    if (
+        not np.isfinite(x).all()
+        or not np.isfinite(y).all()
+        or np.ptp(y) == 0
+        or np.linalg.matrix_rank(x) < n_regressors
+    ):
+        raise np.linalg.LinAlgError(f"{model} needs a varying excess return and independent factors")
     centered = y - y.mean()
-    if np.linalg.matrix_rank(x) < n_regressors or not centered.any():
+    if not centered.any():
         raise np.linalg.LinAlgError(f"{model} needs a varying excess return and independent factors")
     coef, *_ = np.linalg.lstsq(x, y, rcond=None)
     resid = y - x @ coef
