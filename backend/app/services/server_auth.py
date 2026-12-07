@@ -123,6 +123,15 @@ def password_matches(candidate: str | None) -> bool:
     return bool(secret) and hmac.compare_digest(supplied, secret)
 
 
+def mcp_api_key_matches(candidate: str | None) -> bool:
+    """Return True when a supplied token matches the scoped MCP_API_KEY."""
+    if candidate is None:
+        return False
+    supplied = str(candidate).strip()
+    secret = _mcp_api_key()
+    return bool(secret) and bool(supplied) and hmac.compare_digest(supplied, secret)
+
+
 def request_is_authenticated(request: Request | None) -> bool:
     """Return True when the request carries a valid auth cookie or shared-secret header."""
     if request is None:
@@ -155,8 +164,42 @@ def require_server_session(request: Request) -> bool:
     raise HTTPException(status_code=401, detail="Authentication required")
 
 
+def require_mcp_auth(request: Request) -> bool:
+    """FastAPI dependency enforcing auth on Streamable HTTP MCP routes.
+
+    A configured ``MCP_API_KEY`` authenticates ``/mcp`` requests via
+    ``Authorization: Bearer`` or ``x-mcp-api-key`` without unlocking the rest
+    of the API. When server auth is also enabled, normal server session cookies,
+    ``x-server-auth``, and ``Bearer <SERVER_AUTH_PASSWORD>`` stay valid too.
+    """
+    has_mcp_key = bool(_mcp_api_key())
+    if has_mcp_key and _mcp_header_key_matches(request):
+        return True
+    if server_auth_required():
+        if not server_auth_configured():
+            if has_mcp_key:
+                raise HTTPException(status_code=401, detail="Authentication required")
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "Server authentication is required but not configured. "
+                    "Set SERVER_AUTH_PASSWORD or MCP_API_KEY before exposing /mcp."
+                ),
+            )
+        if request_is_authenticated(request):
+            return True
+        raise HTTPException(status_code=401, detail="Authentication required")
+    if has_mcp_key:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    return True
+
+
 def _server_auth_password() -> str:
     return str(settings.server_auth_password or "").strip()
+
+
+def _mcp_api_key() -> str:
+    return str(settings.mcp_api_key or "").strip()
 
 
 def _session_secret() -> str:
@@ -237,6 +280,16 @@ def _header_secret_matches(request: Request) -> bool:
 
     x_server_password = request.headers.get("x-server-auth")
     return password_matches(x_server_password)
+
+
+def _mcp_header_key_matches(request: Request) -> bool:
+    authorization = request.headers.get("authorization", "")
+    if authorization.lower().startswith("bearer "):
+        if mcp_api_key_matches(authorization.split(" ", 1)[1].strip()):
+            return True
+
+    x_mcp_key = request.headers.get("x-mcp-api-key")
+    return mcp_api_key_matches(x_mcp_key)
 
 
 def _sign_payload(payload: dict[str, int | str]) -> str:

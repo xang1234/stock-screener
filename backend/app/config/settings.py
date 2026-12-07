@@ -583,6 +583,7 @@ class Settings(BaseSettings):
     mcp_server_name: str = "stockscreen-market-copilot"
     mcp_watchlist_writes_enabled: bool = False
     mcp_http_enabled: bool = True
+    mcp_api_key: str = ""
 
     @field_validator('static_export_hours')
     @classmethod

@@ -110,6 +110,8 @@ For the private override, install the private package locally with
 |----------|---------|-------------|
 | `MCP_SERVER_NAME` | `stockscreen-market-copilot` | MCP server identity |
 | `MCP_WATCHLIST_WRITES_ENABLED` | `false` | Allow MCP clients to modify watchlists |
+| `MCP_HTTP_ENABLED` | `true` | Mount the Streamable HTTP MCP transport at `/mcp` |
+| `MCP_API_KEY` | (empty) | Optional API key scoped to `/mcp` (`Authorization: Bearer` or `x-mcp-api-key`); does not unlock `/api/v1/*` |
 
 ## Advanced
 

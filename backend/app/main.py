@@ -496,12 +496,12 @@ if settings.mcp_http_enabled:
     from fastapi import Depends
 
     from .interfaces.mcp import mcp_router
-    from .services.server_auth import require_server_session
+    from .services.server_auth import require_mcp_auth
 
     app.include_router(
         mcp_router,
         prefix="/mcp",
-        dependencies=[Depends(require_server_session)],
+        dependencies=[Depends(require_mcp_auth)],
     )
 
 

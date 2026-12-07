@@ -346,8 +346,10 @@ class TestMcpHttpTransport:
                 "method": "notifications/initialized",
                 "params": {},
             },
+            headers={"MCP-Protocol-Version": "2025-06-18"},
         )
         assert resp.status_code == 202
+        assert resp.headers["mcp-protocol-version"] == "2025-06-18"
 
     async def test_invalid_json_returns_parse_error(self, client):
         resp = await client.post(
@@ -355,22 +357,63 @@ class TestMcpHttpTransport:
             content=b"not json",
             headers={"Content-Type": "application/json"},
         )
+        assert resp.status_code == 400
+        assert resp.headers["mcp-protocol-version"] == "2025-03-26"
         body = resp.json()
         assert body["error"]["code"] == -32700
 
     async def test_non_dict_body_returns_invalid_request(self, client):
         resp = await client.post("/mcp/", json=[1, 2, 3])
+        assert resp.status_code == 400
+        assert resp.headers["mcp-protocol-version"] == "2025-03-26"
         body = resp.json()
         assert body["error"]["code"] == -32600
         assert "not array" in body["error"]["message"]
 
+    async def test_protocol_version_header_is_echoed_and_validated(self, client):
+        init_resp = await client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 14,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "pytest-http", "version": "1.0"},
+                },
+            },
+        )
+        assert init_resp.status_code == 200
+        assert init_resp.headers["mcp-protocol-version"] == "2025-11-05"
+
+        ping_resp = await client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 15, "method": "ping"},
+            headers={"MCP-Protocol-Version": "2025-11-05"},
+        )
+        assert ping_resp.status_code == 200
+        assert ping_resp.headers["mcp-protocol-version"] == "2025-11-05"
+
+        for method in ("post", "get", "delete"):
+            kwargs = {"json": {"jsonrpc": "2.0", "id": 16, "method": "ping"}} if method == "post" else {}
+            bad_resp = await getattr(client, method)(
+                "/mcp",
+                headers={"MCP-Protocol-Version": "1999-01-01"},
+                **kwargs,
+            )
+            assert bad_resp.status_code == 400
+            assert bad_resp.json()["error"]["code"] == -32600
+
     async def test_delete_returns_200(self, client):
         resp = await client.delete("/mcp/")
         assert resp.status_code == 200
+        assert resp.headers["mcp-protocol-version"] == "2025-03-26"
 
     async def test_get_returns_405(self, client):
         resp = await client.get("/mcp/")
         assert resp.status_code == 405
+        assert resp.headers["mcp-protocol-version"] == "2025-03-26"
 
 
 _PING = {"jsonrpc": "2.0", "id": 5, "method": "ping"}
@@ -378,7 +421,7 @@ _PING = {"jsonrpc": "2.0", "id": 5, "method": "ping"}
 
 @pytest.mark.asyncio
 class TestMcpHttpAuth:
-    """The router mounted behind require_server_session, as app.main mounts it."""
+    """The router mounted behind require_mcp_auth, as app.main mounts it."""
 
     @pytest_asyncio.fixture()
     async def client(self, tmp_path, monkeypatch):
@@ -389,7 +432,13 @@ class TestMcpHttpAuth:
         monkeypatch.setattr(server_auth.settings, "server_auth_enabled", True)
         monkeypatch.setattr(server_auth.settings, "server_auth_password", "mcp-secret")
         monkeypatch.setattr(server_auth.settings, "server_auth_session_secret", "signing-key")
-        app = _mcp_app(tmp_path, dependencies=[Depends(server_auth.require_server_session)])
+        monkeypatch.setattr(server_auth.settings, "mcp_api_key", None)
+        app = _mcp_app(tmp_path, dependencies=[Depends(server_auth.require_mcp_auth)])
+
+        @app.get("/api/v1/protected", dependencies=[Depends(server_auth.require_server_session)])
+        def protected():
+            return {"ok": True}
+
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             yield client
 
@@ -416,3 +465,46 @@ class TestMcpHttpAuth:
 
         assert resp.status_code == 401
         assert "result" not in resp.json()
+
+    @pytest.mark.parametrize("path", ["/mcp", "/mcp/"])
+    @pytest.mark.parametrize(
+        "headers",
+        [{"Authorization": "Bearer scoped-mcp-key"}, {"x-mcp-api-key": "scoped-mcp-key"}],
+        ids=["bearer-mcp-key", "x-mcp-api-key"],
+    )
+    async def test_mcp_api_key_authenticates_mcp_but_not_rest_api(self, client, monkeypatch, path, headers):
+        from app.services import server_auth
+
+        monkeypatch.setattr(server_auth.settings, "mcp_api_key", "scoped-mcp-key")
+
+        mcp_resp = await client.post(path, json=_PING, headers=headers)
+        api_resp = await client.get("/api/v1/protected", headers=headers)
+
+        assert mcp_resp.status_code == 200
+        assert mcp_resp.json()["result"] == {}
+        assert api_resp.status_code == 401
+
+    async def test_mcp_api_key_enforces_auth_even_when_server_auth_is_disabled(self, client, monkeypatch):
+        from app.services import server_auth
+
+        monkeypatch.setattr(server_auth.settings, "server_auth_enabled", False)
+        monkeypatch.setattr(server_auth.settings, "mcp_api_key", "scoped-mcp-key")
+
+        assert (await client.post("/mcp", json=_PING)).status_code == 401
+        assert (await client.post("/mcp", json=_PING, headers={"Authorization": "Bearer wrong"})).status_code == 401
+        ok = await client.post("/mcp", json=_PING, headers={"Authorization": "Bearer scoped-mcp-key"})
+        assert ok.status_code == 200
+        assert ok.json()["result"] == {}
+
+    async def test_mcp_api_key_works_without_server_auth_password_and_503_when_neither_set(self, client, monkeypatch):
+        from app.services import server_auth
+
+        monkeypatch.setattr(server_auth.settings, "server_auth_enabled", True)
+        monkeypatch.setattr(server_auth.settings, "server_auth_password", "")
+        monkeypatch.setattr(server_auth.settings, "mcp_api_key", "scoped-mcp-key")
+
+        assert (await client.post("/mcp", json=_PING)).status_code == 401
+        assert (await client.post("/mcp", json=_PING, headers={"x-mcp-api-key": "scoped-mcp-key"})).status_code == 200
+
+        monkeypatch.setattr(server_auth.settings, "mcp_api_key", "")
+        assert (await client.post("/mcp", json=_PING)).status_code == 503
