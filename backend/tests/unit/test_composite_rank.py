@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Query, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -100,13 +100,6 @@ def test_peer_cache_top_symbol_is_the_best_fully_scored_row(session):
     assert (cache.top_symbol, cache.top_score) == ("BEST", 65.0)
 
 
-def _peer_cache_rows(session) -> set[tuple]:
-    return {
-        (row.industry_group, row.total_stocks, row.top_symbol, row.top_score)
-        for row in session.query(IBDGroupPeerCache).filter_by(scan_id="scan-1")
-    }
-
-
 def test_rerunning_peer_metrics_replaces_the_scans_cached_groups(session):
     from app.services.scan_execution import compute_industry_peer_metrics
 
@@ -129,12 +122,13 @@ def test_rerunning_peer_metrics_replaces_the_scans_cached_groups(session):
     session.commit()
     compute_industry_peer_metrics(session, "scan-1")
 
-    assert _peer_cache_rows(session) == {("Software", 4, "IPO", 72.0)}
+    assert [
+        (row.industry_group, row.total_stocks, row.top_symbol, row.top_score)
+        for row in session.query(IBDGroupPeerCache)
+    ] == [("Software", 4, "IPO", 72.0)]
 
 
 def test_peer_metrics_query_count_does_not_grow_with_the_group_count(session):
-    from sqlalchemy import event
-
     from app.services.scan_execution import compute_industry_peer_metrics
 
     session.add(Scan(scan_id="scan-2", status="completed"))

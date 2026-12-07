@@ -112,9 +112,11 @@ class BreadthCalculatorService:
             execution-policy metadata at their serialization boundary.
         """
         if calculation_date is None:
-            from ..utils.market_hours import get_eastern_now
+            from ..wiring.bootstrap import get_market_calendar_service
 
-            calculation_date = get_eastern_now().date()
+            calculation_date = (
+                get_market_calendar_service().market_now(self.market).date()
+            )
 
         logger.info("Calculating breadth indicators for %s", calculation_date)
         snapshot = build_breadth_universe_snapshots(
@@ -510,7 +512,7 @@ class BreadthCalculatorService:
         Find missing trading dates in the market_breadth table.
 
         Checks the lookback window for weekdays (excluding holidays)
-        that don't have breadth records.
+        that don't have breadth records at the current calculation revision.
 
         Args:
             lookback_days: Number of days to look back for gaps
@@ -518,20 +520,22 @@ class BreadthCalculatorService:
         Returns:
             List of missing trading dates (oldest first)
         """
-        from sqlalchemy import func
-
         from ..wiring.bootstrap import get_market_calendar_service
 
         calendar_service = get_market_calendar_service()
         window_end = end_date or calendar_service.market_now(self.market).date()
         start_date = window_end - timedelta(days=lookback_days)
 
-        # Get all dates that have breadth data for this market
+        # Rows from an older calculation revision are missing: readers skip
+        # them, and recalculating the date upgrades the row in place.
         existing_dates = (
-            self.db.query(func.distinct(MarketBreadth.date))
+            self.db.query(MarketBreadth.date)
+            .distinct()
             .filter(
                 MarketBreadth.date >= start_date,
                 MarketBreadth.market == self.market,
+                MarketBreadth.calculation_revision
+                == CURRENT_BREADTH_CALCULATION_REVISION,
             )
             .all()
         )
