@@ -1109,15 +1109,70 @@ def test_end_to_end_sql_uow_persisted_summary_matches_forced_sql_aggregate():
             run_id = run.id
 
         with SqlUnitOfWork(session_factory) as uow:
-            via_persisted = uow.opportunity_summaries.for_feature_run(run_id)
+            persisted_statements: list[str] = []
+
+            def _capture(_conn, _cur, stmt, *_args):
+                if stmt.lstrip().upper().startswith("SELECT"):
+                    persisted_statements.append(stmt)
+
+            event.listen(engine, "before_cursor_execute", _capture)
+            try:
+                via_persisted = uow.opportunity_summaries.for_feature_run(run_id)
+            finally:
+                event.remove(engine, "before_cursor_execute", _capture)
+
+            stored_on_run = uow.feature_runs.get_run(run_id).stats.opportunity_state_summary
             via_sql = uow.opportunity_summaries._aggregate(
                 model=StockFeatureDaily,
                 details=StockFeatureDaily.details_json,
                 predicate=StockFeatureDaily.run_id == run_id,
             )
 
-        assert via_persisted == via_sql
+        assert len(persisted_statements) == 1, persisted_statements
+        assert "feature_runs" in persisted_statements[0].lower()
+        assert not any(
+            "stock_feature_daily" in s.lower() for s in persisted_statements
+        ), persisted_statements
+        assert stored_on_run == via_persisted == via_sql
         assert via_persisted.rows_total == 3
         assert via_persisted.survivor_count == 2
     finally:
         engine.dispose()
+
+
+def test_opportunity_state_summary_and_run_stats_support_pickle_and_deepcopy():
+    """``MappingProxyType`` fields must not break pickle or deepcopy."""
+    import copy
+    import pickle
+    from types import MappingProxyType
+
+    from app.domain.feature_store.models import RunStats
+    from app.domain.scanning.opportunity_summary import OpportunityStateSummary
+
+    summary = OpportunityStateSummary(
+        rows_total=10,
+        survivor_count=3,
+        action_state_counts={ActionState.SETUP_READY: 2, ActionState.WATCH: 5},
+        survivor_action_state_counts={ActionState.SETUP_READY: 1, ActionState.WATCH: 2},
+    )
+    stats = RunStats(
+        total_symbols=10,
+        processed_symbols=10,
+        failed_symbols=0,
+        duration_seconds=1.5,
+        passed_symbols=4,
+        opportunity_state_summary=summary,
+    )
+
+    unpickled_summary = pickle.loads(pickle.dumps(summary))
+    copied_summary = copy.deepcopy(summary)
+    assert unpickled_summary == summary
+    assert copied_summary == summary
+    assert isinstance(unpickled_summary.action_state_counts, MappingProxyType)
+    assert isinstance(copied_summary.survivor_action_state_counts, MappingProxyType)
+
+    unpickled_stats = pickle.loads(pickle.dumps(stats))
+    copied_stats = copy.deepcopy(stats)
+    assert unpickled_stats == stats
+    assert copied_stats == stats
+    assert hash(unpickled_stats) == hash(stats)
