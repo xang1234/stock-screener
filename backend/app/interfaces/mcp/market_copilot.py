@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
-from typing import Any, Callable
+from types import MappingProxyType
+from typing import Any, Callable, Mapping
 
 from pydantic import ValidationError
 from sqlalchemy import desc, func
@@ -151,6 +152,16 @@ class ToolSourceUnavailable(RuntimeError):
         self.message = message
 
 
+# MCP ToolAnnotations. Every tool reads the local database only (no open
+# world); watchlist_add is the one write, and re-adding a symbol skips it.
+READ_ONLY_ANNOTATIONS: Mapping[str, bool] = MappingProxyType(
+    {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
+)
+WRITE_ANNOTATIONS: Mapping[str, bool] = MappingProxyType(
+    {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
+)
+
+
 @dataclass(frozen=True)
 class ToolSpec:
     """Static description of one MCP tool."""
@@ -159,6 +170,7 @@ class ToolSpec:
     description: str
     args_model: type
     handler: Callable[[Any], ToolEnvelope]
+    annotations: Mapping[str, bool] = field(default_factory=lambda: READ_ONLY_ANNOTATIONS)
 
 
 class StoredFeatureRunInvalid(RuntimeError):
@@ -235,6 +247,7 @@ class MarketCopilotService:
                     description="Add symbols to an existing watchlist when MCP watchlist writes are explicitly enabled.",
                     args_model=WatchlistAddArgs,
                     handler=self._watchlist_add,
+                    annotations=WRITE_ANNOTATIONS,
                 ),
                 ToolSpec(
                     name="group_rankings",
@@ -298,6 +311,7 @@ class MarketCopilotService:
                 "name": spec.name,
                 "description": spec.description,
                 "inputSchema": spec.args_model.model_json_schema(),
+                "annotations": dict(spec.annotations),
             }
             for spec in self._tool_specs.values()
         ]
