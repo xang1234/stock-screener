@@ -18,9 +18,9 @@ from app.analysis.patterns.technicals import has_incomplete_last_period
 
 @pytest.fixture(autouse=True)
 def _fresh_cache():
-    technicals._last_scheduled_session.cache_clear()
+    technicals._scheduled_sessions.cache_clear()
     yield
-    technicals._last_scheduled_session.cache_clear()
+    technicals._scheduled_sessions.cache_clear()
 
 
 def _uncached_answer(last_ts: pd.Timestamp, exchange: str) -> bool:

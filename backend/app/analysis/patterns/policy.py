@@ -48,9 +48,19 @@ class SetupEngineDataRequirements:
         return max(self.min_daily_bars, 5 * self.min_weekly_bars)
 
 
-def setup_engine_weekly_bars(price_data: pd.DataFrame) -> pd.DataFrame:
+def setup_engine_weekly_bars(
+    price_data: pd.DataFrame,
+    *,
+    market: str | None = None,
+    exchange: str = "NYSE",
+) -> pd.DataFrame:
     """The completed weekly bars Setup Engine reads from a daily history."""
-    return resample_ohlcv(price_data, exclude_incomplete_last_period=True)
+    return resample_ohlcv(
+        price_data,
+        exclude_incomplete_last_period=True,
+        market=market,
+        exchange=exchange,
+    )
 
 
 def validate_data_requirements(requirements: SetupEngineDataRequirements) -> list[str]:
@@ -75,6 +85,7 @@ def evaluate_setup_engine_data_policy(
     weekly_bars: int | None,
     benchmark_bars: int | None,
     current_week_sessions: int | None,
+    expected_current_week_sessions: int | None = None,
     requirements: SetupEngineDataRequirements = SetupEngineDataRequirements(),
 ) -> SetupEngineDataPolicyResult:
     """Evaluate sufficiency/degradation decisions for Setup Engine execution.
@@ -84,6 +95,9 @@ def evaluate_setup_engine_data_policy(
       ``allow_degraded_without_benchmark`` is enabled.
     - Incomplete current week never uses look-ahead assumptions; the caller
       should exclude the current week from weekly features when instructed.
+    - ``expected_current_week_sessions`` is the calendar's session count for
+      the current week; a holiday-shortened week is complete once all of its
+      sessions have traded.
     """
     req_errors = validate_data_requirements(requirements)
     if req_errors:
@@ -93,15 +107,16 @@ def evaluate_setup_engine_data_policy(
     weekly = int(weekly_bars or 0)
     benchmark = int(benchmark_bars or 0)
     current_week = int(current_week_sessions or 0)
+    required_week_sessions = requirements.min_completed_sessions_in_current_week
+    if expected_current_week_sessions is not None and expected_current_week_sessions > 0:
+        required_week_sessions = min(required_week_sessions, expected_current_week_sessions)
 
     checks = {
         "min_daily_bars": daily >= requirements.min_daily_bars,
         "min_weekly_bars": weekly >= requirements.min_weekly_bars,
         "benchmark_available": benchmark > 0,
         "min_benchmark_bars": benchmark >= requirements.min_benchmark_bars,
-        "current_week_complete": (
-            current_week >= requirements.min_completed_sessions_in_current_week
-        ),
+        "current_week_complete": current_week >= required_week_sessions,
     }
 
     failed_reasons: list[str] = []

@@ -207,12 +207,16 @@ def _resolve_weekly_frame(
         warnings.extend(normalized_daily.warnings)
         if not normalized_daily.prerequisites_ok or normalized_daily.frame is None:
             return None, tuple(warnings)
-        if has_incomplete_last_period(normalized_daily.frame.index, rule="W-FRI"):
+        market = detector_input.features.get("market")
+        if has_incomplete_last_period(
+            normalized_daily.frame.index, rule="W-FRI", market=market
+        ):
             warnings.append("incomplete_current_week_excluded_from_weekly_resample")
         resampled = resample_ohlcv(
             normalized_daily.frame,
             rule="W-FRI",
             exclude_incomplete_last_period=True,
+            market=market,
         )
         warnings.append("weekly_ohlcv_resampled_from_daily")
         return resampled, tuple(warnings)

@@ -209,7 +209,8 @@ def _setup_engine_has_history(stock_data: StockData) -> bool:
     if bars < requirements.min_daily_bars:
         return False
     # Between the two, the weekday the history ends on decides.
-    return len(setup_engine_weekly_bars(stock_data.price_data)) >= requirements.min_weekly_bars
+    weekly_bars = setup_engine_weekly_bars(stock_data.price_data, market=stock_data.market)
+    return len(weekly_bars) >= requirements.min_weekly_bars
 
 
 def _requirements_with_opportunity_state_fields(
