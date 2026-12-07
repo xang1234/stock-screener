@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import shutil
 import tempfile
 from collections.abc import Callable
@@ -30,20 +29,29 @@ class AtomicDirectoryPublisher:
         validate: Callable[[Path], object] | None = None,
         clean: bool = True,
     ) -> ResultT:
-        # abspath, not resolve(): normalize "." and ".." without following a
-        # symlinked destination, which is replaced as a link.
-        target = Path(os.path.abspath(destination))
-        if Path.cwd().is_relative_to(target.parent.resolve() / target.name):
+        raw = Path(destination)
+        target = (
+            raw.resolve()
+            if raw.name in ("", "..")
+            else raw.parent.resolve() / raw.name
+        )
+        if Path.cwd().resolve().is_relative_to(target):
             raise ValueError(
                 f"Cannot atomically replace {target}: it holds the working directory"
             )
         target.parent.mkdir(parents=True, exist_ok=True)
-        stage = Path(
+        # Keep the temporary wrapper private while staging, but create the
+        # published directory with normal umask permissions so cross-UID
+        # readers (such as nginx serving backend-written static data) can
+        # traverse it after rename.
+        stage_root = Path(
             tempfile.mkdtemp(
                 prefix=f".{target.name}.stage-",
                 dir=str(target.parent),
             )
         )
+        stage = stage_root / target.name
+        stage.mkdir()
         backup = Path(
             tempfile.mkdtemp(
                 prefix=f".{target.name}.previous-",
@@ -67,21 +75,27 @@ class AtomicDirectoryPublisher:
                 stage.rename(target)
                 published = True
             except Exception:
-                if incumbent_moved and backup.exists() and not target.exists():
+                if (
+                    incumbent_moved
+                    and (backup.exists() or backup.is_symlink())
+                    and not (target.exists() or target.is_symlink())
+                ):
                     backup.rename(target)
                     incumbent_moved = False
                 raise
 
-            if incumbent_moved and backup.exists():
+            if incumbent_moved and (backup.exists() or backup.is_symlink()):
                 _remove_path(backup)
                 incumbent_moved = False
             return result
         finally:
-            if stage.exists() or stage.is_symlink():
-                _remove_path(stage)
+            if stage_root.exists() or stage_root.is_symlink():
+                _remove_path(stage_root)
             # Never delete the only surviving copy of the incumbent if rollback
             # itself failed. A successful publish can safely discard it.
-            if backup.exists() and (published or target.exists()):
+            if (backup.exists() or backup.is_symlink()) and (
+                published or target.exists() or target.is_symlink()
+            ):
                 _remove_path(backup)
 
 

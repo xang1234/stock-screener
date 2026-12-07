@@ -591,12 +591,14 @@ def _reference_find_tight_runs(
     return runs
 
 
+@pytest.mark.parametrize("tz", [None, "Asia/Tokyo"])
 @pytest.mark.parametrize(
     "market, expected_weeks, expect_exclusion_warning",
     [("JP", 12, False), (None, 11, True)],
 )
 def test_daily_fallback_resamples_on_the_market_calendar(
     monkeypatch: pytest.MonkeyPatch,
+    tz: str | None,
     market: str | None,
     expected_weeks: int,
     expect_exclusion_warning: bool,
@@ -605,7 +607,7 @@ def test_daily_fallback_resamples_on_the_market_calendar(
 
     NYSE trades that Friday, so without the market the Mon-Thu week is dropped.
     """
-    index = pd.bdate_range(end="2026-03-19", periods=59)  # 11 full weeks + Mon-Thu
+    index = pd.bdate_range(end="2026-03-19", periods=59, tz=tz)  # 11 full weeks + Mon-Thu
     daily = pd.DataFrame(
         {"Open": 100.0, "High": 101.0, "Low": 99.0, "Close": 100.0, "Volume": 1_000.0},
         index=index,

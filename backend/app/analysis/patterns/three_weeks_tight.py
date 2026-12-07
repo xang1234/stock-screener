@@ -197,6 +197,9 @@ def _resolve_weekly_frame(
 
     daily_raw = detector_input.features.get("daily_ohlcv")
     if isinstance(daily_raw, pd.DataFrame):
+        if isinstance(daily_raw.index, pd.DatetimeIndex) and daily_raw.index.tz is not None:
+            daily_raw = daily_raw.copy(deep=False)
+            daily_raw.index = daily_raw.index.tz_localize(None)
         normalized_daily = normalize_detector_input_ohlcv(
             features={"daily_ohlcv": daily_raw},
             timeframe="daily",
