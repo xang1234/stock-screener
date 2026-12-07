@@ -8,7 +8,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from types import MappingProxyType
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, get_args
 
 from pydantic import ValidationError
 from sqlalchemy import desc, func
@@ -53,6 +53,7 @@ from app.wiring.bootstrap import (
 from .models import (
     BreadthSnapshotArgs,
     CandidateFilters,
+    CandidateSortField,
     CompareFeatureRunsArgs,
     DailyDigestArgs,
     EarningsLookupArgs,
@@ -129,16 +130,7 @@ CANDIDATE_FIELDS = frozenset(
 
 logger = logging.getLogger(__name__)
 
-_SUPPORTED_SORT_FIELDS = {
-    "composite_score",
-    "rs_rating",
-    "price",
-    "market_cap",
-    "volume",
-    "eps_growth_qq",
-    "sales_growth_qq",
-    "stage",
-}
+_SUPPORTED_SORT_FIELDS = frozenset(get_args(CandidateSortField))
 _MARKET_OVERVIEW_TASK_LIMIT = max(5, len(SUPPORTED_MARKETS))
 
 # Names reported next to the stored observation. They identify the canonical
@@ -313,7 +305,9 @@ class MarketCopilotService:
                     description=(
                         "The combined view of one symbol: universe facts, its full candidate record "
                         "from its market's published run, theme membership, US breadth and the "
-                        "watchlists that hold it. Use explain_symbol for why it is rated as it is."
+                        "watchlists that hold it. Set include_earnings or include_explanation to fold "
+                        "in stored earnings freshness or brief screener breakdowns; use explain_symbol "
+                        "with depth='full' for setup details and industry peers."
                     ),
                     args_model=StockSnapshotArgs,
                     handler=self._stock_snapshot,
@@ -460,7 +454,7 @@ class MarketCopilotService:
             "content": [
                 {
                     "type": "text",
-                    "text": json.dumps(payload, indent=2, sort_keys=True),
+                    "text": json.dumps(payload, separators=(",", ":"), sort_keys=True),
                 }
             ],
             "structuredContent": payload,
@@ -623,6 +617,110 @@ class MarketCopilotService:
             **payload,
         )
 
+    def _build_earnings_observation(
+        self,
+        symbol: str,
+        row: StockFundamental | None,
+        now: datetime,
+    ) -> tuple[dict[str, Any], str]:
+        """Compute canonical stored earnings observation payload and summary."""
+        rules = yahoo_earnings_calendar
+        # Freshness is judged in the symbol's own market date: 0700.HK at 08:00
+        # HKT must not be measured against the previous Eastern date. A plain
+        # US ticker has no suffix and keeps the Eastern date the scanners use.
+        reference, reference_basis = self._earnings_reference_date(symbol, now)
+
+        payload: dict[str, Any] = {
+            "symbol": symbol,
+            "next_earnings_date": None,
+            "event_calendar_as_of_date": None,
+            "source": _EARNINGS_SOURCE,
+            "freshness_status": "unknown",
+            "date_confirmation": "unknown",
+            "available": False,
+            "reasons": [],
+            "generated_at": now.isoformat(),
+            "freshness_reference_date": reference.isoformat(),
+            "freshness_reference_basis": reference_basis,
+            "event_calendar_max_age_days": rules.EVENT_CALENDAR_MAX_AGE_DAYS,
+            "event_calendar_producer_refresh_after_days": (
+                rules.EVENT_CALENDAR_PRODUCER_REFRESH_AFTER_DAYS
+            ),
+            "event_calendar_future_tolerance_days": rules.EVENT_CALENDAR_FUTURE_TOLERANCE_DAYS,
+        }
+
+        if row is None:
+            payload["reasons"].append("symbol_not_found")
+            summary = f"No stored earnings observation exists for {symbol}."
+        else:
+            observed = row.event_calendar_as_of_date
+            if observed is None:
+                payload["reasons"].append("observation_date_missing")
+                summary = (
+                    f"{symbol} has no event-calendar observation date; the freshness is unknown."
+                )
+            else:
+                payload["event_calendar_as_of_date"] = observed.isoformat()
+                age_days = (reference - observed).days
+                payload["observation_age_days"] = age_days
+
+                if not rules.is_event_calendar_observation_fresh(observed, reference_date=reference):
+                    # The canonical rule decides; the branch only names the side.
+                    if age_days > rules.EVENT_CALENDAR_MAX_AGE_DAYS:
+                        payload["freshness_status"] = "stale"
+                        payload["reasons"].append("observation_stale")
+                        summary = (
+                            f"The earnings observation for {symbol} is {age_days} days old "
+                            f"and no longer counts as evidence."
+                        )
+                    else:
+                        payload["freshness_status"] = "invalid"
+                        payload["reasons"].append("observation_date_in_future")
+                        summary = (
+                            f"The earnings observation for {symbol} is dated in the future, "
+                            "beyond the accepted tolerance."
+                        )
+                else:
+                    payload["freshness_status"] = "ok"
+                    stored_next, is_evidence = rules.persisted_next_earnings_date(
+                        {
+                            "event_calendar_as_of_date": observed,
+                            "next_earnings_date": row.next_earnings_date,
+                        },
+                        as_of_date=reference,
+                    )
+                    if not is_evidence:
+                        # The column is a SQL date and the canonical helper
+                        # treats a missing date as usable evidence, so the only
+                        # remaining cause is a date before the reference date.
+                        # With a weekly producer cadence that is a normal state,
+                        # not damaged storage: report it as stale.
+                        payload["freshness_status"] = "stale"
+                        payload["reasons"].append("earnings_date_in_past")
+                        summary = (
+                            f"The earnings observation for {symbol} is current, but its stored "
+                            f"date {row.next_earnings_date.isoformat()} has already passed."
+                        )
+                    elif stored_next is None:
+                        payload["available"] = True
+                        payload["reasons"].extend(
+                            ["no_upcoming_earnings_date", "date_confirmation_unrecorded"]
+                        )
+                        summary = (
+                            f"The earnings observation for {symbol} is current and reports no "
+                            "upcoming date."
+                        )
+                    else:
+                        payload["next_earnings_date"] = stored_next.isoformat()
+                        payload["available"] = True
+                        payload["reasons"].append("date_confirmation_unrecorded")
+                        summary = (
+                            f"The earnings observation for {symbol} is current; the next stored "
+                            f"date is {stored_next.isoformat()}, unconfirmed."
+                        )
+
+        return payload, summary
+
     def _earnings_lookup(self, args: EarningsLookupArgs) -> ToolEnvelope:
         """Read one stored earnings observation; never fetch, never guess.
 
@@ -645,32 +743,7 @@ class MarketCopilotService:
           consumer must not read a filled-in envelope off a failed lookup.
         """
 
-        rules = yahoo_earnings_calendar
         now = self._now()
-        # Freshness is judged in the symbol's own market date: 0700.HK at 08:00
-        # HKT must not be measured against the previous Eastern date. A plain
-        # US ticker has no suffix and keeps the Eastern date the scanners use.
-        reference, reference_basis = self._earnings_reference_date(args.symbol, now)
-
-        payload: dict[str, Any] = {
-            "symbol": args.symbol,
-            "next_earnings_date": None,
-            "event_calendar_as_of_date": None,
-            "source": _EARNINGS_SOURCE,
-            "freshness_status": "unknown",
-            "date_confirmation": "unknown",
-            "available": False,
-            "reasons": [],
-            "generated_at": now.isoformat(),
-            "freshness_reference_date": reference.isoformat(),
-            "freshness_reference_basis": reference_basis,
-            "event_calendar_max_age_days": rules.EVENT_CALENDAR_MAX_AGE_DAYS,
-            "event_calendar_producer_refresh_after_days": (
-                rules.EVENT_CALENDAR_PRODUCER_REFRESH_AFTER_DAYS
-            ),
-            "event_calendar_future_tolerance_days": rules.EVENT_CALENDAR_FUTURE_TOLERANCE_DAYS,
-        }
-
         try:
             with self._session_scope() as db:
                 row = (
@@ -685,75 +758,7 @@ class MarketCopilotService:
                 "The stored earnings observation could not be read.",
             ) from exc
 
-        if row is None:
-            payload["reasons"].append("symbol_not_found")
-            summary = f"No stored earnings observation exists for {args.symbol}."
-        else:
-            observed = row.event_calendar_as_of_date
-            if observed is None:
-                payload["reasons"].append("observation_date_missing")
-                summary = (
-                    f"{args.symbol} has no event-calendar observation date; the freshness is unknown."
-                )
-            else:
-                payload["event_calendar_as_of_date"] = observed.isoformat()
-                age_days = (reference - observed).days
-                payload["observation_age_days"] = age_days
-
-                if not rules.is_event_calendar_observation_fresh(observed, reference_date=reference):
-                    # The canonical rule decides; the branch only names the side.
-                    if age_days > rules.EVENT_CALENDAR_MAX_AGE_DAYS:
-                        payload["freshness_status"] = "stale"
-                        payload["reasons"].append("observation_stale")
-                        summary = (
-                            f"The earnings observation for {args.symbol} is {age_days} days old "
-                            f"and no longer counts as evidence."
-                        )
-                    else:
-                        payload["freshness_status"] = "invalid"
-                        payload["reasons"].append("observation_date_in_future")
-                        summary = (
-                            f"The earnings observation for {args.symbol} is dated in the future, "
-                            "beyond the accepted tolerance."
-                        )
-                else:
-                    payload["freshness_status"] = "ok"
-                    stored_next, is_evidence = rules.persisted_next_earnings_date(
-                        {
-                            "event_calendar_as_of_date": observed,
-                            "next_earnings_date": row.next_earnings_date,
-                        },
-                        as_of_date=reference,
-                    )
-                    if not is_evidence:
-                        # The column is a SQL date and the canonical helper
-                        # treats a missing date as usable evidence, so the only
-                        # remaining cause is a date before the reference date.
-                        # With a weekly producer cadence that is a normal state,
-                        # not damaged storage: report it as stale.
-                        payload["freshness_status"] = "stale"
-                        payload["reasons"].append("earnings_date_in_past")
-                        summary = (
-                            f"The earnings observation for {args.symbol} is current, but its stored "
-                            f"date {row.next_earnings_date.isoformat()} has already passed."
-                        )
-                    elif stored_next is None:
-                        payload["available"] = True
-                        payload["reasons"].extend(
-                            ["no_upcoming_earnings_date", "date_confirmation_unrecorded"]
-                        )
-                        summary = (
-                            f"The earnings observation for {args.symbol} is current and reports no "
-                            "upcoming date."
-                        )
-                    else:
-                        payload["next_earnings_date"] = stored_next.isoformat()
-                        payload["available"] = True
-                        payload["reasons"].append("date_confirmation_unrecorded")
-                        summary = (
-                            f"The earnings observation for {args.symbol} is current; the next stored "
-                            f"date is {stored_next.isoformat()}, unconfirmed."
-                        )
+        payload, summary = self._build_earnings_observation(args.symbol, row, now)
 
         fact_keys = (
             "symbol",
@@ -1791,6 +1796,8 @@ class MarketCopilotService:
         )
 
     def _stock_snapshot(self, args: StockSnapshotArgs) -> ToolEnvelope:
+        earnings_payload: dict[str, Any] | None = None
+        explanation_payload: dict[str, Any] | None = None
         with self._uow_scope() as uow:
             db = uow.session
             stock = (
@@ -1810,6 +1817,8 @@ class MarketCopilotService:
                     themes=[],
                     watchlists=[],
                     breadth=None,
+                    **({"earnings": None} if args.include_earnings else {}),
+                    **({"explanation": None} if args.include_explanation else {}),
                 )
             resolved = resolve_published_run_for_symbol(uow, args.symbol, market=stock.market)
             run = resolved.run if resolved is not None else None
@@ -1823,6 +1832,29 @@ class MarketCopilotService:
                 if run is not None
                 else None
             )
+            if args.include_explanation and run is not None:
+                feature_row = uow.feature_store.get_row_by_symbol(run.id, args.symbol)
+                if feature_row is not None:
+                    explain_use_case = ExplainStockUseCase()
+                    explanation_item = explain_use_case._build_item_from_feature_row(feature_row)
+                    explanation_obj = self._build_stock_explanation(explain_use_case, explanation_item)
+                    explanation_payload = ExplainResponse.from_domain(explanation_obj).model_dump(mode="json")
+            if args.include_earnings:
+                try:
+                    fundamental_row = (
+                        db.query(StockFundamental)
+                        .filter(StockFundamental.symbol == args.symbol)
+                        .first()
+                    )
+                except Exception as exc:  # noqa: BLE001 - fail closed on every driver error
+                    logger.warning("earnings lookup failed for %s: %s", args.symbol, type(exc).__name__)
+                    raise ToolSourceUnavailable(
+                        "database_unavailable",
+                        "The stored earnings observation could not be read.",
+                    ) from exc
+                earnings_payload, _ = self._build_earnings_observation(
+                    args.symbol, fundamental_row, self._now()
+                )
             breadth_run = self._breadth_run(uow, run, stock.market)
             breadth = self._latest_breadth(db, getattr(breadth_run, "as_of_date", None))
             watchlists = (
@@ -1919,6 +1951,19 @@ class MarketCopilotService:
         )
         if breadth is not None:
             citations.append(self._citation("market_breadth", "Breadth", f"market_breadth:{breadth.date.isoformat()}", breadth.date))
+        if args.include_explanation and explanation_payload is not None and run is not None:
+            citations.append(
+                self._citation("feature_run", f"Feature run {run.id}", f"feature_runs:{run.id}", run.as_of_date)
+            )
+        if args.include_earnings and earnings_payload is not None:
+            citations.append(
+                self._citation(
+                    "stock_fundamentals",
+                    "stored event-calendar observation",
+                    f"symbol={args.symbol}",
+                    earnings_payload["event_calendar_as_of_date"],
+                )
+            )
 
         summary = (
             f"{stock.symbol} ({stock.name}) is tracked in {len(watchlist_rows)} watchlist(s) and {len(themes)} active theme(s)."
@@ -1936,7 +1981,11 @@ class MarketCopilotService:
             facts=facts,
             citations=citations,
             next_actions=[
-                "Use explain_symbol for setup detail and peers.",
+                (
+                    "Use explain_symbol with depth='full' for setup detail and peers."
+                    if args.include_explanation
+                    else "Use explain_symbol for setup detail and peers."
+                ),
                 "Use theme_state to inspect any linked themes in more detail." if themes else "Use find_candidates to compare against other leadership names.",
             ],
             freshness=self._freshness(
@@ -1948,6 +1997,7 @@ class MarketCopilotService:
                         "feature_run": run_date.isoformat() if run_date else None,
                         "market_breadth": breadth.date.isoformat() if breadth is not None else None,
                         "theme_metrics": run_date.isoformat() if has_theme_metrics and run_date else None,
+                        "earnings_calendar": _EARNINGS_SOURCE if args.include_earnings else None,
                     }.items()
                     if value is not None
                 },
@@ -1964,6 +2014,8 @@ class MarketCopilotService:
             themes=themes,
             watchlists=watchlist_rows,
             breadth=breadth_record,
+            **({"earnings": earnings_payload} if args.include_earnings else {}),
+            **({"explanation": explanation_payload} if args.include_explanation else {}),
         )
 
     def _breadth_snapshot(self, args: BreadthSnapshotArgs) -> ToolEnvelope:
@@ -2447,7 +2499,7 @@ class MarketCopilotService:
             "content": [
                 {
                     "type": "text",
-                    "text": json.dumps(payload, indent=2, sort_keys=True),
+                    "text": json.dumps(payload, separators=(",", ":"), sort_keys=True),
                 }
             ],
             "structuredContent": payload,
