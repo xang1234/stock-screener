@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import shutil
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -29,6 +28,7 @@ from app.domain.scanning.materialization import (
 )
 from app.infra.db.models.feature_store import FeatureRun, FeatureRunPointer
 from app.infra.db.repositories.feature_store_repo import SqlFeatureStoreRepository
+from app.services.atomic_directory_publisher import AtomicDirectoryPublisher
 from app.services.feature_run_rs_identity import resolve_feature_run_rs_identity
 from app.services.group_rank_snapshot_reader import GroupRankSnapshotReader
 from app.services.key_market_history import build_key_market_entries
@@ -227,12 +227,7 @@ class StaticSiteExportService:
         warnings: list[str] = []
         global_assets: dict[str, Any] = {}
 
-        if clean and output_dir.exists():
-            shutil.rmtree(output_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
-
         with self._session_factory() as db:
-            market_entries: dict[str, dict[str, Any]] = {}
             selected_markets = tuple(
                 str(market).strip().upper()
                 for market in (markets or STATIC_SUPPORTED_MARKETS)
@@ -263,60 +258,69 @@ class StaticSiteExportService:
                     markets=selected_markets,
                 )
 
-            for market in available_markets:
-                warning_count_before = len(warnings)
-                market_entries[market] = self._export_market_bundle(
-                    db=db,
-                    output_dir=output_dir,
-                    market=market,
-                    generated_at=generated_at,
-                    warnings=warnings,
-                    feature_run_id=run_overrides.get(market),
-                )
-                self._write_market_metadata(
-                    output_dir=output_dir,
-                    generated_at=generated_at,
-                    market=market,
-                    entry=market_entries[market],
-                    warnings=warnings[warning_count_before:],
-                )
-
-            if "US" in market_entries:
-                options_result = self._options_section.compose_live(
-                    db=db,
-                    output_dir=output_dir,
-                    generated_at=generated_at,
-                    equity_entry=market_entries["US"],
-                    fallback_options_dir=options_fallback_dir,
-                )
-                warnings.extend(options_result.warnings)
-                if options_result.selected:
-                    self._write_market_metadata(
-                        output_dir=output_dir,
+            def populate(stage_dir: Path) -> dict[str, Any]:
+                market_entries: dict[str, dict[str, Any]] = {}
+                for market in available_markets:
+                    warning_count_before = len(warnings)
+                    market_entries[market] = self._export_market_bundle(
+                        db=db,
+                        output_dir=stage_dir,
+                        market=market,
                         generated_at=generated_at,
-                        market="US",
-                        entry=market_entries["US"],
                         warnings=warnings,
+                        feature_run_id=run_overrides.get(market),
+                    )
+                    self._write_market_metadata(
+                        output_dir=stage_dir,
+                        generated_at=generated_at,
+                        market=market,
+                        entry=market_entries[market],
+                        warnings=warnings[warning_count_before:],
                     )
 
-            cot_result = self._cot_section.compose_live(
-                db=db,
-                output_dir=output_dir,
-                generated_at=generated_at,
-                fallback_cot_dir=cot_fallback_dir,
-                global_assets=global_assets,
-            )
-            warnings.extend(cot_result.warnings)
+                if "US" in market_entries:
+                    options_result = self._options_section.compose_live(
+                        db=db,
+                        output_dir=stage_dir,
+                        generated_at=generated_at,
+                        equity_entry=market_entries["US"],
+                        fallback_options_dir=options_fallback_dir,
+                    )
+                    warnings.extend(options_result.warnings)
+                    if options_result.selected:
+                        self._write_market_metadata(
+                            output_dir=stage_dir,
+                            generated_at=generated_at,
+                            market="US",
+                            entry=market_entries["US"],
+                            warnings=warnings,
+                        )
 
-        manifest = self._build_manifest(
-            market_entries=market_entries,
-            generated_at=generated_at,
-            warnings=warnings,
-            global_assets=global_assets,
-        )
-        if write_manifest:
-            self._write_json(output_dir / "manifest.json", manifest)
-        self.assert_live_only_isolation(output_dir)
+                cot_result = self._cot_section.compose_live(
+                    db=db,
+                    output_dir=stage_dir,
+                    generated_at=generated_at,
+                    fallback_cot_dir=cot_fallback_dir,
+                    global_assets=global_assets,
+                )
+                warnings.extend(cot_result.warnings)
+
+                manifest = self._build_manifest(
+                    market_entries=market_entries,
+                    generated_at=generated_at,
+                    warnings=warnings,
+                    global_assets=global_assets,
+                )
+                if write_manifest:
+                    self._write_json(stage_dir / "manifest.json", manifest)
+                return manifest
+
+            manifest = AtomicDirectoryPublisher().publish(
+                output_dir,
+                populate,
+                validate=self.assert_live_only_isolation,
+                clean=clean,
+            )
 
         return StaticSiteExportResult(
             output_dir=output_dir,

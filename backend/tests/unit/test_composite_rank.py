@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Query, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -98,6 +98,67 @@ def test_peer_cache_top_symbol_is_the_best_fully_scored_row(session):
 
     cache = session.query(IBDGroupPeerCache).one()
     assert (cache.top_symbol, cache.top_score) == ("BEST", 65.0)
+
+
+def test_rerunning_peer_metrics_replaces_the_scans_cached_groups(session):
+    from app.services.scan_execution import compute_industry_peer_metrics
+
+    session.add(
+        ScanResult(
+            scan_id="scan-1",
+            symbol="HW",
+            composite_score=50.0,
+            minervini_score=50.0,
+            ibd_industry_group="Hardware",
+        )
+    )
+    session.commit()
+    compute_industry_peer_metrics(session, "scan-1")
+
+    # The retry sees a changed scan: IPO is now fully scored and leads its
+    # group, and Hardware has no rows left.
+    session.query(ScanResult).filter_by(symbol="IPO").update({"minervini_score": 72.0})
+    session.query(ScanResult).filter_by(symbol="HW").delete()
+    session.commit()
+    compute_industry_peer_metrics(session, "scan-1")
+
+    assert [
+        (row.industry_group, row.total_stocks, row.top_symbol, row.top_score)
+        for row in session.query(IBDGroupPeerCache)
+    ] == [("Software", 4, "IPO", 72.0)]
+
+
+def test_peer_metrics_query_count_does_not_grow_with_the_group_count(session):
+    from app.services.scan_execution import compute_industry_peer_metrics
+
+    session.add(Scan(scan_id="scan-2", status="completed"))
+    session.add_all(
+        ScanResult(
+            scan_id="scan-2",
+            symbol=f"S{index}",
+            composite_score=50.0 + index,
+            minervini_score=50.0,
+            ibd_industry_group=f"Group {index}",
+        )
+        for index in range(5)
+    )
+    session.commit()
+    selects: list[str] = []
+
+    def record(_conn, _cursor, statement, *_rest):
+        if statement.lstrip().upper().startswith("SELECT"):
+            selects.append(statement)
+
+    def selects_for(scan_id: str) -> int:
+        selects.clear()
+        compute_industry_peer_metrics(session, scan_id)
+        return len(selects)
+
+    event.listen(session.get_bind(), "before_cursor_execute", record)
+    one_group, five_groups = selects_for("scan-1"), selects_for("scan-2")
+
+    assert one_group == five_groups
+    assert session.query(IBDGroupPeerCache).filter_by(scan_id="scan-2").count() == 5
 
 
 class _DictRedis:

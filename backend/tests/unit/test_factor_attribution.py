@@ -269,6 +269,57 @@ def test_fit_needs_ten_more_days_than_regressors():
         fit_factor_model(portfolio.iloc[:14], factors, "carhart4")
 
 
+def _capm_inputs(ret, mkt) -> tuple[pd.DataFrame, pd.DataFrame]:
+    index = pd.bdate_range("2024-01-01", periods=len(mkt))
+    factors = pd.DataFrame({"mkt_rf": mkt, "rf": 0.0}, index=index)
+    return pd.DataFrame({"ret": ret, "n_holdings": 1}, index=index), factors
+
+
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+@pytest.mark.parametrize(
+    "ret, mkt",
+    [
+        # A factor that never moves duplicates the intercept.
+        (np.random.default_rng(1).normal(0, 0.01, 60), np.full(60, 0.001)),
+        # A portfolio that never moves leaves R² and every t-stat undefined.
+        (np.zeros(60), np.random.default_rng(1).normal(0, 0.01, 60)),
+        (np.full(60, 0.0123), np.random.default_rng(1).normal(0, 0.01, 60)),
+        (np.full(60, 0.1), np.random.default_rng(1).normal(0, 0.01, 60)),
+        (np.full(30, 0.0123), np.random.default_rng(1).normal(0, 0.01, 30)),
+        (np.full(60, -0.0002), np.random.default_rng(1).normal(0, 0.01, 60)),
+        (
+            np.concatenate([[np.inf], np.random.default_rng(2).normal(0, 0.01, 59)]),
+            np.random.default_rng(1).normal(0, 0.01, 60),
+        ),
+    ],
+    ids=[
+        "flat-factor",
+        "flat-zero-portfolio",
+        "flat-nonzero-portfolio",
+        "flat-0.1-rounding",
+        "flat-n30-rounding",
+        "flat-rf-rounding",
+        "infinite-return",
+    ],
+)
+def test_a_degenerate_fit_raises_the_singular_error_callers_catch(ret, mkt):
+    portfolio, factors = _capm_inputs(ret, mkt)
+
+    with pytest.raises(np.linalg.LinAlgError):
+        fit_factor_model(portfolio, factors, "capm")
+
+
+def test_a_daily_alpha_below_minus_one_annualizes_to_a_total_loss():
+    rng = np.random.default_rng(1)
+    mkt = rng.normal(0, 0.01, 60)
+    portfolio, factors = _capm_inputs(-2.5 + mkt + rng.normal(0, 0.001, 60), mkt)
+
+    fit = fit_factor_model(portfolio, factors, "capm")
+
+    assert fit.alpha_daily == pytest.approx(-2.5, abs=0.01)
+    assert fit.alpha_annualized_pct == -100.0
+
+
 def test_returns_after_entry_include_dividends_through_adj_close():
     # 3/4 is ex-dividend: Close drops 1% by the payout while Adj Close stays flat.
     history = pd.DataFrame(

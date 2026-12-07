@@ -138,11 +138,15 @@ def _build_precomputed_scan_context(
         fifty_two_week_range(close_rev) if not close_rev.empty else (None, None)
     )
 
-    # A young listing gets None here, so no screener sees a ratings dict
-    # without an overall rating; an unrated stock still raises.
+    # Only a stock rated overall carries ratings here. For a young listing or
+    # a stock the run left out, the orchestrator gates the screeners that
+    # need the overall rating.
+    rs_source = stock_data.rs_source
     rs_ratings = (
-        resolve_optional_stock_rs(stock_data)
-        if stock_data.rs_source is not None
+        dict(rs_source.ratings)
+        if rs_source is not None
+        and rs_source.ratings is not None
+        and not stock_rs_lacks_overall(stock_data)
         else None
     )
 
@@ -177,6 +181,17 @@ def _build_precomputed_scan_context(
     )
 
 
+def _missing_market_rs_reason(stock_data: StockData) -> str | None:
+    """Why the attached Market RS run rates this stock on no horizon, else None."""
+    if stock_data.rs_source is None:
+        return None
+    try:
+        resolve_optional_stock_rs(stock_data)
+    except CanonicalStockRsUnavailable as exc:
+        return str(exc)
+    return None
+
+
 def _to_domain_output(name: str, result: ScreenerResult) -> ScreenerOutputDomain:
     """Map an infrastructure ScreenerResult to a domain ScreenerOutputDomain."""
     return ScreenerOutputDomain(
@@ -209,7 +224,8 @@ def _setup_engine_has_history(stock_data: StockData) -> bool:
     if bars < requirements.min_daily_bars:
         return False
     # Between the two, the weekday the history ends on decides.
-    return len(setup_engine_weekly_bars(stock_data.price_data)) >= requirements.min_weekly_bars
+    weekly_bars = setup_engine_weekly_bars(stock_data.price_data, market=stock_data.market)
+    return len(weekly_bars) >= requirements.min_weekly_bars
 
 
 def _requirements_with_opportunity_state_fields(
@@ -439,21 +455,20 @@ class ScanOrchestrator:
             )
 
             history_bars = _history_bar_count(stock_data)
-            context_error = self._prepare_scan_context(
-                symbol=symbol,
-                stock_data=stock_data,
-                composite_method=composite_method,
-                history_bars=history_bars,
-                screener_names=screener_names,
-            )
-            if context_error is not None:
-                return context_error
+            if stock_data.precomputed_scan_context is None and history_bars > 0:
+                stock_data.precomputed_scan_context = _build_precomputed_scan_context(
+                    stock_data
+                )
 
+            missing_rs_reason = _missing_market_rs_reason(stock_data)
             runnable, unavailable = _partition_screeners(
                 screeners,
                 stock_data,
                 criteria=criteria,
-                lacks_overall_rs=stock_rs_lacks_overall(stock_data),
+                lacks_overall_rs=(
+                    stock_rs_lacks_overall(stock_data)
+                    or missing_rs_reason is not None
+                ),
             )
             preparation_error = self._pre_execution_result(
                 symbol=symbol,
@@ -462,6 +477,7 @@ class ScanOrchestrator:
                 history_bars=history_bars,
                 screener_names=screener_names,
                 runnable=runnable,
+                missing_rs_reason=missing_rs_reason,
             )
             if preparation_error is not None:
                 return preparation_error
@@ -590,33 +606,6 @@ class ScanOrchestrator:
                 resolution,
             )
 
-    def _prepare_scan_context(
-        self,
-        *,
-        symbol: str,
-        stock_data: StockData,
-        composite_method: str,
-        history_bars: int,
-        screener_names: List[str],
-    ) -> Dict | None:
-        if stock_data.precomputed_scan_context is not None or history_bars == 0:
-            return None
-        try:
-            stock_data.precomputed_scan_context = _build_precomputed_scan_context(
-                stock_data
-            )
-        except CanonicalStockRsUnavailable as exc:
-            return self._insufficient_data_result(
-                symbol,
-                stock_data,
-                composite_method=composite_method,
-                history_bars=history_bars,
-                applicable_screeners=[],
-                unavailable_screeners=screener_names,
-                reason=str(exc),
-            )
-        return None
-
     def _pre_execution_result(
         self,
         *,
@@ -626,6 +615,7 @@ class ScanOrchestrator:
         history_bars: int,
         screener_names: List[str],
         runnable: dict[str, BaseStockScreener],
+        missing_rs_reason: str | None,
     ) -> Dict | None:
         if history_bars >= LISTING_ONLY_MIN_BARS and runnable:
             return None
@@ -636,7 +626,11 @@ class ScanOrchestrator:
             history_bars=history_bars,
             applicable_screeners=[],
             unavailable_screeners=screener_names,
-            reason=stock_data.get_error_summary() or "Insufficient price history",
+            reason=(
+                (missing_rs_reason if history_bars > 0 else None)
+                or stock_data.get_error_summary()
+                or "Insufficient price history"
+            ),
         )
 
     def _post_execution_result(

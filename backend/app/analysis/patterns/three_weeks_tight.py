@@ -197,6 +197,9 @@ def _resolve_weekly_frame(
 
     daily_raw = detector_input.features.get("daily_ohlcv")
     if isinstance(daily_raw, pd.DataFrame):
+        if isinstance(daily_raw.index, pd.DatetimeIndex) and daily_raw.index.tz is not None:
+            daily_raw = daily_raw.copy(deep=False)
+            daily_raw.index = daily_raw.index.tz_localize(None)
         normalized_daily = normalize_detector_input_ohlcv(
             features={"daily_ohlcv": daily_raw},
             timeframe="daily",
@@ -207,12 +210,16 @@ def _resolve_weekly_frame(
         warnings.extend(normalized_daily.warnings)
         if not normalized_daily.prerequisites_ok or normalized_daily.frame is None:
             return None, tuple(warnings)
-        if has_incomplete_last_period(normalized_daily.frame.index, rule="W-FRI"):
+        market = detector_input.features.get("market")
+        if has_incomplete_last_period(
+            normalized_daily.frame.index, rule="W-FRI", market=market
+        ):
             warnings.append("incomplete_current_week_excluded_from_weekly_resample")
         resampled = resample_ohlcv(
             normalized_daily.frame,
             rule="W-FRI",
             exclude_incomplete_last_period=True,
+            market=market,
         )
         warnings.append("weekly_ohlcv_resampled_from_daily")
         return resampled, tuple(warnings)

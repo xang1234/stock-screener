@@ -36,6 +36,22 @@ logger = logging.getLogger(__name__)
 _TRANSIENT_TYPES = (ConnectionError, TimeoutError, RateLimitTimeoutError)
 
 
+def _quarterly_growth(fundamentals: dict) -> dict:
+    eps_growth_qq = fundamentals.get('eps_growth_qq')
+    return {
+        # A reported 0% is real data; only a missing value falls back.
+        'eps_growth_qq': (
+            eps_growth_qq if eps_growth_qq is not None
+            else fundamentals.get('eps_growth_quarterly')
+        ),
+        'sales_growth_qq': fundamentals.get('sales_growth_qq'),
+        'eps_growth_yy': fundamentals.get('eps_growth_yy'),
+        'sales_growth_yy': fundamentals.get('sales_growth_yy'),
+        'recent_quarter_date': fundamentals.get('recent_quarter_date'),
+        'previous_quarter_date': fundamentals.get('previous_quarter_date'),
+    }
+
+
 class DataPreparationLayer:
     """
     Centralized data fetching for all screeners.
@@ -368,14 +384,7 @@ class DataPreparationLayer:
         # 4. Extract quarterly growth from fundamentals (consolidated cache)
         quarterly_growth = None
         if requirements.needs_quarterly_growth and fundamentals:
-            quarterly_growth = {
-                'eps_growth_qq': fundamentals.get('eps_growth_qq') or fundamentals.get('eps_growth_quarterly'),
-                'sales_growth_qq': fundamentals.get('sales_growth_qq'),
-                'eps_growth_yy': fundamentals.get('eps_growth_yy'),
-                'sales_growth_yy': fundamentals.get('sales_growth_yy'),
-                'recent_quarter_date': fundamentals.get('recent_quarter_date'),
-                'previous_quarter_date': fundamentals.get('previous_quarter_date'),
-            }
+            quarterly_growth = _quarterly_growth(fundamentals)
 
         # 5. Earnings history - no longer used (consolidated into fundamentals)
         # CANSLIM now uses eps_growth_yy from fundamentals instead
@@ -458,10 +467,11 @@ class DataPreparationLayer:
             allow_partial: If False, raise DataFetchError when any component fails.
             batch_only_prices / batch_only_fundamentals: No per-symbol fallback
                 fetch for symbols the bulk read did not return.
-            cache_only: The bulk per-stock price read does not call a
-                provider either (see ``PriceCacheService.get_many``). The
-                benchmark lookup below still can; manual scans are refused
-                up front when it would need to (#455).
+            cache_only: Implies ``batch_only_prices``, and the bulk per-stock
+                price read does not call a provider either (see
+                ``PriceCacheService.get_many``). The benchmark lookup below
+                still can; manual scans are refused up front when it would
+                need to (#455).
 
         Returns:
             Dict mapping symbols to their StockData objects
@@ -536,7 +546,7 @@ class DataPreparationLayer:
             price_data = cached_prices.get(symbol)
 
             if price_data is None or price_data.empty:
-                if batch_only_prices:
+                if batch_only_prices or cache_only:
                     fetch_errors["price_data"] = "No price data returned from batch-only price path"
                     price_data = pd.DataFrame()
                 else:
@@ -581,14 +591,7 @@ class DataPreparationLayer:
             # Extract quarterly growth from fundamentals (consolidated cache)
             quarterly_growth = None
             if requirements.needs_quarterly_growth and fundamentals:
-                quarterly_growth = {
-                    'eps_growth_qq': fundamentals.get('eps_growth_qq') or fundamentals.get('eps_growth_quarterly'),
-                    'sales_growth_qq': fundamentals.get('sales_growth_qq'),
-                    'eps_growth_yy': fundamentals.get('eps_growth_yy'),
-                    'sales_growth_yy': fundamentals.get('sales_growth_yy'),
-                    'recent_quarter_date': fundamentals.get('recent_quarter_date'),
-                    'previous_quarter_date': fundamentals.get('previous_quarter_date'),
-                }
+                quarterly_growth = _quarterly_growth(fundamentals)
 
             # Earnings history - no longer used (consolidated into fundamentals)
             # CANSLIM now uses eps_growth_yy from fundamentals instead

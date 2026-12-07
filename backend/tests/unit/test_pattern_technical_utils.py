@@ -4,11 +4,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from app.analysis.patterns import technicals
 from app.analysis.patterns.technicals import (
     at_new_high,
     average_true_range,
     bollinger_band_width_percent,
     detect_swings,
+    has_incomplete_last_period,
     resample_ohlcv,
     rolling_at_new_high,
     rolling_linear_regression,
@@ -58,6 +60,73 @@ def test_resample_ohlcv_weekly_aggregates_correctly():
     assert weekly.iloc[0]["Low"] == 9
     assert weekly.iloc[0]["Close"] == pytest.approx(12.8)
     assert weekly.iloc[0]["Volume"] == 600
+
+
+def _daily_bars_ending(end: str, periods: int, tz: str | None = None) -> pd.DataFrame:
+    index = pd.bdate_range(end=end, periods=periods, tz=tz)
+    return pd.DataFrame(
+        {
+            "Open": np.full(periods, 100.0),
+            "High": np.full(periods, 101.0),
+            "Low": np.full(periods, 99.0),
+            "Close": np.full(periods, 100.0),
+            "Volume": np.full(periods, 1_000.0),
+        },
+        index=index,
+    )
+
+
+# Friday 2026-03-20 is Japan's Vernal Equinox holiday; NYSE trades that day.
+_JP_VERNAL_EQUINOX_THURSDAY = "2026-03-19"
+
+
+@pytest.mark.parametrize("tz", [None, "Asia/Tokyo"])
+def test_jp_holiday_week_ending_thursday_is_complete_on_the_jp_calendar(tz):
+    frame = _daily_bars_ending(_JP_VERNAL_EQUINOX_THURSDAY, periods=14, tz=tz)
+
+    assert has_incomplete_last_period(frame.index, rule="W-FRI", market="JP") is False
+    assert has_incomplete_last_period(frame.index, rule="W-FRI", market="US") is True
+    assert has_incomplete_last_period(frame.index, rule="W-FRI") is True
+
+    jp_weekly = resample_ohlcv(frame, exclude_incomplete_last_period=True, market="JP")
+    us_weekly = resample_ohlcv(frame, exclude_incomplete_last_period=True, market="US")
+    assert len(jp_weekly) == 3
+    assert jp_weekly.index[-1].date().isoformat() == "2026-03-20"
+    assert jp_weekly.iloc[-1]["Volume"] == 4_000.0
+    assert len(us_weekly) == 2
+
+
+def test_scheduled_sessions_in_period_follows_the_market_calendar():
+    thursday = _daily_bars_ending(_JP_VERNAL_EQUINOX_THURSDAY, periods=4).index
+    wednesday = _daily_bars_ending("2026-03-18", periods=3).index
+
+    assert technicals.scheduled_sessions_in_period(thursday, rule="W-FRI", market="JP") == 4
+    assert technicals.scheduled_sessions_in_period(wednesday, rule="W-FRI", market="JP") == 4
+    assert technicals.scheduled_sessions_in_period(thursday, rule="W-FRI", market="US") == 5
+    assert technicals.scheduled_sessions_in_period(thursday, rule="W-FRI") == 5
+
+
+def test_scheduled_sessions_in_period_is_none_without_a_schedule():
+    # Shanghai is closed all week for the 2026 Spring Festival.
+    spring_festival = pd.DatetimeIndex(["2026-02-18"])
+    # Past every market's verified calendar coverage.
+    unverified = pd.DatetimeIndex(["2035-06-05"])
+
+    assert technicals.scheduled_sessions_in_period(pd.DatetimeIndex([]), market="JP") is None
+    assert technicals.scheduled_sessions_in_period(spring_festival, market="CN") is None
+    assert technicals.scheduled_sessions_in_period(unverified, market="JP") is None
+    assert has_incomplete_last_period(unverified, rule="W-FRI", market="JP") is True
+
+
+def test_unknown_market_or_exchange_raises_value_error():
+    index = _daily_bars_ending(_JP_VERNAL_EQUINOX_THURSDAY, periods=4).index
+
+    with pytest.raises(ValueError):
+        has_incomplete_last_period(index, rule="W-FRI", market="ZZ")
+    with pytest.raises(ValueError):
+        technicals.scheduled_sessions_in_period(index, market="ZZ")
+    with pytest.raises(ValueError):
+        technicals.scheduled_sessions_in_period(index, exchange="NOT_AN_EXCHANGE")
 
 
 def test_true_range_percent_returns_expected_series():

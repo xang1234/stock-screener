@@ -8,7 +8,9 @@ to existing modules in ``app.analysis.patterns``.
 from __future__ import annotations
 
 import logging
+import math
 import time
+from collections.abc import Mapping
 from typing import Any, Dict, Optional
 
 import pandas as pd
@@ -34,6 +36,7 @@ from app.analysis.patterns.policy import (
     setup_engine_weekly_bars,
 )
 from app.analysis.patterns.readiness import compute_breakout_readiness_features
+from app.analysis.patterns.technicals import scheduled_sessions_in_period
 from app.domain.scanning.opportunity_state import normalize_event_date
 from app.scanners.base_screener import (
     BaseStockScreener,
@@ -49,6 +52,7 @@ from app.scanners.criteria.rs_resolution import (
 from app.scanners.criteria.stage_analysis import quick_stage_check
 from app.scanners.screener_registry import register_screener
 from app.scanners.setup_engine_scanner import build_setup_engine_payload
+from app.services.fx_service import default_currency_for_market
 
 logger = logging.getLogger(__name__)
 
@@ -131,7 +135,7 @@ class SetupEngineScanner(BaseStockScreener):
         price_data = data.price_data
 
         # 2. Resample daily → weekly
-        weekly_data = setup_engine_weekly_bars(price_data)
+        weekly_data = setup_engine_weekly_bars(price_data, market=data.market)
 
         # 3. Count bars
         daily_bars = len(price_data)
@@ -152,6 +156,9 @@ class SetupEngineScanner(BaseStockScreener):
             weekly_bars=weekly_bars,
             benchmark_bars=benchmark_bars,
             current_week_sessions=current_week_sessions,
+            expected_current_week_sessions=scheduled_sessions_in_period(
+                price_data.index, rule="W-FRI", market=data.market
+            ),
         )
 
         # 7. If policy says insufficient, skip aggregator but still build payload
@@ -172,15 +179,18 @@ class SetupEngineScanner(BaseStockScreener):
         )
 
         # 9. Construct detector input (both daily AND weekly OHLCV)
+        features: Dict[str, Any] = {
+            "daily_ohlcv": prenormalize_ohlcv(price_data, timeframe="daily"),
+            "weekly_ohlcv": prenormalize_ohlcv(weekly_data, timeframe="weekly"),
+        }
+        if data.market:
+            features["market"] = data.market
         detector_input = PatternDetectorInput(
             symbol=symbol,
             timeframe="daily",
             daily_bars=daily_bars,
             weekly_bars=weekly_bars,
-            features={
-                "daily_ohlcv": prenormalize_ohlcv(price_data, timeframe="daily"),
-                "weekly_ohlcv": prenormalize_ohlcv(weekly_data, timeframe="weekly"),
-            },
+            features=features,
         )
 
         prep_ms = (time.perf_counter() - t_prep) * 1000.0
@@ -232,9 +242,7 @@ class SetupEngineScanner(BaseStockScreener):
         )
 
         # 13. Compute operational invalidation flags
-        dollar_volume = price_data["Close"] * price_data["Volume"]
-        adtv_series = dollar_volume.rolling(50, min_periods=50).mean()
-        adtv_usd = float(adtv_series.iloc[-1]) if not pd.isna(adtv_series.iloc[-1]) else None
+        adtv_usd = _compute_adtv_usd(price_data, data)
 
         event_date = normalize_event_date(
             data.next_earnings_date,
@@ -440,6 +448,58 @@ class SetupEngineScanner(BaseStockScreener):
             details={"setup_engine": payload, "reason": reason},
             screener_name="setup_engine",
         )
+
+
+def _compute_adtv_usd(price_data: pd.DataFrame, data: StockData) -> float | None:
+    """50-day average daily traded value in USD; None when it has no USD price.
+
+    A non-USD stock converts its native value with the stored ``fx_metadata``
+    rate, else falls back to the stored ``adv_usd``. Without either it stays
+    None: a native-currency figure must never meet the USD liquidity floor.
+    """
+    fundamentals = data.fundamentals or {}
+    currency = (
+        _currency_code(data.currency)
+        or _currency_code(fundamentals.get("currency"))
+        or default_currency_for_market(data.market)
+    )
+    traded_value = price_data["Close"] * price_data["Volume"]
+    native = traded_value.rolling(50, min_periods=50).mean().iloc[-1]
+    native_adtv = None if pd.isna(native) else float(native)
+    if currency == "USD":
+        return native_adtv
+
+    fx_metadata = fundamentals.get("fx_metadata")
+    fx = fx_metadata if isinstance(fx_metadata, Mapping) else {}
+    fx_currency = _currency_code(fx.get("from_currency"))
+    rate = _finite_float(fx.get("rate"))
+    if (
+        native_adtv is not None
+        and fx_currency == currency
+        and _currency_code(fx.get("to_currency")) == "USD"
+        and rate is not None
+        and rate > 0
+    ):
+        return native_adtv * rate
+
+    adv_usd = _finite_float(fundamentals.get("adv_usd"))
+    if adv_usd is not None and adv_usd >= 0 and fx_currency in ("", currency):
+        return adv_usd
+    return None
+
+
+def _currency_code(value: object) -> str:
+    return str(value or "").strip().upper()
+
+
+def _finite_float(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _count_current_week_sessions(price_data: pd.DataFrame) -> int:

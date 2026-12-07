@@ -201,13 +201,35 @@ def test_custom_is_gated_only_when_it_filters_on_the_overall_rating():
     assert open_["screeners_run"] == ["custom"]
 
 
-def test_a_stock_absent_from_the_run_still_fails_closed():
-    result = _scan("GAP", 300, ["minervini", "ipo"], NO_VCP)
+def test_a_stock_absent_from_the_run_fails_closed_for_screeners_that_need_rs():
+    result = _scan("GAP", 300, ["minervini", "canslim"], NO_VCP)
 
     assert result["rating"] == "Insufficient Data"
-    assert result["unavailable_screeners"] == ["minervini", "ipo"]
+    assert result["unavailable_screeners"] == ["minervini", "canslim"]
     assert "Canonical RS is unavailable" in result["reason"]
     assert _rs_fields(result) == (None, None, None, None)
+
+
+def test_a_stock_absent_from_the_run_is_still_scored_by_screeners_without_rs():
+    result = _scan("GAP", 300, ["minervini", "ipo", "volume_breakthrough"], NO_VCP)
+
+    assert result["result_status"] == "ok"
+    assert result["screeners_run"] == ["ipo", "volume_breakthrough"]
+    assert result["unavailable_screeners"] == ["minervini"]
+    assert _rs_fields(result) == (None, None, None, None)
+    # The shared context is still built, so RS-line leadership is reported.
+    assert result["rs_line_new_high"] is True
+
+
+def test_custom_on_a_stock_absent_from_the_run_is_gated_only_by_an_rs_filter():
+    gated = _scan("GAP", 300, ["custom"], {"custom_filters": {"rs_rating_min": 80}})
+    open_ = _scan("GAP", 300, ["custom"], {"custom_filters": {"price_min": 5}})
+
+    assert gated["rating"] == "Insufficient Data"
+    assert gated["unavailable_screeners"] == ["custom"]
+    assert "Canonical RS is unavailable" in gated["reason"]
+    assert open_["result_status"] == "ok"
+    assert open_["screeners_run"] == ["custom"]
 
 
 def test_an_eligible_stock_keeps_its_full_ratings():

@@ -6,12 +6,18 @@ All helpers are pure, deterministic, and assume chronological input
 
 from __future__ import annotations
 
+from datetime import date
 from functools import lru_cache
 from typing import Literal
 
 import numpy as np
 import pandas as pd
 import pandas_market_calendars as mcal
+
+from app.services.market_calendar_service import (
+    CalendarCoverageExpired,
+    MarketCalendarService,
+)
 
 
 def _require_datetime_index(df: pd.DataFrame) -> None:
@@ -33,6 +39,7 @@ def resample_ohlcv(
     rule: str = "W-FRI",
     exclude_incomplete_last_period: bool = False,
     exchange: str = "NYSE",
+    market: str | None = None,
     open_col: str = "Open",
     high_col: str = "High",
     low_col: str = "Low",
@@ -65,6 +72,7 @@ def resample_ohlcv(
         ordered.index,
         rule=rule,
         exchange=exchange,
+        market=market,
     ):
         out = out.iloc[:-1]
     return out
@@ -75,58 +83,95 @@ def has_incomplete_last_period(
     *,
     rule: str,
     exchange: str = "NYSE",
+    market: str | None = None,
 ) -> bool:
-    """Return True when latest bar is before the last scheduled session in period."""
+    """Return True when latest bar is before the last scheduled session in period.
+
+    Weekly sessions come from ``market``'s calendar when given, else ``exchange``'s.
+    """
     if not isinstance(index, pd.DatetimeIndex):
         raise ValueError("index must be a DatetimeIndex")
     if len(index) == 0:
         return False
 
-    normalized_index = _to_utc_naive(index)
-    last_ts = normalized_index.max()
+    last_day = _to_naive_wall_time(index).max().normalize()
 
-    # Exchange-aware path for weekly bars prevents false "incomplete" flags on
+    # Calendar-aware path for weekly bars prevents false "incomplete" flags on
     # holiday-shortened weeks where Friday has no trading session.
     if str(rule).startswith("W-"):
-        period = last_ts.to_period(rule)
-        period_start = period.start_time.normalize()
-        period_end = period.end_time.normalize()
-        expected_last_session = _last_scheduled_session(
-            str(exchange),
-            period_start.date().isoformat(),
-            period_end.date().isoformat(),
-        )
-        if expected_last_session is not None:
-            return last_ts.normalize() < expected_last_session
+        sessions = _sessions_in_period(last_day, rule, exchange, market)
+        if sessions:
+            return last_day < sessions[-1]
 
-        # Defensive fallback when schedule is unexpectedly empty.
-        return last_ts.normalize() < period_end
+    # Without a schedule, the period's last calendar day is the one to reach.
+    return last_day < last_day.to_period(rule).end_time.normalize()
 
-    period_end = last_ts.to_period(rule).end_time
-    if period_end.tzinfo is not None:
-        period_end = period_end.tz_convert("UTC").tz_localize(None)
-    return last_ts.normalize() < period_end.normalize()
+
+def scheduled_sessions_in_period(
+    index: pd.DatetimeIndex,
+    *,
+    rule: str = "W-FRI",
+    exchange: str = "NYSE",
+    market: str | None = None,
+) -> int | None:
+    """Scheduled sessions in the period holding the latest bar; None when unknown.
+
+    Sessions come from ``market``'s calendar when given, else ``exchange``'s.
+    """
+    if not isinstance(index, pd.DatetimeIndex):
+        raise ValueError("index must be a DatetimeIndex")
+    if len(index) == 0:
+        return None
+    last_day = _to_naive_wall_time(index).max().normalize()
+    return len(_sessions_in_period(last_day, rule, exchange, market)) or None
+
+
+def _sessions_in_period(
+    day: pd.Timestamp,
+    rule: str,
+    exchange: str,
+    market: str | None,
+) -> tuple[pd.Timestamp, ...]:
+    period = day.to_period(rule)
+    normalized_market = (market or "").strip().upper() or None
+    return _scheduled_sessions(
+        str(exchange).strip().upper(),
+        normalized_market,
+        period.start_time.date(),
+        period.end_time.date(),
+    )
 
 
 @lru_cache(maxsize=256)
-def _last_scheduled_session(
+def _scheduled_sessions(
     exchange: str,
-    start_date: str,
-    end_date: str,
-) -> pd.Timestamp | None:
-    """Last scheduled session in ``[start_date, end_date]``, or None if none.
+    market: str | None,
+    start: date,
+    end: date,
+) -> tuple[pd.Timestamp, ...]:
+    """Scheduled sessions in ``[start, end]``; empty when the calendar has none.
 
-    Every symbol in a scan asks about the same week, and building the exchange
-    schedule costs ~5ms, so the answer is memoized per (exchange, period).
+    Every symbol in a scan asks about the same week, and building a schedule
+    costs ~5ms, so the answer is memoized per (calendar, period).
     """
+    if market:
+        try:
+            days = _market_calendar().trading_days(market, start, end)
+        except CalendarCoverageExpired:
+            # A period past the market's verified calendar (e.g. the week
+            # spanning New Year before next year's manifest ships) is unknown.
+            return ()
+        return tuple(pd.Timestamp(day) for day in days)
     schedule = _get_exchange_calendar(exchange).schedule(
-        start_date=start_date,
-        end_date=end_date,
+        start_date=start.isoformat(),
+        end_date=end.isoformat(),
     )
-    if schedule.empty:
-        return None
-    scheduled_dates = _to_utc_naive(pd.DatetimeIndex(schedule.index))
-    return scheduled_dates.max().normalize()
+    return tuple(_to_naive_wall_time(pd.DatetimeIndex(schedule.index)).normalize())
+
+
+@lru_cache(maxsize=1)
+def _market_calendar() -> MarketCalendarService:
+    return MarketCalendarService(use_shared_cache=False)
 
 
 @lru_cache(maxsize=4)
@@ -134,14 +179,15 @@ def _get_exchange_calendar(exchange: str):
     exchange_name = str(exchange).upper()
     try:
         return mcal.get_calendar(exchange_name)
-    except Exception as exc:  # pragma: no cover - defensive bad input path
+    except Exception as exc:
         raise ValueError(f"Unsupported exchange calendar: {exchange}") from exc
 
 
-def _to_utc_naive(index: pd.DatetimeIndex) -> pd.DatetimeIndex:
+def _to_naive_wall_time(index: pd.DatetimeIndex) -> pd.DatetimeIndex:
+    """Drop the timezone but keep each bar's local date (its session day)."""
     if index.tz is None:
         return index
-    return index.tz_convert("UTC").tz_localize(None)
+    return index.tz_localize(None)
 
 
 def true_range(

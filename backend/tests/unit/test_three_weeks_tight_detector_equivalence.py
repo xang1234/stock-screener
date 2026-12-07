@@ -589,3 +589,52 @@ def _reference_find_tight_runs(
         )
     )
     return runs
+
+
+@pytest.mark.parametrize("tz", [None, "Asia/Tokyo"])
+@pytest.mark.parametrize(
+    "market, expected_weeks, expect_exclusion_warning",
+    [("JP", 12, False), (None, 11, True)],
+)
+def test_daily_fallback_resamples_on_the_market_calendar(
+    monkeypatch: pytest.MonkeyPatch,
+    tz: str | None,
+    market: str | None,
+    expected_weeks: int,
+    expect_exclusion_warning: bool,
+) -> None:
+    """Japan's Vernal Equinox Friday (2026-03-20) completes the week on Thursday.
+
+    NYSE trades that Friday, so without the market the Mon-Thu week is dropped.
+    """
+    index = pd.bdate_range(end="2026-03-19", periods=59, tz=tz)  # 11 full weeks + Mon-Thu
+    daily = pd.DataFrame(
+        {"Open": 100.0, "High": 101.0, "Low": 99.0, "Close": 100.0, "Volume": 1_000.0},
+        index=index,
+    )
+    received: list[pd.DataFrame] = []
+
+    def capture(weekly, parameters, *, limit=None):
+        received.append(weekly)
+        return []
+
+    monkeypatch.setattr(three_weeks_tight_module, "_find_tight_runs", capture)
+    features: dict[str, object] = {"daily_ohlcv": daily}
+    if market is not None:
+        features["market"] = market
+
+    result = three_weeks_tight_module.ThreeWeeksTightDetector().detect(
+        PatternDetectorInput(
+            symbol="7203",
+            timeframe="daily",
+            daily_bars=len(daily),
+            weekly_bars=0,
+            features=features,
+        ),
+        PARAMS,
+    )
+
+    assert [len(weekly) for weekly in received] == [expected_weeks]
+    assert (
+        "incomplete_current_week_excluded_from_weekly_resample" in result.warnings
+    ) is expect_exclusion_warning

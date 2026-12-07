@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import logging
 import threading
+import time
 
 from ..config import settings
 
@@ -66,6 +67,7 @@ def keep_leases_alive(
     renewals: Sequence[tuple[str, Callable[[], bool]]],
     *,
     interval_seconds: float | None = None,
+    ttl_seconds: float | None = None,
 ) -> Iterator[threading.Event]:
     """Run each ``(name, renew)`` every interval until the block exits.
 
@@ -75,7 +77,9 @@ def keep_leases_alive(
     running, a lost lease is dropped and logged, and the yielded event is set
     to signal the loss to the task. The task is not interrupted here; commits
     are rejected by ``workload_fence`` instead, which also covers a write
-    already in flight. Redis errors are logged and retried on the next beat.
+    already in flight. Redis errors are logged and retried on the next beat
+    until a lease has gone unconfirmed for one TTL (``ttl_seconds``, default
+    ``lease_ttl_seconds()``); by then its key has expired, so it is lost.
     """
     lost_event = threading.Event()
     if not renewals:
@@ -85,21 +89,31 @@ def keep_leases_alive(
     interval = (
         lease_renew_interval_seconds() if interval_seconds is None else interval_seconds
     )
+    ttl = lease_ttl_seconds() if ttl_seconds is None else ttl_seconds
     stop = threading.Event()
     active = list(renewals)
+    # Start of each lease's last confirmed renewal. Redis reset its TTL no
+    # earlier, so timing from here errs toward declaring the lease lost.
+    confirmed_at: dict[tuple[str, Callable[[], bool]], float] = {}
 
     def renew_all(*, errors_lose_lease: bool = False) -> list[str]:
         lost: list[str] = []
         for entry in tuple(active):
             name, renew = entry
+            attempted_at = time.monotonic()
             try:
                 held = renew()
             except Exception:
                 logger.warning("Lease renewal failed for %s", name, exc_info=True)
-                if not errors_lose_lease:
+                if (
+                    not errors_lose_lease
+                    and time.monotonic() - confirmed_at[entry] < ttl
+                ):
                     continue
                 held = False
-            if not held:
+            if held:
+                confirmed_at[entry] = attempted_at
+            else:
                 logger.error(
                     "Lease %s is no longer held by this task; stopped renewing",
                     name,
@@ -109,7 +123,11 @@ def keep_leases_alive(
         return lost
 
     def beat() -> None:
-        while active and not stop.wait(interval):
+        while active:
+            earliest_expiry = min(confirmed_at[entry] + ttl for entry in active)
+            wait_for = min(interval, max(0.0, earliest_expiry - time.monotonic()))
+            if stop.wait(wait_for):
+                return
             if renew_all():
                 lost_event.set()
 
