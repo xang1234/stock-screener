@@ -1180,6 +1180,7 @@ def test_get_many_rejects_partial_db_bar_marked_by_legacy_fetch_meta(session_fac
             return datetime(2026, 7, 3, 10, 0, tzinfo=tz)
 
     monkeypatch.setattr(module, "datetime", _PinnedDatetime)
+    monkeypatch.setattr(module, "get_bulk_redis_client", lambda: None)
     _store_hk_prices(session_factory, "0700.HK", date(2026, 7, 3))
     # Verify the DB fixture itself is fresh and readable without the legacy partial marker.
     baseline_service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), _DictRedis())
@@ -1618,9 +1619,12 @@ def test_real_redis_bundle_import_evicts_unchanged_ahead_recent_breaking_infligh
                     original_commit()
                     # Delta commits D+1 and reads R0 BEFORE bundle invalidation runs.
                     price_cache._store_batch_in_database({"RACE1": top_up})
-                    staged["merged"], staged["expected_raw"], staged["expected_lineage"] = (
-                        price_cache._extend_cached_frames({"RACE1": top_up})
-                    )
+                    (
+                        staged["merged"],
+                        staged["expected_raw"],
+                        staged["expected_lineage"],
+                        staged["validated_revisions"],
+                    ) = price_cache._extend_cached_frames({"RACE1": top_up})
 
                 db.commit = _commit_then_delta_reads_before_invalidation
                 bundle_service.import_daily_price_bundle(
@@ -1633,7 +1637,10 @@ def test_real_redis_bundle_import_evicts_unchanged_ahead_recent_breaking_infligh
 
             # Now the in-flight delta CAS runs and MUST conflict instead of writing stale 1.0.
             written, conflicted = price_cache._write_delta_merged_frames(
-                staged["merged"], staged["expected_raw"], staged["expected_lineage"]
+                staged["merged"],
+                staged["expected_raw"],
+                staged["expected_lineage"],
+                validated_revisions=staged["validated_revisions"],
             )
             assert written == 0
             assert conflicted == ["RACE1"]
@@ -1653,6 +1660,7 @@ def test_get_many_cached_only_fresh_respects_legacy_four_part_fetch_meta_for_all
             return datetime(2026, 7, 3, 21, 0, tzinfo=tz)
 
     monkeypatch.setattr(module, "datetime", _PinnedDatetime)
+    monkeypatch.setattr(module, "get_bulk_redis_client", lambda: None)
     dates = pd.bdate_range("2026-04-01", "2026-07-03")
     with session_factory() as db:
         if db.query(StockUniverse).filter_by(symbol="0005.HK").first() is None:
@@ -1765,6 +1773,7 @@ def test_unusable_canonical_fetch_meta_falls_back_to_legacy_across_all_readers(
             return 0, [k for k in self.values if fnmatch.fnmatchcase(k, match)]
 
     monkeypatch.setattr(module, "datetime", _PinnedDatetime)
+    monkeypatch.setattr(module, "get_bulk_redis_client", lambda: None)
     _store_hk_prices(session_factory, "0700.HK", date(2026, 7, 3))
     legacy_partial = json.dumps({"fetch_timestamp": "2026-07-03T04:00:00+00:00", "market": "HK"})
 
@@ -1976,6 +1985,268 @@ def test_delta_merge_forces_5y_reread_on_unobserved_bundle_repair_or_committed_b
 
     stored_basis = decode_frame(redis.values["price:BASIS1:recent"])
     assert float(stored_basis.iloc[0]["Close"]) == pytest.approx(50.0)  # Repaired 50-basis prefix, not mixed 100+50!
+
+
+def test_stale_scan_uses_canonical_metadata_market_when_universe_lookup_fails(session_factory):
+    import fnmatch
+
+    class _GlobRedis(_DictRedis):
+        def scan(self, cursor, match=None, count=None):
+            return 0, [k for k in self.values if fnmatch.fnmatchcase(k, match)]
+
+    # 2026-07-03 is a US holiday and an HK trading day; 04:00 UTC is mid-session in HK.
+    # With an empty universe lookup result, canonical metadata's "market": "HK" must still
+    # judge 0700.HK by the HK calendar so it is flagged stale after the HK close.
+    redis = _GlobRedis(
+        {
+            "price:0700.HK:fetch_meta": json.dumps(
+                {"fetch_timestamp": "2026-07-03T04:00:00+00:00", "market": "HK"}
+            )
+        }
+    )
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 12, 0)), redis)
+    service._lookup_active_markets = lambda _symbols: {}
+    assert service.get_stale_intraday_symbols() == ["0700.HK"]
+
+
+def test_get_fetch_metadata_falls_back_to_legacy_on_canonical_wrongtype(session_factory):
+    class _WrongTypeRedis(_DictRedis):
+        def get(self, key):
+            if key == "price:0700.HK:fetch_meta":
+                raise RedisResponseError("WRONGTYPE Operation against a key holding the wrong kind of value")
+            return super().get(key)
+
+    legacy = json.dumps({"fetch_timestamp": "2026-07-03T04:00:00+00:00", "market": "HK"})
+    redis = _WrongTypeRedis({"price:HK:0700.HK:fetch_meta": legacy})
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 12, 0)), redis)
+
+    meta = service._get_fetch_metadata("0700.HK", market="HK")
+    assert meta == {"fetch_timestamp": "2026-07-03T04:00:00+00:00", "market": "HK"}
+
+
+def test_delta_publish_and_reread_do_not_stamp_or_overwrite_newer_bundle_revision(
+    session_factory, monkeypatch
+):
+    from app.models.app_settings import AppSetting
+    from app.services.daily_price_bundle_contract import daily_price_sync_state_key
+    from app.services.price_cache_service import _COVERAGE_ATTR
+
+    dates = pd.bdate_range("2025-01-02", "2026-07-03")
+    bundle_dates = dates[:-1]
+    cached_df = pd.DataFrame(
+        {"Open": 10.0, "High": 11.0, "Low": 9.0, "Close": 10.0, "Adj Close": 1.0, "Volume": 100},
+        index=bundle_dates,
+    )
+    cached_df.attrs[_COVERAGE_ATTR] = 1825
+
+    with session_factory() as db:
+        db.add(StockUniverse(symbol="REV1", market="US", exchange="NASDAQ", is_active=True, status="active"))
+        db.add(
+            AppSetting(
+                key=daily_price_sync_state_key("US"),
+                value=json.dumps({"source_revision": "rev-0"}),
+            )
+        )
+        db.add_all(
+            [
+                StockPrice(
+                    symbol="REV1",
+                    date=day.date(),
+                    open=10.0,
+                    high=11.0,
+                    low=9.0,
+                    close=10.0,
+                    adj_close=1.0,
+                    volume=100,
+                )
+                for day in bundle_dates
+            ]
+        )
+        db.commit()
+
+    redis = _DictRedis(
+        {
+            "price:REV1:recent": encode_frame(cached_df),
+            "price:REV1:fetch_meta": json.dumps(
+                {"fetch_timestamp": "2026-07-02T21:00:00+00:00", "market": "US", "bundle_revision": "rev-0"}
+            ),
+        }
+    )
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 21, 0)), redis)
+    top_up = pd.DataFrame(
+        {"Open": [10.0, 10.5], "High": [11.0, 11.5], "Low": [9.0, 9.5], "Close": [10.0, 10.5], "Adj Close": [1.0, 1.05], "Volume": [100, 120]},
+        index=dates[-2:],
+    )
+    service._store_batch_in_database({"REV1": top_up})
+    merged, exp_raw, exp_lineage, validated_revs = service._extend_cached_frames({"REV1": top_up})
+    assert "REV1" in merged
+    assert validated_revs["REV1"] == "rev-0"
+
+    # Bundle commits rev-1 between _extend_cached_frames and _write_delta_merged_frames.
+    with session_factory() as db:
+        db.query(AppSetting).filter_by(key=daily_price_sync_state_key("US")).update(
+            {"value": json.dumps({"source_revision": "rev-1"})}
+        )
+        db.commit()
+
+    written, conflicted = service._write_delta_merged_frames(
+        merged, exp_raw, exp_lineage, validated_revisions=validated_revs
+    )
+    assert written == 0
+    assert conflicted == ["REV1"]
+
+    # Also verify store_refreshed_batch skips publishing a 5y reread if bundle revision
+    # advances while _get_many_from_database is reading pre-repair history.
+    redis.values.clear()
+    original_get_db = service._get_many_from_database
+
+    def _bump_rev_during_5y_read(symbols, period, *args, **kwargs):
+        result = original_get_db(symbols, period, *args, **kwargs)
+        if period == "5y":
+            with session_factory() as db:
+                db.query(AppSetting).filter_by(key=daily_price_sync_state_key("US")).update(
+                    {"value": json.dumps({"source_revision": "rev-2"})}
+                )
+                db.commit()
+        return result
+
+    service._get_many_from_database = _bump_rev_during_5y_read
+    service.store_refreshed_batch({"REV1": top_up}, period="7d")
+    assert "price:REV1:recent" not in redis.values
+
+
+def test_midday_boundary_bar_matches_between_recent_window_and_prefix_count(
+    session_factory, monkeypatch
+):
+    import app.services.price_cache_service as module
+
+    class _NoonDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 7, 3, 12, 0, tzinfo=tz)
+
+    monkeypatch.setattr(module, "datetime", _NoonDatetime)
+    boundary_date = date(2026, 7, 3) - pd.Timedelta(days=PriceCacheService.RECENT_DAYS)
+    dates = pd.bdate_range(boundary_date, date(2026, 7, 3))
+    # Ensure the exact boundary_date itself is in the frame (midnight timestamp).
+    if pd.Timestamp(boundary_date) not in dates:
+        dates = pd.DatetimeIndex([pd.Timestamp(boundary_date), *dates])
+    history = pd.DataFrame(
+        {"Open": 10.0, "High": 11.0, "Low": 9.0, "Close": 10.0, "Adj Close": 10.0, "Volume": 100},
+        index=dates[:-1],
+    )
+    with session_factory() as db:
+        db.add(StockUniverse(symbol="BOUND1", market="US", exchange="NASDAQ", is_active=True, status="active"))
+        db.add_all(
+            [
+                StockPrice(
+                    symbol="BOUND1",
+                    date=day.date(),
+                    open=10.0,
+                    high=11.0,
+                    low=9.0,
+                    close=10.0,
+                    adj_close=10.0,
+                    volume=100,
+                )
+                for day in dates[:-1]
+            ]
+        )
+        db.commit()
+
+    redis = _DictRedis()
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 12, 0)), redis)
+    service.store_batch_in_cache({"BOUND1": history}, also_store_db=False, period="5y", from_database=True)
+
+    db_periods: list[str] = []
+    real_get_db = service._get_many_from_database
+
+    def _spy_db(symbols, period, *args, **kwargs):
+        db_periods.append(period)
+        return real_get_db(symbols, period, *args, **kwargs)
+
+    service._get_many_from_database = _spy_db
+    top_up = pd.DataFrame(
+        {"Open": [10.0, 10.5], "High": [11.0, 11.5], "Low": [9.0, 9.5], "Close": [10.0, 10.5], "Adj Close": [10.0, 10.5], "Volume": [100, 120]},
+        index=dates[-2:],
+    )
+    service.store_refreshed_batch({"BOUND1": top_up}, period="7d")
+    # Exact boundary alignment means the 7d merge succeeds with zero 5y DB reread.
+    assert db_periods == ["7d"]
+
+
+def test_real_redis_atomic_uncertain_chunk_fallback_blocks_stale_overwrite(
+    session_factory, monkeypatch
+):
+    import shutil
+    import subprocess
+    import tempfile
+    import time
+    import redis as redis_pkg
+    import app.services.price_cache_service as module
+
+    redis_server = shutil.which("redis-server")
+    if redis_server is None:
+        pytest.skip("redis-server binary is not installed")
+
+    monkeypatch.setattr(module, "get_eastern_now", lambda: _utc(2026, 7, 3, 10, 0))
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="redis-") as sock_dir:
+        sock = f"{sock_dir}/r.sock"
+        server = subprocess.Popen(
+            [redis_server, "--port", "0", "--unixsocket", sock, "--save", "", "--appendonly", "no"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            conn = redis_pkg.Redis(unix_socket_path=sock)
+            for _ in range(50):
+                try:
+                    if conn.ping():
+                        break
+                except redis_pkg.ConnectionError:
+                    time.sleep(0.1)
+
+            # Wrap real Redis so pipeline.execute() fails once (marking ATOM1 uncertain),
+            # and a concurrent writer updates fetch_meta AFTER fallback's GET but BEFORE Lua CAS.
+            newer_meta = json.dumps({"fetch_timestamp": "2026-07-03T11:00:00+00:00", "market": "US"})
+
+            class _RacyRealRedis:
+                def __getattr__(self, name):
+                    return getattr(conn, name)
+
+                def pipeline(self):
+                    class _FailPipe:
+                        def setex(self, *a, **kw):
+                            return self
+
+                        def delete(self, *a, **kw):
+                            return self
+
+                        def execute(self):
+                            raise RuntimeError("pipeline timeout")
+
+                    return _FailPipe()
+
+                def get(self, key):
+                    val = conn.get(key)
+                    if key == "price:ATOM1:fetch_meta":
+                        # Concurrent writer publishes newer frame right after GET!
+                        conn.set("price:ATOM1:recent", b"newer-frame")
+                        conn.set("price:ATOM1:fetch_meta", newer_meta)
+                    return val
+
+            service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), _RacyRealRedis())
+            df = pd.DataFrame(
+                {"Open": [10.0], "High": [11.0], "Low": [9.0], "Close": [10.0], "Adj Close": [10.0], "Volume": [10]},
+                index=pd.DatetimeIndex(["2026-07-03"]),
+            )
+            written = service.store_batch_in_cache({"ATOM1": df}, also_store_db=False, market="US")
+            assert written == 0
+            assert conn.get("price:ATOM1:recent") == b"newer-frame"
+            assert conn.get("price:ATOM1:fetch_meta") == newer_meta.encode()
+        finally:
+            server.terminate()
+            server.wait()
 
 
 def test_store_batch_pipeline_failure_fallback_preserves_symbol_market_and_count(

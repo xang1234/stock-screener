@@ -184,25 +184,17 @@ def _valid_adjusted_prices_match_db(
         expected_md5 = hashlib.md5(expected_payload.encode("utf-8")).hexdigest()
         return db_md5 == expected_md5
 
-    blob = (
-        db.query(
-            func.group_concat(
-                StockPrice.symbol
-                + literal("|")
-                + cast(StockPrice.date, String)
-                + literal("|")
-                + func.printf("%.17g", StockPrice.adj_close),
-                literal("\n"),
-            )
-        )
+    db_rows = (
+        db.query(StockPrice.symbol, StockPrice.date, StockPrice.adj_close)
+        .prefix_with("/* panel_revalidate */")
         .filter(*filters)
-        .scalar()
+        .all()
     )
-    db_map: dict[tuple[str, date], float] = {}
-    if blob:
-        for line in blob.split("\n"):
-            symbol_str, date_str, price_str = line.split("|", 2)
-            db_map[(symbol_str, date.fromisoformat(date_str))] = float(price_str)
+    db_map = {
+        (row.symbol, row.date): float(row.adj_close)
+        for row in db_rows
+        if is_valid_adjusted_price(row.adj_close)
+    }
     return db_map == cached_slice
 
 

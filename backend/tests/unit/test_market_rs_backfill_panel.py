@@ -311,7 +311,7 @@ def test_backfill_loads_anchor_prices_in_bounded_chunks(db_session):
     row_loads = [
         s
         for s in statements
-        if "group_concat(" not in s.lower() and "string_agg(" not in s.lower()
+        if "/* panel_revalidate */" not in s.lower() and "string_agg(" not in s.lower()
     ]
     assert len(row_loads) == 2 + math.ceil(dates / 10)
 
@@ -433,3 +433,16 @@ def test_panel_detects_tiny_price_edit_and_same_transaction_updates(db_session):
     panel_second = loader.load(db_session, market=MARKET, as_of_date=day2, price_panel=panel)
     fresh_second = loader.load(db_session, market=MARKET, as_of_date=day2)
     assert panel_second == fresh_second
+
+    # Exact float64 round-trip on SQLite: 1.0000000000000002 must still match unchanged cache.
+    from app.services.market_rs_inputs import _valid_adjusted_prices_match_db
+
+    precise = 1.0000000000000002
+    row.adj_close = precise
+    db_session.commit()
+    assert _valid_adjusted_prices_match_db(
+        db_session, (REGULAR[0],), {day2}, {(REGULAR[0], day2): precise}
+    )
+    assert not _valid_adjusted_prices_match_db(
+        db_session, (REGULAR[0],), {day2}, {(REGULAR[0], day2): 1.0}
+    )

@@ -254,6 +254,10 @@ class PriceCacheFreshnessPolicy:
                     legacy_metas_by_symbol.setdefault(symbol, []).append(meta)
 
             resolved_meta_by_symbol: Dict[str, Dict] = dict(canonical_meta_by_symbol)
+            for symbol, canonical_meta in canonical_meta_by_symbol.items():
+                meta_market = canonical_meta.get("market")
+                if isinstance(meta_market, str) and meta_market.strip():
+                    fallback_market_by_symbol[symbol] = meta_market.strip().upper()
             for symbol, legacy_metas in legacy_metas_by_symbol.items():
                 if symbol not in resolved_meta_by_symbol:
                     newest = latest_fetch_metadata(legacy_metas)

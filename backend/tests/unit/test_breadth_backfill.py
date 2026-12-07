@@ -1484,3 +1484,36 @@ def test_evaluate_symbol_at_handles_empty_dataframe_without_key_error():
     assert evaluation.signals == SymbolBreadthSignals(eligibility=SymbolMetricEligibility())
     assert evaluation.daily_change_pct is None
     assert dict(evaluation.qualifying_values) == {}
+
+
+def test_regular_backfill_persists_aggregates_after_repeated_retention_expansion(monkeypatch):
+    from app.services.breadth.persistence import (
+        BreadthPersistence,
+        BreadthRetentionWindowExpanded,
+    )
+
+    db = _mover_backfill_db(_MOVER_SESSIONS[:3])
+    real_replace = BreadthPersistence._replace_retained_snapshots_without_commit
+
+    def _always_expand(self, snapshots, *, allowed_dates=None):
+        if allowed_dates is not None:
+            raise BreadthRetentionWindowExpanded(frozenset({_MOVER_SESSIONS[0]}))
+        return real_replace(self, snapshots, allowed_dates=allowed_dates)
+
+    monkeypatch.setattr(
+        BreadthPersistence,
+        "_replace_retained_snapshots_without_commit",
+        _always_expand,
+    )
+    price_cache = MagicMock()
+    price_cache.get_many_cached_only_fresh.return_value = dict.fromkeys(
+        _MOVERS, _mover_df(_MOVER_END)
+    )
+
+    result = BreadthCalculatorService(db, price_cache).backfill_range(
+        _MOVER_SESSIONS[0], _MOVER_SESSIONS[2], trading_dates=list(_MOVER_SESSIONS[:3])
+    )
+
+    assert result["processed"] == 3
+    assert db.query(MarketBreadth).count() == 3
+    assert db.query(MarketBreadthContributorSnapshot).count() == 0

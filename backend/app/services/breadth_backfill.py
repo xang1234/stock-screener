@@ -589,7 +589,15 @@ class BreadthBackfillExecutor:
                         )
                         contributor_metadata_available = False
                         retained_dates = None
-                        continue
+                        calculator.persistence.upsert_many(
+                            (canonical_by_date[value] for value in processed_dates),
+                            contributor_snapshots_by_date=None,
+                            duration_seconds_by_date={
+                                value: duration for value in processed_dates
+                            },
+                            retained_snapshot_dates=None,
+                        )
+                        break
                     try:
                         extra_dates = sorted(
                             d for d in exc.missing_dates if d in symbols_by_date
