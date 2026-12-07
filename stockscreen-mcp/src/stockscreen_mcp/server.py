@@ -658,9 +658,10 @@ def search_stocks(
     without its exchange suffix (SAP for SAP.DE, 7203 for 7203.T, 700 for 0700.HK), or no market.
 
     Matches rank exact tickers first, then ticker prefixes, then company names that start a word
-    with the query, then any substring; ties go to the higher rs_rating, then market_cap_usd. Each
-    match carries its market and that market's as_of_date, so pass both on to the other tools.
-    rs_rating is a percentile within its own market and does not compare across markets.
+    with the query, then any substring. Within one market ties go to higher rs_rating then
+    market_cap_usd; across markets ties go to market_cap_usd so rs_rating is never compared across
+    markets. Each match carries its market and that market's as_of_date, so pass both on to the
+    other tools. rs_rating is a percentile within its own market and does not compare across markets.
     """
     text = query.strip()
     if not text:
@@ -680,8 +681,7 @@ def search_stocks(
             {"market": code, "as_of_date": as_of_date, **_pick(entry, SEARCH_FIELDS)}
             for entry in search_rows(entries, text)
         ]
-    # ponytail: ranks the merged matches again, which is cheap since only matches are left.
-    ranked = search_rows(found, text) if len(codes) > 1 else found
+    ranked = search_rows(found, text, rank_by_rs=False) if len(codes) > 1 else found
     result = {
         "query": text,
         "markets_searched": codes,

@@ -874,6 +874,17 @@ async def test_search_stocks_in_one_market_ranks_names_by_rs_and_says_when_it_cu
     assert [m["symbol"] for m in result["matches"]] == ["CCC", "AAA"]
 
 
+async def test_cross_market_search_ranks_ties_by_market_cap_not_rs(fake_publish):
+    for slug, rs, cap in (("us", 99, 10e9), ("hk", 50, 500e9), ("au", 95, 1e9)):
+        for row in fake_publish.files[f"g/1/markets/{slug}/scan/chunks/chunk-0001.json"]["rows"]:
+            if row["symbol"] == "AAA":
+                row["rs_rating"], row["market_cap_usd"] = rs, cap
+
+    result = await call("search_stocks", query="aaa")
+
+    assert [m["market"] for m in result["matches"]] == ["HK", "US", "AU"]
+
+
 async def test_search_stocks_skips_markets_without_a_scan(fake_publish):
     del fake_publish.manifest["markets"]["AU"]["pages"]["scan"]
     fake_publish.manifest["markets"]["AU"]["features"]["scan"] = False

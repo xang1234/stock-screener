@@ -352,9 +352,9 @@ def _search_tier(entry: dict[str, Any], query: str) -> int | None:
     return None
 
 
-def search_rows(entries: list[dict[str, Any]], query: str) -> list[dict[str, Any]]:
-    """Entries whose symbol or company_name match query, best first: by tier, then rs_rating and
-    market_cap_usd descending with nulls last, then symbol."""
+def search_rows(entries: list[dict[str, Any]], query: str, *, rank_by_rs: bool = True) -> list[dict[str, Any]]:
+    """Entries whose symbol or company_name match query, best first: by tier, then optionally
+    rs_rating, then market_cap_usd descending with nulls last, then symbol and market."""
     query = query.strip()
     if not query:
         return []
@@ -364,7 +364,8 @@ def search_rows(entries: list[dict[str, Any]], query: str) -> list[dict[str, Any
         if tier is None:
             continue
         rs, cap = entry.get("rs_rating"), entry.get("market_cap_usd")
-        key = (tier, rs is None, -(rs or 0), cap is None, -(cap or 0), str(entry.get("symbol") or ""))
+        rs_key = (rs is None, -(rs or 0)) if rank_by_rs else ()
+        key = (tier, *rs_key, cap is None, -(cap or 0), str(entry.get("symbol") or ""), str(entry.get("market") or ""))
         ranked.append((key, entry))
     ranked.sort(key=lambda pair: pair[0])
     return [entry for _, entry in ranked]
