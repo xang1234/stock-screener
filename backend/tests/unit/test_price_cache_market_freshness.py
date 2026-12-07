@@ -1868,7 +1868,7 @@ def test_delta_merge_forces_5y_reread_on_unobserved_bundle_repair_or_committed_b
     session_factory, tmp_path
 ):
     from app.services.daily_price_bundle_service import DailyPriceBundleService
-    from app.services.price_cache_service import _COVERAGE_ATTR
+    from app.services.price_cache_service import _BUNDLE_REVISION_ATTR, _COVERAGE_ATTR
 
     dates = pd.bdate_range("2025-01-02", "2026-07-03")
     bundle_dates = dates[:-1]
@@ -1953,12 +1953,13 @@ def test_delta_merge_forces_5y_reread_on_unobserved_bundle_repair_or_committed_b
     with session_factory() as db:
         bundle_service.import_daily_price_bundle(db, input_path=bundle_path, price_cache=_SnapFailProxy())
 
-    # Cache BASIS1 with matching bundle_revision but 100.0 basis while DB holds 50.0 on overlap date.
+    # Cache BASIS1 with matching bundle_revision on the frame but 100.0 basis while DB holds 50.0 on overlap date.
     basis_cached = pd.DataFrame(
         {"Open": 100.0, "High": 101.0, "Low": 99.0, "Close": 100.0, "Adj Close": 100.0, "Volume": 100},
         index=bundle_dates,
     )
     basis_cached.attrs[_COVERAGE_ATTR] = 1825
+    basis_cached.attrs[_BUNDLE_REVISION_ATTR] = "daily_prices_us:20260702220000"
     redis.values["price:BASIS1:recent"] = encode_frame(basis_cached)
     redis.values["price:BASIS1:fetch_meta"] = json.dumps(
         {
@@ -2029,7 +2030,7 @@ def test_delta_publish_and_reread_do_not_stamp_or_overwrite_newer_bundle_revisio
 ):
     from app.models.app_settings import AppSetting
     from app.services.daily_price_bundle_contract import daily_price_sync_state_key
-    from app.services.price_cache_service import _COVERAGE_ATTR
+    from app.services.price_cache_service import _BUNDLE_REVISION_ATTR, _COVERAGE_ATTR
 
     dates = pd.bdate_range("2025-01-02", "2026-07-03")
     bundle_dates = dates[:-1]
@@ -2038,6 +2039,7 @@ def test_delta_publish_and_reread_do_not_stamp_or_overwrite_newer_bundle_revisio
         index=bundle_dates,
     )
     cached_df.attrs[_COVERAGE_ATTR] = 1825
+    cached_df.attrs[_BUNDLE_REVISION_ATTR] = "rev-0"
 
     with session_factory() as db:
         db.add(StockUniverse(symbol="REV1", market="US", exchange="NASDAQ", is_active=True, status="active"))
@@ -2244,9 +2246,266 @@ def test_real_redis_atomic_uncertain_chunk_fallback_blocks_stale_overwrite(
             assert written == 0
             assert conn.get("price:ATOM1:recent") == b"newer-frame"
             assert conn.get("price:ATOM1:fetch_meta") == newer_meta.encode()
+
+            # Control 1: same pipeline failure, no competing write, fetch_meta initially absent -> succeeds.
+            written_ok_nil = service.store_batch_in_cache({"ATOM_OK_NIL": df}, also_store_db=False, market="US")
+            assert written_ok_nil == 1
+            stored_nil = decode_frame(conn.get("price:ATOM_OK_NIL:recent"))
+            assert stored_nil is not None and float(stored_nil.iloc[0]["Close"]) == pytest.approx(10.0)
+            assert json.loads(conn.get("price:ATOM_OK_NIL:fetch_meta"))["fetch_timestamp"] == "2026-07-03T10:00:00+00:00"
+
+            # Control 2: same pipeline failure, older existing fetch_meta + stale legacy key, no competing write -> succeeds.
+            older_meta = json.dumps({"fetch_timestamp": "2026-07-03T09:00:00+00:00", "market": "US"})
+            conn.set("price:ATOM_OK_OLD:fetch_meta", older_meta)
+            conn.set("price:US:ATOM_OK_OLD:fetch_meta", older_meta)
+            written_ok_old = service.store_batch_in_cache({"ATOM_OK_OLD": df}, also_store_db=False, market="US")
+            assert written_ok_old == 1
+            stored_old = decode_frame(conn.get("price:ATOM_OK_OLD:recent"))
+            assert stored_old is not None and float(stored_old.iloc[0]["Close"]) == pytest.approx(10.0)
+            assert json.loads(conn.get("price:ATOM_OK_OLD:fetch_meta"))["fetch_timestamp"] == "2026-07-03T10:00:00+00:00"
+            assert conn.get("price:US:ATOM_OK_OLD:fetch_meta") is None
         finally:
             server.terminate()
             server.wait()
+
+
+def test_store_batch_fallback_preserves_observed_absent_bundle_revision(session_factory, monkeypatch):
+    from app.models.app_settings import AppSetting
+    from app.services.daily_price_bundle_contract import daily_price_sync_state_key
+    from app.services.price_cache_service import _BUNDLE_REVISION_ATTR
+
+    class _CommitOnPipelineFailRedis(_DictRedis):
+        def pipeline(self, *args, **kwargs):
+            # First bundle commits R1 right when pipeline setup fails, after pre-read observed None.
+            with session_factory() as db:
+                db.add(
+                    AppSetting(
+                        key=daily_price_sync_state_key("US"),
+                        value=json.dumps({"source_revision": "rev-1"}),
+                    )
+                )
+                db.commit()
+            raise RuntimeError("pipeline setup failed")
+
+    redis = _CommitOnPipelineFailRedis()
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 21, 0)), redis)
+    df = pd.DataFrame(
+        {"Open": [10.0], "High": [11.0], "Low": [9.0], "Close": [10.0], "Adj Close": [10.0], "Volume": [10]},
+        index=pd.DatetimeIndex(["2026-07-03"]),
+    )
+
+    written = service.store_batch_in_cache(
+        {"FALL1": df},
+        also_store_db=False,
+        market="US",
+        period="5y",
+        from_database=True,
+        bundle_revisions_by_market={"US": None},
+    )
+    assert written == 1
+    stored_frame = decode_frame(redis.values["price:FALL1:recent"])
+    assert stored_frame is not None
+    assert _BUNDLE_REVISION_ATTR not in stored_frame.attrs
+    meta = json.loads(redis.values["price:FALL1:fetch_meta"])
+    assert "bundle_revision" not in meta
+
+
+def test_db_warmup_overwriting_recent_cannot_inherit_fetch_meta_bundle_revision(session_factory):
+    from app.models.app_settings import AppSetting
+    from app.services.daily_price_bundle_contract import daily_price_sync_state_key
+
+    dates = pd.bdate_range("2025-01-02", "2026-07-03")
+    hist_dates = dates[:-1]
+    repaired_adj = [0.8 if i == 5 else 1.0 for i in range(len(hist_dates))]
+    pre_repair_df = pd.DataFrame(
+        {"Open": 10.0, "High": 11.0, "Low": 9.0, "Close": 10.0, "Adj Close": 1.0, "Volume": 100},
+        index=hist_dates,
+    )
+    repaired_df = pd.DataFrame(
+        {"Open": 10.0, "High": 11.0, "Low": 9.0, "Close": 10.0, "Adj Close": repaired_adj, "Volume": 100},
+        index=hist_dates,
+    )
+
+    with session_factory() as db:
+        db.add(StockUniverse(symbol="WARM1", market="US", exchange="NASDAQ", is_active=True, status="active"))
+        db.add(
+            AppSetting(
+                key=daily_price_sync_state_key("US"),
+                value=json.dumps({"source_revision": "rev-1"}),
+            )
+        )
+        db.add_all(
+            [
+                StockPrice(
+                    symbol="WARM1",
+                    date=day.date(),
+                    open=10.0,
+                    high=11.0,
+                    low=9.0,
+                    close=10.0,
+                    adj_close=adj,
+                    volume=100,
+                )
+                for day, adj in zip(hist_dates, repaired_adj)
+            ]
+        )
+        db.commit()
+
+    redis = _DictRedis()
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 21, 0)), redis)
+    # 1. Full writer publishes repaired 5y frame + fetch_meta with rev-1.
+    service.store_batch_in_cache(
+        {"WARM1": repaired_df},
+        also_store_db=False,
+        market="US",
+        period="5y",
+        from_database=True,
+    )
+    assert json.loads(redis.values["price:WARM1:fetch_meta"])["bundle_revision"] == "rev-1"
+
+    # 2. Slow DB-only warmup overwrites `recent` with pre-repair history (stamp_fetch_metadata=False),
+    # leaving the full writer's `fetch_meta` (which still says rev-1) untouched.
+    service._store_recent_in_redis(
+        "WARM1",
+        pre_repair_df,
+        market="US",
+        stamp_fetch_metadata=False,
+        period="5y",
+        from_database=True,
+    )
+    assert json.loads(redis.values["price:WARM1:fetch_meta"])["bundle_revision"] == "rev-1"
+    assert float(decode_frame(redis.values["price:WARM1:recent"]).iloc[5]["Adj Close"]) == pytest.approx(1.0)
+
+    # 3. Next 7d delta merge must reject the uncertified warmup frame and reread repaired 5y DB history.
+    top_up = pd.DataFrame(
+        {"Open": [10.0, 10.5], "High": [11.0, 11.5], "Low": [9.0, 9.5], "Close": [10.0, 10.5], "Adj Close": [1.0, 1.05], "Volume": [100, 120]},
+        index=dates[-2:],
+    )
+    service.store_refreshed_batch({"WARM1": top_up}, period="7d")
+
+    healed = decode_frame(redis.values["price:WARM1:recent"])
+    assert healed is not None
+    assert float(healed.iloc[5]["Adj Close"]) == pytest.approx(0.8)
+
+
+def test_delta_merge_uses_min_start_for_suffix_splice_across_staggered_topups(session_factory):
+    # Mon=2026-06-29, Tue=2026-06-30, Wed=2026-07-01, Thu=2026-07-02, Fri=2026-07-03.
+    dates = pd.bdate_range("2025-01-02", "2026-07-03")
+    mon, tue, wed = pd.Timestamp("2026-06-29"), pd.Timestamp("2026-06-30"), pd.Timestamp("2026-07-01")
+    hist_dates = dates[:-1]  # Through Thu 2026-07-02
+
+    with session_factory() as db:
+        for sym in ("STAGA", "STAGB"):
+            db.add(StockUniverse(symbol=sym, market="US", exchange="NASDAQ", is_active=True, status="active"))
+            db.add_all(
+                [
+                    StockPrice(
+                        symbol=sym,
+                        date=day.date(),
+                        open=10.0,
+                        high=11.0,
+                        low=9.0,
+                        close=10.0,
+                        adj_close=10.0,
+                        volume=100,
+                    )
+                    for day in hist_dates
+                ]
+            )
+        db.commit()
+
+    full_hist = pd.DataFrame(
+        {"Open": 10.0, "High": 11.0, "Low": 9.0, "Close": 10.0, "Adj Close": 10.0, "Volume": 100},
+        index=hist_dates,
+    )
+    # STAGB's cached frame lacks Tuesday (between STAGA's Monday start and STAGB's Wednesday start).
+    stagb_cached = full_hist.drop(index=[tue])
+
+    redis = _DictRedis()
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 21, 0)), redis)
+    service.store_batch_in_cache(
+        {"STAGA": full_hist, "STAGB": stagb_cached},
+        also_store_db=False,
+        market="US",
+        period="5y",
+        from_database=True,
+    )
+
+    staga_top_up = pd.DataFrame(
+        {"Open": 10.0, "High": 11.0, "Low": 9.0, "Close": 10.0, "Adj Close": 10.0, "Volume": 100},
+        index=dates[dates >= mon],  # Starts Monday
+    )
+    stagb_top_up = pd.DataFrame(
+        {"Open": 10.0, "High": 11.0, "Low": 9.0, "Close": 10.0, "Adj Close": 10.0, "Volume": 100},
+        index=dates[dates >= wed],  # Starts Wednesday
+    )
+
+    service.store_refreshed_batch({"STAGA": staga_top_up, "STAGB": stagb_top_up}, period="7d")
+
+    stored_b = decode_frame(redis.values["price:STAGB:recent"])
+    assert stored_b is not None
+    assert tue in stored_b.index
+    assert len(stored_b) == len(dates)
+
+
+def test_get_many_rereads_frame_atomically_with_legacy_fetch_meta_on_cutover(
+    session_factory, monkeypatch
+):
+    import app.services.price_cache_service as module
+
+    monkeypatch.setattr(module, "get_bulk_redis_client", lambda: None)
+    dates = pd.bdate_range("2025-01-02", "2026-07-03")
+    partial_frame = pd.DataFrame(
+        {"Open": 100.0, "High": 101.0, "Low": 99.0, "Close": 100.0, "Adj Close": 100.0, "Volume": 100},
+        index=dates,
+    )
+    closing_frame = pd.DataFrame(
+        {"Open": 105.0, "High": 106.0, "Low": 104.0, "Close": 105.0, "Adj Close": 105.0, "Volume": 200},
+        index=dates,
+    )
+    legacy_partial = json.dumps({"fetch_timestamp": "2026-07-03T04:00:00+00:00", "market": "HK"})
+    canonical_closing = json.dumps({"fetch_timestamp": "2026-07-03T10:00:00+00:00", "market": "HK"})
+
+    class _CutoverRaceRedis(_DictRedis):
+        def __init__(self, values):
+            super().__init__(values)
+            self.pipe_calls = 0
+
+        def pipeline(self):
+            parent = self
+            parent.pipe_calls += 1
+            call_num = parent.pipe_calls
+
+            class _P:
+                def __init__(self):
+                    self.keys: list[str] = []
+
+                def get(self, key):
+                    self.keys.append(key)
+                    return self
+
+                def execute(self, raise_on_error=True):
+                    if call_num == 2:
+                        # Concurrent refresh completes right before the cutover reread:
+                        # writes closing frame + canonical fetch_meta and deletes legacy marker.
+                        parent.values["price:0700.HK:recent"] = encode_frame(closing_frame)
+                        parent.values["price:0700.HK:fetch_meta"] = canonical_closing
+                        parent.values.pop("price:HK:0700.HK:fetch_meta", None)
+                    return [parent.values.get(key) for key in self.keys]
+
+            return _P()
+
+    redis = _CutoverRaceRedis(
+        {
+            "price:0700.HK:recent": encode_frame(partial_frame),
+            "price:HK:0700.HK:fetch_meta": legacy_partial,
+        }
+    )
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 12, 0)), redis)
+    result = service.get_many(["0700.HK"], period="2y", market="HK")
+    assert result["0700.HK"] is not None
+    # Must return the closing frame (105.0) from the atomic reread, never the earlier partial frame (100.0).
+    assert float(result["0700.HK"].iloc[-1]["Close"]) == pytest.approx(105.0)
 
 
 def test_store_batch_pipeline_failure_fallback_preserves_symbol_market_and_count(

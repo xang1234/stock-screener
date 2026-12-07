@@ -125,6 +125,13 @@ def _with_wall_dates(frame: pd.DataFrame) -> pd.DataFrame:
 # A 5y read that returns 250 bars is complete for 5y; a 2y read of 500 bars is not,
 # and row counts cannot tell the two apart.
 _COVERAGE_ATTR = "price_cache_period_days"
+# DataFrame.attrs key binding the durable bundle revision directly to the encoded
+# frame so a DB-only warmup (which writes `recent` without touching `fetch_meta`)
+# cannot inherit a newer writer's `fetch_meta.bundle_revision`.
+_BUNDLE_REVISION_ATTR = "price_cache_bundle_revision"
+# Sentinel distinguishing an unsupplied `bundle_revision` argument from an
+# explicitly observed absent revision (`None`).
+_UNSET: Any = object()
 
 
 class PriceCacheService:
@@ -885,8 +892,15 @@ class PriceCacheService:
             if self._store_in_database(symbol, new_data_filtered) and not self._unreplaced_rejected_rows(
                 {symbol: raw_new_data}, {symbol: new_data}
             ):
+                # `cached_data` came from DB without a pre/post bundle revision check,
+                # so do not certify a bundle revision on the merged frame.
                 self._store_recent_in_redis(
-                    symbol, merged_data, market=market, period=period, from_database=True
+                    symbol,
+                    merged_data,
+                    market=market,
+                    period=period,
+                    from_database=True,
+                    bundle_revision=None,
                 )
 
             return merged_data
@@ -921,7 +935,7 @@ class PriceCacheService:
         period: str | None = None,
         from_database: bool = False,
         fetch_time: datetime | None = None,
-        bundle_revision: str | None = None,
+        bundle_revision: Any = _UNSET,
     ) -> bool:
         """
         Store historical data (up to 5 years) in Redis for fast access.
@@ -945,7 +959,21 @@ class PriceCacheService:
             data = normalize_price_frame(data)
             if data is None:
                 return False
-            recent_data = self._recent_window(data, period, from_database=from_database)
+            if bundle_revision is not _UNSET:
+                resolved_revision = bundle_revision
+            elif stamp_fetch_metadata:
+                calendar_market = self._calendar_markets([symbol], market=market)[symbol]
+                resolved_revision = self._current_bundle_revisions([calendar_market]).get(
+                    calendar_market
+                )
+            else:
+                resolved_revision = None
+            recent_data = self._recent_window(
+                data,
+                period,
+                from_database=from_database,
+                bundle_revision=resolved_revision,
+            )
             if recent_data is None:
                 return False
 
@@ -961,7 +989,7 @@ class PriceCacheService:
                     symbol,
                     market=market,
                     fetch_time=fetch_time,
-                    bundle_revision=bundle_revision,
+                    bundle_revision=resolved_revision,
                 )
 
             logger.debug(f"Cached {symbol} recent data in Redis ({len(recent_data)} rows)")
@@ -976,15 +1004,33 @@ class PriceCacheService:
         """Normalized session-date cutoff shared by ``_recent_window`` and prefix checks."""
         return (datetime.now() - timedelta(days=cls.RECENT_DAYS)).date()
 
+    @staticmethod
+    def _mark_bundle_revision(
+        frame: pd.DataFrame, bundle_revision: Optional[str]
+    ) -> pd.DataFrame:
+        """Bind observed bundle revision directly to ``frame.attrs`` (or strip any stale one)."""
+        attrs = {k: v for k, v in frame.attrs.items() if k != _BUNDLE_REVISION_ATTR}
+        if isinstance(bundle_revision, str) and bundle_revision:
+            attrs[_BUNDLE_REVISION_ATTR] = bundle_revision
+        frame.attrs = attrs
+        return frame
+
     def _recent_window(
-        self, data: pd.DataFrame, period: str | None, *, from_database: bool
+        self,
+        data: pd.DataFrame,
+        period: str | None,
+        *,
+        from_database: bool,
+        bundle_revision: Optional[str] = None,
     ) -> Optional[pd.DataFrame]:
-        """The last RECENT_DAYS of ``data``, stamped with its coverage; None when empty."""
+        """The last RECENT_DAYS of ``data``, stamped with coverage and bundle revision; None when empty."""
         cutoff = pd.Timestamp(
             self._recent_cutoff_date(), tz=getattr(data.index, "tz", None)
         )
         recent = self._mark_coverage(data[data.index >= cutoff], period, from_database=from_database)
-        return None if recent.empty else recent
+        if recent.empty:
+            return None
+        return self._mark_bundle_revision(recent, bundle_revision)
 
     def _pipeline_frames(
         self,
@@ -994,6 +1040,7 @@ class PriceCacheService:
         from_database: bool,
         meta_json_by_symbol: Mapping[str, str] | None = None,
         calendar_markets: Mapping[str, str] | None = None,
+        bundle_revisions_by_symbol: Mapping[str, Optional[str]] | None = None,
         acknowledged: set[str] | None = None,
         uncertain: set[str] | None = None,
     ) -> int:
@@ -1011,7 +1058,16 @@ class PriceCacheService:
             queued_symbols: list[str] = []
             for symbol in chunk:
                 try:
-                    recent = self._recent_window(frames[symbol], period, from_database=from_database)
+                    recent = self._recent_window(
+                        frames[symbol],
+                        period,
+                        from_database=from_database,
+                        bundle_revision=(
+                            bundle_revisions_by_symbol.get(symbol)
+                            if bundle_revisions_by_symbol is not None
+                            else None
+                        ),
+                    )
                     if recent is None:
                         continue
                     pipeline.setex(self._redis_recent_key(symbol), ttl, encode_frame(recent))
@@ -1121,7 +1177,7 @@ class PriceCacheService:
         market: str | None = None,
         *,
         fetch_time: datetime | None = None,
-        bundle_revision: str | None = None,
+        bundle_revision: Any = _UNSET,
     ) -> None:
         """
         Store metadata about when data was fetched for staleness detection.
@@ -1140,7 +1196,7 @@ class PriceCacheService:
             calendar_market = self._calendar_markets([symbol], market=market)[symbol]
             resolved_revision = (
                 bundle_revision
-                if bundle_revision is not None
+                if bundle_revision is not _UNSET
                 else self._current_bundle_revisions([calendar_market]).get(calendar_market)
             )
             fetch_meta = self._fetch_metadata_payload(
@@ -1990,6 +2046,9 @@ class PriceCacheService:
                 from_database=from_database,
                 meta_json_by_symbol={s: meta_json_by_market[calendar_markets[s]] for s in batch_data},
                 calendar_markets=calendar_markets,
+                bundle_revisions_by_symbol={
+                    s: bundle_revisions.get(calendar_markets[s]) for s in batch_data
+                },
                 acknowledged=acknowledged,
                 uncertain=uncertain,
             )
@@ -2024,7 +2083,10 @@ class PriceCacheService:
                             if normalized is None:
                                 continue
                             recent = self._recent_window(
-                                normalized, period, from_database=from_database
+                                normalized,
+                                period,
+                                from_database=from_database,
+                                bundle_revision=sym_rev,
                             )
                             if recent is None:
                                 continue
@@ -2298,7 +2360,12 @@ class PriceCacheService:
                 if normalized is None:
                     conflicted.append(symbol)
                     continue
-                recent = self._recent_window(normalized, "5y", from_database=True)
+                recent = self._recent_window(
+                    normalized,
+                    "5y",
+                    from_database=True,
+                    bundle_revision=stamped_rev,
+                )
                 if recent is None:
                     conflicted.append(symbol)
                     continue
@@ -2433,8 +2500,7 @@ class PriceCacheService:
                         continue
                     expected_rev = bundle_revisions.get(calendar_markets[symbol])
                     if expected_rev is not None:
-                        parsed_meta = self._parse_fetch_metadata(meta_raw)
-                        if not parsed_meta or parsed_meta.get("bundle_revision") != expected_rev:
+                        if frame.attrs.get(_BUNDLE_REVISION_ATTR) != expected_rev:
                             continue
                     top_up = _with_wall_dates(fetched[symbol]).sort_index()
                     if top_up.empty or not top_up.index.is_unique:
@@ -2450,13 +2516,13 @@ class PriceCacheService:
         if not cached:
             return {}, {}, {}, {}
         min_start = min(starts.values()).date()
+        min_start_ts = pd.Timestamp(min_start)
         cutoff = self._recent_cutoff_date()
         prefix_counts = self._prefix_row_counts(
             list(cached), lower_bound=cutoff, upper_bound=min_start
         )
         if prefix_counts is not None:
             cutoff_ts = pd.Timestamp(cutoff)
-            min_start_ts = pd.Timestamp(min_start)
             cached = {
                 symbol: frame
                 for symbol, frame in cached.items()
@@ -2478,8 +2544,9 @@ class PriceCacheService:
                 db_slice = _with_wall_dates(rows).sort_index()
                 if not self._shares_price_basis(frame, db_slice):
                     continue
-                start = starts[symbol]
-                extended[symbol] = pd.concat([frame[frame.index < start], rows[rows.index >= start]])
+                extended[symbol] = pd.concat(
+                    [frame[frame.index < min_start_ts], rows[rows.index >= min_start_ts]]
+                )
                 extended_raw[symbol] = expected_raw[symbol]
                 extended_lineage[symbol] = expected_lineage[symbol]
                 extended_revisions[symbol] = validated_revisions[symbol]
@@ -2861,7 +2928,8 @@ class PriceCacheService:
 
                 chunk_hits = 0
                 raw_by_symbol: Dict[str, Any] = {}
-                missing_meta_symbols: list[str] = []
+                missing_meta_with_frame: list[str] = []
+                missing_meta_no_frame: list[str] = []
                 results = iter(chunk_results)
                 for symbol in chunk_symbols:
                     raw_data = next(results)
@@ -2871,14 +2939,64 @@ class PriceCacheService:
                     canonical_meta = self._parse_fetch_metadata(next(results))
                     fetch_meta_by_symbol[symbol] = canonical_meta
                     if canonical_meta is None:
-                        missing_meta_symbols.append(symbol)
+                        if raw_data is not None:
+                            missing_meta_with_frame.append(symbol)
+                        else:
+                            missing_meta_no_frame.append(symbol)
 
-                # Cutover fallback: check legacy price:<MKT>:<SYM>:fetch_meta and
-                # unscoped price:US:<SYM>:fetch_meta only when canonical is absent.
-                if missing_meta_symbols:
+                # Cutover fallback: when a cached Redis frame lacks usable canonical
+                # fetch_meta, atomically reread the frame together with canonical and
+                # legacy fetch_meta in one transactional pipeline so a concurrent
+                # refresh cannot pair an earlier partial frame with a deleted legacy
+                # marker. For Redis misses (no frame in hand), batch-read legacy
+                # markers before the DB fallback queries PostgreSQL.
+                if missing_meta_with_frame:
+                    reread_counts: list[int] = []
+                    try:
+                        reread_pipe = bulk_client.pipeline()
+                        for symbol in missing_meta_with_frame:
+                            keys = (
+                                self._redis_recent_key(symbol),
+                                self._redis_fetch_meta_key(symbol),
+                                *self._legacy_fetch_meta_keys(symbol, calendar_markets[symbol]),
+                            )
+                            reread_counts.append(len(keys))
+                            for key in keys:
+                                reread_pipe.get(key)
+                        reread_results = reread_pipe.execute(raise_on_error=False)
+                    except Exception:
+                        logger.debug("Legacy fetch_meta cutover reread failed", exc_info=True)
+                        for symbol in missing_meta_with_frame:
+                            raw_by_symbol[symbol] = None
+                            fetch_meta_by_symbol[symbol] = None
+                    else:
+                        offset = 0
+                        for symbol, count in zip(missing_meta_with_frame, reread_counts):
+                            sym_raws = reread_results[offset:offset + count]
+                            offset += count
+                            reread_frame = sym_raws[0] if sym_raws else None
+                            if isinstance(reread_frame, Exception):
+                                reread_frame = None
+                            raw_by_symbol[symbol] = reread_frame
+                            canonical_meta = (
+                                self._parse_fetch_metadata(sym_raws[1])
+                                if len(sym_raws) > 1
+                                else None
+                            )
+                            if canonical_meta is not None:
+                                fetch_meta_by_symbol[symbol] = canonical_meta
+                            else:
+                                legacy_metas = [
+                                    parsed
+                                    for raw in sym_raws[2:]
+                                    if isinstance((parsed := self._parse_fetch_metadata(raw)), dict)
+                                ]
+                                fetch_meta_by_symbol[symbol] = latest_fetch_metadata(legacy_metas)
+
+                if missing_meta_no_frame:
                     for symbol, legacy_meta in self._read_legacy_fetch_metadata_many(
                         bulk_client,
-                        [(symbol, calendar_markets[symbol]) for symbol in missing_meta_symbols],
+                        [(symbol, calendar_markets[symbol]) for symbol in missing_meta_no_frame],
                     ).items():
                         fetch_meta_by_symbol[symbol] = legacy_meta
 
