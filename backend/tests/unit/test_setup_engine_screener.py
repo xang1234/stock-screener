@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
+import pytest
 from app.analysis.patterns import normalization
 from app.analysis.patterns.aggregator import DetectorExecutionTrace
 from app.analysis.patterns.models import validate_setup_engine_payload
@@ -589,3 +590,140 @@ class TestOperationalFlagsIntegration:
             f["code"] for f in flags if f.get("code") in operational_flag_names
         ]
         assert operational_present == [], f"Unexpected operational flags: {operational_present}"
+
+
+_JPY_TO_USD = {"from_currency": "JPY", "to_currency": "USD", "rate": 0.0067}
+
+
+def _make_flat_stock_data(
+    *,
+    close: float,
+    volume: float,
+    end: str = "2025-12-19",
+    **fields,
+) -> StockData:
+    """Flat price at ``close`` so 50-day traded value is exactly close x volume."""
+    num_days = 350
+    dates = pd.bdate_range(end=pd.Timestamp(end), periods=num_days)
+    closes = np.full(num_days, close)
+    price_data = pd.DataFrame(
+        {
+            "Open": closes,
+            "High": closes * 1.01,
+            "Low": closes * 0.99,
+            "Close": closes,
+            "Volume": np.full(num_days, volume),
+        },
+        index=dates,
+    )
+    benchmark_data = _make_price_data(num_days, start_price=400.0)
+    benchmark_data.index = dates
+    return StockData(
+        symbol="FLAT",
+        price_data=price_data,
+        benchmark_data=benchmark_data,
+        **fields,
+    )
+
+
+def _flag_codes(result: ScreenerResult) -> set[str]:
+    flags = result.details["setup_engine"]["explain"]["invalidation_flags"]
+    return {flag["code"] if isinstance(flag, dict) else flag for flag in flags}
+
+
+class TestMultiMarketLiquidity:
+    """ADTV is compared to the USD threshold only once it is priced in USD."""
+
+    # 1,000 JPY x 50,000 shares = 50M JPY a day, about $335k at 0.0067.
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            {"market": "JP", "currency": "JPY", "fundamentals": {"fx_metadata": _JPY_TO_USD}},
+            {"fundamentals": {"currency": "JPY", "fx_metadata": _JPY_TO_USD}},
+            {"market": "JP", "fundamentals": {"fx_metadata": _JPY_TO_USD}},
+        ],
+        ids=["stock_currency", "fundamentals_currency", "market_default_currency"],
+    )
+    def test_illiquid_jpy_stock_is_flagged_after_fx_conversion(self, fields):
+        data = _make_flat_stock_data(close=1_000.0, volume=50_000.0, **fields)
+
+        assert "low_liquidity" in _flag_codes(SetupEngineScanner().scan_stock("7203", data))
+
+    def test_illiquid_jpy_stock_is_flagged_from_stored_adv_usd(self):
+        data = _make_flat_stock_data(
+            close=1_000.0,
+            volume=50_000.0,
+            market="JP",
+            currency="JPY",
+            fundamentals={"adv_usd": 335_000},
+        )
+
+        assert "low_liquidity" in _flag_codes(SetupEngineScanner().scan_stock("7203", data))
+
+    def test_liquid_jpy_stock_is_not_flagged(self):
+        # 1,000 JPY x 2M shares = 2B JPY a day, about $13.4M.
+        data = _make_flat_stock_data(
+            close=1_000.0,
+            volume=2_000_000.0,
+            market="JP",
+            currency="JPY",
+            fundamentals={"fx_metadata": _JPY_TO_USD},
+        )
+
+        assert "low_liquidity" not in _flag_codes(SetupEngineScanner().scan_stock("7203", data))
+
+    @pytest.mark.parametrize(
+        "fundamentals",
+        [
+            None,
+            {"fx_metadata": {"from_currency": "JPY", "to_currency": "USD", "rate": None}},
+            {"fx_metadata": {"from_currency": "HKD", "to_currency": "USD", "rate": 0.128}, "adv_usd": 5},
+        ],
+        ids=["no_fx", "fx_unavailable", "fx_for_another_currency"],
+    )
+    def test_jpy_stock_without_a_usd_price_is_not_judged(self, fundamentals):
+        # 100 JPY x 1,000 shares is 100k JPY: tiny in USD too, but unknown here.
+        data = _make_flat_stock_data(
+            close=100.0,
+            volume=1_000.0,
+            market="JP",
+            currency="JPY",
+            fundamentals=fundamentals,
+        )
+
+        assert "low_liquidity" not in _flag_codes(SetupEngineScanner().scan_stock("7203", data))
+
+    def test_usd_stock_uses_its_own_traded_value(self):
+        data = _make_flat_stock_data(
+            close=100.0,
+            volume=1_000.0,
+            market="US",
+            currency="USD",
+            fundamentals={"adv_usd": 50_000_000},
+        )
+
+        assert "low_liquidity" in _flag_codes(SetupEngineScanner().scan_stock("THIN", data))
+
+
+class TestMarketCalendarWeeks:
+    """A week cut short by a local holiday is complete once its sessions trade."""
+
+    def test_jp_holiday_week_ending_thursday_is_complete(self):
+        # Friday 2026-03-20 is Japan's Vernal Equinox holiday; NYSE trades that day.
+        data = _make_flat_stock_data(
+            close=1_000.0, volume=2_000_000.0, end="2026-03-19", market="JP", currency="JPY",
+        )
+
+        codes = _flag_codes(SetupEngineScanner().scan_stock("7203", data))
+
+        assert "current_week_incomplete_exclude_from_weekly" not in codes
+        assert "data_policy" not in codes
+
+    def test_jp_holiday_week_mid_week_stays_incomplete(self):
+        data = _make_flat_stock_data(
+            close=1_000.0, volume=2_000_000.0, end="2026-03-18", market="JP", currency="JPY",
+        )
+
+        codes = _flag_codes(SetupEngineScanner().scan_stock("7203", data))
+
+        assert "current_week_incomplete_exclude_from_weekly" in codes
