@@ -5,8 +5,11 @@ Provides a central registry where screeners can register themselves
 and be retrieved by name. This enables dynamic screener selection
 based on user requests.
 """
+import logging
 from typing import Dict, List, Optional, Type
 from .base_screener import BaseStockScreener
+
+logger = logging.getLogger(__name__)
 
 
 class ScreenerRegistry:
@@ -47,7 +50,7 @@ class ScreenerRegistry:
             return
 
         self._screeners[name] = screener_class
-        print(f"Registered screener: {name} ({screener_class.__name__})")
+        logger.debug("Registered screener: %s (%s)", name, screener_class.__name__)
 
     def get(self, name: str) -> Optional[BaseStockScreener]:
         """

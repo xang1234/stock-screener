@@ -6,31 +6,85 @@ StockScreenClaude exposes a [Model Context Protocol](https://modelcontextprotoco
 
 ## Available Tools
 
-The MCP server exposes 15 tools:
+The MCP server exposes 16 tools:
 
 | Tool | Description |
 |------|-------------|
-| `market_overview` | Current market state snapshot (breadth, sentiment, key indices) |
-| `compare_feature_runs` | Diff two published feature runs to identify biggest movers |
+| `market_overview` | One market's latest run, its diff against that market's previous run, top candidates, US breadth, alerts and failed tasks; optional `market` |
+| `compare_feature_runs` | Diff two published runs of one market (optional `market`), or two explicit runs |
 | `find_candidates` | Query stocks with opinionated filters; a `market` argument pins that market's published run (see [Selecting a candidate market](#selecting-a-candidate-market)) |
-| `explain_symbol` | Explain a stock's rating (brief or full depth) |
-| `watchlist_snapshot` | Summary of a named watchlist with current data |
+| `explain_symbol` | Why a stock is rated as it is (brief or full depth) |
+| `list_watchlists` | Every watchlist with its id, item count and daily-scan flag |
+| `watchlist_snapshot` | Rate one watchlist, each symbol in its own market's run |
 | `theme_state` | Inspect theme rankings, momentum, and lifecycle |
 | `task_status` | Check background job health and last execution times |
 | `watchlist_add` | Add symbols to a watchlist (requires opt-in) |
 | `group_rankings` | IBD industry group rankings and rank movers |
-| `stock_lookup` | Universe, fundamentals and optional technicals for one symbol |
-| `stock_snapshot` | Combined snapshot for one symbol |
-| `breadth_snapshot` | Recent breadth snapshots for the last N trading days |
-| `daily_digest` | Full daily digest with stance, leaders, themes and risks |
-| `market_calendar_status` | Canonical market-calendar facts for one market (read-only) |
-| `earnings_lookup` | Stored earnings-calendar observation with canonical freshness (read-only) |
+| `stock_lookup` | Universe facts for one symbol, optionally with score, rating, RS and stage |
+| `stock_snapshot` | Combined view of one symbol: candidate record, themes, US breadth, watchlists |
+| `breadth_snapshot` | US breadth for the last N trading days |
+| `daily_digest` | The narrative daily digest: stance, leaders, themes and risks |
+| `market_calendar_status` | Canonical market-calendar facts for one market |
+| `earnings_lookup` | Stored earnings-calendar observation with canonical freshness |
 
 Every tool returns a structured envelope with `summary`, `facts`, `citations`, `freshness`, and `next_actions`.
+
+Every tool also publishes MCP `annotations`. The 15 read-only tools carry `readOnlyHint: true`,
+`destructiveHint: false`, `idempotentHint: true` and `openWorldHint: false`. `watchlist_add` is the
+one write: `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true` (a symbol already
+in the watchlist is skipped) and `openWorldHint: false`. Clients can use these hints to decide which
+calls need confirmation. The `initialize` result's `instructions` say which tool to pick within each
+group.
 
 Both transports resolve services the same way: the stdio entry point builds the process-scoped
 runtime container at startup (`initialize_process_runtime_services()`), as the FastAPI lifespan and
 the Celery worker do, so `group_rankings` and the calendar tools work over stdio too.
+
+## Transports
+
+**stdio** (`python -m app.interfaces.mcp.server`) reads the framing from the first message.
+Standard MCP clients send one JSON message per line (newline-delimited JSON), and the server answers
+the same way. A caller that frames messages with `Content-Length` headers gets `Content-Length`
+frames back. Blank lines between messages are skipped. A line that is not JSON gets a `-32700`
+parse error, and the session continues.
+
+**HTTP** (Streamable HTTP, `MCP_HTTP_ENABLED`, on by default) accepts `POST` at both `/mcp` and
+`/mcp/`, so a client posting to `/mcp` gets an answer instead of a redirect. `GET` answers `405` and
+`DELETE` answers `200` at both paths. With server auth on (`SERVER_AUTH_ENABLED`, on by default),
+every request needs one of:
+
+- `Authorization: Bearer <SERVER_AUTH_PASSWORD>`
+- `x-server-auth: <SERVER_AUTH_PASSWORD>`
+- the session cookie from `POST /api/v1/auth/login`
+
+A missing or wrong secret is `401`.
+
+## Runs per Market
+
+Each market publishes its own feature run under `latest_published_market:<MARKET>`, and the global
+`latest_published` pointer is no longer maintained. Tools that read a run pick it per market:
+
+1. the market's pointer;
+2. the global pointer, when its run is that market's run;
+3. the newest published run that is that market's run.
+
+"That market's run" is a run whose universe kind is `market`, legacy `all`, or unrecorded and whose
+market matches the requested market (an unrecorded market applies only to `US` or when no market is
+named). A run of another market never answers, and neither does a custom or subset run (`custom`,
+`exchange`, `index`, `test`) or a staged RS rollout run (published under `rollout_rs:*` and not yet
+released by that market's or the global public pointer).
+
+| Tool | Which run |
+|------|-----------|
+| `stock_lookup`, `stock_snapshot` | The symbol's market. `technicals.run_source` names the step that chose the run: `market_pointer`, `global_pointer` or `published_run`. US breadth is dated by the US run. |
+| `watchlist_snapshot` | Each symbol's own market. `run` is the run most of its symbols map to; when the symbols span several runs, `runs_by_market` lists each one and `citations` cites each one. A symbol outside the active universe is rated in `run`. |
+| `market_overview` | With `market`, that market's run, compared with that market's previous run. Without it, the newest published run, still compared only with a run of the same market. |
+| `compare_feature_runs` | With `market`, that market's latest two runs. Without it, the newest run and the previous run of its market. Explicit `run_a`/`run_b` are diffed as given. |
+| `explain_symbol` | The symbol's market, through pointers only (steps 1 and 2). |
+| `find_candidates` | Strict: see [Selecting a candidate market](#selecting-a-candidate-market). |
+
+`market` accepts the supported codes (`AU`, `CA`, `CN`, `DE`, `HK`, `IN`, `JP`, `KR`, `MY`, `SG`,
+`TW`, `US`) in any case; anything else is `invalid_arguments`.
 
 ## Calendar and Earnings Facts
 
@@ -128,7 +182,7 @@ Query `market_overview`, compare the latest two feature runs, snapshot your watc
 Use `compare_feature_runs` to see which stocks gained or lost the most score between two daily runs. Useful for identifying breakouts, breakdowns, and emerging setups.
 
 ### Watchlist Stewardship
-Combine `watchlist_snapshot` with `explain_symbol` to audit your watchlist. The agent identifies which positions still meet screening criteria and which have deteriorated.
+Call `list_watchlists` to find the name, then combine `watchlist_snapshot` with `explain_symbol` to audit the watchlist. The agent identifies which positions still meet screening criteria and which have deteriorated.
 
 ### Run Freshness and Event Risk
 Call `market_calendar_status` for the market, then `earnings_lookup` for each held symbol. Treat
@@ -173,5 +227,5 @@ Quick smoke test:
 ```bash
 cd backend
 PYTHONPATH="$PWD" ./venv/bin/python -m app.interfaces.mcp.server
-# The process waits on stdio for an MCP client. Ctrl+C to stop.
+# The process waits on stdio for an MCP client (one JSON message per line). Ctrl+C to stop.
 ```

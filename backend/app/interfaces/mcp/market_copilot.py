@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
-from typing import Any, Callable
+from types import MappingProxyType
+from typing import Any, Callable, Mapping
 
 from pydantic import ValidationError
 from sqlalchemy import desc, func
@@ -14,7 +16,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import settings
 from app.domain.common.query import FilterSpec, PageSpec, SortOrder, SortSpec
-from app.domain.feature_store.models import FeatureRunDomain, RunStatus
+from app.domain.feature_store.models import RunStatus
 from app.domain.feature_store.run_metadata import feature_run_market
 from app.domain.markets.symbol_suffixes import market_symbol_suffix_registry
 from app.domain.scanning.filter_expression_model import QuerySpec
@@ -57,6 +59,7 @@ from .models import (
     ExplainSymbolArgs,
     FindCandidatesArgs,
     GroupRankingsArgs,
+    ListWatchlistsArgs,
     MarketCalendarStatusArgs,
     MarketOverviewArgs,
     StockLookupArgs,
@@ -69,6 +72,15 @@ from .models import (
     ToolFreshness,
     WatchlistAddArgs,
     WatchlistSnapshotArgs,
+)
+from .run_resolver import (
+    StoredFeatureRunInvalid,
+    latest_published_run_for_same_universe,
+    previous_published_run_for_market,
+    resolve_latest_published_run,
+    resolve_published_run_for_market,
+    resolve_published_run_for_symbol,
+    run_applies_to_market,
 )
 
 # Fields a candidate record projects from ``ScanResultItem``.
@@ -151,6 +163,16 @@ class ToolSourceUnavailable(RuntimeError):
         self.message = message
 
 
+# MCP ToolAnnotations. Every tool reads the local database only (no open
+# world); watchlist_add is the one write, and re-adding a symbol skips it.
+READ_ONLY_ANNOTATIONS: Mapping[str, bool] = MappingProxyType(
+    {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
+)
+WRITE_ANNOTATIONS: Mapping[str, bool] = MappingProxyType(
+    {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
+)
+
+
 @dataclass(frozen=True)
 class ToolSpec:
     """Static description of one MCP tool."""
@@ -159,10 +181,12 @@ class ToolSpec:
     description: str
     args_model: type
     handler: Callable[[Any], ToolEnvelope]
+    annotations: Mapping[str, bool] = field(default_factory=lambda: READ_ONLY_ANNOTATIONS)
 
 
-class StoredFeatureRunInvalid(RuntimeError):
-    """A stored run row cannot be read: broken enum values, not a bad request."""
+def _status_value(status: Any) -> Any:
+    """An ORM row stores the status string, a domain run carries RunStatus."""
+    return getattr(status, "value", status)
 
 
 class CandidateMarketRunUnavailable(RuntimeError):
@@ -190,13 +214,23 @@ class MarketCopilotService:
             for spec in (
                 ToolSpec(
                     name="market_overview",
-                    description="Summarize the latest published market state, including feature-run freshness, breadth, alerts, tasks, and a quick diff from the prior published run.",
+                    description=(
+                        "Summarize one market's latest published run: freshness, a diff against that "
+                        "market's previous run, top candidates, US breadth, theme alerts and failed "
+                        "tasks. Pass market (e.g. US, DE); omitted, the newest run of any market. "
+                        "Use daily_digest for the narrative digest."
+                    ),
                     args_model=MarketOverviewArgs,
                     handler=self._market_overview,
                 ),
                 ToolSpec(
                     name="compare_feature_runs",
-                    description="Compare two published feature runs and return added symbols, removed symbols, movers, and rating changes. Defaults to the latest two published runs.",
+                    description=(
+                        "Diff two published runs: added and removed symbols, score movers and rating "
+                        "changes. By default a market's latest run against its previous one (pass "
+                        "market; omitted, the newest run and the previous run of its market). Pass "
+                        "run_a and run_b to diff specific runs."
+                    ),
                     args_model=CompareFeatureRunsArgs,
                     handler=self._compare_feature_runs,
                 ),
@@ -208,13 +242,30 @@ class MarketCopilotService:
                 ),
                 ToolSpec(
                     name="explain_symbol",
-                    description="Explain why a symbol is rated the way it is in the latest published feature run. Use depth='full' for setup details and peers.",
+                    description=(
+                        "Explain why one symbol is rated as it is in its market's published run: "
+                        "screener breakdowns, plus setup details and industry peers with "
+                        "depth='full'. Use stock_snapshot for themes, breadth and watchlists."
+                    ),
                     args_model=ExplainSymbolArgs,
                     handler=self._explain_symbol,
                 ),
                 ToolSpec(
+                    name="list_watchlists",
+                    description=(
+                        "List every watchlist with its id, item count and daily-scan flag. Start here "
+                        "to find the name watchlist_snapshot and watchlist_add expect."
+                    ),
+                    args_model=ListWatchlistsArgs,
+                    handler=self._list_watchlists,
+                ),
+                ToolSpec(
                     name="watchlist_snapshot",
-                    description="Summarize a watchlist against the latest published feature run, including which symbols are present, missing, strong, or weak.",
+                    description=(
+                        "Rate one watchlist (by name or id) with each symbol in its own market's "
+                        "published run: present, missing and strongest symbols. Use list_watchlists "
+                        "first to find the name."
+                    ),
                     args_model=WatchlistSnapshotArgs,
                     handler=self._watchlist_snapshot,
                 ),
@@ -232,9 +283,14 @@ class MarketCopilotService:
                 ),
                 ToolSpec(
                     name="watchlist_add",
-                    description="Add symbols to an existing watchlist when MCP watchlist writes are explicitly enabled.",
+                    description=(
+                        "Add symbols to an existing watchlist. Writes only when the server enables MCP "
+                        "watchlist writes; symbols outside the active universe are reported invalid, "
+                        "never added, and symbols already present are skipped."
+                    ),
                     args_model=WatchlistAddArgs,
                     handler=self._watchlist_add,
+                    annotations=WRITE_ANNOTATIONS,
                 ),
                 ToolSpec(
                     name="group_rankings",
@@ -244,19 +300,30 @@ class MarketCopilotService:
                 ),
                 ToolSpec(
                     name="stock_lookup",
-                    description="Look up a stock by symbol and return universe info, fundamentals, and optionally RS rating and stage from the latest feature run.",
+                    description=(
+                        "Universe facts for one symbol: name, sector, industry, market cap and "
+                        "exchange. With include_technicals, also score, rating, RS and stage from the "
+                        "symbol's market run. Use stock_snapshot for the combined view."
+                    ),
                     args_model=StockLookupArgs,
                     handler=self._stock_lookup,
                 ),
                 ToolSpec(
                     name="stock_snapshot",
-                    description="Return a combined snapshot for one symbol including universe metadata, latest feature-run posture, theme membership, breadth context, and watchlist presence.",
+                    description=(
+                        "The combined view of one symbol: universe facts, its full candidate record "
+                        "from its market's published run, theme membership, US breadth and the "
+                        "watchlists that hold it. Use explain_symbol for why it is rated as it is."
+                    ),
                     args_model=StockSnapshotArgs,
                     handler=self._stock_snapshot,
                 ),
                 ToolSpec(
                     name="breadth_snapshot",
-                    description="Return recent market breadth snapshots (up/down 4%+ counts and ratios) for the last N trading days.",
+                    description=(
+                        "US market breadth (stocks up and down 4%+, 5- and 10-day ratios) for the last "
+                        "N trading days. market_overview carries only the latest day."
+                    ),
                     args_model=BreadthSnapshotArgs,
                     handler=self._breadth_snapshot,
                 ),
@@ -276,14 +343,18 @@ class MarketCopilotService:
                     description=(
                         "Read the stored earnings-calendar observation for one symbol: next_earnings_date, "
                         "event_calendar_as_of_date, freshness_status, date_confirmation and machine-readable "
-                        "reasons. Missing or stale facts are named, never filled in."
+                        "reasons. Missing or stale facts are named, never filled in. The only tool "
+                        "that reports earnings dates."
                     ),
                     args_model=EarningsLookupArgs,
                     handler=self._earnings_lookup,
                 ),
                 ToolSpec(
                     name="daily_digest",
-                    description="Return the full daily digest including market stance, leaders, themes, watchlist highlights, and risk notes.",
+                    description=(
+                        "The narrative daily digest: market stance, leaders, themes, watchlist "
+                        "highlights and risk notes. Use market_overview for run-level facts and freshness."
+                    ),
                     args_model=DailyDigestArgs,
                     handler=self._daily_digest,
                 ),
@@ -298,6 +369,7 @@ class MarketCopilotService:
                 "name": spec.name,
                 "description": spec.description,
                 "inputSchema": spec.args_model.model_json_schema(),
+                "annotations": dict(spec.annotations),
             }
             for spec in self._tool_specs.values()
         ]
@@ -730,10 +802,26 @@ class MarketCopilotService:
 
     def _market_overview(self, args: MarketOverviewArgs) -> ToolEnvelope:
         selected_as_of = args.as_of_date
-        with self._session_scope() as db:
-            selected_run = self._select_run_for_overview(db, selected_as_of)
-            previous_run = self._previous_published_run(db, selected_run)
-            breadth = self._latest_breadth(db, selected_as_of or getattr(selected_run, "as_of_date", None))
+        with self._uow_scope() as uow:
+            db = uow.session
+            if args.market is None:
+                selected_run = resolve_latest_published_run(uow, as_of_date=selected_as_of)
+            else:
+                resolved = resolve_published_run_for_market(
+                    uow, args.market, as_of_date=selected_as_of
+                )
+                selected_run = resolved.run if resolved is not None else None
+            previous_run = (
+                previous_published_run_for_market(uow, selected_run)
+                if selected_run is not None
+                else None
+            )
+            breadth_run = self._breadth_run(
+                uow, selected_run, args.market or feature_run_market(selected_run)
+            )
+            breadth = self._latest_breadth(
+                db, selected_as_of or getattr(breadth_run, "as_of_date", None)
+            )
             alerts = self._recent_alerts(db, limit=5)
             tasks = self._task_rows(db)
 
@@ -772,7 +860,7 @@ class MarketCopilotService:
             facts.extend(
                 [
                     self._fact("latest_run_id", selected_run.id, "feature_runs", selected_run.as_of_date),
-                    self._fact("latest_run_status", selected_run.status, "feature_runs", selected_run.as_of_date),
+                    self._fact("latest_run_status", _status_value(selected_run.status), "feature_runs", selected_run.as_of_date),
                 ]
             )
             citations.append(
@@ -880,17 +968,17 @@ class MarketCopilotService:
         )
 
     def _compare_feature_runs(self, args: CompareFeatureRunsArgs) -> ToolEnvelope:
-        with self._session_scope() as db:
-            run_a, run_b = self._resolve_compare_runs(db, args)
-            if run_a is None or run_b is None:
-                return self._envelope(
-                    "Two published feature runs are required for comparison.",
-                    facts=[],
-                    citations=[],
-                    next_actions=["Publish another feature run or provide explicit run_a and run_b values."],
-                    freshness=self._freshness(),
-                    runs={"requested": {"run_a": args.run_a, "run_b": args.run_b}},
-                )
+        with self._uow_scope() as uow:
+            run_a, run_b = self._resolve_compare_runs(uow, args)
+        if run_a is None or run_b is None:
+            return self._envelope(
+                "Two published feature runs are required for comparison.",
+                facts=[],
+                citations=[],
+                next_actions=["Publish another feature run or provide explicit run_a and run_b values."],
+                freshness=self._freshness(),
+                runs={"requested": {"run_a": args.run_a, "run_b": args.run_b, "market": args.market}},
+            )
 
         comparison = self._compare_runs_payload(run_a.id, run_b.id, args.limit)
         return self._envelope(
@@ -921,13 +1009,12 @@ class MarketCopilotService:
         )
 
     def _find_candidates(self, args: FindCandidatesArgs) -> ToolEnvelope:
-        market = args.market.strip().upper() if args.market is not None else None
-        if market is not None and market not in SUPPORTED_MARKETS:
-            raise ValueError("Unsupported candidate market")
-        with self._session_scope() as db:
+        market = args.market
+        with self._uow_scope() as uow:
+            db = uow.session
             latest_run = (
                 self._published_candidate_market_run(db, market)
-                if market is not None else self._latest_published_run(db)
+                if market is not None else resolve_latest_published_run(uow)
             )
             if latest_run is None:
                 return self._envelope(
@@ -991,15 +1078,17 @@ class MarketCopilotService:
         )
 
     def _explain_symbol(self, args: ExplainSymbolArgs) -> ToolEnvelope:
-        """Build the explanation for one symbol from the run that applies to it.
+        """Build the explanation for one symbol from its market's published run.
 
-        The run is resolved market-first (see ``_latest_published_run_for_symbol``):
-        publication writes per-market pointers, so looking at the global pointer alone
-        reported "no published feature run" while a valid market run was published.
+        Only the market and global pointers qualify: explain_symbol reports a
+        missing publication rather than reading an unpointed run.
         """
         explain_use_case = ExplainStockUseCase()
         with self._uow_scope() as uow:
-            latest_run = self._latest_published_run_for_symbol(uow, args.symbol)
+            resolved = resolve_published_run_for_symbol(
+                uow, args.symbol, allow_published_scan=False
+            )
+            latest_run = resolved.run if resolved is not None else None
             if latest_run is None:
                 return self._envelope(
                     "No published feature run is available for symbol explanation.",
@@ -1091,8 +1180,52 @@ class MarketCopilotService:
             setup_payload=setup_payload if args.depth == "full" else None,
         )
 
-    def _watchlist_snapshot(self, args: WatchlistSnapshotArgs) -> ToolEnvelope:
+    def _list_watchlists(self, args: ListWatchlistsArgs) -> ToolEnvelope:
         with self._session_scope() as db:
+            item_counts = dict(
+                db.query(WatchlistItem.watchlist_id, func.count(WatchlistItem.id))
+                .group_by(WatchlistItem.watchlist_id)
+                .all()
+            )
+            rows = db.query(UserWatchlist).order_by(UserWatchlist.position.asc(), UserWatchlist.name.asc()).all()
+
+        watchlists = [
+            {
+                "id": row.id,
+                "name": row.name,
+                "description": row.description,
+                "color": row.color,
+                "position": row.position,
+                "include_in_daily_scan": row.include_in_daily_scan,
+                "item_count": item_counts.get(row.id, 0),
+                "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+            }
+            for row in rows
+        ]
+        total_items = sum(row["item_count"] for row in watchlists)
+        return self._envelope(
+            f"{len(watchlists)} watchlists hold {total_items} symbols.",
+            facts=[
+                self._fact("watchlist_count", len(watchlists), "user_watchlists"),
+                self._fact("total_watchlist_items", total_items, "watchlist_items"),
+            ],
+            citations=[
+                self._citation("watchlist", row["name"], f"user_watchlists:{row['id']}")
+                for row in watchlists[:5]
+            ],
+            next_actions=[
+                "Use watchlist_snapshot with a watchlist name to inspect its current ratings and missing symbols."
+                if watchlists
+                else "Create a watchlist in StockScreenClaude before using watchlist_snapshot."
+            ],
+            freshness=self._freshness(user_watchlists="current"),
+            watchlists=watchlists,
+        )
+
+    def _watchlist_snapshot(self, args: WatchlistSnapshotArgs) -> ToolEnvelope:
+        """Rate each symbol in its own market's published run."""
+        with self._uow_scope() as uow:
+            db = uow.session
             watchlist = self._resolve_watchlist(db, args.watchlist)
             if watchlist is None:
                 return self._envelope(
@@ -1110,38 +1243,72 @@ class MarketCopilotService:
                 .order_by(WatchlistItem.position.asc(), WatchlistItem.symbol.asc())
                 .all()
             )
-            latest_run = self._latest_published_run(db)
-
-        if latest_run is None:
-            return self._envelope(
-                f"Watchlist {watchlist.name} has {len(watchlist_items)} symbols, but there is no published feature run to snapshot against.",
-                facts=[self._fact("watchlist_size", len(watchlist_items), "user_watchlists")],
-                citations=[self._citation("watchlist", watchlist.name, f"user_watchlists:{watchlist.id}")],
-                next_actions=["Publish a feature run before requesting a watchlist snapshot."],
-                freshness=self._freshness(),
-                watchlist={
-                    "id": watchlist.id,
-                    "name": watchlist.name,
-                    "symbols": [item.symbol for item in watchlist_items],
-                },
-                items=[],
-                missing_symbols=[],
+            symbols = [item.symbol for item in watchlist_items]
+            listed_markets = dict(
+                db.query(StockUniverse.symbol, StockUniverse.market)
+                .filter(StockUniverse.active_filter(), StockUniverse.symbol.in_(symbols))
+                .all()
             )
+            market_of = {symbol: (listed_markets.get(symbol) or "").strip().upper() for symbol in symbols}
+            run_by_market = {}
+            for market in sorted(set(market_of.values()) - {""} or {""}):
+                resolved = resolve_published_run_for_market(uow, market)
+                if resolved is not None:
+                    run_by_market[market] = resolved.run
+            if not run_by_market:
+                return self._envelope(
+                    f"Watchlist {watchlist.name} has {len(watchlist_items)} symbols, but there is no published feature run to snapshot against.",
+                    facts=[self._fact("watchlist_size", len(watchlist_items), "user_watchlists")],
+                    citations=[self._citation("watchlist", watchlist.name, f"user_watchlists:{watchlist.id}")],
+                    next_actions=["Publish a feature run before requesting a watchlist snapshot."],
+                    freshness=self._freshness(),
+                    watchlist={"id": watchlist.id, "name": watchlist.name, "symbols": symbols},
+                    items=[],
+                    missing_symbols=[],
+                )
 
-        with self._uow_scope() as uow:
+            # The run most symbols resolve to leads; the newest breaks a tie.
+            symbols_per_run = Counter(
+                run_by_market[market].id for market in market_of.values() if market in run_by_market
+            )
+            latest_run = max(
+                run_by_market.values(),
+                key=lambda run: (symbols_per_run[run.id], run.as_of_date, run.id),
+            )
             present = []
             missing_symbols = []
-            for item in watchlist_items:
-                candidate = uow.feature_store.get_by_symbol_for_run(
-                    latest_run.id,
-                    item.symbol,
-                    include_sparklines=False,
-                    include_setup_payload=False,
+            for symbol in symbols:
+                # A symbol outside the active universe has no market; the leading run rates it.
+                run = run_by_market.get(market_of[symbol]) if market_of[symbol] else latest_run
+                candidate = (
+                    uow.feature_store.get_by_symbol_for_run(
+                        run.id,
+                        symbol,
+                        include_sparklines=False,
+                        include_setup_payload=False,
+                    )
+                    if run is not None
+                    else None
                 )
                 if candidate is None:
-                    missing_symbols.append(item.symbol)
+                    missing_symbols.append(symbol)
                 else:
                     present.append(candidate)
+
+        other_runs = sorted(
+            {run.id: run for run in run_by_market.values() if run.id != latest_run.id}.values(),
+            key=lambda run: run.id,
+        )
+        run_label = (
+            f"published runs {', '.join(str(run.id) for run in [latest_run, *other_runs])}"
+            if other_runs
+            else f"published run {latest_run.id}"
+        )
+        multi_run = (
+            {"runs_by_market": {market: self._run_record(run) for market, run in sorted(run_by_market.items())}}
+            if other_runs
+            else {}
+        )
 
         present_items = [self._candidate_record(candidate) for candidate in present]
         strongest = [
@@ -1157,7 +1324,7 @@ class MarketCopilotService:
             next_actions.append("Review symbols missing from the latest published feature run.")
 
         return self._envelope(
-            f"Watchlist {watchlist.name} has {len(watchlist_items)} symbols; {len(present_items)} are present in published run {latest_run.id} and {len(missing_symbols)} are missing.",
+            f"Watchlist {watchlist.name} has {len(watchlist_items)} symbols; {len(present_items)} are present in {run_label} and {len(missing_symbols)} are missing.",
             facts=[
                 self._fact("watchlist_id", watchlist.id, "user_watchlists"),
                 self._fact("watchlist_size", len(watchlist_items), "user_watchlists"),
@@ -1165,7 +1332,10 @@ class MarketCopilotService:
             ],
             citations=[
                 self._citation("watchlist", watchlist.name, f"user_watchlists:{watchlist.id}"),
-                self._citation("feature_run", f"Feature run {latest_run.id}", f"feature_runs:{latest_run.id}", latest_run.as_of_date),
+                *(
+                    self._citation("feature_run", f"Feature run {run.id}", f"feature_runs:{run.id}", run.as_of_date)
+                    for run in [latest_run, *other_runs]
+                ),
             ],
             next_actions=next_actions,
             freshness=self._freshness(as_of_date=latest_run.as_of_date, feature_run=latest_run.published_at.isoformat() if latest_run.published_at else None),
@@ -1174,6 +1344,7 @@ class MarketCopilotService:
             strongest=strongest,
             missing_symbols=missing_symbols,
             run=self._run_record(latest_run),
+            **multi_run,
         )
 
     def _theme_state(self, args: ThemeStateArgs) -> ToolEnvelope:
@@ -1538,23 +1709,37 @@ class MarketCopilotService:
         )
 
     def _stock_lookup(self, args: StockLookupArgs) -> ToolEnvelope:
-        with self._session_scope() as db:
+        with self._uow_scope() as uow:
             stock = (
-                db.query(StockUniverse)
+                uow.session.query(StockUniverse)
                 .filter(StockUniverse.symbol == args.symbol, StockUniverse.is_active.is_(True))
                 .first()
             )
-            run = self._latest_published_run(db) if args.include_technicals else None
-
-        if stock is None:
-            return self._envelope(
-                f"Symbol {args.symbol!r} was not found in the active stock universe.",
-                facts=[],
-                citations=[],
-                next_actions=["Verify the ticker symbol or check if it was delisted."],
-                freshness=self._freshness(),
-                stock=None,
-                technicals=None,
+            if stock is None:
+                return self._envelope(
+                    f"Symbol {args.symbol!r} was not found in the active stock universe.",
+                    facts=[],
+                    citations=[],
+                    next_actions=["Verify the ticker symbol or check if it was delisted."],
+                    freshness=self._freshness(),
+                    stock=None,
+                    technicals=None,
+                )
+            resolved = (
+                resolve_published_run_for_symbol(uow, args.symbol, market=stock.market)
+                if args.include_technicals
+                else None
+            )
+            run = resolved.run if resolved is not None else None
+            row = (
+                uow.feature_store.get_by_symbol_for_run(
+                    run.id,
+                    args.symbol,
+                    include_sparklines=False,
+                    include_setup_payload=False,
+                )
+                if run is not None
+                else None
             )
 
         stock_info = {
@@ -1567,25 +1752,18 @@ class MarketCopilotService:
         }
 
         technicals = None
-        if run is not None:
-            with self._uow_scope() as uow:
-                row = uow.feature_store.get_by_symbol_for_run(
-                    run.id,
-                    args.symbol,
-                    include_sparklines=False,
-                    include_setup_payload=False,
-                )
-            if row is not None:
-                extended = getattr(row, "extended_fields", {}) or {}
-                technicals = {
-                    "run_id": run.id,
-                    "as_of_date": run.as_of_date.isoformat(),
-                    "composite_score": row.composite_score,
-                    "overall_rating": row.rating,
-                    "rs_rating": extended.get("rs_rating"),
-                    "stage": extended.get("stage"),
-                    "current_price": row.current_price,
-                }
+        if row is not None:
+            extended = getattr(row, "extended_fields", {}) or {}
+            technicals = {
+                "run_id": run.id,
+                "as_of_date": run.as_of_date.isoformat(),
+                "run_source": resolved.source,
+                "composite_score": row.composite_score,
+                "overall_rating": row.rating,
+                "rs_rating": extended.get("rs_rating"),
+                "stage": extended.get("stage"),
+                "current_price": row.current_price,
+            }
 
         run_date = run.as_of_date if run is not None else None
         facts = [
@@ -1613,14 +1791,40 @@ class MarketCopilotService:
         )
 
     def _stock_snapshot(self, args: StockSnapshotArgs) -> ToolEnvelope:
-        with self._session_scope() as db:
+        with self._uow_scope() as uow:
+            db = uow.session
             stock = (
                 db.query(StockUniverse)
                 .filter(StockUniverse.symbol == args.symbol, StockUniverse.is_active.is_(True))
                 .first()
             )
-            run = self._latest_published_run(db)
-            breadth = self._latest_breadth(db, getattr(run, "as_of_date", None))
+            if stock is None:
+                return self._envelope(
+                    f"Symbol {args.symbol!r} was not found in the active stock universe.",
+                    facts=[],
+                    citations=[],
+                    next_actions=["Verify the ticker symbol or check if it was delisted."],
+                    freshness=self._freshness(),
+                    stock=None,
+                    technicals=None,
+                    themes=[],
+                    watchlists=[],
+                    breadth=None,
+                )
+            resolved = resolve_published_run_for_symbol(uow, args.symbol, market=stock.market)
+            run = resolved.run if resolved is not None else None
+            row = (
+                uow.feature_store.get_by_symbol_for_run(
+                    run.id,
+                    args.symbol,
+                    include_sparklines=False,
+                    include_setup_payload=False,
+                )
+                if run is not None
+                else None
+            )
+            breadth_run = self._breadth_run(uow, run, stock.market)
+            breadth = self._latest_breadth(db, getattr(breadth_run, "as_of_date", None))
             watchlists = (
                 db.query(UserWatchlist)
                 .join(WatchlistItem, WatchlistItem.watchlist_id == UserWatchlist.id)
@@ -1680,33 +1884,12 @@ class MarketCopilotService:
                     metrics is not None for _, _, metrics in constituent_rows
                 )
 
-        if stock is None:
-            return self._envelope(
-                f"Symbol {args.symbol!r} was not found in the active stock universe.",
-                facts=[],
-                citations=[],
-                next_actions=["Verify the ticker symbol or check if it was delisted."],
-                freshness=self._freshness(),
-                stock=None,
-                technicals=None,
-                themes=[],
-                watchlists=[],
-                breadth=None,
-            )
-
         technicals = None
-        if run is not None:
-            with self._uow_scope() as uow:
-                row = uow.feature_store.get_by_symbol_for_run(
-                    run.id,
-                    args.symbol,
-                    include_sparklines=False,
-                    include_setup_payload=False,
-                )
-            if row is not None:
-                technicals = self._candidate_record(row)
-                technicals["run_id"] = run.id
-                technicals["as_of_date"] = run.as_of_date.isoformat()
+        if row is not None:
+            technicals = self._candidate_record(row)
+            technicals["run_id"] = run.id
+            technicals["as_of_date"] = run.as_of_date.isoformat()
+            technicals["run_source"] = resolved.source
 
         breadth_record = self._breadth_record(breadth)
         watchlist_rows = [{"id": row.id, "name": row.name} for row in watchlists]
@@ -1992,56 +2175,42 @@ class MarketCopilotService:
             "movers": [self._symbol_delta_record(entry) for entry in result.movers],
         }
 
-    def _resolve_compare_runs(self, db: Session, args: CompareFeatureRunsArgs) -> tuple[FeatureRun | None, FeatureRun | None]:
+    def _resolve_compare_runs(self, uow: SqlUnitOfWork, args: CompareFeatureRunsArgs) -> tuple[Any, Any]:
+        """Pick the pair to diff; a defaulted side is never another market's run."""
+        db = uow.session
         if args.run_a is not None and args.run_b is not None:
-            return db.get(FeatureRun, args.run_a), db.get(FeatureRun, args.run_b)
-
-        published = (
-            db.query(FeatureRun)
-            .filter(FeatureRun.status == "published")
-            .order_by(FeatureRun.as_of_date.desc(), FeatureRun.id.desc())
-            .limit(3)
-            .all()
-        )
-        if not published:
-            return None, None
-
-        latest = published[0]
-        if args.run_a is not None:
-            run_a = db.get(FeatureRun, args.run_a)
-            if run_a is None:
-                return None, None
-            run_b = latest if latest.id != run_a.id else (published[1] if len(published) > 1 else None)
+            run_a, run_b = db.get(FeatureRun, args.run_a), db.get(FeatureRun, args.run_b)
+            if args.market is not None:
+                for run in (run_a, run_b):
+                    if run is not None and not run_applies_to_market(run, args.market):
+                        return None, None
             return run_a, run_b
-        if args.run_b is not None:
-            run_b = db.get(FeatureRun, args.run_b)
-            if run_b is None:
+
+        explicit_id = args.run_a if args.run_a is not None else args.run_b
+        if explicit_id is not None:
+            explicit = db.get(FeatureRun, explicit_id)
+            if explicit is None:
                 return None, None
-            run_a = latest if latest.id != run_b.id else (published[1] if len(published) > 1 else None)
-            return run_a, run_b
-        if len(published) < 2:
+            if args.market is not None:
+                if not run_applies_to_market(explicit, args.market):
+                    return None, None
+                resolved = resolve_published_run_for_market(uow, args.market)
+                latest = resolved.run if resolved is not None else None
+            else:
+                latest = latest_published_run_for_same_universe(uow, explicit)
+            if latest is None:
+                return None, None
+            other = latest if latest.id != explicit.id else previous_published_run_for_market(uow, explicit)
+            return (explicit, other) if args.run_a is not None else (other, explicit)
+
+        if args.market is None:
+            latest = resolve_latest_published_run(uow)
+        else:
+            resolved = resolve_published_run_for_market(uow, args.market)
+            latest = resolved.run if resolved is not None else None
+        if latest is None:
             return None, None
-        return published[1], published[0]
-
-    def _select_run_for_overview(self, db: Session, as_of_date: date | None) -> FeatureRun | None:
-        query = db.query(FeatureRun).filter(FeatureRun.status == "published")
-        if as_of_date is not None:
-            query = query.filter(FeatureRun.as_of_date == as_of_date)
-        return query.order_by(FeatureRun.as_of_date.desc(), FeatureRun.id.desc()).first()
-
-    def _previous_published_run(self, db: Session, selected_run: FeatureRun | None) -> FeatureRun | None:
-        if selected_run is None:
-            return None
-        return (
-            db.query(FeatureRun)
-            .filter(
-                FeatureRun.status == "published",
-                FeatureRun.id != selected_run.id,
-                FeatureRun.as_of_date <= selected_run.as_of_date,
-            )
-            .order_by(FeatureRun.as_of_date.desc(), FeatureRun.id.desc())
-            .first()
-        )
+        return previous_published_run_for_market(uow, latest), latest
 
     def _published_candidate_market_run(self, db: Session, market: str) -> FeatureRun:
         """Read only the canonical market publication; never substitute another run."""
@@ -2084,57 +2253,17 @@ class MarketCopilotService:
             raise CandidateMarketRunUnavailable("Stored publication market is missing or inconsistent")
         return run
 
-    def _latest_published_run(self, db: Session) -> FeatureRun | None:
-        return (
-            db.query(FeatureRun)
-            .filter(FeatureRun.status == "published")
-            .order_by(FeatureRun.as_of_date.desc(), FeatureRun.id.desc())
-            .first()
-        )
-
-    def _latest_published_run_for_symbol(
-        self,
-        uow: SqlUnitOfWork,
-        symbol: str,
-    ) -> FeatureRunDomain | None:
-        """Return the published run that applies to *symbol*, market first.
-
-        Publication now writes per-market pointers (``latest_published_market:US``)
-        and the global ``latest_published`` pointer is no longer maintained. Reading
-        only the global pointer therefore reported "no published feature run" while a
-        perfectly valid market run existed — exactly what ``find_candidates`` was
-        still showing. Mirrors ``api.v1.stocks._get_latest_feature_run_for_symbol``:
-        resolve the symbol's market, try its pointer, then fall back to the global
-        pointer so a legacy single-market install keeps working.
-
-        The market lookup is deliberately local rather than importing
-        ``api.v1._price_history.resolve_symbol_market``: that module exists to
-        share price-history helpers between two route modules and pulls in pandas,
-        so it is not a dependency the MCP layer should take. This module already
-        queries ``StockUniverse`` directly and imports it.
-
-        Deliberately does **not** create a global ``latest_published`` pointer as a
-        side effect: publication owns that key, and writing it here would mask a
-        genuinely missing publication.
-        """
-        market = (
-            uow.session.query(StockUniverse.market)
-            .filter(
-                StockUniverse.active_filter(),
-                StockUniverse.symbol == symbol.upper(),
-            )
-            .scalar()
-        )
-        normalized_market = str(market or "").strip().upper()
-
-        if normalized_market:
-            latest_run = uow.feature_runs.get_latest_published(
-                pointer_key=f"latest_published_market:{normalized_market}"
-            )
-            if latest_run is not None:
-                return latest_run
-
-        return uow.feature_runs.get_latest_published()
+    def _breadth_run(self, uow: SqlUnitOfWork, run: Any, market: str | None) -> Any:
+        """The run that dates breadth. Breadth is US-only, so another market's run date does not apply."""
+        if (market or "US").strip().upper() == "US":
+            return run
+        try:
+            resolved = resolve_published_run_for_market(uow, "US")
+        except StoredFeatureRunInvalid:
+            # Breadth is context here; a damaged US run must not fail another market's answer.
+            logger.warning("US feature run is unreadable; breadth uses the latest snapshot", exc_info=True)
+            return None
+        return resolved.run if resolved is not None else None
 
     def _latest_breadth(self, db: Session, as_of_date: date | None) -> MarketBreadth | None:
         # Market copilot is US-scoped today.
@@ -2272,7 +2401,7 @@ class MarketCopilotService:
         return {
             "id": run.id,
             "as_of_date": run.as_of_date.isoformat(),
-            "status": run.status,
+            "status": _status_value(run.status),
             "published_at": run.published_at.isoformat() if run.published_at else None,
             "completed_at": run.completed_at.isoformat() if run.completed_at else None,
         }

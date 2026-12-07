@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import re
 from datetime import date
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+
+from app.tasks.market_queues import SUPPORTED_MARKETS
 
 
 class ToolFact(BaseModel):
@@ -47,10 +49,29 @@ class ToolEnvelope(BaseModel):
     next_actions: list[str] = Field(default_factory=list)
 
 
+def _supported_market(value: str | None) -> str | None:
+    if value is None:
+        return None
+    normalized = value.strip().upper()
+    if normalized not in SUPPORTED_MARKETS:
+        raise ValueError(f"market must be one of {', '.join(sorted(SUPPORTED_MARKETS))}")
+    return normalized
+
+
+# An optional market code, normalized to upper case and checked against the
+# markets this install can publish.
+MarketCode = Annotated[str | None, AfterValidator(_supported_market)]
+
+
 class MarketOverviewArgs(BaseModel):
     """Arguments for market_overview."""
 
     as_of_date: date | None = None
+    market: MarketCode = Field(
+        None,
+        description="Market whose published run to summarize (e.g. US, DE). "
+        "Omit for the newest published run of any market.",
+    )
 
 
 # Accepted ticker shape: a letter or a digit first, because HK codes start with
@@ -100,6 +121,11 @@ class CompareFeatureRunsArgs(BaseModel):
 
     run_a: int | None = Field(None, ge=1)
     run_b: int | None = Field(None, ge=1)
+    market: MarketCode = Field(
+        None,
+        description="Compare this market's latest published run with its previous one. "
+        "Omitted, the newest published run is compared with the previous run of its own market.",
+    )
     limit: int = Field(25, ge=1, le=100)
 
 
@@ -135,7 +161,7 @@ class FindCandidatesArgs(BaseModel):
     """Arguments for find_candidates."""
 
     filters: CandidateFilters = Field(default_factory=CandidateFilters)
-    market: str | None = Field(
+    market: MarketCode = Field(
         None,
         description="Select the canonical published run for this market (e.g. US or DE). "
         "Missing or invalid market publication fails closed; no global fallback. "
@@ -158,6 +184,10 @@ class ExplainSymbolArgs(BaseModel):
     @classmethod
     def normalize_symbol(cls, value: str) -> str:
         return value.strip().upper()
+
+
+class ListWatchlistsArgs(BaseModel):
+    """list_watchlists takes no arguments."""
 
 
 class WatchlistSnapshotArgs(BaseModel):

@@ -42,7 +42,10 @@ def _get_server_from_app_state(request: Request) -> MarketCopilotMcpServer:
     return server
 
 
-@mcp_router.post("/")
+# Each route is served at both ``/mcp`` and ``/mcp/``: standard MCP clients
+# post to ``/mcp``, and without the bare path FastAPI answers it with a 307.
+@mcp_router.post("")
+@mcp_router.post("/", include_in_schema=False)
 async def mcp_post(request: Request) -> Response:
     """Handle a JSON-RPC request over HTTP (Streamable HTTP transport).
 
@@ -83,7 +86,8 @@ async def mcp_post(request: Request) -> Response:
     return JSONResponse(content=response, media_type="application/json")
 
 
-@mcp_router.get("/")
+@mcp_router.get("")
+@mcp_router.get("/", include_in_schema=False)
 def mcp_sse() -> Response:
     """SSE keepalive endpoint (placeholder).
 
@@ -93,7 +97,8 @@ def mcp_sse() -> Response:
     return Response(status_code=405)
 
 
-@mcp_router.delete("/")
+@mcp_router.delete("")
+@mcp_router.delete("/", include_in_schema=False)
 def mcp_session_teardown() -> Response:
     """Session teardown (no-op for stateless server)."""
     return Response(status_code=200)

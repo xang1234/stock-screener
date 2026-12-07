@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import json
+import logging
 import sys
-from typing import Any
+from typing import Any, Literal
 
 from app.config import settings
 from app.database import SessionLocal
 from app.wiring.bootstrap import initialize_process_runtime_services
 
 from .market_copilot import MarketCopilotService
+
+logger = logging.getLogger(__name__)
 
 SUPPORTED_PROTOCOL_VERSIONS = (
     "2025-11-05",
@@ -20,6 +23,21 @@ SUPPORTED_PROTOCOL_VERSIONS = (
 )
 DEFAULT_PROTOCOL_VERSION = "2025-03-26"
 SERVER_VERSION = "0.1.0"
+SERVER_INSTRUCTIONS = (
+    "StockScreenClaude market data, served from published feature runs. Every tool "
+    "reads except watchlist_add, which writes only when the server enables writes. "
+    "Watchlists: list_watchlists finds a watchlist's name, watchlist_snapshot rates it, "
+    "watchlist_add adds symbols to it. "
+    "One stock: stock_lookup for universe facts (optionally score, RS and stage), "
+    "stock_snapshot for the combined view (themes, breadth, watchlists), explain_symbol "
+    "for why it is rated as it is, earnings_lookup for the stored next earnings date. "
+    "Market: market_overview for the latest run, breadth, alerts and task health; "
+    "daily_digest for the narrative digest; breadth_snapshot for US breadth history. "
+    "Runs are published per market (US, HK, JP, DE and others): stock and watchlist "
+    "tools rate each symbol in its own market's run, and market_overview and "
+    "compare_feature_runs take a market argument. "
+    "Call market_calendar_status before judging whether a run is fresh."
+)
 
 
 class JsonRpcError(Exception):
@@ -31,46 +49,85 @@ class JsonRpcError(Exception):
         self.message = message
 
 
-class StdioTransport:
-    """Read and write JSON-RPC messages over stdio with Content-Length framing."""
+Framing = Literal["auto", "ndjson", "content-length"]
+_HEADER_PREFIXES = (b"content-length:", b"content-type:")
+_UTF8_BOM = b"\xef\xbb\xbf"
+MAX_CONTENT_LENGTH_BYTES = 64 * 1024 * 1024
 
-    def __init__(self, instream=None, outstream=None) -> None:
+
+class StdioTransport:
+    """Read and write JSON-RPC messages over stdio.
+
+    Standard MCP clients send one JSON message per line (NDJSON). Older callers
+    frame each message with a ``Content-Length`` header. With ``framing="auto"``
+    the first message decides: a ``Content-Length:`` or ``Content-Type:`` header
+    selects ``content-length``, and everything else stays ``ndjson``. Replies use
+    the framing the client chose.
+    """
+
+    def __init__(self, instream=None, outstream=None, framing: Framing = "auto") -> None:
         self._instream = instream or sys.stdin.buffer
         self._outstream = outstream or sys.stdout.buffer
+        self._detect = framing == "auto"
+        self._framing = "ndjson" if self._detect else framing
 
-    def read_message(self) -> dict[str, Any] | None:
-        headers: dict[str, str] = {}
-        while True:
+    def read_message(self) -> Any:
+        line = self._instream.readline()
+        while line and not line.strip():
             line = self._instream.readline()
-            if not line:
-                return None
-            if line in (b"\r\n", b"\n"):
-                break
-            decoded = line.decode("utf-8").strip()
+        if not line:
+            return None
+
+        if self._detect:
+            self._detect = False
+            head = line.removeprefix(_UTF8_BOM).lstrip().lower()
+            self._framing = "content-length" if head.startswith(_HEADER_PREFIXES) else "ndjson"
+
+        if self._framing == "ndjson":
+            return self._decode(line)
+        return self._read_content_length_body(line.removeprefix(_UTF8_BOM))
+
+    def _read_content_length_body(self, line: bytes) -> Any:
+        headers: dict[str, str] = {}
+        while line not in (b"\r\n", b"\n"):
+            try:
+                decoded = line.decode("utf-8").strip()
+            except UnicodeDecodeError as exc:
+                raise JsonRpcError(-32700, f"Malformed header encoding: {exc}") from exc
             if ":" not in decoded:
                 raise JsonRpcError(-32700, "Malformed header line")
             name, value = decoded.split(":", 1)
             headers[name.lower()] = value.strip()
+            line = self._instream.readline()
+            if not line:
+                return None
 
         try:
             content_length = int(headers["content-length"])
         except (KeyError, ValueError) as exc:
             raise JsonRpcError(-32700, "Missing or invalid Content-Length header") from exc
+        if content_length < 0 or content_length > MAX_CONTENT_LENGTH_BYTES:
+            raise JsonRpcError(-32700, "Missing or invalid Content-Length header")
 
         body = self._instream.read(content_length)
         if len(body) != content_length:
             return None
+        return self._decode(body)
 
+    @staticmethod
+    def _decode(raw: bytes) -> Any:
         try:
-            return json.loads(body)
-        except json.JSONDecodeError as exc:
+            return json.loads(raw.decode("utf-8-sig"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise JsonRpcError(-32700, f"Failed to decode JSON payload: {exc}") from exc
 
     def write_message(self, payload: dict[str, Any]) -> None:
         body = json.dumps(payload, ensure_ascii=True, separators=(",", ":"), default=str).encode("utf-8")
-        header = f"Content-Length: {len(body)}\r\n\r\n".encode("utf-8")
-        self._outstream.write(header)
-        self._outstream.write(body)
+        if self._framing == "ndjson":
+            self._outstream.write(body + b"\n")
+        else:
+            self._outstream.write(f"Content-Length: {len(body)}\r\n\r\n".encode("utf-8"))
+            self._outstream.write(body)
         self._outstream.flush()
 
 
@@ -92,7 +149,7 @@ class MarketCopilotMcpServer:
             if message is None:
                 return
 
-            response = self._handle_message(message)
+            response = self.dispatch(message)
             if response is not None:
                 self._transport.write_message(response)
 
@@ -103,12 +160,21 @@ class MarketCopilotMcpServer:
         try:
             return self._handle_message(message)
         except Exception:
+            logger.exception("MCP request %r failed", message.get("method"))
             return self._error_response(message.get("id"), -32603, "Internal error")
 
     def _handle_message(self, message: dict[str, Any]) -> dict[str, Any] | None:
         method = message.get("method")
         request_id = message.get("id")
-        params = message.get("params") or {}
+        raw_params = message.get("params")
+        if raw_params is None:
+            params: dict[str, Any] = {}
+        elif isinstance(raw_params, dict):
+            params = raw_params
+        elif request_id is None:
+            return None
+        else:
+            return self._error_response(request_id, -32602, "Invalid params: expected an object")
 
         if method == "initialize":
             protocol_version = params.get("protocolVersion")
@@ -130,10 +196,7 @@ class MarketCopilotMcpServer:
                         "name": getattr(settings, "mcp_server_name", "stockscreen-market-copilot"),
                         "version": SERVER_VERSION,
                     },
-                    "instructions": (
-                        "Use these tools for deterministic market state, feature-run diffs, "
-                        "watchlist workflows, theme inspection, and task health."
-                    ),
+                    "instructions": SERVER_INSTRUCTIONS,
                 },
             )
 
@@ -174,13 +237,20 @@ class MarketCopilotMcpServer:
 def main() -> None:
     """Run the stdio MCP server."""
 
-    # The stdio process never runs the FastAPI lifespan and is not a Celery
-    # worker, so nothing else builds the process-scoped runtime services. Tools
-    # that resolve a service - group_rankings and market_calendar_status among
-    # them - fail with "RuntimeServices are not initialized" without this call.
-    initialize_process_runtime_services(session_factory=SessionLocal)
-    service = MarketCopilotService(SessionLocal, settings)
-    MarketCopilotMcpServer(service).serve_forever()
+    original_stdout = sys.stdout
+    protocol_out = getattr(original_stdout, "buffer", None) or getattr(sys.__stdout__, "buffer", None)
+    sys.stdout = sys.stderr
+    try:
+        # The stdio process never runs the FastAPI lifespan and is not a Celery
+        # worker, so nothing else builds the process-scoped runtime services. Tools
+        # that resolve a service - group_rankings and market_calendar_status among
+        # them - fail with "RuntimeServices are not initialized" without this call.
+        initialize_process_runtime_services(session_factory=SessionLocal)
+        service = MarketCopilotService(SessionLocal, settings)
+        transport = StdioTransport(outstream=protocol_out)
+        MarketCopilotMcpServer(service, transport=transport).serve_forever()
+    finally:
+        sys.stdout = original_stdout
 
 
 if __name__ == "__main__":

@@ -47,6 +47,7 @@ _TOOL_NAME_SUFFIXES = (
     "compare_feature_runs",
     "find_candidates",
     "explain_symbol",
+    "list_watchlists",
     "watchlist_snapshot",
     "watchlist_add",
     "theme_state",

@@ -133,6 +133,7 @@ The current deterministic MCP surface is:
 - `compare_feature_runs`
 - `find_candidates`
 - `explain_symbol`
+- `list_watchlists`
 - `watchlist_snapshot`
 - `theme_state`
 - `task_status`
@@ -142,6 +143,8 @@ The current deterministic MCP surface is:
 - `stock_snapshot`
 - `breadth_snapshot`
 - `daily_digest`
+- `market_calendar_status`
+- `earnings_lookup`
 
 Every tool returns the same top-level envelope:
 
