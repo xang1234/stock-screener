@@ -33,6 +33,9 @@ SERVER_INSTRUCTIONS = (
     "for why it is rated as it is, earnings_lookup for the stored next earnings date. "
     "Market: market_overview for the latest run, breadth, alerts and task health; "
     "daily_digest for the narrative digest; breadth_snapshot for US breadth history. "
+    "Runs are published per market (US, HK, JP, DE and others): stock and watchlist "
+    "tools rate each symbol in its own market's run, and market_overview and "
+    "compare_feature_runs take a market argument. "
     "Call market_calendar_status before judging whether a run is fresh."
 )
 
