@@ -706,6 +706,16 @@ async def test_the_limit_measures_the_text_the_client_gets(monkeypatch):
     )
 
 
+async def test_notes_can_be_left_out_and_warnings_stay(fake_archive):
+    fake_archive.add("US", "2026-10-09", UNTIL_ROWS, origin="artifact")
+    full = await call(symbols=["AAA"])
+    short = await call(symbols=["AAA"], include_notes=False)
+
+    full.pop("how_to_read")
+    assert short == full
+    assert short["warnings"]
+
+
 async def test_the_note_names_every_field_it_returns(fake_archive):
     fake_archive.add("US", "2026-10-09", [archived("AAA", rs_rating=96, eps_growth_qq=1.0), *UNTIL_ROWS[1:]])
     result = await call(symbols=["AAA"])

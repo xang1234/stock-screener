@@ -66,6 +66,9 @@ def _packaged_text(name: str) -> str:
 READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 FIELD_DICTIONARY = json.loads(_packaged_text("fields.json"))
 Market = Annotated[str, Field(description="Market code, e.g. US, HK, JP, IN, DE. See list_markets.")]
+IncludeNotes = Annotated[bool, Field(
+    description="Include how_to_read, the notes that define every field. Leave it on until you have read them once.",
+)]
 
 # Columns shown for every screen row, before the fields used to filter and sort.
 ROW_FIELDS = (
@@ -97,6 +100,12 @@ COMPARE_FIELDS = (
     "ibd_industry_group", "ibd_group_rank", "eps_growth_qq", "sales_growth_qq", "growth_metric_basis",
     "week_52_high_distance", "market_cap_usd", "adv_usd", "se_pattern_primary", "se_setup_ready", "se_pivot_price",
     "se_distance_to_pivot_pct", "action_state",
+)
+# What get_stock's missing_key_fields checks, the fields most answers lean on.
+KEY_STOCK_FIELDS = (
+    "rs_rating", "rs_rating_3m", "stage", "composite_score", "minervini_score", "canslim_score", "ibd_industry_group",
+    "ibd_group_rank", "eps_growth_qq", "sales_growth_qq", "growth_metric_basis", "se_pattern_primary",
+    "se_pivot_price", "action_state", "market_cap_usd", "adv_usd",
 )
 # Claude Code truncates tool results past 25,000 tokens by default, which is about 77,500 to 82,000 characters of
 # numeric indent-2 JSON at 3.1 to 3.28 characters per token (cl100k estimates). The worst 50-symbol audit summary
@@ -341,21 +350,32 @@ def list_markets() -> dict[str, Any]:
 
 
 @mcp.tool(annotations=READ_ONLY)
-def list_screens(market: Market = "US") -> dict[str, Any]:
-    """Preset screens (Minervini, CANSLIM, VCP, chart patterns, momentum...) with their exact rules.
+def list_screens(
+    market: Market = "US",
+    screen: Annotated[str | None, Field(description="One preset id, to return only that screen with its rules.")] = None,
+    include_rules: Annotated[bool, Field(description="Add each screen's required rules; `screen` always has them.")] = False,
+) -> dict[str, Any]:
+    """Preset screens (Minervini, CANSLIM, VCP, chart patterns, momentum...) with how many stocks each
+    matches today.
 
-    Pass a screen's id to run_screen or audit_stocks.
+    Each screen returns its id (pass it to run_screen, audit_stocks or screen_track_record), name,
+    description, its default sort, and match_count, the stocks it matches in this publish. Pass
+    include_rules=True, or `screen` for one screen, to add rules, the exact required conditions.
     """
-    scan, _ = data.scan(market)
+    scan, rows = data.scan(market)
+    presets = _find_presets(market, scan, [screen]) if screen is not None else _visible_presets(market, scan)
+    # ponytail: counts every preset per call, about 0.4s over the 10,050 US rows; cache per publish if it matters.
     screens = [
         {
             "id": p["id"],
             "name": p["name"],
             "description": p.get("description"),
-            "rules": p["filter_expression"]["required"]["conditions"],
-            "sorted_by": f"{p.get('sort_by')} {p.get('sort_order', 'desc')}",
+            "sort_by": p.get("sort_by"),
+            "sort_order": p.get("sort_order", "desc"),
+            "match_count": sum(evaluate_expression(row, p["filter_expression"]) for row in rows),
+            **({"rules": p["filter_expression"]["required"]["conditions"]} if include_rules or screen else {}),
         }
-        for p in _visible_presets(market, scan)
+        for p in presets
     ]
     return {"market": market.upper(), "as_of_date": scan.get("as_of_date"), "screens": screens}
 
@@ -578,14 +598,23 @@ def get_stock(
     market: Market = "US",
 ) -> dict[str, Any]:
     """Everything the daily scan knows about one stock: RS ratings, stage, scores, growth, group rank,
-    setup/pattern fields, and which preset screens it currently passes."""
+    setup/pattern fields, and which preset screens it currently passes.
+
+    Fields with no value are left out. missing_key_fields names the commonly quoted fields this row
+    lacks, so say they are missing rather than reading the gap as a weak score.
+    """
     scan, rows = data.scan(market)
     wanted = symbol.strip().upper()
     row = next((r for r in rows if str(r.get("symbol", "")).upper() == wanted), None)
     if row is None:
         raise ToolError(f"{wanted} not found in the {market.upper()} scan. Check the symbol and market.")
     stock = {k: v for k, v in row.items() if k not in HIDDEN_STOCK_FIELDS and v is not None}
-    return {**stock, "as_of_date": scan.get("as_of_date"), "passes_screens": _passes(market, scan, row)}
+    return {
+        **stock,
+        "as_of_date": scan.get("as_of_date"),
+        "passes_screens": _passes(market, scan, row),
+        "missing_key_fields": [field for field in KEY_STOCK_FIELDS if row.get(field) is None],
+    }
 
 
 def _passes(market: str, scan: dict[str, Any], row: dict[str, Any]) -> list[str]:
@@ -810,6 +839,7 @@ def screen_track_record(
         ),
     )] = None,
     horizon: Annotated[int, Field(description="Sessions each pick is held: 5, 20 or 60.")] = 20,
+    include_notes: IncludeNotes = True,
 ) -> dict[str, Any]:
     """What happened after stocks newly entered each preset screen, at one holding period.
 
@@ -818,7 +848,8 @@ def screen_track_record(
     horizon=5 or horizon=60 for the others.
 
     Rows in `cohorts` keep the published order, which is not a ranking. how_to_read in each result
-    defines the fields; read it before quoting a number.
+    defines the fields; read it before quoting a number. Pass include_notes=False on later calls once
+    you have read it.
 
     Any response over 80,000 characters of JSON is refused with an error; pass `screen` for one
     screen's rows.
@@ -861,7 +892,7 @@ def screen_track_record(
         "ledger_through": board["ledger_through"],
         "missing_sessions": board["missing_sessions"],
         "horizon_sessions": horizon,
-        "how_to_read": TRACK_RECORD_NOTES,
+        **({"how_to_read": TRACK_RECORD_NOTES} if include_notes else {}),
         "cohorts": [_track_record_row(c, horizon) for c in cohorts],
     }
     size = _response_chars(result)
@@ -893,6 +924,7 @@ def what_changed(
     limit: Annotated[int, Field(
         ge=1, le=100, description="Symbols listed per list in each screen, such as entered or new_to_publish.",
     )] = 25,
+    include_notes: IncludeNotes = True,
 ) -> dict[str, Any]:
     """What changed in a market between two archived sessions. It lists the stocks that entered and left each
     preset screen, and for named symbols the screens they moved into and out of, the tracked fields that changed,
@@ -909,7 +941,8 @@ def what_changed(
 
     Read `warnings` before attributing a move to a stock, because a rule change, an RS universe or formula change,
     the stage fix or a session read from a retained build can move a stock that did nothing. how_to_read in each
-    result defines the fields.
+    result defines the fields; pass include_notes=False on later calls once you have read it. warnings always
+    come back.
 
     The archive holds each session as first published, from when recording started. A date before the first
     archived session is an error that names it. Any response over 80,000 characters of JSON is refused; pass
@@ -938,7 +971,7 @@ def what_changed(
             history.session(code, older), history.session(code, newer), archived, newest_publish,
             screen=screen, symbols=symbols, limit=limit,
         ),
-        "how_to_read": WHAT_CHANGED_NOTES,
+        **({"how_to_read": WHAT_CHANGED_NOTES} if include_notes else {}),
     }
     if manifest is None:
         result["warnings"].append(

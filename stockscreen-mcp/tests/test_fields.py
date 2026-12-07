@@ -26,7 +26,7 @@ def test_every_fixture_key_and_preset_rule_is_defined():
 def test_every_field_a_tool_returns_by_name_is_defined():
     returned = {
         *server.ROW_FIELDS, *server.SNAPSHOT_FIELDS, *server.GROUP_STOCK_FIELDS, *server.SEARCH_FIELDS,
-        *server.COMPARE_FIELDS,
+        *server.COMPARE_FIELDS, *server.KEY_STOCK_FIELDS,
     }
     assert sorted(returned - FIELDS.keys()) == []
 

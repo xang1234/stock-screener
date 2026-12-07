@@ -10,7 +10,7 @@ from mcp import Client
 
 from stockscreen_mcp import server
 
-from conftest import condition, horizon_block, preset
+from conftest import PRESETS, condition, horizon_block, preset
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("use_fake_data")]
 
@@ -64,6 +64,43 @@ async def test_list_screens_hides_opportunity_presets_where_the_site_does():
 
     assert us == {"minervini", "correction_survivors", "se_cup_handle"}
     assert au == {"minervini", "se_cup_handle"}
+
+
+async def test_list_screens_is_compact_with_each_screens_match_count():
+    result = await call("list_screens", market="US")
+
+    assert result == {
+        "market": "US",
+        "as_of_date": "2026-10-09",
+        "screens": [
+            {"id": "minervini", "name": "Minervini Trend Template", "description": "Minervini Trend Template description",
+             "sort_by": "minervini_score", "sort_order": "desc", "match_count": 2},
+            {"id": "correction_survivors", "name": "Correction Survivors",
+             "description": "Correction Survivors description", "sort_by": "composite_score", "sort_order": "desc",
+             "match_count": 1},
+            {"id": "se_cup_handle", "name": "Cup with Handle", "description": "Cup with Handle description",
+             "sort_by": "composite_score", "sort_order": "desc", "match_count": 1},
+        ],
+    }
+    for screen in result["screens"]:
+        assert screen["match_count"] == (await call("run_screen", screen=screen["id"]))["total_matches"]
+
+
+async def test_list_screens_adds_rules_on_request_or_for_one_screen():
+    every = await call("list_screens", include_rules=True)
+    one = await call("list_screens", screen=" MINERVINI ")
+
+    assert [s["rules"] for s in every["screens"]] == [
+        p["filter_expression"]["required"]["conditions"] for p in PRESETS
+    ]
+    assert one["screens"] == [{**every["screens"][0], "match_count": 2}]
+
+
+async def test_list_screens_unknown_screen_suggests_ids():
+    assert await call_error("list_screens", screen="minerva") == (
+        "Error executing tool list_screens: Unknown screen 'minerva'. Did you mean: minervini? "
+        "Available: minervini, correction_survivors, se_cup_handle."
+    )
 
 
 async def test_preset_screen_matches_and_sorts_like_the_site():
@@ -235,6 +272,21 @@ async def test_get_stock_returns_the_row_and_the_screens_it_passes():
     assert result["passes_screens"] == ["minervini", "correction_survivors", "se_cup_handle"]
     assert "field_availability" not in result
     assert "not found" in await call_error("get_stock", symbol="ZZZ", market="US")
+
+
+async def test_get_stock_lists_the_key_fields_its_row_lacks(use_fake_data):
+    _, rows = use_fake_data.scan("US")
+    next(r for r in rows if r["symbol"] == "AAA").update(canslim_score=None, adv_usd=1e9)
+
+    result = await call("get_stock", symbol="AAA")
+
+    assert result["missing_key_fields"] == [
+        "rs_rating_3m", "canslim_score", "sales_growth_qq", "growth_metric_basis", "se_pivot_price", "action_state",
+        "market_cap_usd",
+    ]
+    assert [f for f in server.KEY_STOCK_FIELDS if f not in result["missing_key_fields"]] == [
+        f for f in server.KEY_STOCK_FIELDS if f in result
+    ]
 
 
 async def test_market_overview_summarises_health_breadth_and_groups():
@@ -604,6 +656,14 @@ async def test_track_record_returns_one_horizon_for_every_cohort_in_file_order()
             },
         ],
     }
+
+
+async def test_track_record_can_leave_out_its_notes():
+    full = await call("screen_track_record")
+    short = await call("screen_track_record", include_notes=False)
+
+    full.pop("how_to_read")
+    assert short == full
 
 
 async def test_track_record_horizon_picks_that_block_and_screen_ignores_case():
