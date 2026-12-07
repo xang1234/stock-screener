@@ -9,12 +9,12 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from importlib.resources import files
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .data import HEAVY_FIELDS, StaticData
 from .history import TRACKED_FIELDS, History, diff, pick_sessions
@@ -74,6 +74,7 @@ ROW_FIELDS = (
     "market_cap_usd",
 )
 HIDDEN_STOCK_FIELDS = frozenset(name for name, e in FIELD_DICTIONARY["fields"].items() if e.get("internal"))
+UNRETURNED_FIELDS = HIDDEN_STOCK_FIELDS | HEAVY_FIELDS
 BREADTH_FIELDS = (
     "date", "stocks_up_4pct", "stocks_down_4pct", "ratio_5day", "ratio_10day", "advancing_count",
     "declining_count", "new_high_52week_count", "new_low_52week_count", "t2108_pct",
@@ -181,7 +182,10 @@ WHAT_CHANGED_NOTES = (
 
 
 class Filter(BaseModel):
-    """One condition on a scan field. Use min/max for numbers, equals for booleans or text."""
+    """One condition on a scan field: min and/or max for numbers, equals for one exact value, in for any of
+    several, contains for a substring of text. Use exactly one of these."""
+
+    model_config = ConfigDict(populate_by_name=True)
 
     field: str = Field(description=(
         "Scan field, e.g. rs_rating, rs_rating_3m, stage (1-4), ibd_group_rank, eps_growth_qq, "
@@ -191,7 +195,27 @@ class Filter(BaseModel):
     ))
     min: float | None = Field(default=None, description="Inclusive lower bound.")
     max: float | None = Field(default=None, description="Inclusive upper bound.")
-    equals: bool | str | float | None = Field(default=None, description="Exact value; overrides min/max.")
+    equals: bool | str | float | None = Field(default=None, description="Exact value.")
+    in_: list[bool | str | float] | None = Field(
+        default=None, alias="in", min_length=1, description="Match any of these exact values.",
+    )
+    contains: str | None = Field(default=None, min_length=1, description="Case-insensitive substring match.")
+
+    @model_validator(mode="after")
+    def _one_operator(self) -> Filter:
+        operators = [
+            name for name, used in (
+                ("min/max", self.min is not None or self.max is not None),
+                ("equals", self.equals is not None),
+                ("in", self.in_ is not None),
+                ("contains", self.contains is not None),
+            ) if used
+        ]
+        if not operators:
+            raise ValueError(f"Filter on {self.field!r}: Set one of min/max, equals, in or contains.")
+        if len(operators) > 1:
+            raise ValueError(f"Filter on {self.field!r}: Use only one of {', '.join(operators)}.")
+        return self
 
 
 @dataclass(frozen=True)
@@ -201,6 +225,7 @@ class ScreenResult:
     market: str
     as_of_date: str | None
     preset: dict[str, Any] | None
+    presets: list[dict[str, Any]]
     sort_by: str
     descending: bool
     columns: list[str]
@@ -391,41 +416,72 @@ def describe_fields(
     }
 
 
+def _unknown_field(name: str, candidates: list[str]) -> ToolError:
+    close = difflib.get_close_matches(name, candidates, n=5)
+    hint = f" Did you mean: {', '.join(close)}?" if close else ""
+    return ToolError(f"Unknown field {name!r}.{hint}")
+
+
+def _public_fields(names: list[str]) -> list[str]:
+    """Caller-named fields, deduplicated in order, each one the tools can return."""
+    known = FIELD_DICTIONARY["fields"]
+    for name in names:
+        if name not in known:
+            raise _unknown_field(name, [n for n in known if n not in UNRETURNED_FIELDS])
+        if name in UNRETURNED_FIELDS:
+            raise ToolError(f"{name!r} is not returned by the tools; describe_fields says what it holds.")
+    return list(dict.fromkeys(names))
+
+
+def _find_presets(market: str, scan: dict[str, Any], wanted: list[str]) -> list[dict[str, Any]]:
+    """Visible presets by id in any case, deduplicated in the caller's order."""
+    presets = {p["id"].lower(): p for p in _visible_presets(market, scan)}
+    found = []
+    for screen in wanted:
+        key = screen.strip().lower()
+        if key not in presets:
+            close = difflib.get_close_matches(key, list(presets), n=5)
+            hint = f" Did you mean: {', '.join(close)}?" if close else ""
+            raise ToolError(f"Unknown screen {screen!r}.{hint} Available: {', '.join(presets)}.")
+        found.append(presets[key])
+    return list({p["id"]: p for p in found}.values())
+
+
 def match_screen(
     market: str,
     screen: str | None = None,
     filters: list[Filter] | None = None,
     sort_by: str | None = None,
     descending: bool = True,
+    *,
+    screens: list[str] | None = None,
+    match: Literal["all", "any"] = "all",
 ) -> ScreenResult:
-    if screen is None and not filters:
-        raise ToolError("Pass a screen (see list_screens) or filters, or both.")
+    if screen is not None and screens:
+        raise ToolError("Pass either `screen` or `screens`, not both.")
+    if screen is None and not screens and not filters:
+        raise ToolError("Pass a screen or screens (see list_screens), filters, or both.")
     scan, rows = data.scan(market)
 
-    preset = None
-    if screen is not None:
-        presets = {p["id"].lower(): p for p in _visible_presets(market, scan)}
-        wanted = screen.strip().lower()
-        preset = presets.get(wanted)
-        if preset is None:
-            close = difflib.get_close_matches(wanted, list(presets), n=5)
-            hint = f" Did you mean: {', '.join(close)}?" if close else ""
-            raise ToolError(f"Unknown screen {screen!r}.{hint} Available: {', '.join(presets)}.")
+    selected = _find_presets(market, scan, [screen] if screen is not None else screens or [])
+    preset = selected[0] if screen is not None else None
 
-    filter_dicts = [f.model_dump() for f in filters or []]
+    filter_dicts = [f.model_dump(by_alias=True) for f in filters or []]
     row_fields = set().union(*(row.keys() for row in rows))
     # Filters accept the evaluator's aliases; sorting reads raw row fields, as on the site.
     filter_fields = row_fields | {"price", "perf_week", "perf_month", "market_cap_usd"}
     checks = [(f["field"], filter_fields) for f in filter_dicts] + ([(sort_by, row_fields)] if sort_by else [])
     for field, known in checks:
         if field not in known:
-            close = difflib.get_close_matches(field, sorted(known), n=5)
-            hint = f" Did you mean: {', '.join(close)}?" if close else ""
-            raise ToolError(f"Unknown field {field!r}.{hint}")
-    # The whole preset expression (groups included), AND every custom filter.
+            raise _unknown_field(field, sorted(known))
+    # Each preset's whole expression (groups included), joined by `match`, AND every custom filter.
     custom = {"required": {"match": "all", "conditions": filters_to_conditions(filter_dicts)}, "groups": []}
-    expressions = [preset["filter_expression"], custom] if preset else [custom]
-    matches = [row for row in rows if all(evaluate_expression(row, e) for e in expressions)]
+    join = any if match == "any" else all
+    matches = [
+        row for row in rows
+        if evaluate_expression(row, custom)
+        and (not selected or join(evaluate_expression(row, p["filter_expression"]) for p in selected))
+    ]
 
     site_order = sort_by is None
     if site_order:
@@ -434,12 +490,13 @@ def match_screen(
         descending = ((preset or {}).get("sort_order") or default_sort.get("order", "desc")) == "desc"
     matches = sort_rows(matches, sort_by, descending=descending, site_order=site_order)
 
-    used = [field for e in expressions for field in expression_fields(e)]
+    used = [field for e in (*(p["filter_expression"] for p in selected), custom) for field in expression_fields(e)]
     extra = [f for f in (*used, sort_by) if f not in ROW_FIELDS]
     return ScreenResult(
         market=market.upper(),
         as_of_date=scan.get("as_of_date"),
         preset=preset,
+        presets=selected,
         sort_by=sort_by,
         descending=descending,
         columns=[*ROW_FIELDS, *dict.fromkeys(extra)],
@@ -451,25 +508,56 @@ def match_screen(
 def run_screen(
     market: Market = "US",
     screen: Annotated[str | None, Field(description="Preset id from list_screens, e.g. minervini, canslim, vcp.")] = None,
+    screens: Annotated[list[str] | None, Field(
+        min_length=1, description="Several preset ids, combined by `match`. Use instead of `screen`.",
+    )] = None,
+    match: Annotated[Literal["all", "any"], Field(
+        description="With `screens`: all keeps stocks passing every screen, any those passing at least one.",
+    )] = "all",
     filters: Annotated[list[Filter] | None, Field(description="Extra conditions, all of which must hold.")] = None,
-    sort_by: Annotated[str | None, Field(description="Field to sort by; defaults to the screen's own sort.")] = None,
+    sort_by: Annotated[str | None, Field(
+        description="Field to sort by; defaults to the screen's own sort, or the market's with `screens`.",
+    )] = None,
     descending: Annotated[bool, Field(description="Direction for sort_by; ignored without sort_by.")] = True,
     limit: Annotated[int, Field(ge=1, le=100, description="Rows to return; total_matches counts all.")] = 25,
+    offset: Annotated[int, Field(ge=0, description="Matches to skip before the first row, to page with has_more.")] = 0,
+    columns: Annotated[list[str] | None, Field(
+        min_length=1,
+        description="Fields to return on each row, after symbol; defaults to a standard set plus the fields the "
+        "screen filters and sorts on.",
+    )] = None,
 ) -> dict[str, Any]:
     """Run a preset screen and/or custom filters over a market's full daily scan (every listed stock).
 
     A preset matches exactly the stocks the project's website shows for it. Filters are
-    combined with AND, including with the preset.
+    combined with AND, including with the preset. Pass `screens` with match="all" for stocks that
+    pass every listed screen, or match="any" for stocks that pass at least one.
+
+    A filter uses one operator: min and/or max, equals, in (any of several values) or contains
+    (case-insensitive substring). Page with offset and has_more; total_matches counts every match.
+    Responses over 80,000 characters are refused; pass a lower limit or fewer columns.
     """
-    result = match_screen(market, screen, filters, sort_by, descending)
-    return {
+    shown = ["symbol", *_public_fields(columns)] if columns else None
+    result = match_screen(market, screen, filters, sort_by, descending, screens=screens, match=match)
+    page = result.rows[offset : offset + limit]
+    response = {
         "market": result.market,
         "as_of_date": result.as_of_date,
         "screen": result.preset["name"] if result.preset else None,
+        **({"screens": [p["id"] for p in result.presets], "match": match} if screens else {}),
         "total_matches": result.total,
+        "offset": offset,
+        "has_more": offset + len(page) < result.total,
         "sorted_by": f"{result.sort_by} {'desc' if result.descending else 'asc'}",
-        "rows": [_pick(row, result.columns) for row in result.rows[:limit]],
+        "rows": [_pick(row, list(dict.fromkeys(shown or result.columns))) for row in page],
     }
+    size = _response_chars(response)
+    if size > MAX_RESPONSE_CHARS:
+        raise ToolError(
+            f"{len(page)} rows would return {size:,} characters; the limit is {MAX_RESPONSE_CHARS:,}. "
+            "Pass a lower `limit` or fewer `columns`."
+        )
+    return response
 
 
 @mcp.tool(annotations=READ_ONLY)

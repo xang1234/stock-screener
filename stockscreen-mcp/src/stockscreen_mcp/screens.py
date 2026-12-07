@@ -258,11 +258,15 @@ def preset_requires_opportunity_state(preset: dict[str, Any]) -> bool:
 
 
 def filters_to_conditions(filters: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Tool-facing {field, min, max, equals} filters as frontend expression conditions."""
+    """Tool-facing {field, min, max, equals, in, contains} filters as frontend expression conditions."""
     conditions = []
     for f in filters:
         equals = f.get("equals")
-        if isinstance(equals, bool):
+        if f.get("in") is not None:
+            conditions.append({"field": f["field"], "kind": "categorical", "values": list(f["in"]), "mode": "include"})
+        elif f.get("contains") is not None:
+            conditions.append({"field": f["field"], "kind": "text", "pattern": f["contains"]})
+        elif isinstance(equals, bool):
             conditions.append({"field": f["field"], "kind": "boolean", "value": equals})
         elif isinstance(equals, str):
             conditions.append({"field": f["field"], "kind": "categorical", "values": [equals], "mode": "include"})

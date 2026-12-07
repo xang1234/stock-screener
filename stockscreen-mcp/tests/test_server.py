@@ -86,6 +86,8 @@ async def test_run_screen_returns_exactly_this_projection():
         "as_of_date": "2026-10-09",
         "screen": "Minervini Trend Template",
         "total_matches": 2,
+        "offset": 0,
+        "has_more": True,
         "sorted_by": "minervini_score desc",
         "rows": [{
             "symbol": "AAA", "company_name": "AAA Corp", "current_price": 10.0, "rs_rating": 95, "stage": 2,
@@ -93,6 +95,106 @@ async def test_run_screen_returns_exactly_this_projection():
             "ibd_group_rank": 3, "eps_growth_qq": 40.0, "ma_alignment": True,
         }],
     }
+
+
+def symbols_of(result):
+    return [row["symbol"] for row in result["rows"]]
+
+
+async def test_in_filter_matches_any_listed_value():
+    result = await call("run_screen", filters=[{"field": "ibd_industry_group", "in": ["Software", "Semiconductors"]}])
+
+    assert symbols_of(result) == ["CCC", "AAA", "BBB"]
+
+
+async def test_contains_filter_matches_a_substring_in_any_case():
+    result = await call("run_screen", filters=[{"field": "company_name", "contains": "bbb CO"}])
+
+    assert symbols_of(result) == ["BBB"]
+
+
+@pytest.mark.parametrize(
+    ("spec", "message"),
+    [
+        ({"equals": 2, "min": 1}, "Use only one of min/max, equals"),
+        ({"in": [2], "contains": "x"}, "Use only one of in, contains"),
+        ({}, "Set one of min/max, equals, in or contains"),
+        ({"in": []}, "at least 1 item"),
+        ({"contains": ""}, "at least 1 character"),
+    ],
+)
+async def test_a_filter_needs_exactly_one_operator(spec, message):
+    assert message in await call_error("run_screen", filters=[{"field": "stage", **spec}])
+
+
+async def test_screens_match_all_or_any_and_sort_by_the_market_default():
+    both = await call("run_screen", screens=["minervini", "se_cup_handle"])
+    either = await call("run_screen", screens=["minervini", "se_cup_handle"], match="any")
+
+    assert symbols_of(both) == ["AAA"]
+    assert (both["screen"], both["screens"], both["match"]) == (None, ["minervini", "se_cup_handle"], "all")
+    assert symbols_of(either) == ["AAA", "BBB"]
+    assert (either["match"], either["sorted_by"]) == ("any", "composite_score desc")
+
+
+async def test_screens_are_deduplicated_in_caller_order_and_combine_with_filters():
+    result = await call(
+        "run_screen", screens=["se_cup_handle", "MINERVINI", " minervini "], match="any",
+        filters=[{"field": "rs_rating", "max": 80}],
+    )
+
+    assert result["screens"] == ["se_cup_handle", "minervini"]
+    assert symbols_of(result) == ["BBB"]
+
+
+async def test_screens_reject_a_single_screen_too_and_unknown_ids():
+    assert "either `screen` or `screens`" in await call_error("run_screen", screen="minervini", screens=["vcp"])
+    assert await call_error("run_screen", screens=["minervini", "minerva"]) == (
+        "Error executing tool run_screen: Unknown screen 'minerva'. Did you mean: minervini? "
+        "Available: minervini, correction_survivors, se_cup_handle."
+    )
+
+
+async def test_offset_pages_through_every_match():
+    stage_two = [{"field": "stage", "equals": 2}]
+    first = await call("run_screen", filters=stage_two, limit=2)
+    second = await call("run_screen", filters=stage_two, limit=2, offset=2)
+    past = await call("run_screen", filters=stage_two, offset=10)
+
+    assert (symbols_of(first), first["offset"], first["has_more"]) == (["AAA", "DDD"], 0, True)
+    assert (symbols_of(second), second["offset"], second["has_more"]) == (["BBB", "EEE"], 2, False)
+    assert (past["rows"], past["total_matches"], past["has_more"]) == ([], 4, False)
+    assert "offset" in await call_error("run_screen", filters=stage_two, offset=-1)
+
+
+async def test_columns_choose_the_row_fields_with_symbol_first():
+    result = await call("run_screen", screen="minervini", columns=["rs_rating", "symbol", "price", "rs_rating"])
+
+    assert result["rows"] == [
+        {"symbol": "AAA", "rs_rating": 95, "price": 10.0},
+        {"symbol": "BBB", "rs_rating": 75, "price": 10.0},
+    ]
+    assert [list(row) for row in result["rows"]] == [["symbol", "rs_rating", "price"]] * 2
+
+
+@pytest.mark.parametrize(
+    ("column", "message"),
+    [
+        ("rs_ratng", "Unknown field 'rs_ratng'. Did you mean: rs_rating"),
+        ("scan_mode", "'scan_mode' is not returned by the tools"),
+        ("price_sparkline_data", "'price_sparkline_data' is not returned by the tools"),
+    ],
+)
+async def test_columns_reject_unknown_internal_and_dropped_fields(column, message):
+    assert message in await call_error("run_screen", screen="minervini", columns=[column])
+
+
+async def test_a_page_too_large_for_the_client_is_refused(monkeypatch):
+    monkeypatch.setattr(server, "MAX_RESPONSE_CHARS", 200)
+
+    message = await call_error("run_screen", screen="minervini")
+
+    assert message.endswith("Pass a lower `limit` or fewer `columns`.")
 
 
 async def test_custom_filters_combine_with_a_preset_and_show_their_fields():

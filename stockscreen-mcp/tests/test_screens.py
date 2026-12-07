@@ -63,12 +63,16 @@ def test_filters_become_frontend_conditions():
         {"field": "stage", "min": 2, "max": 2},
         {"field": "ma_alignment", "equals": True},
         {"field": "se_pattern_primary", "equals": "cup_handle"},
+        {"field": "ibd_industry_group", "in": ["Software", "Semiconductors"]},
+        {"field": "company_name", "contains": "corp"},
     ])
     assert conditions == [
         {"field": "rs_rating", "kind": "range", "min": 90, "max": None},
         {"field": "stage", "kind": "range", "min": 2, "max": 2},
         {"field": "ma_alignment", "kind": "boolean", "value": True},
         {"field": "se_pattern_primary", "kind": "categorical", "values": ["cup_handle"], "mode": "include"},
+        {"field": "ibd_industry_group", "kind": "categorical", "values": ["Software", "Semiconductors"], "mode": "include"},
+        {"field": "company_name", "kind": "text", "pattern": "corp"},
     ]
 
 
