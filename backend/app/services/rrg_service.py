@@ -178,7 +178,8 @@ def compute_group_rrg(
       so the most recent point used a shortened (sub-``z_window``) window.
     """
     params = params or RRGParams()
-    weekly = bucket_rrg_weekly(daily_series)
+    # A non-finite rating is a missing day: one NaN would poison every EMA value after it.
+    weekly = bucket_rrg_weekly([(d, v) for d, v in daily_series if math.isfinite(v)])
     if len(weekly) < MIN_TAIL_WEEKS:
         return None
 
@@ -273,7 +274,11 @@ class RRGService:
         for group, sector in rows:
             if sector:
                 votes[group][sector] += 1
-        return {group: ctr.most_common(1)[0][0] for group, ctr in votes.items()}
+        # Ties go to the alphabetically first sector, so row order never decides.
+        return {
+            group: min(ctr.items(), key=lambda vote: (-vote[1], vote[0]))[0]
+            for group, ctr in votes.items()
+        }
 
     def get_rrg(
         self,

@@ -861,6 +861,58 @@ class TestBulkDataPreparation:
 
         assert mock_price_cache.get_many.call_args.kwargs["cache_only"] is cache_only
 
+    def test_bulk_cache_only_never_falls_back_to_per_symbol_fetch(
+        self, data_layer, mock_price_cache, mock_yfinance,
+    ):
+        mock_price_cache.get_many.return_value = {"AAPL": _make_price_df(price=180.0)}
+
+        results = data_layer.prepare_data_bulk(
+            ["AAPL", "MSFT"], REQUIREMENTS, cache_only=True,
+        )
+
+        assert "price_data" in results["MSFT"].fetch_errors
+        assert results["MSFT"].price_data.empty
+        mock_yfinance.get_historical_data.assert_not_called()
+
+
+GROWTH_REQUIREMENTS = DataRequirements(
+    price_period="2y",
+    needs_fundamentals=True,
+    needs_quarterly_growth=True,
+)
+
+
+@pytest.mark.parametrize(
+    ("eps_growth_qq", "expected"),
+    [(0.0, 0.0), (None, 12.0)],
+)
+class TestQuarterlyEpsGrowth:
+    """A reported 0% quarterly EPS growth is kept, not replaced by the fallback."""
+
+    @staticmethod
+    def _fundamentals(eps_growth_qq):
+        return {**FUNDAMENTALS, "eps_growth_qq": eps_growth_qq, "eps_growth_quarterly": 12.0}
+
+    def test_prepare_data(
+        self, data_layer, mock_price_cache, mock_fundamentals_cache, eps_growth_qq, expected,
+    ):
+        mock_price_cache.get_historical_data.return_value = _make_price_df()
+        mock_fundamentals_cache.get_fundamentals.return_value = self._fundamentals(eps_growth_qq)
+
+        result = data_layer.prepare_data("AAPL", GROWTH_REQUIREMENTS)
+
+        assert result.quarterly_growth["eps_growth_qq"] == expected
+
+    def test_prepare_data_bulk(
+        self, data_layer, mock_price_cache, mock_fundamentals_cache, eps_growth_qq, expected,
+    ):
+        mock_price_cache.get_many.return_value = {"AAPL": _make_price_df()}
+        mock_fundamentals_cache.get_many.return_value = {"AAPL": self._fundamentals(eps_growth_qq)}
+
+        results = data_layer.prepare_data_bulk(["AAPL"], GROWTH_REQUIREMENTS)
+
+        assert results["AAPL"].quarterly_growth["eps_growth_qq"] == expected
+
 
 # ===================================================================
 # Class 7: Adapter delegation

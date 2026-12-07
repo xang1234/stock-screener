@@ -146,13 +146,32 @@ def cleanup_old_scans(db: Session, universe_key: str, keep_count: int = 3) -> No
 
 
 def compute_industry_peer_metrics(db: Session, scan_id: str) -> None:
-    """Compute aggregate metrics for each industry group in a scan."""
+    """Compute aggregate metrics for each industry group in a scan.
+
+    Replaces the scan's cached rows, so a retry converges on the current results.
+    """
     from sqlalchemy import func
 
     from app.infra.db.composite_rank import composite_rank_order
     from app.models.industry import IBDGroupPeerCache
 
     try:
+        ranked = db.query(
+            ScanResult.ibd_industry_group,
+            ScanResult.symbol,
+            ScanResult.composite_score,
+            func.row_number().over(
+                partition_by=ScanResult.ibd_industry_group,
+                order_by=composite_rank_order(ScanResult),
+            ).label("group_rank"),
+        ).filter(
+            ScanResult.scan_id == scan_id,
+            ScanResult.ibd_industry_group.isnot(None),
+        ).subquery()
+        top_by_group = {
+            row.ibd_industry_group: row
+            for row in db.query(ranked).filter(ranked.c.group_rank == 1)
+        }
         groups = db.query(
             ScanResult.ibd_industry_group,
             func.count(ScanResult.symbol).label("total_stocks"),
@@ -168,14 +187,11 @@ def compute_industry_peer_metrics(db: Session, scan_id: str) -> None:
             ScanResult.ibd_industry_group
         ).all()
 
+        db.query(IBDGroupPeerCache).filter(
+            IBDGroupPeerCache.scan_id == scan_id
+        ).delete(synchronize_session=False)
         for group in groups:
-            top = db.query(ScanResult).filter(
-                ScanResult.scan_id == scan_id,
-                ScanResult.ibd_industry_group == group.ibd_industry_group,
-            ).order_by(
-                *composite_rank_order(ScanResult)
-            ).first()
-
+            top = top_by_group.get(group.ibd_industry_group)
             cache = IBDGroupPeerCache(
                 scan_id=scan_id,
                 industry_group=group.ibd_industry_group,

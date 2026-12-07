@@ -533,7 +533,7 @@ class VolumeBreakthroughScanner(BaseStockScreener):
                     logger.debug(f"Using real IPO date: {ipo_date.strftime('%Y-%m-%d')}")
 
         # Fallback to heuristic if no IPO date
-        if ipo_skip_idx == 0:
+        if not used_real_ipo:
             ipo_skip_idx = max(1, len(volumes) // 10)
             logger.debug(f"No IPO date, using 10% heuristic: skipping {ipo_skip_idx} days")
 

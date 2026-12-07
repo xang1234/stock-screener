@@ -20,6 +20,7 @@ Supported Filters:
 Each enabled filter contributes to the final score. Filters can be weighted.
 """
 import logging
+import math
 from typing import Dict, Optional, List, Any
 import pandas as pd
 from dataclasses import dataclass
@@ -43,6 +44,9 @@ from ..domain.scanning.mixed_market_policy import (
 )
 
 logger = logging.getLogger(__name__)
+
+MISSING_FUNDAMENTALS = "missing_fundamentals"
+MISSING_QUARTERLY_GROWTH = "missing_quarterly_growth"
 
 
 @dataclass
@@ -212,21 +216,21 @@ class CustomScanner(BaseStockScreener):
                     fundamentals, filters, mixed_market=data.is_mixed_market,
                 ))
             else:
-                logger.warning(f"{symbol}: Market cap filter enabled but no fundamentals")
+                filter_results.append(self._missing_data("market_cap", 10.0, MISSING_FUNDAMENTALS))
 
         # EPS growth filter
         if filters.get("eps_growth_min") is not None:
             if quarterly_growth:
                 filter_results.append(self._check_eps_growth(quarterly_growth, filters))
             else:
-                logger.warning(f"{symbol}: EPS growth filter enabled but no growth data")
+                filter_results.append(self._missing_data("eps_growth", 15.0, MISSING_QUARTERLY_GROWTH))
 
         # Sales growth filter
         if filters.get("sales_growth_min") is not None:
             if quarterly_growth:
                 filter_results.append(self._check_sales_growth(quarterly_growth, filters))
             else:
-                logger.warning(f"{symbol}: Sales growth filter enabled but no growth data")
+                filter_results.append(self._missing_data("sales_growth", 15.0, MISSING_QUARTERLY_GROWTH))
 
         # MA alignment filter
         if filters.get("ma_alignment") is True:
@@ -241,21 +245,21 @@ class CustomScanner(BaseStockScreener):
             if fundamentals:
                 filter_results.append(self._check_debt_to_equity(fundamentals, filters))
             else:
-                logger.warning(f"{symbol}: D/E filter enabled but no fundamentals")
+                filter_results.append(self._missing_data("debt_to_equity", 10.0, MISSING_FUNDAMENTALS))
 
         # Sector filter
         if filters.get("sectors") is not None:
             if fundamentals:
                 filter_results.append(self._check_sector(fundamentals, filters))
             else:
-                logger.warning(f"{symbol}: Sector filter enabled but no fundamentals")
+                filter_results.append(self._missing_data("sector", 10.0, MISSING_FUNDAMENTALS))
 
         # Industry exclusion filter
         if filters.get("exclude_industries") is not None:
             if fundamentals:
                 filter_results.append(self._check_industry_exclusion(fundamentals, filters))
             else:
-                logger.warning(f"{symbol}: Industry filter enabled but no fundamentals")
+                filter_results.append(self._missing_data("industry_exclusion", 10.0, MISSING_FUNDAMENTALS))
 
         # Calculate total score
         if not filter_results:
@@ -436,13 +440,13 @@ class CustomScanner(BaseStockScreener):
         passes = bool(rs_rating >= rs_min)
 
         # Scaled scoring: meeting minimum = 10pts, RS 90+ = 15pts
-        if rs_rating >= 90:
+        if not passes:
+            points = 0.0
+        elif rs_rating >= 90:
             points = 15.0
-        elif rs_rating >= rs_min:
+        else:
             # Linear scale from 10 to 15
             points = 10.0 + ((rs_rating - rs_min) / (90 - rs_min)) * 5.0
-        else:
-            points = 0.0
 
         return FilterResult(
             name="rs_rating",
@@ -514,13 +518,13 @@ class CustomScanner(BaseStockScreener):
         passes = eps_growth >= eps_min
 
         # Scaled scoring: meeting minimum = 10pts, 2x minimum = 15pts
-        if eps_growth >= eps_min * 2:
+        if not passes:
+            points = 0.0
+        elif eps_growth >= eps_min * 2:
             points = 15.0
-        elif eps_growth >= eps_min:
+        else:
             ratio = eps_growth / eps_min if eps_min > 0 else 1
             points = 10.0 + (ratio - 1.0) * 5.0
-        else:
-            points = 0.0
 
         return FilterResult(
             name="eps_growth",
@@ -545,13 +549,13 @@ class CustomScanner(BaseStockScreener):
         passes = sales_growth >= sales_min
 
         # Scaled scoring: meeting minimum = 10pts, 2x minimum = 15pts
-        if sales_growth >= sales_min * 2:
+        if not passes:
+            points = 0.0
+        elif sales_growth >= sales_min * 2:
             points = 15.0
-        elif sales_growth >= sales_min:
+        else:
             ratio = sales_growth / sales_min if sales_min > 0 else 1
             points = 10.0 + (ratio - 1.0) * 5.0
-        else:
-            points = 0.0
 
         return FilterResult(
             name="sales_growth",
@@ -606,20 +610,33 @@ class CustomScanner(BaseStockScreener):
         """Check if price is near 52-week high."""
         current_price = float(price_data['Close'].iloc[-1])
         high_52w = price_data['High'].tail(252).max()
-
-        pct_from_high = ((high_52w - current_price) / high_52w) * 100
         max_distance = filters.get("near_52w_high", 15)
 
+        # Non-finite or non-positive highs make the distance meaningless.
+        if not (math.isfinite(high_52w) and high_52w > 0 and math.isfinite(current_price)):
+            return self._fail_closed(
+                name="near_52w_high",
+                max_points=10.0,
+                details={
+                    "current_price": current_price,
+                    "high_52w": float(high_52w),
+                    "pct_from_high": None,
+                    "max_distance": max_distance,
+                    "reason": "invalid_52w_high",
+                },
+            )
+
+        pct_from_high = ((high_52w - current_price) / high_52w) * 100
         passes = pct_from_high <= max_distance
 
         # Scaled scoring: at high = 10pts, at max distance = 5pts
-        if pct_from_high <= 5:
+        if not passes:
+            points = 0.0
+        elif pct_from_high <= 5:
             points = 10.0
-        elif pct_from_high <= max_distance:
+        else:
             # Linear scale from 10 to 5
             points = 10.0 - ((pct_from_high - 5) / (max_distance - 5)) * 5.0
-        else:
-            points = 0.0
 
         return FilterResult(
             name="near_52w_high",
@@ -639,22 +656,22 @@ class CustomScanner(BaseStockScreener):
         de_ratio = fundamentals.get("debt_to_equity", 0)
         de_max = filters.get("debt_to_equity_max", float('inf'))
 
-        # Handle None or missing data
-        if de_ratio is None:
+        # Missing, non-finite, or negative (negative shareholder equity) fails.
+        if de_ratio is None or not (math.isfinite(de_ratio) and de_ratio >= 0):
             passes = False
             points = 0.0
         else:
             passes = de_ratio <= de_max
 
             # Scaled scoring: 0 debt = 10pts, at max = 5pts
-            if de_ratio == 0:
+            if not passes:
+                points = 0.0
+            elif de_ratio == 0:
                 points = 10.0
             elif de_ratio <= de_max / 2:
                 points = 10.0 - (de_ratio / (de_max / 2)) * 2.5
-            elif de_ratio <= de_max:
-                points = 7.5 - ((de_ratio - de_max / 2) / (de_max / 2)) * 2.5
             else:
-                points = 0.0
+                points = 7.5 - ((de_ratio - de_max / 2) / (de_max / 2)) * 2.5
 
         return FilterResult(
             name="debt_to_equity",
@@ -723,6 +740,10 @@ class CustomScanner(BaseStockScreener):
             max_points=max_points,
             details=details,
         )
+
+    def _missing_data(self, name: str, max_points: float, reason: str) -> FilterResult:
+        """Fail an enabled filter whose input data is missing."""
+        return self._fail_closed(name=name, max_points=max_points, details={"reason": reason})
 
     def _create_error_result(self, symbol: str, error_msg: str) -> ScreenerResult:
         """Create error result."""

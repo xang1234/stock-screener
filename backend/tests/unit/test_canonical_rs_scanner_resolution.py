@@ -129,9 +129,11 @@ def test_precomputed_context_uses_canonical_balanced_values():
     assert context.rs_ratings == RATINGS
 
 
-def test_precomputed_context_rejects_balanced_ineligible_stock():
-    with pytest.raises(CanonicalStockRsUnavailable, match="TEST"):
-        _build_precomputed_scan_context(_ineligible_stock_data())
+def test_precomputed_context_for_balanced_ineligible_stock_carries_no_ratings():
+    # The orchestrator gates the screeners that need RS for this stock.
+    context = _build_precomputed_scan_context(_ineligible_stock_data())
+
+    assert context.rs_ratings is None
 
 
 def test_precomputed_context_without_resolution_carries_no_ratings():

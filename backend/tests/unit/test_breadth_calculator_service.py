@@ -1651,6 +1651,72 @@ def test_find_missing_dates_skips_dates_before_the_universe_existed(monkeypatch)
     ]
 
 
+def test_find_missing_dates_treats_outdated_revision_rows_as_missing(monkeypatch):
+    from datetime import UTC, datetime
+
+    class _WeekdayCalendar:
+        def is_trading_day(self, market, current_date):
+            return current_date.weekday() < 5
+
+    monkeypatch.setattr(
+        "app.wiring.bootstrap.get_market_calendar_service",
+        lambda: _WeekdayCalendar(),
+    )
+    db = _make_db_session()
+    db.add(
+        StockUniverse(
+            symbol="AAA",
+            market="US",
+            is_active=True,
+            status=UNIVERSE_STATUS_ACTIVE,
+            first_seen_at=datetime(2026, 3, 16, 15, tzinfo=UTC),
+        )
+    )
+    for day in (16, 17, 18, 19):
+        _add_breadth_row(db, date(2026, 3, day), up=1, down=1)
+    db.commit()
+    # Rows written before the current formulas: an older revision and a
+    # pre-revision row. Gap-fill must recompute both.
+    for day, revision in ((17, 2), (18, None)):
+        db.query(MarketBreadth).filter(MarketBreadth.date == date(2026, 3, day)).update(
+            {"calculation_revision": revision}
+        )
+    db.commit()
+    service = BreadthCalculatorService(db, MagicMock())
+
+    assert service.find_missing_dates(14, end_date=date(2026, 3, 20)) == [
+        date(2026, 3, 17),
+        date(2026, 3, 18),
+    ]
+
+
+def test_daily_breadth_without_a_date_uses_the_markets_own_date(monkeypatch):
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    # 09:00 on 20 March in Hong Kong is still 19 March in New York.
+    instant = datetime(2026, 3, 20, 1, 0, tzinfo=UTC)
+
+    class _Calendar:
+        def market_now(self, market):
+            assert market == "HK"
+            return instant.astimezone(ZoneInfo("Asia/Hong_Kong"))
+
+    monkeypatch.setattr(
+        "app.wiring.bootstrap.get_market_calendar_service",
+        lambda: _Calendar(),
+    )
+    monkeypatch.setattr(
+        "app.utils.market_hours.get_eastern_now",
+        lambda: instant.astimezone(ZoneInfo("America/New_York")),
+    )
+    service = BreadthCalculatorService(_make_db_session(), MagicMock(), market="HK")
+
+    result = service.calculate_daily_breadth()
+
+    assert result.daily_result.calculation_date == date(2026, 3, 20)
+
+
 def test_backfill_reports_unreconstructable_dates_unavailable_not_failed(
     monkeypatch,
 ):
