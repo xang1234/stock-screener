@@ -106,6 +106,32 @@ def test_content_length_stdio_rejects_negative_length_and_keeps_serving(tmp_path
     assert read_mcp_message(output) == {"jsonrpc": "2.0", "id": 10, "result": {}}
 
 
+def test_content_length_stdio_handles_bom_and_rejects_oversized_length(tmp_path):
+    """BOM before Content-Length keeps framed mode, and huge lengths return -32700 instead of MemoryError."""
+    raw = BytesIO()
+    write_mcp_message(raw, {"jsonrpc": "2.0", "id": 11, "method": "ping"})
+    bom_payload = b"\xef\xbb\xbf" + raw.getvalue() + b"Content-Length: 99999999999999999\r\n\r\n"
+
+    output = BytesIO(_serve_stdio(_seeded_service(tmp_path, "framed-bom.sqlite3"), bom_payload))
+
+    assert read_mcp_message(output) == {"jsonrpc": "2.0", "id": 11, "result": {}}
+    assert read_mcp_message(output)["error"]["code"] == -32700
+
+
+def test_ndjson_stdio_returns_invalid_params_for_non_object_params(tmp_path):
+    raw = (
+        json.dumps({"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": [1]}).encode()
+        + b"\n"
+        + json.dumps({"jsonrpc": "2.0", "id": 13, "method": "initialize", "params": "bad"}).encode()
+        + b"\n"
+    )
+
+    output = _serve_stdio(_seeded_service(tmp_path, "bad-params.sqlite3"), raw)
+    replies = [json.loads(line) for line in output.decode().splitlines()]
+
+    assert [(r["id"], r["error"]["code"]) for r in replies] == [(12, -32602), (13, -32602)]
+
+
 def test_content_length_stdio_replies_in_content_length_framing(tmp_path):
     """Legacy callers keep their framing: the reply is a Content-Length frame, not a line."""
     instream = BytesIO()

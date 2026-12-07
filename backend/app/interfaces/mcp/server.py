@@ -51,6 +51,8 @@ class JsonRpcError(Exception):
 
 Framing = Literal["auto", "ndjson", "content-length"]
 _HEADER_PREFIXES = (b"content-length:", b"content-type:")
+_UTF8_BOM = b"\xef\xbb\xbf"
+MAX_CONTENT_LENGTH_BYTES = 64 * 1024 * 1024
 
 
 class StdioTransport:
@@ -78,12 +80,12 @@ class StdioTransport:
 
         if self._detect:
             self._detect = False
-            head = line.lstrip().lower()
+            head = line.removeprefix(_UTF8_BOM).lstrip().lower()
             self._framing = "content-length" if head.startswith(_HEADER_PREFIXES) else "ndjson"
 
         if self._framing == "ndjson":
             return self._decode(line)
-        return self._read_content_length_body(line)
+        return self._read_content_length_body(line.removeprefix(_UTF8_BOM))
 
     def _read_content_length_body(self, line: bytes) -> Any:
         headers: dict[str, str] = {}
@@ -104,7 +106,7 @@ class StdioTransport:
             content_length = int(headers["content-length"])
         except (KeyError, ValueError) as exc:
             raise JsonRpcError(-32700, "Missing or invalid Content-Length header") from exc
-        if content_length < 0:
+        if content_length < 0 or content_length > MAX_CONTENT_LENGTH_BYTES:
             raise JsonRpcError(-32700, "Missing or invalid Content-Length header")
 
         body = self._instream.read(content_length)
@@ -164,7 +166,15 @@ class MarketCopilotMcpServer:
     def _handle_message(self, message: dict[str, Any]) -> dict[str, Any] | None:
         method = message.get("method")
         request_id = message.get("id")
-        params = message.get("params") or {}
+        raw_params = message.get("params")
+        if raw_params is None:
+            params: dict[str, Any] = {}
+        elif isinstance(raw_params, dict):
+            params = raw_params
+        elif request_id is None:
+            return None
+        else:
+            return self._error_response(request_id, -32602, "Invalid params: expected an object")
 
         if method == "initialize":
             protocol_version = params.get("protocolVersion")
@@ -228,7 +238,7 @@ def main() -> None:
     """Run the stdio MCP server."""
 
     original_stdout = sys.stdout
-    protocol_out = getattr(original_stdout, "buffer", None)
+    protocol_out = getattr(original_stdout, "buffer", None) or getattr(sys.__stdout__, "buffer", None)
     sys.stdout = sys.stderr
     try:
         # The stdio process never runs the FastAPI lifespan and is not a Celery

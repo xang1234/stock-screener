@@ -274,6 +274,58 @@ def test_market_overview_ignores_newer_same_day_run_as_previous(install, service
     assert (payload["runs"]["selected"]["id"], payload["runs"]["previous"]["id"]) == (2, 1)
 
 
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"run_a": 3, "market": "US"},
+        {"run_b": 3, "market": "US"},
+        {"run_a": 3, "run_b": 2, "market": "US"},
+    ],
+)
+def test_compare_feature_runs_rejects_explicit_run_conflicting_with_market(service, arguments):
+    """Explicit DE run 3 must never be diffed under market='US'."""
+    payload = _payload(service, "compare_feature_runs", arguments)
+
+    assert payload["summary"] == "Two published feature runs are required for comparison."
+
+
+def test_legacy_undeclared_global_pointer_does_not_answer_for_non_us_markets(install, service):
+    """A stale market-less legacy run on latest_published must not answer for JP."""
+    def add_legacy_global(db):
+        db.add(_run(9, date(2025, 1, 2), None))
+        db.add(FeatureRunPointer(key="latest_published", run_id=9))
+
+    _edit(install, add_legacy_global)
+
+    payload = _payload(service, "market_overview", {"market": "JP"})
+
+    assert payload["runs"]["selected"] is None
+    assert "No published feature run" in payload["summary"]
+
+
+def test_published_scan_continues_past_a_full_batch_of_rejected_runs(install, service, monkeypatch):
+    """Keyset batching finds an older eligible run even when >limit newer rows belong to other markets."""
+    from app.interfaces.mcp import run_resolver
+
+    monkeypatch.setattr(run_resolver, "PUBLISHED_RUN_SCAN_LIMIT", 2)
+
+    def add_extra_de_runs(db):
+        db.add_all(
+            [
+                _run(10, date(2026, 3, 30), DE),
+                _run(11, date(2026, 3, 31), DE),
+                _run(12, date(2026, 4, 1), DE),
+            ]
+        )
+
+    _edit(install, add_extra_de_runs)
+    _edit(install, _point("latest_published_market:US", None))
+
+    technicals = _payload(service, "stock_lookup", {"symbol": "NVDA", "include_technicals": True})["technicals"]
+
+    assert (technicals["run_id"], technicals["run_source"]) == (2, "published_run")
+
+
 @pytest.mark.parametrize("tool", ["market_overview", "compare_feature_runs"])
 @pytest.mark.parametrize("market", ["", "XX", "all", 7])
 def test_an_unsupported_market_is_an_argument_error(service, tool, market):

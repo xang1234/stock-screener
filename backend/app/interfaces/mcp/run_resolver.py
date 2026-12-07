@@ -59,9 +59,13 @@ def run_applies_to_market(run_or_config: Any, market: str) -> bool:
     if universe_type is not None and universe_type not in _MARKET_WIDE_UNIVERSE_TYPES:
         return False
     normalized = (market or "").strip().upper()
+    if not normalized:
+        return True
     declared = feature_run_market(run_or_config)
-    # A run without a declared market predates per-market publication.
-    return not normalized or declared is None or declared == normalized
+    # Runs without a declared market predate per-market publication (US-only).
+    if declared is None:
+        return normalized == "US"
+    return declared == normalized
 
 
 def resolve_published_run_for_market(
@@ -205,29 +209,45 @@ def _scan_published(
         elif key.startswith(ROLLOUT_POINTER_PREFIX):
             rollout.add(run_id)
 
-    rows = (
-        uow.session.query(FeatureRun.id, FeatureRun.config_json)
-        .filter(FeatureRun.status == RunStatus.PUBLISHED.value, *criteria)
-        .order_by(FeatureRun.as_of_date.desc(), FeatureRun.id.desc())
-        .limit(PUBLISHED_RUN_SCAN_LIMIT)
-    )
-    for run_id, config in rows:
-        if not accepts(config):
-            continue
-        # A rollout staged before its config recorded the pointer key is still
-        # known by the live rollout_rs pointer that targets it.
-        staged = (feature_run_publish_pointer_key(config) or "").startswith(
-            ROLLOUT_POINTER_PREFIX
-        ) or run_id in rollout
-        if staged:
-            run_market = feature_run_market(config)
-            is_released = run_id in released_global or (
-                run_market is not None and run_id in released_by_market.get(run_market, ())
+    last_cursor: tuple[date, int] | None = None
+    while True:
+        query = uow.session.query(
+            FeatureRun.id, FeatureRun.as_of_date, FeatureRun.config_json
+        ).filter(FeatureRun.status == RunStatus.PUBLISHED.value, *criteria)
+        if last_cursor is not None:
+            last_date, last_id = last_cursor
+            query = query.filter(
+                or_(
+                    FeatureRun.as_of_date < last_date,
+                    and_(FeatureRun.as_of_date == last_date, FeatureRun.id < last_id),
+                )
             )
-            if not is_released:
+        batch = (
+            query.order_by(FeatureRun.as_of_date.desc(), FeatureRun.id.desc())
+            .limit(PUBLISHED_RUN_SCAN_LIMIT)
+            .all()
+        )
+        if not batch:
+            return None
+        for run_id, _as_of_date, config in batch:
+            if not accepts(config):
                 continue
-        return _read(run_id, lambda: uow.feature_runs.get_run(run_id))
-    return None
+            # A rollout staged before its config recorded the pointer key is still
+            # known by the live rollout_rs pointer that targets it.
+            staged = (feature_run_publish_pointer_key(config) or "").startswith(
+                ROLLOUT_POINTER_PREFIX
+            ) or run_id in rollout
+            if staged:
+                run_market = feature_run_market(config)
+                is_released = run_id in released_global or (
+                    run_market is not None and run_id in released_by_market.get(run_market, ())
+                )
+                if not is_released:
+                    continue
+            return _read(run_id, lambda: uow.feature_runs.get_run(run_id))
+        if len(batch) < PUBLISHED_RUN_SCAN_LIMIT:
+            return None
+        last_cursor = (batch[-1][1], batch[-1][0])
 
 
 def _read(ref: Any, load: Callable[[], Any]) -> Any:

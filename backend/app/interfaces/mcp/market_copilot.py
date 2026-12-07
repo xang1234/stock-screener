@@ -80,6 +80,7 @@ from .run_resolver import (
     resolve_latest_published_run,
     resolve_published_run_for_market,
     resolve_published_run_for_symbol,
+    run_applies_to_market,
 )
 
 # Fields a candidate record projects from ``ScanResultItem``.
@@ -2178,7 +2179,12 @@ class MarketCopilotService:
         """Pick the pair to diff; a defaulted side is never another market's run."""
         db = uow.session
         if args.run_a is not None and args.run_b is not None:
-            return db.get(FeatureRun, args.run_a), db.get(FeatureRun, args.run_b)
+            run_a, run_b = db.get(FeatureRun, args.run_a), db.get(FeatureRun, args.run_b)
+            if args.market is not None:
+                for run in (run_a, run_b):
+                    if run is not None and not run_applies_to_market(run, args.market):
+                        return None, None
+            return run_a, run_b
 
         explicit_id = args.run_a if args.run_a is not None else args.run_b
         if explicit_id is not None:
@@ -2186,6 +2192,8 @@ class MarketCopilotService:
             if explicit is None:
                 return None, None
             if args.market is not None:
+                if not run_applies_to_market(explicit, args.market):
+                    return None, None
                 resolved = resolve_published_run_for_market(uow, args.market)
                 latest = resolved.run if resolved is not None else None
             else:
