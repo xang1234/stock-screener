@@ -247,6 +247,8 @@ class HighTightFlagDetector(PatternDetector):
                     ),
                 )
             )
+            if len(candidates) == _MAX_POLE_CANDIDATES:
+                break
 
         if not candidates:
             return PatternDetectorResult.no_detection(
@@ -255,10 +257,9 @@ class HighTightFlagDetector(PatternDetector):
                 warnings=normalized.warnings,
             )
 
-        output_candidates = tuple(candidates[:_MAX_POLE_CANDIDATES])
         return PatternDetectorResult.detected(
             self.name,
-            output_candidates,
+            tuple(candidates),
             passed_checks=("pole_candidates_found", "flag_candidates_validated"),
             warnings=normalized.warnings,
         )

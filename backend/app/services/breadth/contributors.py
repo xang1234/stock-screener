@@ -7,6 +7,7 @@ import json
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from datetime import date
 from types import MappingProxyType
 from typing import Any, Literal, Protocol
 
@@ -181,6 +182,16 @@ def parse_contributor_rows(
             )
         )
     return tuple(sorted(contributors, key=lambda item: item.symbol))
+
+
+def retained_contributor_dates(
+    stored_dates: Iterable[date],
+    new_dates: Iterable[date],
+) -> frozenset[date]:
+    """The new dates that stay among the newest retained sessions once written."""
+    new = frozenset(new_dates)
+    window = sorted(new.union(stored_dates), reverse=True)[:CONTRIBUTOR_RETENTION_SESSIONS]
+    return new.intersection(window)
 
 
 def contributor_signal_counts(

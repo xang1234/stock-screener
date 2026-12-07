@@ -396,3 +396,196 @@ def test_rebuild_validation_rejects_short_term_fields_that_do_not_reconcile(
 
     assert result["valid"] is False
     assert any(error.startswith(error_prefix) for error in result["errors"])
+
+
+def test_rebuild_bulk_stages_contributors_for_retained_sessions_only():
+    from sqlalchemy import event
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(
+        engine,
+        tables=[
+            MarketBreadth.__table__,
+            MarketBreadthContributorSnapshot.__table__,
+            MarketBreadthContributor.__table__,
+            StockUniverse.__table__,
+            FeatureRun.__table__,
+            StockFeatureDaily.__table__,
+        ],
+    )
+    db = sessionmaker(bind=engine)()
+    sessions = tuple(
+        value.date() for value in pd.bdate_range(end=date(2026, 8, 21), periods=25)
+    )
+    index = pd.bdate_range(end=sessions[-1], periods=80)
+    close = [100.0 * (1.05 if position % 2 else 1.0) for position in range(80)]
+    prices = pd.DataFrame(
+        {
+            "Open": close,
+            "High": close,
+            "Low": close,
+            "Close": close,
+            "Adj Close": close,
+            "Volume": [1_000_000.0 + 1_000.0 * position for position in range(80)],
+        },
+        index=index,
+    )
+    symbols = ("AAA", "BBB", "CCC")
+
+    class _UniverseService:
+        def resolve(self, _db, *, market, as_of_date):
+            return PointInTimeUniverse(
+                market=market,
+                as_of_date=as_of_date,
+                symbols=symbols,
+                universe_hash=hash_point_in_time_universe_symbols(symbols),
+                members=tuple(
+                    PointInTimeUniverseMember(symbol=symbol, currency="USD")
+                    for symbol in symbols
+                ),
+            )
+
+    price_cache = MagicMock()
+    price_cache.get_many_cached_only_fresh.return_value = dict.fromkeys(symbols, prices)
+    service = BreadthRebuildService(
+        db,
+        price_cache=price_cache,
+        universe_service=_UniverseService(),
+        calendar_service=SimpleNamespace(
+            is_trading_day=lambda _market, day: day in sessions,
+        ),
+        required_markets=("US",),
+    )
+    contributor_inserts: list[int] = []
+
+    def record(_conn, _cursor, statement, parameters, _context, executemany):
+        if statement.startswith("INSERT INTO market_breadth_contributors_rebuild"):
+            contributor_inserts.append(len(parameters) if executemany else 1)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        result = service.build(
+            markets=("US",), start_date=sessions[0], end_date=sessions[-1]
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    retained = [value.isoformat() for value in sessions[-20:]]
+    assert result["processed"] == 25
+    assert db.execute(
+        text("SELECT COUNT(*) FROM market_breadth_rebuild")
+    ).scalar_one() == 25
+    assert contributor_inserts == [len(symbols) * 20]
+    assert [
+        str(value)
+        for value in db.execute(
+            text(
+                "SELECT DISTINCT date FROM market_breadth_contributors_rebuild "
+                "ORDER BY date"
+            )
+        ).scalars()
+    ] == retained
+    assert [
+        str(value)
+        for value in db.execute(
+            text(
+                "SELECT date FROM market_breadth_contributor_snapshots_rebuild "
+                "ORDER BY date"
+            )
+        ).scalars()
+    ] == retained
+
+
+def test_stage_results_deduplicates_duplicate_dates_and_respects_retained_filter():
+    from app.services.breadth.persistence import BreadthPersistence
+
+    db, service = _staged_one_symbol_rebuild()
+    target_date = date(2026, 3, 25)
+    row = db.execute(
+        text(
+            "SELECT market, date, stocks_up_4pct, stocks_down_4pct, ratio_5day, "
+            "ratio_10day, stocks_up_25pct_quarter, stocks_down_25pct_quarter, "
+            "stocks_up_25pct_month, stocks_down_25pct_month, stocks_up_50pct_month, "
+            "stocks_down_50pct_month, stocks_up_13pct_34days, stocks_down_13pct_34days, "
+            "total_stocks_scanned, above_sma50_count, sma50_eligible_count, "
+            "above_sma50_pct, above_sma200_count, sma200_eligible_count, "
+            "above_sma200_pct, trend_template_entry_count, up_4pct_near_high_count "
+            "FROM market_breadth_rebuild"
+        )
+    ).mappings().one()
+    from app.services.breadth.types import (
+        BreadthContributorSnapshotResult,
+        BreadthDailyResult,
+        BreadthEligibilityCounts,
+        BreadthIndicatorValues,
+        CURRENT_BREADTH_CALCULATION_REVISION,
+    )
+
+    daily = BreadthDailyResult(
+        market=row["market"],
+        calculation_date=target_date,
+        values=BreadthIndicatorValues(
+            stocks_up_4pct=row["stocks_up_4pct"],
+            stocks_down_4pct=row["stocks_down_4pct"],
+            ratio_5day=row["ratio_5day"],
+            ratio_10day=row["ratio_10day"],
+            stocks_up_25pct_quarter=row["stocks_up_25pct_quarter"],
+            stocks_down_25pct_quarter=row["stocks_down_25pct_quarter"],
+            stocks_up_25pct_month=row["stocks_up_25pct_month"],
+            stocks_down_25pct_month=row["stocks_down_25pct_month"],
+            stocks_up_50pct_month=row["stocks_up_50pct_month"],
+            stocks_down_50pct_month=row["stocks_down_50pct_month"],
+            stocks_up_13pct_34days=row["stocks_up_13pct_34days"],
+            stocks_down_13pct_34days=row["stocks_down_13pct_34days"],
+            above_sma50_count=row["above_sma50_count"],
+            above_sma50_pct=row["above_sma50_pct"],
+            above_sma200_count=row["above_sma200_count"],
+            above_sma200_pct=row["above_sma200_pct"],
+            trend_template_entry_count=row["trend_template_entry_count"],
+            up_4pct_near_high_count=row["up_4pct_near_high_count"],
+        ),
+        eligibility=BreadthEligibilityCounts(
+            sma50_eligible_count=row["sma50_eligible_count"],
+            sma200_eligible_count=row["sma200_eligible_count"],
+        ),
+        broad_universe_count=row["total_stocks_scanned"],
+        eligibility_signature="sig-elig",
+        stockbee_eligibility_signature="sig-stockbee",
+        calculation_revision=CURRENT_BREADTH_CALCULATION_REVISION,
+    )
+    schema_id = db.execute(
+        text("SELECT schema_id FROM market_breadth_contributor_snapshots_rebuild")
+    ).scalar_one()
+
+    snap = BreadthContributorSnapshotResult(
+        market=row["market"],
+        calculation_date=target_date,
+        calculation_revision=CURRENT_BREADTH_CALCULATION_REVISION,
+        schema_id=schema_id,
+        contributors=(),
+    )
+
+    staged = service.stage_results(
+        [daily, daily],
+        contributor_snapshots_by_date={target_date: snap},
+    )
+    assert staged == 1
+
+    # Persisting when DB retention expands beyond retained_snapshot_dates must abort and roll back
+    # rather than writing an un-enriched snapshot (letting the backfill executor refresh metadata).
+    from app.services.breadth.persistence import BreadthRetentionWindowExpanded
+
+    persistence = BreadthPersistence(db)
+    with pytest.raises(BreadthRetentionWindowExpanded) as exc_info:
+        persistence.upsert_many(
+            [daily],
+            contributor_snapshots_by_date={target_date: snap},
+            retained_snapshot_dates=frozenset(),
+        )
+    assert exc_info.value.missing_dates == frozenset({target_date})
+    assert (
+        db.execute(
+            text("SELECT COUNT(*) FROM market_breadth_contributor_snapshots")
+        ).scalar_one()
+        == 0
+    )

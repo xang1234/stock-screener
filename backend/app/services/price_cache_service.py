@@ -10,12 +10,14 @@ hours that becomes stale after market close.
 Canonical price contract ADR:
 docs/learning_loop/adr_ll2_e1_canonical_price_contract_v1.md
 """
+import hashlib
 import json
 import logging
 import uuid
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Optional, Dict, Iterable, List, Callable, Mapping
 from datetime import datetime, timedelta, date, timezone
+import numpy as np
 import pandas as pd
 from sqlalchemy.orm import Session
 
@@ -26,6 +28,7 @@ except ModuleNotFoundError:  # pragma: no cover - exercised in desktop packaging
 
 from ..database import SessionLocal
 from ..domain.markets.cn_symbols import cn_price_symbol_for_native_provider
+from ..models.app_settings import AppSetting
 from ..models.stock import StockPrice
 from .runtime_activity_staleness import parse_activity_timestamp
 from ..models.stock_universe import StockUniverse, UNIVERSE_STATUS_ACTIVE
@@ -36,9 +39,11 @@ from ..utils.market_hours import (
 )
 from .cache.price_cache_freshness import (
     PriceCacheFreshnessPolicy,
+    fetched_at,
     latest_fetch_metadata,
     warn_calendar_outage,
 )
+from .daily_price_bundle_contract import daily_price_sync_state_key
 from .cache.market_cache_policy import MarketAwareCachePolicy, market_cache_policy
 from .cache.price_cache_warmup import PriceCacheWarmupStore
 from .cache.redis_codec import decode_frame, encode_frame
@@ -103,10 +108,30 @@ def _rejected_latest_date(
     return pd.Timestamp(latest).date()
 
 
+# Closes within this relative tolerance are on the same price basis; the
+# persistence policy's same-basis bar heal (stock_price_persistence) uses it too.
+_SAME_BASIS_REL_TOL = 1e-4
+
+
+def _with_wall_dates(frame: pd.DataFrame) -> pd.DataFrame:
+    """``frame`` indexed by tz-naive session dates, as the database stores them."""
+    index = pd.DatetimeIndex(frame.index)
+    if index.tz is not None:
+        index = index.tz_localize(None)
+    return frame.set_axis(index.normalize())
+
+
 # DataFrame.attrs key on a Redis frame: the window (calendar days) it was cut from.
 # A 5y read that returns 250 bars is complete for 5y; a 2y read of 500 bars is not,
 # and row counts cannot tell the two apart.
 _COVERAGE_ATTR = "price_cache_period_days"
+# DataFrame.attrs key binding the durable bundle revision directly to the encoded
+# frame so a DB-only warmup (which writes `recent` without touching `fetch_meta`)
+# cannot inherit a newer writer's `fetch_meta.bundle_revision`.
+_BUNDLE_REVISION_ATTR = "price_cache_bundle_revision"
+# Sentinel distinguishing an unsupplied `bundle_revision` argument from an
+# explicitly observed absent revision (`None`).
+_UNSET: Any = object()
 
 
 class PriceCacheService:
@@ -156,7 +181,7 @@ class PriceCacheService:
         self._freshness_policy = PriceCacheFreshnessPolicy(
             logger=logger,
             redis_client=self._redis_client,
-            fetch_meta_key_template=("price:*:*:fetch_meta", "price:*:fetch_meta"),
+            fetch_meta_key_template=self.REDIS_KEY_FETCH_META,
             get_expected_data_date=lambda market: self._get_expected_data_date(market),
             get_market_calendar=self._calendar,
             resolve_calendar_markets=lambda key_markets: self._calendar_markets(
@@ -247,14 +272,25 @@ class PriceCacheService:
         logger.info(f"Cache MISS for {symbol} - fetching full history")
         return self._fetch_full_and_cache(symbol, period, market=market)
 
-    def _redis_recent_key(self, symbol: str, market: str | None = None) -> str:
-        return self._cache_policy.key("price", symbol, market=market, parts=("recent",))
+    # Symbols are unique across markets (stock_prices is keyed by symbol and
+    # date), so one key per symbol: readers and writers never pick a namespace.
+    def _redis_recent_key(self, symbol: str) -> str:
+        return self.REDIS_KEY_RECENT.format(symbol=str(symbol).strip().upper())
 
-    def _redis_last_update_key(self, symbol: str, market: str | None = None) -> str:
-        return self._cache_policy.key("price", symbol, market=market, parts=("last_update",))
+    def _redis_last_update_key(self, symbol: str) -> str:
+        return self.REDIS_KEY_LAST_UPDATE.format(symbol=str(symbol).strip().upper())
 
-    def _redis_fetch_meta_key(self, symbol: str, market: str | None = None) -> str:
-        return self._cache_policy.key("price", symbol, market=market, parts=("fetch_meta",))
+    def _redis_fetch_meta_key(self, symbol: str) -> str:
+        return self.REDIS_KEY_FETCH_META.format(symbol=str(symbol).strip().upper())
+
+    @staticmethod
+    def _legacy_fetch_meta_keys(symbol: str, market: str | None) -> tuple[str, ...]:
+        sym = str(symbol).strip().upper()
+        normalized_market = (
+            str(market).strip().upper() if market and str(market).strip() else None
+        )
+        markets = tuple(dict.fromkeys(m for m in (normalized_market, "US") if m))
+        return tuple(f"price:{m}:{sym}:fetch_meta" for m in markets)
 
     def get_cached_only(
         self,
@@ -397,7 +433,9 @@ class PriceCacheService:
             )
             and self._contains_required_as_of_date(data, required_as_of_date)
         }
-        meta_by_symbol = self._latest_fetch_metadata_many(candidates)
+        meta_by_symbol = self._fetch_metadata_many(
+            list(candidates), market_by_symbol=candidates
+        )
 
         for symbol, (data, _last_date) in results.items():
             calendar_market = candidates.get(symbol)
@@ -410,49 +448,60 @@ class PriceCacheService:
 
         return fresh_results
 
-    def _latest_fetch_metadata_many(
+    def _fetch_metadata_many(
         self,
-        calendar_market_by_symbol: Mapping[str, str],
+        symbols: list[str],
+        *,
+        market_by_symbol: Mapping[str, str | None] | None = None,
     ) -> Dict[str, Optional[Dict]]:
-        """Newest fetch metadata per symbol across its key namespaces, in one pipeline.
-
-        Reads the same keys as ``_is_intraday_data_stale`` (unscoped caller key),
-        so a Redis error means "no metadata" exactly as the per-key reads did.
-        """
-        if not self._redis_client or not calendar_market_by_symbol:
+        """Fetch metadata per symbol in chunked pipelines; a Redis error reads as no metadata."""
+        if not self._redis_client or not symbols:
             return {}
-        keys_by_symbol = {
-            symbol: [
-                self._redis_fetch_meta_key(symbol, market=key_market)
-                for key_market in self._metadata_key_markets(None, calendar_market)
-            ]
-            for symbol, calendar_market in calendar_market_by_symbol.items()
-        }
         # Full-universe reads use the long-timeout bulk client in bounded chunks,
         # like get_many; a failing chunk loses only its own symbols' metadata.
+        # Canonical and pre-cutover 4-part keys are read in the same pipeline
+        # so cutover fallback adds zero extra round trips or direct GET calls.
         client = get_bulk_redis_client() or self._redis_client
-        chunk_size = max(1, int(getattr(settings, "redis_pipeline_chunk_size", 500) or 500))
-        symbols = list(keys_by_symbol)
         meta_by_symbol: Dict[str, Optional[Dict]] = {}
-        for start in range(0, len(symbols), chunk_size):
-            chunk = symbols[start:start + chunk_size]
+        for chunk in self._pipeline_chunks(symbols):
+            key_counts: list[int] = []
             try:
                 pipeline = client.pipeline()
                 for symbol in chunk:
-                    for key in keys_by_symbol[symbol]:
+                    market = market_by_symbol.get(symbol) if market_by_symbol is not None else None
+                    keys = (
+                        self._redis_fetch_meta_key(symbol),
+                        *self._legacy_fetch_meta_keys(symbol, market),
+                    )
+                    key_counts.append(len(keys))
+                    for key in keys:
                         pipeline.get(key)
                 # Per-command errors (e.g. WRONGTYPE on one corrupted key) come back
-                # in place, so only that key reads as missing, as per-key reads did.
-                raw_results = iter(pipeline.execute(raise_on_error=False))
+                # in place, so only that key reads as missing.
+                raw_results = pipeline.execute(raise_on_error=False)
             except Exception as exc:
                 logger.error("Error batch-reading fetch metadata: %s", exc, exc_info=True)
                 continue
-            for symbol in chunk:
-                meta_by_symbol[symbol] = latest_fetch_metadata(
-                    self._parse_fetch_metadata(next(raw_results))
-                    for _ in keys_by_symbol[symbol]
-                )
+            offset = 0
+            for symbol, count in zip(chunk, key_counts):
+                sym_raws = raw_results[offset:offset + count]
+                offset += count
+                canonical = self._parse_fetch_metadata(sym_raws[0]) if sym_raws else None
+                if canonical is not None:
+                    meta_by_symbol[symbol] = canonical
+                else:
+                    legacy_metas = [
+                        parsed
+                        for raw in sym_raws[1:]
+                        if isinstance((parsed := self._parse_fetch_metadata(raw)), dict)
+                    ]
+                    meta_by_symbol[symbol] = latest_fetch_metadata(legacy_metas)
         return meta_by_symbol
+
+    @staticmethod
+    def _pipeline_chunks(items: list) -> Iterable[list]:
+        size = max(1, int(getattr(settings, "redis_pipeline_chunk_size", 500) or 500))
+        return (items[start:start + size] for start in range(0, len(items), size))
 
     def _get_from_database(self, symbol: str, period: str) -> tuple[Optional[pd.DataFrame], Optional[date]]:
         """
@@ -505,6 +554,7 @@ class PriceCacheService:
         symbols: list[str],
         period: str,
         *,
+        since: date | None = None,
         minimum_rows: int = 50,
         raise_on_error: bool = False,
     ) -> Dict[str, tuple[Optional[pd.DataFrame], Optional[date]]]:
@@ -517,6 +567,7 @@ class PriceCacheService:
         Args:
             symbols: List of stock symbols to fetch
             period: Time period ("1y", "2y", "5y", "max")
+            since: First date to read, in place of the period's window
             minimum_rows: Fewest structurally valid rows required per symbol
             raise_on_error: Raise a query failure instead of reporting every
                 symbol as missing (read paths fall back; write paths must not
@@ -534,9 +585,8 @@ class PriceCacheService:
         results = {}
 
         try:
-            # Calculate date range
             end_date = datetime.now().date()
-            start_date = end_date - timedelta(days=_period_days(period))
+            start_date = since or end_date - timedelta(days=_period_days(period))
 
             chunk_size = max(1, int(getattr(settings, "price_cache_db_chunk_size", 250) or 250))
             total_chunks = (len(symbols) + chunk_size - 1) // chunk_size
@@ -805,8 +855,15 @@ class PriceCacheService:
             if self._store_in_database(symbol, new_data_filtered) and not self._unreplaced_rejected_rows(
                 {symbol: raw_new_data}, {symbol: new_data}
             ):
+                # `cached_data` came from DB without a pre/post bundle revision check,
+                # so do not certify a bundle revision on the merged frame.
                 self._store_recent_in_redis(
-                    symbol, merged_data, market=market, period=period, from_database=True
+                    symbol,
+                    merged_data,
+                    market=market,
+                    period=period,
+                    from_database=True,
+                    bundle_revision=None,
                 )
 
             return merged_data
@@ -840,7 +897,9 @@ class PriceCacheService:
         stamp_fetch_metadata: bool = True,
         period: str | None = None,
         from_database: bool = False,
-    ) -> None:
+        fetch_time: datetime | None = None,
+        bundle_revision: Any = _UNSET,
+    ) -> bool:
         """
         Store historical data (up to 5 years) in Redis for fast access.
 
@@ -857,57 +916,201 @@ class PriceCacheService:
         not a provider fetch, so it must not vouch for the DB row later.
         """
         if not self._redis_client:
-            return
+            return False
 
         try:
             data = normalize_price_frame(data)
             if data is None:
-                return
-
-            # Keep last 5 years (1825 days) for volume analysis
-            cutoff_datetime = datetime.now() - timedelta(days=self.RECENT_DAYS)
-            # Convert to pd.Timestamp to ensure compatibility with pandas index
-            if hasattr(data.index, 'tz') and data.index.tz is not None:
-                cutoff_date = pd.Timestamp(cutoff_datetime, tz=data.index.tz)
+                return False
+            if bundle_revision is not _UNSET:
+                resolved_revision = bundle_revision
+            elif stamp_fetch_metadata:
+                calendar_market = self._calendar_markets([symbol], market=market)[symbol]
+                resolved_revision = self._current_bundle_revisions([calendar_market]).get(
+                    calendar_market
+                )
             else:
-                cutoff_date = pd.Timestamp(cutoff_datetime)
-
-            recent_data = self._mark_coverage(
-                data[data.index >= cutoff_date],
+                resolved_revision = None
+            recent_data = self._recent_window(
+                data,
                 period,
                 from_database=from_database,
+                bundle_revision=resolved_revision,
             )
+            if recent_data is None:
+                return False
 
-            if recent_data.empty:
-                return
-
-            redis_key = self._redis_recent_key(symbol, market=market)
-
+            ttl = self._cache_policy.ttl_seconds("price")
+            self._redis_client.setex(self._redis_recent_key(symbol), ttl, encode_frame(recent_data))
             self._redis_client.setex(
-                redis_key,
-                self._cache_policy.ttl_seconds("price", market=market),
-                encode_frame(recent_data),
-            )
-
-            # Also store last update timestamp
-            last_update_key = self._redis_last_update_key(symbol, market=market)
-            last_date = recent_data.index[-1].strftime('%Y-%m-%d')
-            self._redis_client.setex(
-                last_update_key,
-                self._cache_policy.ttl_seconds("price", market=market),
-                last_date
+                self._redis_last_update_key(symbol), ttl, recent_data.index[-1].strftime('%Y-%m-%d')
             )
 
             # Store fetch metadata for intraday staleness detection
             if stamp_fetch_metadata:
-                self._store_fetch_metadata(symbol, market=market)
+                self._store_fetch_metadata(
+                    symbol,
+                    market=market,
+                    fetch_time=fetch_time,
+                    bundle_revision=resolved_revision,
+                )
 
             logger.debug(f"Cached {symbol} recent data in Redis ({len(recent_data)} rows)")
+            return True
 
         except Exception as e:
             logger.error(f"Error storing {symbol} in Redis: {e}", exc_info=True)
+            return False
 
-    def _fetch_metadata_payload(self, calendar_market: str, now_et: datetime) -> Dict[str, Any]:
+    @classmethod
+    def _recent_cutoff_date(cls) -> date:
+        """Normalized session-date cutoff shared by ``_recent_window`` and prefix checks."""
+        return (datetime.now() - timedelta(days=cls.RECENT_DAYS)).date()
+
+    @staticmethod
+    def _mark_bundle_revision(
+        frame: pd.DataFrame, bundle_revision: Optional[str]
+    ) -> pd.DataFrame:
+        """Bind observed bundle revision directly to ``frame.attrs`` (or strip any stale one)."""
+        attrs = {k: v for k, v in frame.attrs.items() if k != _BUNDLE_REVISION_ATTR}
+        if isinstance(bundle_revision, str) and bundle_revision:
+            attrs[_BUNDLE_REVISION_ATTR] = bundle_revision
+        frame.attrs = attrs
+        return frame
+
+    def _recent_window(
+        self,
+        data: pd.DataFrame,
+        period: str | None,
+        *,
+        from_database: bool,
+        bundle_revision: Optional[str] = None,
+    ) -> Optional[pd.DataFrame]:
+        """The last RECENT_DAYS of ``data``, stamped with coverage and bundle revision; None when empty."""
+        cutoff = pd.Timestamp(
+            self._recent_cutoff_date(), tz=getattr(data.index, "tz", None)
+        )
+        recent = self._mark_coverage(data[data.index >= cutoff], period, from_database=from_database)
+        if recent.empty:
+            return None
+        return self._mark_bundle_revision(recent, bundle_revision)
+
+    def _pipeline_frames(
+        self,
+        frames: Mapping[str, pd.DataFrame],
+        *,
+        period: str | None,
+        from_database: bool,
+        meta_json_by_symbol: Mapping[str, str] | None = None,
+        calendar_markets: Mapping[str, str] | None = None,
+        bundle_revisions_by_symbol: Mapping[str, Optional[str]] | None = None,
+        acknowledged: set[str] | None = None,
+        uncertain: set[str] | None = None,
+    ) -> int:
+        """Cache normalized frames in one pipeline per chunk; returns symbols written.
+
+        With ``meta_json_by_symbol`` each symbol's fetch metadata goes in the same
+        pipeline as its frame. Redis errors raise. When ``acknowledged`` /
+        ``uncertain`` sets are supplied, callers know which chunks Redis already
+        committed versus which chunk failed mid-execute.
+        """
+        ttl = self._cache_policy.ttl_seconds("price")
+        written = 0
+        for chunk in self._pipeline_chunks(list(frames)):
+            pipeline = self._redis_client.pipeline()
+            queued_symbols: list[str] = []
+            for symbol in chunk:
+                try:
+                    recent = self._recent_window(
+                        frames[symbol],
+                        period,
+                        from_database=from_database,
+                        bundle_revision=(
+                            bundle_revisions_by_symbol.get(symbol)
+                            if bundle_revisions_by_symbol is not None
+                            else None
+                        ),
+                    )
+                    if recent is None:
+                        continue
+                    pipeline.setex(self._redis_recent_key(symbol), ttl, encode_frame(recent))
+                    pipeline.setex(
+                        self._redis_last_update_key(symbol), ttl, recent.index[-1].strftime('%Y-%m-%d')
+                    )
+                    if meta_json_by_symbol is not None:
+                        pipeline.setex(self._redis_fetch_meta_key(symbol), ttl, meta_json_by_symbol[symbol])
+                        legacy_keys = self._legacy_fetch_meta_keys(
+                            symbol,
+                            calendar_markets.get(symbol) if calendar_markets is not None else None,
+                        )
+                        if legacy_keys and hasattr(pipeline, "delete"):
+                            pipeline.delete(*legacy_keys)
+                    queued_symbols.append(symbol)
+                except Exception as e:
+                    logger.warning(f"Error preparing Redis pipeline for {symbol}: {e}")
+            try:
+                pipeline.execute()
+            except Exception:
+                if uncertain is not None:
+                    uncertain.update(queued_symbols)
+                raise
+            written += len(queued_symbols)
+            if acknowledged is not None:
+                acknowledged.update(queued_symbols)
+        return written
+
+    def _current_bundle_revisions(
+        self, markets: Iterable[str], *, raise_on_error: bool = False
+    ) -> Dict[str, Optional[str]]:
+        """Read each market's durable daily-price bundle ``source_revision`` from ``app_settings``."""
+        normalized_markets = sorted(
+            {str(market).strip().upper() for market in markets if market and str(market).strip()}
+        )
+        revisions: Dict[str, Optional[str]] = {market: None for market in normalized_markets}
+        if not normalized_markets:
+            return revisions
+        key_to_market = {
+            daily_price_sync_state_key(market): market for market in normalized_markets
+        }
+        db = None
+        try:
+            db = self._session_factory()
+            if db is None:
+                return revisions
+            rows = (
+                db.query(AppSetting.key, AppSetting.value)
+                .filter(AppSetting.key.in_(list(key_to_market)))
+                .all()
+            )
+            for key, raw_value in rows:
+                market = key_to_market.get(key)
+                if market is None or not raw_value:
+                    continue
+                try:
+                    payload = json.loads(raw_value)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    continue
+                if isinstance(payload, dict):
+                    rev = payload.get("source_revision")
+                    if isinstance(rev, str) and rev:
+                        revisions[market] = rev
+            return revisions
+        except Exception as exc:
+            if raise_on_error and "no such table" not in str(exc).lower():
+                raise
+            logger.debug("Could not read bundle revisions from app_settings: %s", exc)
+            return revisions
+        finally:
+            if db is not None and hasattr(db, "close"):
+                db.close()
+
+    def _fetch_metadata_payload(
+        self,
+        calendar_market: str,
+        now_et: datetime,
+        *,
+        bundle_revision: str | None = None,
+    ) -> Dict[str, Any]:
         """Fetch metadata for a fetch at ``now_et``, judged by ``calendar_market``'s session.
 
         Readers derive staleness from ``fetch_timestamp``; the flags are kept for
@@ -920,15 +1123,25 @@ class PriceCacheService:
                 logger, calendar_market, "Calendar unavailable for %s; judging the fetch by the fallback session rule"
             )
             partial = is_market_open(now_et) if calendar_market == "US" else True
-        return {
+        payload: Dict[str, Any] = {
             "fetch_timestamp": now_et.isoformat(),
             "market": calendar_market,
             "market_was_open": partial,
             "data_type": "intraday" if partial else "closing",
             "needs_refresh_after_close": partial,
         }
+        if bundle_revision:
+            payload["bundle_revision"] = bundle_revision
+        return payload
 
-    def _store_fetch_metadata(self, symbol: str, market: str | None = None) -> None:
+    def _store_fetch_metadata(
+        self,
+        symbol: str,
+        market: str | None = None,
+        *,
+        fetch_time: datetime | None = None,
+        bundle_revision: Any = _UNSET,
+    ) -> None:
         """
         Store metadata about when data was fetched for staleness detection.
 
@@ -944,14 +1157,26 @@ class PriceCacheService:
 
         try:
             calendar_market = self._calendar_markets([symbol], market=market)[symbol]
-            fetch_meta = self._fetch_metadata_payload(calendar_market, get_eastern_now())
+            resolved_revision = (
+                bundle_revision
+                if bundle_revision is not _UNSET
+                else self._current_bundle_revisions([calendar_market]).get(calendar_market)
+            )
+            fetch_meta = self._fetch_metadata_payload(
+                calendar_market,
+                fetch_time or get_eastern_now(),
+                bundle_revision=resolved_revision,
+            )
 
-            meta_key = self._redis_fetch_meta_key(symbol, market=market)
+            meta_key = self._redis_fetch_meta_key(symbol)
             self._redis_client.setex(
                 meta_key,
-                self._cache_policy.ttl_seconds("price", market=market),
+                self._cache_policy.ttl_seconds("price"),
                 json.dumps(fetch_meta)
             )
+            legacy_keys = self._legacy_fetch_meta_keys(symbol, calendar_market)
+            if legacy_keys and hasattr(self._redis_client, "delete"):
+                self._redis_client.delete(*legacy_keys)
 
             if fetch_meta["needs_refresh_after_close"]:
                 logger.debug(f"Stored fetch metadata for {symbol}: intraday data, needs refresh after close")
@@ -964,13 +1189,23 @@ class PriceCacheService:
         if not raw or isinstance(raw, Exception):
             return None
         try:
-            return json.loads(raw)
+            parsed = json.loads(raw)
         except (TypeError, ValueError, json.JSONDecodeError):
             return None
+        return parsed if isinstance(parsed, dict) and parsed else None
 
-    def _get_fetch_metadata(self, symbol: str, market: str | None = None) -> Optional[Dict]:
+    def _safe_redis_get(self, key: str) -> Any:
+        try:
+            return self._redis_client.get(key)
+        except Exception as exc:
+            logger.debug("Ignoring Redis GET error for %s: %s", key, exc)
+            return None
+
+    def _get_fetch_metadata(
+        self, symbol: str, *, market: str | None = None
+    ) -> Optional[Dict]:
         """
-        Get fetch metadata for a symbol.
+        Get fetch metadata for a symbol, falling back to legacy 4-part keys during cutover.
 
         Returns:
             Dict with fetch metadata or None if not found
@@ -979,12 +1214,16 @@ class PriceCacheService:
             return None
 
         try:
-            meta_key = self._redis_fetch_meta_key(symbol, market=market)
-            meta_json = self._redis_client.get(meta_key)
-
-            if meta_json:
-                return json.loads(meta_json)
-            return None
+            meta_key = self._redis_fetch_meta_key(symbol)
+            canonical = self._parse_fetch_metadata(self._safe_redis_get(meta_key))
+            if canonical is not None:
+                return canonical
+            legacy_metas = [
+                parsed
+                for legacy_key in self._legacy_fetch_meta_keys(symbol, market)
+                if isinstance((parsed := self._parse_fetch_metadata(self._safe_redis_get(legacy_key))), dict)
+            ]
+            return latest_fetch_metadata(legacy_metas)
 
         except Exception as e:
             logger.error(f"Error getting fetch metadata for {symbol}: {e}", exc_info=True)
@@ -1010,18 +1249,12 @@ class PriceCacheService:
         """
         Check if cached data holds a partial bar from a now-completed session.
 
-        ``market`` selects the metadata key (``None`` -> US key, as written);
-        ``calendar_market`` is the symbol's own market, resolved when omitted.
-        This catches data fetched mid-session (e.g. 2 PM) whose "today" bar is
-        incomplete once that market's session has closed.
+        ``calendar_market`` is the symbol's own market, resolved from ``market``
+        when omitted. This catches data fetched mid-session (e.g. 2 PM) whose
+        "today" bar is incomplete once that market's session has closed.
         """
         calendar_market = calendar_market or self._calendar_markets([symbol], market=market)[symbol]
-        # Writers split between the caller's key (None -> US) and the symbol's
-        # own market key; judge the most recent write.
-        meta = latest_fetch_metadata(
-            self._get_fetch_metadata(symbol, market=key_market)
-            for key_market in self._metadata_key_markets(market, calendar_market)
-        )
+        meta = self._get_fetch_metadata(symbol, market=calendar_market)
         if not meta:
             return False
         is_stale = self._is_fetch_metadata_stale(meta, market=calendar_market)
@@ -1260,7 +1493,7 @@ class PriceCacheService:
             if not self._redis_client:
                 return None
 
-            last_update_key = self._redis_last_update_key("SPY", market="US")
+            last_update_key = self._redis_last_update_key("SPY")
             last_date_str = self._redis_client.get(last_update_key)
             if last_date_str:
                 decoded = last_date_str.decode() if isinstance(last_date_str, bytes) else last_date_str
@@ -1378,24 +1611,10 @@ class PriceCacheService:
         """Write terminal heartbeat state instead of deleting (per market)."""
         self._warmup_store.complete_warmup_heartbeat(status=status, market=market)
 
-    def clear_fetch_metadata(self, symbol: str, market: str | None = None) -> None:
-        """
-        Clear fetch metadata for a symbol (called after force refresh).
-        """
-        if not self._redis_client:
-            return
-
-        try:
-            meta_key = self._redis_fetch_meta_key(symbol, market=market)
-            self._redis_client.delete(meta_key)
-        except Exception as e:
-            logger.error(f"Error clearing fetch metadata for {symbol}: {e}", exc_info=True)
-
     def get_symbols_needing_refresh(
         self,
         symbols: List[str],
         max_age_hours: float = 4.0,
-        market: str | None = None,
     ) -> List[str]:
         """
         Filter symbols to only those whose cache is older than max_age_hours.
@@ -1422,7 +1641,7 @@ class PriceCacheService:
             # Batch-read fetch_meta keys via pipeline
             pipeline = self._redis_client.pipeline()
             for symbol in symbols:
-                meta_key = self._redis_fetch_meta_key(symbol, market=market)
+                meta_key = self._redis_fetch_meta_key(symbol)
                 pipeline.get(meta_key)
             results = pipeline.execute()
 
@@ -1470,23 +1689,19 @@ class PriceCacheService:
         symbols = []
 
         try:
-            # Find all market-scoped price:*:*:recent keys plus legacy price:*:recent keys.
-            pattern = "price:*:recent"
+            pattern = self.REDIS_KEY_RECENT.format(symbol="*")
             cursor = 0
 
             while True:
                 cursor, keys = self._redis_client.scan(cursor, match=pattern, count=100)
 
                 for key in keys:
-                    # Extract symbol from price:US:AAPL:recent or legacy price:AAPL:recent.
                     key_str = key.decode('utf-8') if isinstance(key, bytes) else key
                     parts = key_str.split(':')
-                    if len(parts) == 4:
-                        symbol = parts[2]
-                        symbols.append(symbol)
-                    elif len(parts) == 3:
-                        symbol = parts[1]
-                        symbols.append(symbol)
+                    # The glob also matches pre-unification price:<MARKET>:<SYMBOL>:recent
+                    # keys; nothing reads those, and they expire with the price TTL.
+                    if len(parts) == 3:
+                        symbols.append(parts[1])
 
                 if cursor == 0:
                     break
@@ -1693,6 +1908,24 @@ class PriceCacheService:
         except Exception as e:
             logger.error(f"Error caching {symbol}: {e}")
 
+    _LUA_SET_IF_META_UNCHANGED = """
+    local cur = redis.call('GET', KEYS[3])
+    local expected = ARGV[1]
+    local nil_sentinel = ARGV[2]
+    local unchanged = (expected == nil_sentinel and cur == false) or (expected ~= nil_sentinel and cur == expected)
+    if unchanged then
+        local ttl = tonumber(ARGV[3])
+        redis.call('SETEX', KEYS[1], ttl, ARGV[4])
+        redis.call('SETEX', KEYS[2], ttl, ARGV[5])
+        redis.call('SETEX', KEYS[3], ttl, ARGV[6])
+        for k = 4, #KEYS do
+            redis.call('DEL', KEYS[k])
+        end
+        return 1
+    end
+    return 0
+    """
+
     def store_batch_in_cache(
         self,
         batch_data: Dict[str, pd.DataFrame],
@@ -1700,23 +1933,27 @@ class PriceCacheService:
         market: str | None = None,
         period: str | None = None,
         from_database: bool = False,
+        market_by_symbol: Dict[str, str | None] | None = None,
+        bundle_revisions_by_market: Mapping[str, str | None] | None = None,
     ) -> int:
         """
-        Store multiple symbols' price data in cache using Redis pipeline.
-
-        Uses a single Redis pipeline for all symbols in the batch, reducing
-        from 3 * N round-trips to 1 round-trip for N symbols.
+        Store multiple symbols' price data in cache using chunked Redis pipelines.
 
         Args:
             batch_data: Dict mapping symbol to price DataFrame
             also_store_db: Whether to also store in database (default True).
                 With False the caller owns the DB write and must call this only
                 after it succeeded, because the Redis write stamps fetch metadata.
+            market, market_by_symbol: The symbols' market, when known; it picks
+                the calendar the fetch metadata is judged by, not the key.
             period: Period the frames were fetched with. Pass it when it can be
                 shorter than 2y, so ``get_many`` does not serve them to longer
                 requests.
             from_database: The frames are committed rows read back for ``period``,
                 so they vouch for that whole window (up to 5y), not just 2y.
+            bundle_revisions_by_market: Optional pre-observed durable bundle
+                revisions per market so DB rereads stamp the revision observed
+                before reading rather than a later revision.
 
         Returns:
             Number of symbols successfully cached (0 when the DB write failed)
@@ -1742,76 +1979,130 @@ class PriceCacheService:
             if not batch_data:
                 return 0
 
-        stored = 0
-
-        # Batch Redis writes using pipeline
-        if self._redis_client:
-            try:
-                now_et = get_eastern_now()
-                # Pre-compute fetch metadata once per market in the batch
-                calendar_markets = self._calendar_markets(list(batch_data), market=market)
-                meta_json_by_market = {
-                    calendar_market: json.dumps(self._fetch_metadata_payload(calendar_market, now_et))
-                    for calendar_market in set(calendar_markets.values())
-                }
-
-                pipeline = self._redis_client.pipeline()
-                for symbol, data in batch_data.items():
-                    if data is None or data.empty:
-                        continue
-
+        if not self._redis_client:
+            return 0
+        now_et = get_eastern_now()
+        calendar_markets = self._calendar_markets(
+            list(batch_data), market=market, market_by_symbol=market_by_symbol
+        )
+        bundle_revisions = (
+            dict(bundle_revisions_by_market)
+            if bundle_revisions_by_market is not None
+            else self._current_bundle_revisions(set(calendar_markets.values()))
+        )
+        acknowledged: set[str] = set()
+        uncertain: set[str] = set()
+        try:
+            meta_json_by_market = {
+                calendar_market: json.dumps(
+                    self._fetch_metadata_payload(
+                        calendar_market,
+                        now_et,
+                        bundle_revision=bundle_revisions.get(calendar_market),
+                    )
+                )
+                for calendar_market in set(calendar_markets.values())
+            }
+            return self._pipeline_frames(
+                batch_data,
+                period=period,
+                from_database=from_database,
+                meta_json_by_symbol={s: meta_json_by_market[calendar_markets[s]] for s in batch_data},
+                calendar_markets=calendar_markets,
+                bundle_revisions_by_symbol={
+                    s: bundle_revisions.get(calendar_markets[s]) for s in batch_data
+                },
+                acknowledged=acknowledged,
+                uncertain=uncertain,
+            )
+        except Exception as e:
+            logger.error(f"Error in batch Redis write: {e}", exc_info=True)
+            written = len(acknowledged)
+            ttl = self._cache_policy.ttl_seconds("price")
+            cas_script = (
+                self._redis_client.register_script(self._LUA_SET_IF_META_UNCHANGED)
+                if uncertain and hasattr(self._redis_client, "register_script")
+                else None
+            )
+            nil_token = f"__nil__:{uuid.uuid4().hex}"
+            for symbol, data in batch_data.items():
+                if symbol in acknowledged:
+                    continue
+                sym_market = calendar_markets.get(symbol, market)
+                sym_rev = bundle_revisions.get(sym_market) if sym_market else None
+                if symbol in uncertain and hasattr(self._redis_client, "get"):
+                    meta_key = self._redis_fetch_meta_key(symbol)
                     try:
-                        # Keep last 5 years for volume analysis
-                        cutoff_datetime = datetime.now() - timedelta(days=self.RECENT_DAYS)
-                        if hasattr(data.index, 'tz') and data.index.tz is not None:
-                            cutoff_date = pd.Timestamp(cutoff_datetime, tz=data.index.tz)
-                        else:
-                            cutoff_date = pd.Timestamp(cutoff_datetime)
-                        recent_data = self._mark_coverage(
-                            data[data.index >= cutoff_date], period, from_database=from_database
-                        )
-                        if recent_data.empty:
+                        raw_existing = self._redis_client.get(meta_key)
+                        existing = self._parse_fetch_metadata(raw_existing)
+                        existing_ts = fetched_at(existing) if existing is not None else None
+                        if existing_ts is not None and existing_ts >= now_et:
                             continue
-
-                        redis_key = self._redis_recent_key(symbol, market=market)
-                        pipeline.setex(
-                            redis_key,
-                            self._cache_policy.ttl_seconds("price", market=market),
-                            encode_frame(recent_data),
-                        )
-
-                        last_update_key = self._redis_last_update_key(symbol, market=market)
-                        last_date = recent_data.index[-1].strftime('%Y-%m-%d')
-                        pipeline.setex(
-                            last_update_key,
-                            self._cache_policy.ttl_seconds("price", market=market),
-                            last_date,
-                        )
-
-                        meta_key = self._redis_fetch_meta_key(symbol, market=market)
-                        pipeline.setex(
-                            meta_key,
-                            self._cache_policy.ttl_seconds("price", market=market),
-                            meta_json_by_market[calendar_markets[symbol]],
-                        )
-
-                        stored += 1
-                    except Exception as e:
-                        logger.warning(f"Error preparing Redis pipeline for {symbol}: {e}")
-
-                pipeline.execute()
-                logger.debug(f"Batch stored {stored} symbols in Redis via pipeline")
-
-            except Exception as e:
-                logger.error(f"Error in batch Redis write: {e}", exc_info=True)
-                # Fall back to individual writes
-                for symbol, data in batch_data.items():
-                    if data is not None and not data.empty:
-                        self._store_recent_in_redis(
-                            symbol, data, market=market, period=period, from_database=from_database
-                        )
-
-        return stored
+                    except Exception:
+                        continue
+                    if cas_script is not None:
+                        try:
+                            normalized = normalize_price_frame(data)
+                            if normalized is None:
+                                continue
+                            recent = self._recent_window(
+                                normalized,
+                                period,
+                                from_database=from_database,
+                                bundle_revision=sym_rev,
+                            )
+                            if recent is None:
+                                continue
+                            encoded = encode_frame(recent)
+                            last_update = recent.index[-1].strftime('%Y-%m-%d')
+                            meta_json = json.dumps(
+                                self._fetch_metadata_payload(
+                                    sym_market or "US",
+                                    now_et,
+                                    bundle_revision=sym_rev,
+                                )
+                            )
+                            use_bytes = isinstance(raw_existing, bytes)
+                            nil_sentinel: Any = nil_token.encode() if use_bytes else nil_token
+                            expected_meta = nil_sentinel if raw_existing is None else raw_existing
+                            keys = [
+                                self._redis_recent_key(symbol),
+                                self._redis_last_update_key(symbol),
+                                meta_key,
+                                *self._legacy_fetch_meta_keys(symbol, sym_market),
+                            ]
+                            ok = int(
+                                cas_script(
+                                    keys=keys,
+                                    args=[
+                                        expected_meta,
+                                        nil_sentinel,
+                                        ttl,
+                                        encoded,
+                                        last_update,
+                                        meta_json,
+                                    ],
+                                )
+                                or 0
+                            )
+                            if ok:
+                                written += 1
+                        except Exception:
+                            logger.warning(
+                                "Atomic uncertain-chunk fallback failed for %s", symbol, exc_info=True
+                            )
+                        continue
+                if self._store_recent_in_redis(
+                    symbol,
+                    data,
+                    market=sym_market,
+                    period=period,
+                    from_database=from_database,
+                    fetch_time=now_et,
+                    bundle_revision=sym_rev,
+                ):
+                    written += 1
+            return written
 
     def store_refreshed_batch(
         self,
@@ -1820,27 +2111,26 @@ class PriceCacheService:
         period: str | None = None,
         market_by_symbol: Dict[str, str | None] | None = None,
     ) -> int:
-        """Store a price refresh under every key namespace readers use.
-
-        Writers split symbols between the US key (callers that omit the market)
-        and the symbol's own market key, and a stale partial bar may sit under
-        either. Overwrite both so neither keeps serving it; write the DB once,
-        first (a failure raises before Redis is touched).
+        """Persist a price refresh, then cache it; a DB failure raises before Redis is touched.
 
         A top-up fetched for less than 2y (``period``, e.g. the 7d delta; an
         unknown period counts as short) holds too few bars for readers, so
-        caching it would replace the full history with a frame every read
-        rejects. Cache the committed 5y database history (the Redis window)
-        for those symbols instead. A symbol the database returns nothing for
-        keeps its fetched frame, stamped with the short period it covers; a
-        failed re-read writes nothing, leaving readers to fall back to the
-        database rows just committed.
+        caching it alone would replace the full history with a frame every read
+        rejects. It extends the cached 5y frame when that frame can take it
+        (``_extend_cached_frames``); other symbols cache the committed 5y
+        database history. A symbol the database returns nothing for keeps its
+        fetched frame, stamped with the short period it covers; a failed read
+        writes nothing, leaving readers to fall back to the rows just committed.
         """
         if not batch_data:
             return 0
         self._store_batch_in_database(batch_data)
+        if not self._redis_client:
+            return 0
         if period is None or PERIOD_DAYS.get(period, 0) >= DEFAULT_PERIOD_DAYS:
-            return self._cache_in_reader_namespaces(batch_data, period, market_by_symbol)
+            return self.store_batch_in_cache(
+                batch_data, also_store_db=False, period=period, market_by_symbol=market_by_symbol
+            )
 
         normalized = normalize_price_batch(batch_data)
         unreplaced = self._unreplaced_rejected_rows(batch_data, normalized)
@@ -1849,58 +2139,417 @@ class PriceCacheService:
         fetched = {s: frame for s, frame in normalized.items() if s not in unreplaced}
         if not fetched:
             return 0
-        # ponytail: re-reads the committed window rather than merging into the
-        # Redis frame; that also picks up the persistence policy's corrections.
         try:
-            history = self._get_many_from_database(
-                list(fetched), "5y", minimum_rows=1, raise_on_error=True
+            merged, expected_raw, expected_lineage, validated_revisions = (
+                self._extend_cached_frames(fetched, market_by_symbol=market_by_symbol)
             )
         except Exception as exc:
-            logger.error(
-                "Committed %d refreshed symbols but could not re-read their history; "
-                "leaving their Redis frames for the database fallback: %s",
+            logger.warning(
+                "Could not read cached frames for %d refreshed symbols; falling back to 5y DB read: %s",
                 len(fetched),
                 exc,
                 exc_info=True,
             )
-            return 0
-        full = {s: history[s][0] for s in fetched if history.get(s, (None, None))[0] is not None}
-        short = {s: frame for s, frame in fetched.items() if s not in full}
+            merged, expected_raw, expected_lineage, validated_revisions = {}, {}, {}, {}
+
         stored = 0
+        conflicted: list[str] = []
+        if merged:
+            written, conflicted = self._write_delta_merged_frames(
+                merged,
+                expected_raw,
+                expected_lineage,
+                validated_revisions=validated_revisions,
+                market_by_symbol=market_by_symbol,
+            )
+            stored += written
+
+        reread = [s for s in fetched if s not in merged or s in conflicted]
+        if not reread:
+            return stored
+
+        reread_markets = self._calendar_markets(reread, market_by_symbol=market_by_symbol)
+        try:
+            pre_read_revisions = self._current_bundle_revisions(
+                set(reread_markets.values()), raise_on_error=True
+            )
+            history = self._get_many_from_database(reread, "5y", minimum_rows=1, raise_on_error=True)
+            post_read_revisions = self._current_bundle_revisions(
+                set(reread_markets.values()), raise_on_error=True
+            )
+        except Exception as exc:
+            logger.error(
+                "Committed %d refreshed symbols but could not read their stored history; "
+                "leaving their Redis frames for the database fallback: %s",
+                len(reread),
+                exc,
+                exc_info=True,
+            )
+            return stored
+        full = {
+            s: history[s][0]
+            for s in reread
+            if history.get(s, (None, None))[0] is not None
+            and post_read_revisions.get(reread_markets[s])
+            == pre_read_revisions.get(reread_markets[s])
+        }
+        short = {
+            s: fetched[s]
+            for s in reread
+            if history.get(s, (None, None))[0] is None
+            and post_read_revisions.get(reread_markets[s])
+            == pre_read_revisions.get(reread_markets[s])
+        }
         if full:
-            stored += self._cache_in_reader_namespaces(
-                full, "5y", market_by_symbol, from_database=True
+            stored += self.store_batch_in_cache(
+                full,
+                also_store_db=False,
+                period="5y",
+                from_database=True,
+                market_by_symbol=market_by_symbol,
+                bundle_revisions_by_market=pre_read_revisions,
             )
         if short:
-            stored += self._cache_in_reader_namespaces(short, period, market_by_symbol)
-        return stored
-
-    def _cache_in_reader_namespaces(
-        self,
-        frames: Dict[str, pd.DataFrame],
-        period: str | None,
-        market_by_symbol: Dict[str, str | None] | None,
-        *,
-        from_database: bool = False,
-    ) -> int:
-        """Cache committed frames under the US key and each non-US symbol's own key."""
-        stored = self.store_batch_in_cache(
-            frames, also_store_db=False, period=period, from_database=from_database
-        )
-        non_us: Dict[str, Dict[str, pd.DataFrame]] = {}
-        calendar_markets = self._calendar_markets(list(frames), market_by_symbol=market_by_symbol)
-        for symbol, calendar_market in calendar_markets.items():
-            if calendar_market != "US":
-                non_us.setdefault(calendar_market, {})[symbol] = frames[symbol]
-        for calendar_market, group in non_us.items():
-            self.store_batch_in_cache(
-                group,
+            stored += self.store_batch_in_cache(
+                short,
                 also_store_db=False,
-                market=calendar_market,
                 period=period,
-                from_database=from_database,
+                market_by_symbol=market_by_symbol,
+                bundle_revisions_by_market=pre_read_revisions,
             )
         return stored
+
+    _LUA_SET_IF_RECENT_UNCHANGED = """
+    local cur = redis.call('GET', KEYS[1])
+    if cur == ARGV[1] then
+        local ttl = tonumber(ARGV[2])
+        redis.call('SETEX', KEYS[1], ttl, ARGV[3])
+        redis.call('SETEX', KEYS[2], ttl, ARGV[4])
+        if ARGV[5] ~= '' then
+            redis.call('SETEX', KEYS[3], ttl, ARGV[5])
+        end
+        for k = 4, #KEYS do
+            redis.call('DEL', KEYS[k])
+        end
+        return 1
+    end
+    return 0
+    """
+
+    @staticmethod
+    def _frame_lineage_token(recent_raw: Any, meta_raw: Any) -> Optional[str]:
+        """Lineage token identifying the historical prefix carried by a cached frame.
+
+        A delta-merged frame inherits the lineage token stored in its prior
+        ``fetch_meta`` (or the SHA-256 of the base ``recent`` bytes when none
+        was stamped yet). Full writes omit ``delta_lineage``, so a bundle
+        invalidation can distinguish recycled pre-bundle history from a fresh
+        full rewrite.
+        """
+        if meta_raw and not isinstance(meta_raw, Exception):
+            try:
+                decoded = meta_raw.decode("utf-8") if isinstance(meta_raw, bytes) else meta_raw
+                if isinstance(decoded, str):
+                    parsed = json.loads(decoded)
+                    if isinstance(parsed, dict):
+                        lineage = parsed.get("delta_lineage")
+                        if isinstance(lineage, str) and lineage:
+                            return lineage
+            except (UnicodeDecodeError, ValueError, TypeError):
+                pass
+        if recent_raw and not isinstance(recent_raw, Exception):
+            raw_bytes = (
+                recent_raw.encode("utf-8")
+                if isinstance(recent_raw, str)
+                else bytes(recent_raw)
+            )
+            return hashlib.sha256(raw_bytes).hexdigest()
+        return None
+
+    def _write_delta_merged_frames(
+        self,
+        frames: Mapping[str, pd.DataFrame],
+        expected_raw: Mapping[str, Any],
+        expected_lineage: Mapping[str, Optional[str]],
+        *,
+        validated_revisions: Mapping[str, Optional[str]] | None = None,
+        market_by_symbol: Dict[str, str | None] | None = None,
+    ) -> tuple[int, list[str]]:
+        """Publish delta-merged 5y frames only if ``price:<SYM>:recent`` is unchanged.
+
+        If a concurrent bundle import invalidated or replaced the key while the
+        merge read the DB suffix, or advanced the market's durable bundle
+        revision past ``validated_revisions``, the symbol is returned in
+        ``conflicted`` so the caller re-reads the committed 5y DB history. Each
+        published ``fetch_meta`` carries ``delta_lineage`` and the exact
+        validated revision rather than a later observation.
+        """
+        if not self._redis_client or not frames:
+            return 0, list(frames)
+        now_et = get_eastern_now()
+        calendar_markets = self._calendar_markets(
+            list(frames), market_by_symbol=market_by_symbol
+        )
+        try:
+            current_revisions = self._current_bundle_revisions(
+                set(calendar_markets.values()), raise_on_error=True
+            )
+        except Exception as exc:
+            logger.warning(
+                "Could not verify durable bundle revisions before delta publish: %s", exc
+            )
+            return 0, list(frames)
+        ttl = self._cache_policy.ttl_seconds("price")
+        script = (
+            self._redis_client.register_script(self._LUA_SET_IF_RECENT_UNCHANGED)
+            if hasattr(self._redis_client, "register_script")
+            else None
+        )
+        written = 0
+        conflicted: list[str] = []
+        for symbol, frame in frames.items():
+            try:
+                calendar_market = calendar_markets[symbol]
+                current_rev = current_revisions.get(calendar_market)
+                if validated_revisions is not None:
+                    validated_rev = validated_revisions.get(symbol)
+                    if current_rev != validated_rev:
+                        conflicted.append(symbol)
+                        continue
+                    stamped_rev = validated_rev
+                else:
+                    stamped_rev = current_rev
+                normalized = normalize_price_frame(frame)
+                if normalized is None:
+                    conflicted.append(symbol)
+                    continue
+                recent = self._recent_window(
+                    normalized,
+                    "5y",
+                    from_database=True,
+                    bundle_revision=stamped_rev,
+                )
+                if recent is None:
+                    conflicted.append(symbol)
+                    continue
+                encoded = encode_frame(recent)
+                last_update = recent.index[-1].strftime('%Y-%m-%d')
+                meta_payload = self._fetch_metadata_payload(
+                    calendar_market,
+                    now_et,
+                    bundle_revision=stamped_rev,
+                )
+                lineage = expected_lineage.get(symbol)
+                if lineage:
+                    meta_payload["delta_lineage"] = lineage
+                meta_json = json.dumps(meta_payload)
+                recent_key = self._redis_recent_key(symbol)
+                last_update_key = self._redis_last_update_key(symbol)
+                meta_key = self._redis_fetch_meta_key(symbol)
+                legacy_meta_keys = self._legacy_fetch_meta_keys(symbol, calendar_market)
+                expected = expected_raw.get(symbol)
+                if expected is None:
+                    conflicted.append(symbol)
+                    continue
+                if script is not None:
+                    keys = [recent_key, last_update_key, meta_key, *legacy_meta_keys]
+                    ok = int(
+                        script(
+                            keys=keys,
+                            args=[expected, ttl, encoded, last_update, meta_json],
+                        )
+                        or 0
+                    )
+                    if ok:
+                        written += 1
+                    else:
+                        conflicted.append(symbol)
+                else:
+                    if self._redis_client.get(recent_key) == expected:
+                        self._redis_client.setex(recent_key, ttl, encoded)
+                        self._redis_client.setex(last_update_key, ttl, last_update)
+                        self._redis_client.setex(meta_key, ttl, meta_json)
+                        if legacy_meta_keys and hasattr(self._redis_client, "delete"):
+                            self._redis_client.delete(*legacy_meta_keys)
+                        written += 1
+                    else:
+                        conflicted.append(symbol)
+            except Exception as exc:
+                logger.warning("Delta-merge CAS write failed for %s: %s", symbol, exc)
+                conflicted.append(symbol)
+        return written, conflicted
+
+    def _prefix_row_counts(
+        self,
+        symbols: list[str],
+        *,
+        lower_bound: date,
+        upper_bound: date,
+    ) -> Optional[Dict[str, int]]:
+        """Count committed DB price rows per symbol in ``[lower_bound, upper_bound)``."""
+        if not symbols or upper_bound <= lower_bound:
+            return None
+        from sqlalchemy import func
+
+        db = None
+        try:
+            db = self._session_factory()
+            if db is None:
+                return None
+            counts = {symbol: 0 for symbol in symbols}
+            for start in range(0, len(symbols), 500):
+                chunk = symbols[start:start + 500]
+                for symbol, row_count in (
+                    db.query(StockPrice.symbol, func.count(StockPrice.date))
+                    .filter(
+                        StockPrice.symbol.in_(chunk),
+                        StockPrice.date >= lower_bound,
+                        StockPrice.date < upper_bound,
+                    )
+                    .group_by(StockPrice.symbol)
+                    .all()
+                ):
+                    counts[symbol] = int(row_count or 0)
+            return counts
+        finally:
+            if db is not None and hasattr(db, "close"):
+                db.close()
+
+    def _extend_cached_frames(
+        self,
+        fetched: Mapping[str, pd.DataFrame],
+        *,
+        market_by_symbol: Dict[str, str | None] | None = None,
+    ) -> tuple[
+        Dict[str, pd.DataFrame],
+        Dict[str, Any],
+        Dict[str, Optional[str]],
+        Dict[str, Optional[str]],
+    ]:
+        """Cached 5y frames extended with a just-committed short top-up.
+
+        A cached frame qualifies when it decodes, claims the whole Redis window,
+        matches the market's durable bundle revision (when recorded), has
+        complete positive finite adjusted closes, has no unobserved prefix row
+        count gap in PostgreSQL, and shares at least one overlapping bar with
+        both the top-up and the committed PostgreSQL suffix whose close and
+        adjusted close match within tolerance.
+        """
+        if not self._redis_client:
+            return {}, {}, {}, {}
+        calendar_markets = self._calendar_markets(
+            list(fetched), market_by_symbol=market_by_symbol
+        )
+        bundle_revisions = self._current_bundle_revisions(
+            set(calendar_markets.values()), raise_on_error=True
+        )
+        cached: Dict[str, pd.DataFrame] = {}
+        expected_raw: Dict[str, Any] = {}
+        expected_lineage: Dict[str, Optional[str]] = {}
+        validated_revisions: Dict[str, Optional[str]] = {}
+        starts: Dict[str, pd.Timestamp] = {}
+        for chunk in self._pipeline_chunks(list(fetched)):
+            pipeline = self._redis_client.pipeline()
+            for symbol in chunk:
+                pipeline.get(self._redis_recent_key(symbol))
+                pipeline.get(self._redis_fetch_meta_key(symbol))
+            results = pipeline.execute(raise_on_error=False)
+            for idx, symbol in enumerate(chunk):
+                raw = results[idx * 2]
+                meta_raw = results[idx * 2 + 1]
+                try:
+                    frame = self._decode_cached_frame(raw)
+                    if frame is None:
+                        continue
+                    expected_rev = bundle_revisions.get(calendar_markets[symbol])
+                    if expected_rev is not None:
+                        if frame.attrs.get(_BUNDLE_REVISION_ATTR) != expected_rev:
+                            continue
+                    top_up = _with_wall_dates(fetched[symbol]).sort_index()
+                    if top_up.empty or not top_up.index.is_unique:
+                        continue
+                    if self._shares_price_basis(frame, top_up):
+                        cached[symbol] = frame
+                        expected_raw[symbol] = raw
+                        expected_lineage[symbol] = self._frame_lineage_token(raw, meta_raw)
+                        validated_revisions[symbol] = expected_rev
+                        starts[symbol] = top_up.index.min()
+                except Exception:
+                    logger.debug("Skipping delta merge for %s", symbol, exc_info=True)
+        if not cached:
+            return {}, {}, {}, {}
+        min_start = min(starts.values()).date()
+        min_start_ts = pd.Timestamp(min_start)
+        cutoff = self._recent_cutoff_date()
+        prefix_counts = self._prefix_row_counts(
+            list(cached), lower_bound=cutoff, upper_bound=min_start
+        )
+        if prefix_counts is not None:
+            cutoff_ts = pd.Timestamp(cutoff)
+            cached = {
+                symbol: frame
+                for symbol, frame in cached.items()
+                if int(((frame.index >= cutoff_ts) & (frame.index < min_start_ts)).sum())
+                == prefix_counts.get(symbol, -1)
+            }
+            if not cached:
+                return {}, {}, {}, {}
+        window = self._get_many_from_database(
+            list(cached), "7d", since=min_start, minimum_rows=1, raise_on_error=True
+        )
+        extended: Dict[str, pd.DataFrame] = {}
+        extended_raw: Dict[str, Any] = {}
+        extended_lineage: Dict[str, Optional[str]] = {}
+        extended_revisions: Dict[str, Optional[str]] = {}
+        for symbol, frame in cached.items():
+            rows = window.get(symbol, (None, None))[0]
+            if rows is not None and not rows.empty:
+                db_slice = _with_wall_dates(rows).sort_index()
+                if not self._shares_price_basis(frame, db_slice):
+                    continue
+                extended[symbol] = pd.concat(
+                    [frame[frame.index < min_start_ts], rows[rows.index >= min_start_ts]]
+                )
+                extended_raw[symbol] = expected_raw[symbol]
+                extended_lineage[symbol] = expected_lineage[symbol]
+                extended_revisions[symbol] = validated_revisions[symbol]
+        return extended, extended_raw, extended_lineage, extended_revisions
+
+    @staticmethod
+    def _decode_cached_frame(raw: Any) -> Optional[pd.DataFrame]:
+        if not raw or isinstance(raw, Exception):
+            return None
+        try:
+            return normalize_price_frame(decode_frame(raw))
+        except Exception:
+            logger.debug("Unreadable cached price frame", exc_info=True)
+            return None
+
+    @classmethod
+    def _shares_price_basis(cls, cached: pd.DataFrame, top_up: pd.DataFrame) -> bool:
+        if cached.attrs.get(_COVERAGE_ATTR, 0) < cls.RECENT_DAYS:
+            return False
+        if not cached.index.is_monotonic_increasing or not cached.index.is_unique:
+            return False
+        if not top_up.index.is_monotonic_increasing or not top_up.index.is_unique:
+            return False
+        for column in ("Close", "Adj Close"):
+            if column not in cached.columns or column not in top_up.columns:
+                return False
+        cached_adj_all = pd.to_numeric(cached["Adj Close"], errors="coerce")
+        if not (np.isfinite(cached_adj_all) & (cached_adj_all > 0)).all():
+            return False
+        shared = cached.index.intersection(top_up.index)
+        if shared.empty:
+            return False
+        for column in ("Close", "Adj Close"):
+            left = pd.to_numeric(cached.reindex(shared)[column], errors="coerce").to_numpy(dtype=float)
+            right = pd.to_numeric(top_up.reindex(shared)[column], errors="coerce").to_numpy(dtype=float)
+            if not (np.isfinite(left) & (left > 0) & np.isfinite(right) & (right > 0)).all():
+                return False
+            if not np.isclose(left, right, rtol=_SAME_BASIS_REL_TOL, atol=0.0, equal_nan=False).all():
+                return False
+        return True
 
     def _store_batch_in_database(self, batch_data: Dict[str, pd.DataFrame]) -> None:
         """
@@ -1988,16 +2637,6 @@ class PriceCacheService:
             return market_by_symbol[symbol]
         return market
 
-    @staticmethod
-    def _metadata_key_markets(key_market: str | None, calendar_market: str) -> tuple[str, ...]:
-        """Key namespaces that may hold a symbol's fetch metadata, the caller's key first.
-
-        Writers use either no market (the US key, e.g. the daily refresh) or the
-        symbol's own market (bulk fallback), so DB-freshness checks read all of
-        them; the first entry is the one paired with the caller's Redis frame.
-        """
-        return tuple(dict.fromkeys((str(key_market or "US").upper(), calendar_market, "US")))
-
     def _calendar(self) -> "MarketCalendarService":
         if self._market_calendar is None:
             from ..wiring.bootstrap import get_market_calendar_service
@@ -2018,12 +2657,13 @@ class PriceCacheService:
         market: str | None = None,
         market_by_symbol: Dict[str, str | None] | None = None,
         fallback_by_symbol: Mapping[str, str] | None = None,
+        active_markets: Mapping[str, str | None] | None = None,
     ) -> dict[str, str]:
         """Market whose calendar judges each symbol's freshness.
 
-        Cache keys keep the caller's market (``None`` -> US key), but the calendar
-        must be the symbol's own: explicit caller market, else its active
-        universe market, else ``fallback_by_symbol``, else US.
+        The symbol's own market: explicit caller market, else its active
+        universe market (``active_markets`` when the caller already looked it
+        up), else ``fallback_by_symbol``, else US.
         """
         resolved: dict[str, str] = {}
         unresolved: list[str] = []
@@ -2038,11 +2678,7 @@ class PriceCacheService:
         if unresolved:
             # ponytail: one indexed universe lookup per call; memoize per process
             # if per-symbol get_historical_data loops show up in profiles.
-            try:
-                universe = self._active_market_by_symbol(unresolved)
-            except Exception:
-                logger.debug("Universe market lookup failed; using fallback markets", exc_info=True)
-                universe = {}
+            universe = self._lookup_active_markets(unresolved) if active_markets is None else active_markets
             registered = _registered_instrument_markets()
             fallback = fallback_by_symbol or {}
             for symbol in unresolved:
@@ -2053,6 +2689,17 @@ class PriceCacheService:
                     or "US"
                 ).upper()
         return resolved
+
+    def _lookup_active_markets(self, symbols: list[str]) -> dict[str, str | None]:
+        """Every symbol's active universe market (None when it has none); {} when the lookup fails."""
+        if not symbols:
+            return {}
+        try:
+            found = self._active_market_by_symbol(symbols)
+        except Exception:
+            logger.debug("Universe market lookup failed; using fallback markets", exc_info=True)
+            return {}
+        return {symbol: found.get(symbol) for symbol in symbols}
 
     def _active_market_by_symbol(self, symbols: list[str]) -> dict[str, str | None]:
         if not symbols:
@@ -2178,8 +2825,13 @@ class PriceCacheService:
             return {}
 
         now_et = get_eastern_now()
+        # One universe lookup serves the calendar and the fallback's fetch gate.
+        active_markets = self._lookup_active_markets([
+            symbol for symbol in symbols
+            if not self._market_for_symbol(symbol, market=market, market_by_symbol=market_by_symbol)
+        ])
         calendar_markets = self._calendar_markets(
-            symbols, market=market, market_by_symbol=market_by_symbol
+            symbols, market=market, market_by_symbol=market_by_symbol, active_markets=active_markets
         )
         expected_by_market = {
             calendar_market: self._get_expected_data_date(calendar_market)
@@ -2196,6 +2848,7 @@ class PriceCacheService:
                 now_et=now_et,
                 market=market,
                 market_by_symbol=market_by_symbol,
+                active_markets=active_markets,
                 cache_only=cache_only,
             )
 
@@ -2219,24 +2872,22 @@ class PriceCacheService:
                 chunk_symbols = symbols[chunk_idx:chunk_idx + chunk_size]
                 chunk_num = (chunk_idx // chunk_size) + 1
 
+                key_counts: list[int] = []
                 try:
                     pipeline = bulk_client.pipeline()
-                    meta_key_counts = []
                     for symbol in chunk_symbols:
-                        symbol_market = self._market_for_symbol(
-                            symbol,
-                            market=market,
-                            market_by_symbol=market_by_symbol,
+                        # Queue recent frame, canonical fetch_meta, and legacy cutover
+                        # fetch_meta keys in one transactional pipeline so the frame
+                        # and its freshness marker always come from the same snapshot
+                        # without downloading DB-warmed frames twice.
+                        keys = (
+                            self._redis_recent_key(symbol),
+                            self._redis_fetch_meta_key(symbol),
+                            *self._legacy_fetch_meta_keys(symbol, calendar_markets[symbol]),
                         )
-                        redis_key = self._redis_recent_key(symbol, market=symbol_market)
-                        pipeline.get(redis_key)
-                        # Every namespace a writer may have used; the caller's key first.
-                        meta_key_markets = self._metadata_key_markets(
-                            symbol_market, calendar_markets[symbol]
-                        )
-                        for meta_key_market in meta_key_markets:
-                            pipeline.get(self._redis_fetch_meta_key(symbol, market=meta_key_market))
-                        meta_key_counts.append(len(meta_key_markets))
+                        key_counts.append(len(keys))
+                        for key in keys:
+                            pipeline.get(key)
                     # One corrupted key (e.g. WRONGTYPE) must only miss its own symbol.
                     chunk_results = pipeline.execute(raise_on_error=False)
                 except (redis.exceptions.TimeoutError, redis.exceptions.ConnectionError, OSError) as pipe_err:
@@ -2250,16 +2901,26 @@ class PriceCacheService:
                     continue
 
                 chunk_hits = 0
-                results = iter(chunk_results)
-                for symbol, meta_key_count in zip(chunk_symbols, meta_key_counts):
-                    raw_data = next(results)
+                offset = 0
+                for symbol, count in zip(chunk_symbols, key_counts):
+                    sym_raws = chunk_results[offset:offset + count]
+                    offset += count
+                    raw_data = sym_raws[0] if sym_raws else None
                     if isinstance(raw_data, Exception):
                         raw_data = None  # per-key error: treat as a cache miss
-                    metas = [self._parse_fetch_metadata(next(results)) for _ in range(meta_key_count)]
-                    # The Redis frame is judged by the metadata written with it
-                    # (same key); the shared DB row by the latest write anywhere.
-                    meta = metas[0]
-                    fetch_meta_by_symbol[symbol] = latest_fetch_metadata(metas)
+                    canonical_meta = (
+                        self._parse_fetch_metadata(sym_raws[1]) if len(sym_raws) > 1 else None
+                    )
+                    if canonical_meta is not None:
+                        meta = canonical_meta
+                    else:
+                        legacy_metas = [
+                            parsed
+                            for raw in sym_raws[2:]
+                            if isinstance((parsed := self._parse_fetch_metadata(raw)), dict)
+                        ]
+                        meta = latest_fetch_metadata(legacy_metas)
+                    fetch_meta_by_symbol[symbol] = meta
                     if raw_data:
                         try:
                             # A legacy (pickled) payload decodes to None: a miss.
@@ -2346,6 +3007,7 @@ class PriceCacheService:
                         fetch_meta_by_symbol=fetch_meta_by_symbol,
                         market=market,
                         market_by_symbol=market_by_symbol,
+                        active_markets=active_markets,
                         cache_only=cache_only,
                     )
                 )
@@ -2377,6 +3039,7 @@ class PriceCacheService:
         fetch_meta_by_symbol: Optional[Dict[str, Optional[Dict[str, Any]]]] = None,
         market: str | None = None,
         market_by_symbol: Dict[str, str | None] | None = None,
+        active_markets: Mapping[str, str | None] | None = None,
         cache_only: bool = False,
     ) -> Dict[str, Optional[pd.DataFrame]]:
         """
@@ -2384,7 +3047,8 @@ class PriceCacheService:
 
         This keeps the non-Redis path efficient and reuses the same freshness logic
         as the Redis-assisted bulk path. With ``cache_only`` there is no fetch:
-        see ``get_many``.
+        see ``get_many``. ``active_markets`` holds symbols whose universe market
+        ``get_many`` already looked up; only the others are queried.
         """
         if not symbols:
             return {}
@@ -2398,23 +3062,11 @@ class PriceCacheService:
             db_results = self._get_many_from_database(symbols, period, minimum_rows=1)
         else:
             db_results = self._get_many_from_database(symbols, period)
-        db_hits = []
+        db_hits: Dict[str, pd.DataFrame] = {}
         yfinance_needed = []
-        caller_market_by_symbol = {
-            symbol: self._market_for_symbol(
-                symbol,
-                market=market,
-                market_by_symbol=market_by_symbol,
-            )
-            for symbol in symbols
-        }
-        active_market_by_symbol = self._active_market_by_symbol(
-            [symbol for symbol, symbol_market in caller_market_by_symbol.items() if symbol_market is None]
-        )
 
         for symbol in symbols:
             df, last_date = db_results.get(symbol, (None, None))
-            symbol_market = caller_market_by_symbol[symbol] or active_market_by_symbol.get(symbol)
             calendar_market = calendar_markets[symbol]
             expected_date = expected_by_market[calendar_market]
             is_fresh = (last_date >= expected_date) if (last_date and expected_date) else False
@@ -2423,21 +3075,18 @@ class PriceCacheService:
             ):
                 is_fresh = False
             if df is not None and not df.empty and is_fresh:
-                cached_data[symbol] = df
-                db_hits.append(symbol)
-                if self._redis_client:
-                    self._store_recent_in_redis(
-                        symbol,
-                        df,
-                        market=symbol_market,
-                        stamp_fetch_metadata=False,
-                        period=period,
-                        from_database=True,
-                    )
+                cached_data[symbol] = db_hits[symbol] = df
             else:
                 yfinance_needed.append(symbol)
 
         logger.info("Database query: %d hits, %d need yfinance", len(db_hits), len(yfinance_needed))
+        if db_hits and self._redis_client:
+            # A warm copy of committed rows, not a provider fetch: no fetch metadata.
+            # A read path, so a failed warm only costs the next read a DB query.
+            try:
+                self._pipeline_frames(db_hits, period=period, from_database=True)
+            except Exception as exc:
+                logger.error("Could not warm Redis with %d database hits: %s", len(db_hits), exc)
 
         if cache_only:
             for symbol in yfinance_needed:
@@ -2449,18 +3098,20 @@ class PriceCacheService:
 
         from .bulk_data_fetcher import BulkDataFetcher
 
-        missing_active_lookup = [symbol for symbol in yfinance_needed if symbol not in active_market_by_symbol]
-        active_market_by_symbol.update(self._active_market_by_symbol(missing_active_lookup))
+        active_market_by_symbol = dict(active_markets or {})
+        unknown = [symbol for symbol in yfinance_needed if symbol not in active_market_by_symbol]
+        if unknown:
+            found = self._active_market_by_symbol(unknown)
+            active_market_by_symbol.update({symbol: found.get(symbol) for symbol in unknown})
         # Key-market instruments (e.g. ^HSI) are refreshed outside stock_universe;
         # without this a stale row for them would be served instead of refetched.
         registered = _registered_instrument_markets()
-        for symbol in missing_active_lookup:
-            registered_market = registered.get(str(symbol).upper())
-            if symbol not in active_market_by_symbol and registered_market:
-                active_market_by_symbol[symbol] = registered_market
+        for symbol in yfinance_needed:
+            if not active_market_by_symbol.get(symbol):
+                active_market_by_symbol[symbol] = registered.get(str(symbol).upper())
 
-        inactive_symbols =[symbol for symbol in yfinance_needed if symbol not in active_market_by_symbol]
-        active_yfinance_needed = [symbol for symbol in yfinance_needed if symbol in active_market_by_symbol]
+        inactive_symbols = [symbol for symbol in yfinance_needed if not active_market_by_symbol[symbol]]
+        active_yfinance_needed = [symbol for symbol in yfinance_needed if active_market_by_symbol[symbol]]
 
         logger.info(
             "Batch fetching %d active symbols from market price providers (%d inactive skipped)",
@@ -2542,19 +3193,24 @@ class PriceCacheService:
         logger.info("yfinance batch fetch complete: %d success, %d failed", yfinance_success, yfinance_failed)
         return cached_data
 
+    # The invalidation methods accept ``market`` from callers written for
+    # market-scoped keys; keys are per symbol, so it selects nothing.
     def invalidate_cache(self, symbol: str, market: str | None = None) -> None:
         """Invalidate cached price frame for one symbol while preserving ``fetch_meta``."""
-        self.invalidate_symbols([symbol], market=market, include_fetch_meta=False)
+        self.invalidate_symbols([symbol], include_fetch_meta=False)
 
     _LUA_DELETE_SYMBOLS_IF_UNCHANGED = """
     local per_symbol = tonumber(ARGV[1])
     local nil_sentinel = ARGV[2]
+    local arg_stride = per_symbol + 1
     local cleared = 0
+    local sym_idx = 0
     for i = 1, #KEYS, per_symbol do
+        local arg_base = 2 + sym_idx * arg_stride
         local unchanged = true
         for j = 0, per_symbol - 1 do
             local cur = redis.call('GET', KEYS[i + j])
-            local exp = ARGV[2 + i + j]
+            local exp = ARGV[arg_base + 1 + j]
             if exp == nil_sentinel then
                 if cur ~= false then
                     unchanged = false
@@ -2570,22 +3226,73 @@ class PriceCacheService:
                 redis.call('DEL', KEYS[i + j])
             end
             cleared = cleared + 1
+        else
+            local exp_lineage = ARGV[arg_base + per_symbol + 1]
+            if exp_lineage ~= nil_sentinel then
+                local cur_meta = redis.call('GET', KEYS[i + 2])
+                if cur_meta ~= false then
+                    local ok, parsed = pcall(cjson.decode, cur_meta)
+                    if ok and type(parsed) == 'table' and parsed['delta_lineage'] == exp_lineage then
+                        redis.call('DEL', KEYS[i], KEYS[i + 1])
+                        cleared = cleared + 1
+                    end
+                end
+            end
         end
+        sym_idx = sym_idx + 1
     end
     return cleared
     """
 
+    _LUA_DELETE_RECENT_IF_DELTA_LINEAGE = """
+    local nil_sentinel = ARGV[1]
+    local cleared = 0
+    local sym_idx = 0
+    for i = 1, #KEYS, 3 do
+        local exp_recent = ARGV[2 + sym_idx * 2]
+        local exp_lineage = ARGV[3 + sym_idx * 2]
+        local evict = false
+        if exp_recent ~= nil_sentinel and redis.call('GET', KEYS[i]) == exp_recent then
+            evict = true
+        elseif exp_lineage ~= nil_sentinel then
+            local cur_meta = redis.call('GET', KEYS[i + 2])
+            if cur_meta ~= false then
+                local ok, parsed = pcall(cjson.decode, cur_meta)
+                if ok and type(parsed) == 'table' and parsed['delta_lineage'] == exp_lineage then
+                    evict = true
+                end
+            end
+        end
+        if evict then
+            redis.call('DEL', KEYS[i], KEYS[i + 1])
+            cleared = cleared + 1
+        end
+        sym_idx = sym_idx + 1
+    end
+    return cleared
+    """
+
+    @staticmethod
+    def _meta_matches_delta_lineage(raw_meta: Any, expected_lineage: Optional[str]) -> bool:
+        if not expected_lineage or not raw_meta or isinstance(raw_meta, Exception):
+            return False
+        try:
+            decoded = raw_meta.decode("utf-8") if isinstance(raw_meta, bytes) else raw_meta
+            if not isinstance(decoded, str):
+                return False
+            parsed = json.loads(decoded)
+            return isinstance(parsed, dict) and parsed.get("delta_lineage") == expected_lineage
+        except (UnicodeDecodeError, ValueError, TypeError):
+            return False
+
     def _invalidation_keys_for_symbol(
-        self, symbol: str, key_markets: tuple[str, ...]
+        self, symbol: str, *, market: str | None = None
     ) -> tuple[str, ...]:
-        return tuple(
-            key
-            for key_market in key_markets
-            for key in (
-                self._redis_recent_key(symbol, market=key_market),
-                self._redis_last_update_key(symbol, market=key_market),
-                self._redis_fetch_meta_key(symbol, market=key_market),
-            )
+        return (
+            self._redis_recent_key(symbol),
+            self._redis_last_update_key(symbol),
+            self._redis_fetch_meta_key(symbol),
+            *self._legacy_fetch_meta_keys(symbol, market),
         )
 
     def snapshot_symbol_keys(
@@ -2604,15 +3311,12 @@ class PriceCacheService:
         symbols_list = list(symbols)
         if not symbols_list:
             return {}
-        key_markets = tuple(dict.fromkeys((self._cache_policy.normalize_market(market), "US")))
-        chunk_size = max(1, int(getattr(settings, "redis_pipeline_chunk_size", 500) or 500))
         snapshot: dict[str, Any] = {}
-        for start in range(0, len(symbols_list), chunk_size):
-            chunk = symbols_list[start:start + chunk_size]
+        for chunk in self._pipeline_chunks(symbols_list):
             keys = [
                 key
                 for symbol in chunk
-                for key in self._invalidation_keys_for_symbol(symbol, key_markets)
+                for key in self._invalidation_keys_for_symbol(symbol, market=market)
             ]
             if hasattr(self._redis_client, "mget"):
                 values = self._redis_client.mget(keys)
@@ -2632,8 +3336,9 @@ class PriceCacheService:
         """Delete each symbol's Redis price keys only if unchanged since ``snapshot``.
 
         Prevents a bundle import from deleting a newer partial bar's frame or
-        ``fetch_meta`` published by a concurrent writer between the DB check
-        and Redis invalidation.
+        ``fetch_meta`` published by a concurrent full writer between the DB check
+        and Redis invalidation, while still evicting ``recent`` and ``last_update``
+        if a concurrent 7d delta merge recycled pre-bundle history from ``snapshot``.
         """
         if not self._redis_client:
             return 0
@@ -2642,9 +3347,7 @@ class PriceCacheService:
         symbols_list = list(symbols)
         if not symbols_list:
             return 0
-        key_markets = tuple(dict.fromkeys((self._cache_policy.normalize_market(market), "US")))
-        per_symbol = 3 * len(key_markets)
-        chunk_size = max(1, int(getattr(settings, "redis_pipeline_chunk_size", 500) or 500))
+        per_symbol = len(self._invalidation_keys_for_symbol(symbols_list[0], market=market))
         cleared = 0
         try:
             if hasattr(self._redis_client, "register_script"):
@@ -2653,29 +3356,125 @@ class PriceCacheService:
                 # Match bytes vs str encoding used by the client's responses.
                 use_bytes = any(isinstance(v, bytes) for v in snapshot.values())
                 nil_sentinel: Any = nil_token.encode() if use_bytes else nil_token
-                for start in range(0, len(symbols_list), chunk_size):
-                    chunk = symbols_list[start:start + chunk_size]
-                    keys = [
-                        key
-                        for symbol in chunk
-                        for key in self._invalidation_keys_for_symbol(symbol, key_markets)
-                    ]
+                for chunk in self._pipeline_chunks(symbols_list):
+                    keys: list[str] = []
                     args: list[Any] = [per_symbol, nil_sentinel]
-                    for key in keys:
-                        val = snapshot.get(key)
-                        args.append(nil_sentinel if val is None else val)
+                    for symbol in chunk:
+                        sym_keys = self._invalidation_keys_for_symbol(symbol, market=market)
+                        keys.extend(sym_keys)
+                        for key in sym_keys:
+                            val = snapshot.get(key)
+                            args.append(nil_sentinel if val is None else val)
+                        lineage = self._frame_lineage_token(
+                            snapshot.get(sym_keys[0]), snapshot.get(sym_keys[2])
+                        )
+                        if lineage is None:
+                            args.append(nil_sentinel)
+                        else:
+                            args.append(lineage.encode() if use_bytes else lineage)
                     cleared += int(script(keys=keys, args=args) or 0)
             else:
                 for symbol in symbols_list:
-                    sym_keys = self._invalidation_keys_for_symbol(symbol, key_markets)
+                    sym_keys = self._invalidation_keys_for_symbol(symbol, market=market)
                     if all(self._redis_client.get(k) == snapshot.get(k) for k in sym_keys):
                         self._redis_client.delete(*sym_keys)
                         cleared += 1
+                    else:
+                        lineage = self._frame_lineage_token(
+                            snapshot.get(sym_keys[0]), snapshot.get(sym_keys[2])
+                        )
+                        if self._meta_matches_delta_lineage(
+                            self._redis_client.get(sym_keys[2]), lineage
+                        ):
+                            self._redis_client.delete(sym_keys[0], sym_keys[1])
+                            cleared += 1
         except Exception as exc:
             logger.error(
                 "Conditionally invalidated %d of %d symbols' Redis price keys before a Redis error: %s",
                 cleared,
                 len(symbols_list),
+                exc,
+                exc_info=True,
+            )
+        return cleared
+
+    def invalidate_delta_merged_frames_if_lineage_matches(
+        self,
+        symbols: Iterable[str],
+        snapshot: Optional[Mapping[str, Any]],
+        *,
+        market: str | None = None,
+    ) -> int:
+        """Evict ``recent`` and ``last_update`` for pre-bundle frames on ``ahead`` symbols.
+
+        Used for symbols that hold DB rows newer than the imported bundle:
+        ``fetch_meta`` is never deleted (so any mid-session partial bar stays
+        detectable as stale), while an unchanged pre-bundle ``recent`` frame or
+        a delta-merged frame that recycled its pre-bundle historical prefix is
+        cleared so in-flight delta CAS fails and the next read reloads repaired
+        history from PostgreSQL.
+        """
+        if not self._redis_client or snapshot is None:
+            return 0
+        candidates: list[tuple[str, Any, Optional[str]]] = []
+        for symbol in symbols:
+            recent_key = self._redis_recent_key(symbol)
+            meta_key = self._redis_fetch_meta_key(symbol)
+            exp_recent = snapshot.get(recent_key)
+            lineage = self._frame_lineage_token(exp_recent, snapshot.get(meta_key))
+            if exp_recent is not None or lineage:
+                candidates.append((symbol, exp_recent, lineage))
+        if not candidates:
+            return 0
+        cleared = 0
+        try:
+            if hasattr(self._redis_client, "register_script"):
+                script = self._redis_client.register_script(
+                    self._LUA_DELETE_RECENT_IF_DELTA_LINEAGE
+                )
+                nil_token = f"__nil__:{uuid.uuid4().hex}"
+                use_bytes = any(isinstance(v, bytes) for v in snapshot.values())
+                nil_sentinel: Any = nil_token.encode() if use_bytes else nil_token
+                candidate_by_symbol = {
+                    symbol: (exp_recent, lineage)
+                    for symbol, exp_recent, lineage in candidates
+                }
+                for chunk in self._pipeline_chunks([s for s, _, _ in candidates]):
+                    keys: list[str] = []
+                    args: list[Any] = [nil_sentinel]
+                    for symbol in chunk:
+                        exp_recent, lineage = candidate_by_symbol[symbol]
+                        keys.extend(
+                            (
+                                self._redis_recent_key(symbol),
+                                self._redis_last_update_key(symbol),
+                                self._redis_fetch_meta_key(symbol),
+                            )
+                        )
+                        args.append(nil_sentinel if exp_recent is None else exp_recent)
+                        if lineage is None:
+                            args.append(nil_sentinel)
+                        else:
+                            args.append(lineage.encode() if use_bytes else lineage)
+                    cleared += int(script(keys=keys, args=args) or 0)
+            else:
+                for symbol, exp_recent, lineage in candidates:
+                    recent_key = self._redis_recent_key(symbol)
+                    last_update_key = self._redis_last_update_key(symbol)
+                    meta_key = self._redis_fetch_meta_key(symbol)
+                    if (
+                        exp_recent is not None
+                        and self._redis_client.get(recent_key) == exp_recent
+                    ) or self._meta_matches_delta_lineage(
+                        self._redis_client.get(meta_key), lineage
+                    ):
+                        self._redis_client.delete(recent_key, last_update_key)
+                        cleared += 1
+        except Exception as exc:
+            logger.error(
+                "Conditionally invalidated %d of %d delta-merged Redis price frames before a Redis error: %s",
+                cleared,
+                len(candidates),
                 exc,
                 exc_info=True,
             )
@@ -2688,7 +3487,7 @@ class PriceCacheService:
         market: str | None = None,
         include_fetch_meta: bool = False,
     ) -> int:
-        """Delete Redis price keys for ``symbols`` across market and US namespaces.
+        """Delete Redis price keys for ``symbols``.
 
         Ordinary invalidation keeps ``fetch_meta`` so partial intraday bars
         remain detectable as stale; pass ``include_fetch_meta=True`` only after
@@ -2701,19 +3500,16 @@ class PriceCacheService:
         symbols = list(symbols)
         if not symbols:
             return 0
-        key_markets = tuple(dict.fromkeys((self._cache_policy.normalize_market(market), "US")))
-        chunk_size = getattr(settings, "redis_pipeline_chunk_size", 500)
         cleared = 0
         try:
-            for start in range(0, len(symbols), chunk_size):
-                chunk = symbols[start:start + chunk_size]
+            for chunk in self._pipeline_chunks(symbols):
                 keys_to_delete = []
                 for symbol in chunk:
-                    for key_market in key_markets:
-                        keys_to_delete.append(self._redis_recent_key(symbol, market=key_market))
-                        keys_to_delete.append(self._redis_last_update_key(symbol, market=key_market))
-                        if include_fetch_meta:
-                            keys_to_delete.append(self._redis_fetch_meta_key(symbol, market=key_market))
+                    keys_to_delete.append(self._redis_recent_key(symbol))
+                    keys_to_delete.append(self._redis_last_update_key(symbol))
+                    if include_fetch_meta:
+                        keys_to_delete.append(self._redis_fetch_meta_key(symbol))
+                        keys_to_delete.extend(self._legacy_fetch_meta_keys(symbol, market))
                 self._redis_client.delete(*keys_to_delete)
                 cleared += len(chunk)
         except Exception as exc:
@@ -2745,7 +3541,7 @@ class PriceCacheService:
         # Check Redis
         if self._redis_client:
             try:
-                last_update_key = self._redis_last_update_key(symbol, market=market)
+                last_update_key = self._redis_last_update_key(symbol)
                 last_update = self._redis_client.get(last_update_key)
 
                 if last_update:

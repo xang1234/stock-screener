@@ -40,6 +40,7 @@ from .contributors import (
     parse_contributor_rows,
     reconcile_contributor_aggregate,
     reconcile_contributor_counts,
+    retained_contributor_dates,
 )
 from .types import (
     BREADTH_SHARE_FIELDS,
@@ -80,6 +81,7 @@ class StagingBreadthPersistence:
         contributor_snapshots_by_date: Mapping[date, BreadthContributorSnapshotResult]
         | None = None,
         duration_seconds_by_date: Mapping[date, float] | None = None,
+        retained_snapshot_dates: frozenset[date] | None = None,
     ) -> tuple[()]:
         if contributor_snapshots_by_date is None:
             raise ValueError("Breadth rebuild requires canonical contributor snapshots")
@@ -87,8 +89,16 @@ class StagingBreadthPersistence:
             results,
             contributor_snapshots_by_date=contributor_snapshots_by_date,
             duration_seconds_by_date=duration_seconds_by_date,
+            retained_snapshot_dates=retained_snapshot_dates,
         )
         return ()
+
+    def retained_contributor_dates(
+        self,
+        market: str,
+        dates: Iterable[date],
+    ) -> frozenset[date]:
+        return self._rebuild.retained_contributor_dates(market, dates)
 
 
 class BreadthRebuildService:
@@ -225,6 +235,7 @@ class BreadthRebuildService:
         *,
         contributor_snapshots_by_date: Mapping[date, BreadthContributorSnapshotResult],
         duration_seconds_by_date: Mapping[date, float] | None = None,
+        retained_snapshot_dates: frozenset[date] | None = None,
     ) -> int:
         if not self._has_table(STAGING_TABLE):
             raise RuntimeError("Breadth rebuild staging table does not exist")
@@ -234,16 +245,38 @@ class BreadthRebuildService:
             raise RuntimeError(
                 "Breadth contributor rebuild staging tables do not exist"
             )
-        ordered_results = tuple(results)
+        # Last row wins per (market, date), preserving replacement semantics on duplicate inputs.
+        ordered_results = tuple(
+            {(result.market, result.calculation_date): result for result in results}.values()
+        )
         expected_dates = {result.calculation_date for result in ordered_results}
         if set(contributor_snapshots_by_date) != expected_dates:
             raise ValueError(
                 "Contributor snapshot dates must match staged result dates"
             )
+        retained_by_market = {
+            market: (
+                retained
+                if retained_snapshot_dates is None
+                else (retained & retained_snapshot_dates)
+            )
+            for market in {result.market for result in ordered_results}
+            for retained in (
+                self.retained_contributor_dates(
+                    market,
+                    (
+                        result.calculation_date
+                        for result in ordered_results
+                        if result.market == market
+                    ),
+                ),
+            )
+        }
         columns = _copy_columns()
-        placeholders = ", ".join(f":{column}" for column in columns)
-        column_sql = ", ".join(columns)
-        inserted = 0
+        identities: list[dict[str, Any]] = []
+        aggregate_rows: list[dict[str, Any]] = []
+        snapshot_rows: list[dict[str, Any]] = []
+        contributor_rows: list[dict[str, Any]] = []
         for result in ordered_results:
             if result.calculation_revision != CURRENT_BREADTH_CALCULATION_REVISION:
                 raise ValueError(
@@ -261,78 +294,94 @@ class BreadthRebuildService:
                 if duration_seconds_by_date is not None
                 else None
             )
-            self.db.execute(
-                text(
-                    f"DELETE FROM {STAGING_TABLE} "
-                    "WHERE market = :market AND date = :date"
-                ),
-                {"market": result.market, "date": result.calculation_date},
-            )
-            self.db.execute(
-                text(
-                    f"INSERT INTO {STAGING_TABLE} ({column_sql}) "
-                    f"VALUES ({placeholders})"
-                ),
-                {column: values.get(column) for column in columns},
-            )
-            identity = {
-                "market": result.market,
-                "date": result.calculation_date,
-            }
-            self.db.execute(
-                text(
-                    f"DELETE FROM {CONTRIBUTOR_STAGING_TABLE} "
-                    "WHERE market = :market AND date = :date"
-                ),
-                identity,
-            )
-            self.db.execute(
-                text(
-                    f"DELETE FROM {CONTRIBUTOR_SNAPSHOT_STAGING_TABLE} "
-                    "WHERE market = :market AND date = :date"
-                ),
-                identity,
-            )
-            self.db.execute(
-                text(
-                    f"INSERT INTO {CONTRIBUTOR_SNAPSHOT_STAGING_TABLE} "
-                    "(market, date, calculation_revision, schema_id) "
-                    "VALUES (:market, :date, :calculation_revision, :schema_id)"
-                ),
+            aggregate_rows.append({column: values.get(column) for column in columns})
+            identity = {"market": result.market, "date": result.calculation_date}
+            identities.append(identity)
+            # Rows outside the retention window would be pruned below.
+            if result.calculation_date not in retained_by_market[result.market]:
+                continue
+            snapshot_rows.append(
                 {
                     **identity,
                     "calculation_revision": snapshot.calculation_revision,
                     "schema_id": snapshot.schema_id,
-                },
+                }
             )
-            signals_placeholder = (
-                "CAST(:signals_json AS JSON)"
-                if self.dialect_name == "postgresql"
-                else ":signals_json"
+            contributor_rows.extend(
+                {
+                    **identity,
+                    "symbol": contributor.symbol,
+                    "company_name": contributor.company_name,
+                    "ibd_industry_group": contributor.ibd_industry_group,
+                    "daily_change_pct": contributor.daily_change_pct,
+                    "signals_json": json.dumps(dict(contributor.signals)),
+                }
+                for contributor in snapshot.contributors
             )
-            for contributor in snapshot.contributors:
-                self.db.execute(
-                    text(
-                        f"INSERT INTO {CONTRIBUTOR_STAGING_TABLE} "
-                        "(market, date, symbol, company_name, ibd_industry_group, "
-                        "daily_change_pct, signals_json) VALUES "
-                        "(:market, :date, :symbol, :company_name, "
-                        ":ibd_industry_group, :daily_change_pct, "
-                        f"{signals_placeholder})"
-                    ),
-                    {
-                        **identity,
-                        "symbol": contributor.symbol,
-                        "company_name": contributor.company_name,
-                        "ibd_industry_group": contributor.ibd_industry_group,
-                        "daily_change_pct": contributor.daily_change_pct,
-                        "signals_json": json.dumps(dict(contributor.signals)),
-                    },
-                )
-            inserted += 1
+        signals_placeholder = (
+            "CAST(:signals_json AS JSON)"
+            if self.dialect_name == "postgresql"
+            else ":signals_json"
+        )
+        statements = (
+            (
+                f"DELETE FROM {STAGING_TABLE} WHERE market = :market AND date = :date",
+                identities,
+            ),
+            (
+                f"INSERT INTO {STAGING_TABLE} ({', '.join(columns)}) "
+                f"VALUES ({', '.join(f':{column}' for column in columns)})",
+                aggregate_rows,
+            ),
+            (
+                f"DELETE FROM {CONTRIBUTOR_STAGING_TABLE} "
+                "WHERE market = :market AND date = :date",
+                identities,
+            ),
+            (
+                f"DELETE FROM {CONTRIBUTOR_SNAPSHOT_STAGING_TABLE} "
+                "WHERE market = :market AND date = :date",
+                identities,
+            ),
+            (
+                f"INSERT INTO {CONTRIBUTOR_SNAPSHOT_STAGING_TABLE} "
+                "(market, date, calculation_revision, schema_id) "
+                "VALUES (:market, :date, :calculation_revision, :schema_id)",
+                snapshot_rows,
+            ),
+            (
+                f"INSERT INTO {CONTRIBUTOR_STAGING_TABLE} "
+                "(market, date, symbol, company_name, ibd_industry_group, "
+                "daily_change_pct, signals_json) VALUES "
+                "(:market, :date, :symbol, :company_name, "
+                f":ibd_industry_group, :daily_change_pct, {signals_placeholder})",
+                contributor_rows,
+            ),
+        )
+        for statement, rows in statements:
+            if rows:
+                self.db.execute(text(statement), rows)
         self._prune_staged_contributors()
         self.db.commit()
-        return inserted
+        return len(ordered_results)
+
+    def retained_contributor_dates(
+        self,
+        market: str,
+        dates: Iterable[date],
+    ) -> frozenset[date]:
+        stored = self.db.execute(
+            text(
+                f"SELECT date FROM {CONTRIBUTOR_SNAPSHOT_STAGING_TABLE} "
+                "WHERE market = :market ORDER BY date DESC LIMIT :limit"
+            ),
+            {"market": market, "limit": CONTRIBUTOR_RETENTION_SESSIONS},
+        ).scalars()
+        # SQLite returns the staged dates as ISO strings.
+        return retained_contributor_dates(
+            (pd.Timestamp(value).date() for value in stored),
+            dates,
+        )
 
     def _prune_staged_contributors(self) -> None:
         rows = self.db.execute(

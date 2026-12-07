@@ -8,6 +8,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date
 from types import MappingProxyType
 
+import numpy as np
 import pandas as pd
 
 from app.services.point_in_time_universe_service import (
@@ -20,7 +21,7 @@ from .contributors import (
     NO_GROUP_LABEL,
     reconcile_contributor_counts,
 )
-from .formulas import evaluate_symbol_at, prepare_feature_frame, validate_price_frame
+from .formulas import evaluate_symbol_dates, prepare_feature_frame, validate_price_frame
 from .ratios import calculate_inclusive_ratios
 from .types import (
     BREADTH_SHARE_FIELDS,
@@ -101,39 +102,6 @@ class BreadthEngine:
         )
 
 
-class _DateTotals:
-    """Running per-date sums; per-symbol evaluations are not retained.
-
-    Only symbols with qualifying contributor signals are kept, since the
-    contributor snapshot lists them individually.
-    """
-
-    __slots__ = (
-        "eligibility",
-        "values",
-        "stockbee_symbols",
-        "qualifying",
-    )
-
-    def __init__(self) -> None:
-        self.eligibility = dict.fromkeys(BreadthEligibilityCounts.__dataclass_fields__, 0)
-        self.values = dict.fromkeys(_COUNTED_VALUE_FIELDS, 0)
-        self.stockbee_symbols: list[str] = []
-        self.qualifying: dict[str, SymbolBreadthEvaluation] = {}
-
-    def add(self, symbol: str, evaluation: SymbolBreadthEvaluation) -> None:
-        signals = evaluation.signals
-        flags = signals.eligibility
-        for field_name, attribute in _ELIGIBILITY_ATTRIBUTES:
-            self.eligibility[field_name] += getattr(flags, attribute)
-        for field_name, attribute in _VALUE_ATTRIBUTES:
-            self.values[field_name] += getattr(signals, attribute)
-        if flags.stockbee_liquidity:
-            self.stockbee_symbols.append(symbol)
-        if evaluation.qualifying_values:
-            self.qualifying[symbol] = evaluation
-
-
 _ELIGIBILITY_ATTRIBUTES = (
     ("advance_decline_eligible_count", "advance_decline"),
     ("stockbee_daily_eligible_count", "stockbee_daily"),
@@ -167,7 +135,6 @@ _VALUE_ATTRIBUTES = (
     ("above_sma50_count", "above_sma50"),
     ("trend_template_entry_count", "trend_template_entry"),
 )
-_COUNTED_VALUE_FIELDS = tuple(field_name for field_name, _ in _VALUE_ATTRIBUTES)
 
 
 class BreadthAccumulator:
@@ -233,7 +200,19 @@ class BreadthAccumulator:
         self._policy = policy
         self._memberships = memberships
         self._supplied: set[str] = set()
-        self._totals = {calculation_date: _DateTotals() for calculation_date in dates}
+        self._date_positions = {
+            calculation_date: position for position, calculation_date in enumerate(dates)
+        }
+        self._eligibility_counts = np.zeros(
+            (len(_ELIGIBILITY_ATTRIBUTES), len(dates)), dtype=np.int64
+        )
+        self._value_counts = np.zeros((len(_VALUE_ATTRIBUTES), len(dates)), dtype=np.int64)
+        self._stockbee_symbols: list[list[str]] = [[] for _ in dates]
+        # Only symbols with qualifying contributor signals are kept, since the
+        # contributor snapshot lists them individually.
+        self._qualifying: list[dict[str, SymbolBreadthEvaluation]] = [
+            {} for _ in dates
+        ]
 
     def add_prices(self, prices_by_symbol: Mapping[str, pd.DataFrame]) -> None:
         """Evaluate one batch of symbols on every date they are members."""
@@ -253,25 +232,39 @@ class BreadthAccumulator:
                     "Skipping malformed breadth prices for %s: %s", symbol, exc
                 )
                 continue
-            features = prepare_feature_frame(
-                prices,
-                atr_period=self._policy.atr_period,
+            member_dates = tuple(
+                calculation_date
+                for calculation_date, member in memberships
+                if member.is_common_stock
             )
-            for calculation_date, member in memberships:
-                if not member.is_common_stock:
-                    continue
-                self._totals[calculation_date].add(
-                    symbol,
-                    evaluate_symbol_at(
-                        features,
-                        calculation_date,
-                        self._policy,
-                        self._market_policy,
-                        stockbee_currency_matches=(
-                            member.currency.upper() == self._market_policy.currency
-                        ),
-                    ),
-                )
+            if not member_dates:
+                continue
+            evaluated = evaluate_symbol_dates(
+                prepare_feature_frame(prices, atr_period=self._policy.atr_period),
+                member_dates,
+                self._policy,
+                self._market_policy,
+                stockbee_currency_matches=(
+                    memberships[0][1].currency.upper() == self._market_policy.currency
+                ),
+            )
+            positions = np.array(
+                [self._date_positions[calculation_date] for calculation_date in member_dates]
+            )
+            np.add.at(
+                self._eligibility_counts,
+                (slice(None), positions),
+                [evaluated.eligibility[attribute] for _, attribute in _ELIGIBILITY_ATTRIBUTES],
+            )
+            np.add.at(
+                self._value_counts,
+                (slice(None), positions),
+                [evaluated.signals[attribute] for _, attribute in _VALUE_ATTRIBUTES],
+            )
+            for index in np.flatnonzero(evaluated.eligibility["stockbee_liquidity"]):
+                self._stockbee_symbols[positions[index]].append(symbol)
+            for index in np.flatnonzero(evaluated.qualifying):
+                self._qualifying[positions[index]][symbol] = evaluated.evaluation_at(index)
 
     def finish(
         self,
@@ -303,17 +296,29 @@ class BreadthAccumulator:
         daily_counts: list[BreadthDailyCount] = []
         for calculation_date in dates:
             snapshot = self._snapshots[calculation_date]
-            totals = self._totals[calculation_date]
-            eligibility = BreadthEligibilityCounts(**totals.eligibility)
+            position = self._date_positions[calculation_date]
+            eligibility_counts = {
+                field_name: int(count)
+                for (field_name, _), count in zip(
+                    _ELIGIBILITY_ATTRIBUTES, self._eligibility_counts[:, position], strict=True
+                )
+            }
+            value_counts = {
+                field_name: int(count)
+                for (field_name, _), count in zip(
+                    _VALUE_ATTRIBUTES, self._value_counts[:, position], strict=True
+                )
+            }
+            eligibility = BreadthEligibilityCounts(**eligibility_counts)
             for _, count_field, eligible_field in BREADTH_SHARE_FIELDS:
-                count = totals.values[count_field]
-                if not 0 <= count <= totals.eligibility[eligible_field]:
+                count = value_counts[count_field]
+                if not 0 <= count <= eligibility_counts[eligible_field]:
                     raise AssertionError(f"{count_field} exceeds its eligible denominator")
             values = BreadthIndicatorValues(
-                **totals.values,
+                **value_counts,
                 **{
                     pct_field: share_pct(
-                        totals.values[count_field], totals.eligibility[eligible_field]
+                        value_counts[count_field], eligibility_counts[eligible_field]
                     )
                     for pct_field, count_field, eligible_field in BREADTH_SHARE_FIELDS
                 },
@@ -341,7 +346,7 @@ class BreadthAccumulator:
                     member.symbol for member in snapshot.members
                 ),
                 stockbee_eligibility_signature=hash_point_in_time_universe_symbols(
-                    tuple(sorted(totals.stockbee_symbols))
+                    tuple(sorted(self._stockbee_symbols[position]))
                 ),
                 calculation_revision=policy.calculation_revision,
             )
@@ -351,8 +356,9 @@ class BreadthAccumulator:
                 {},
             )
             contributors: list[BreadthContributor] = []
-            for symbol in sorted(totals.qualifying):
-                evaluation = totals.qualifying[symbol]
+            qualifying = self._qualifying[position]
+            for symbol in sorted(qualifying):
+                evaluation = qualifying[symbol]
                 metadata = metadata_by_symbol.get(
                     symbol,
                     BreadthContributorMetadata(),

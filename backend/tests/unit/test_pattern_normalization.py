@@ -1,12 +1,16 @@
 """Tests for detector input DataFrame normalization guards."""
 
+import numpy as np
 import pandas as pd
+import pytest
 
+from app.analysis.patterns.detectors import default_pattern_detectors
 from app.analysis.patterns.detectors.base import PatternDetectorInput
 from app.analysis.patterns.normalization import (
     normalize_detector_input_ohlcv,
     normalize_ohlcv_frame,
 )
+from app.analysis.patterns.technicals import resample_ohlcv
 from app.analysis.patterns.vcp_wrapper import VCPWrapperDetector
 from app.analysis.patterns.config import DEFAULT_SETUP_ENGINE_PARAMETERS
 
@@ -85,3 +89,106 @@ def test_detector_returns_explicit_non_detection_on_invalid_frame():
 
     assert "insufficient_data" in result.failed_checks
     assert "missing_column_close" in result.failed_checks
+
+
+def _messy_daily_frame() -> pd.DataFrame:
+    dates = pd.bdate_range("2024-01-02", periods=320, tz="America/New_York")
+    rng = np.random.default_rng(7)
+    close = 50.0 + np.cumsum(rng.normal(0.08, 0.9, len(dates)))
+    frame = pd.DataFrame(
+        {
+            "open": close * 0.995,
+            "high": close * 1.02,
+            "low": close * 0.98,
+            "close": close,
+            "volume": rng.integers(200_000, 2_000_000, len(dates)),
+        },
+        index=dates,
+    )
+    frame.iloc[40, frame.columns.get_loc("close")] = np.nan
+    return pd.concat([frame.iloc[200:], frame.iloc[:200], frame.iloc[[10]]])
+
+
+def test_renormalizing_a_normalized_frame_reuses_it_with_its_warnings():
+    first = normalize_ohlcv_frame(_messy_daily_frame(), timeframe="daily", min_bars=30)
+    assert set(first.warnings) >= {
+        "ohlcv_sorted_chronologically",
+        "duplicate_timestamps_dropped",
+        "nan_rows_dropped:1",
+    }
+
+    again = normalize_ohlcv_frame(first.frame, timeframe="daily", min_bars=30)
+
+    assert again.frame is first.frame
+    assert again.warnings == first.warnings
+    assert again.checks == first.checks
+    assert again.failed_checks == ()
+
+    too_few = normalize_ohlcv_frame(
+        first.frame, timeframe="daily", min_bars=len(first.frame) + 1
+    )
+    assert too_few.failed_checks == (f"daily_bars_lt_{len(first.frame) + 1}",)
+    assert too_few.checks["min_bars"] is False
+
+
+@pytest.mark.parametrize("detector", default_pattern_detectors(), ids=lambda d: d.name)
+def test_detectors_treat_raw_and_prenormalized_frames_identically(detector):
+    raw_daily = _messy_daily_frame()
+    raw_weekly = resample_ohlcv(
+        normalize_ohlcv_frame(raw_daily, timeframe="daily", min_bars=0).frame,
+        rule="W-FRI",
+    )
+
+    def detect(daily: pd.DataFrame, weekly: pd.DataFrame) -> dict:
+        result = detector.detect_safe(
+            PatternDetectorInput(
+                symbol="MESSY",
+                timeframe="daily",
+                daily_bars=len(daily),
+                weekly_bars=len(weekly),
+                features={"daily_ohlcv": daily, "weekly_ohlcv": weekly},
+            ),
+            DEFAULT_SETUP_ENGINE_PARAMETERS,
+        )
+        return {
+            "candidates": [dict(c) for c in result.candidates],
+            "passed": result.passed_checks,
+            "failed": result.failed_checks,
+            "warnings": result.warnings,
+            "error": result.error_detail,
+        }
+
+    prenormalized_daily = normalize_ohlcv_frame(
+        raw_daily, timeframe="daily", min_bars=0
+    ).frame
+    prenormalized_weekly = normalize_ohlcv_frame(
+        raw_weekly, timeframe="weekly", min_bars=0
+    ).frame
+
+    assert detect(prenormalized_daily, prenormalized_weekly) == detect(
+        raw_daily, raw_weekly
+    )
+
+
+def test_normalize_ohlcv_frame_revalidates_after_in_place_mutation():
+    normalized = normalize_ohlcv_frame(
+        _messy_daily_frame(), timeframe="daily", min_bars=30
+    )
+    assert normalized.prerequisites_ok
+    frame = normalized.frame
+    assert frame is not None
+
+    # Inject a NaN into Close in place: must re-normalize and drop the bad row.
+    frame.iloc[0, frame.columns.get_loc("Close")] = float("nan")
+    after_nan = normalize_ohlcv_frame(frame, timeframe="daily", min_bars=30)
+    assert after_nan.prerequisites_ok
+    assert after_nan.frame is not None
+    assert len(after_nan.frame) == len(frame) - 1
+    assert "nan_rows_dropped:1" in after_nan.warnings
+
+    # Drop a required column in place: must fail validation instead of returning stale ok.
+    del after_nan.frame["Volume"]
+    after_drop = normalize_ohlcv_frame(after_nan.frame, timeframe="daily", min_bars=30)
+    assert not after_drop.prerequisites_ok
+    assert "missing_column_volume" in after_drop.failed_checks
+    assert after_drop.frame is None

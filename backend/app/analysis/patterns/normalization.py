@@ -11,6 +11,7 @@ All functions are pure and return explicit check/warning/failure metadata.
 
 from __future__ import annotations
 
+import weakref
 from dataclasses import dataclass
 from typing import Any, Literal, Mapping, Sequence
 
@@ -41,6 +42,63 @@ class NormalizedOHLCV:
         return len(self.failed_checks) == 0
 
 
+# Frames produced by normalize_ohlcv_frame, keyed by id(), with their shape,
+# column/index identity, and normalization warnings. Re-checking those cheap
+# invariants guards against callers mutating a normalized frame in place.
+_NORMALIZED_FRAMES: dict[
+    int,
+    tuple[
+        weakref.ref[pd.DataFrame],
+        tuple[str, ...],
+        tuple[str, ...],
+        int,
+        tuple[Any, ...],
+        int,
+        tuple[Any, ...],
+    ],
+] = {}
+
+
+def _remember_normalized(
+    frame: pd.DataFrame, required: tuple[str, ...], warnings: tuple[str, ...]
+) -> None:
+    key = id(frame)
+
+    def forget(ref: weakref.ref[pd.DataFrame]) -> None:
+        entry = _NORMALIZED_FRAMES.get(key)
+        if entry is not None and entry[0] is ref:
+            _NORMALIZED_FRAMES.pop(key, None)
+
+    _NORMALIZED_FRAMES[key] = (
+        weakref.ref(frame, forget),
+        required,
+        warnings,
+        len(frame),
+        tuple(frame.columns),
+        id(frame.index),
+        tuple(frame.dtypes),
+    )
+
+
+def _recall_warnings(
+    frame: pd.DataFrame, required: tuple[str, ...]
+) -> tuple[str, ...] | None:
+    entry = _NORMALIZED_FRAMES.get(id(frame))
+    if (
+        entry is None
+        or entry[0]() is not frame
+        or entry[1] != required
+        or len(frame) != entry[3]
+        or tuple(frame.columns) != entry[4]
+        or id(frame.index) != entry[5]
+        or tuple(frame.dtypes) != entry[6]
+    ):
+        return None
+    if any(frame[col].isna().any() for col in required):
+        return None
+    return entry[2]
+
+
 def normalize_ohlcv_frame(
     frame: pd.DataFrame,
     *,
@@ -48,7 +106,30 @@ def normalize_ohlcv_frame(
     min_bars: int,
     required_columns: Sequence[str] = REQUIRED_OHLCV_COLUMNS,
 ) -> NormalizedOHLCV:
-    """Normalize an OHLCV frame and return explicit prerequisite checks."""
+    """Normalize an OHLCV frame and return explicit prerequisite checks.
+
+    A frame this function already produced is returned as-is with its original
+    warnings; only the ``min_bars`` check is re-evaluated.
+    """
+    required = tuple(required_columns)
+    if isinstance(frame, pd.DataFrame):
+        recalled = _recall_warnings(frame, required)
+        if recalled is not None:
+            enough_bars = len(frame) >= min_bars
+            return NormalizedOHLCV(
+                timeframe=timeframe,
+                frame=frame,
+                checks={
+                    "frame_present": True,
+                    "datetime_index": True,
+                    "required_columns": True,
+                    "min_bars": enough_bars,
+                    "nan_policy_applied": True,
+                },
+                failed_checks=() if enough_bars else (f"{timeframe}_bars_lt_{min_bars}",),
+                warnings=recalled,
+            )
+
     checks: dict[str, bool] = {
         "frame_present": True,
         "datetime_index": False,
@@ -131,27 +212,44 @@ def normalize_ohlcv_frame(
         df = df.rename(columns=rename_map)
 
     checks["required_columns"] = True
-    required = list(required_columns)
 
     for col in required:
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    nan_rows = int(df[required].isna().any(axis=1).sum())
+    nan_rows = int(df[list(required)].isna().any(axis=1).sum())
     if nan_rows > 0:
-        df = df.dropna(subset=required)
+        df = df.dropna(subset=list(required))
         warnings.append(f"nan_rows_dropped:{nan_rows}")
 
     checks["min_bars"] = len(df) >= min_bars
     if not checks["min_bars"]:
         failed.append(f"{timeframe}_bars_lt_{min_bars}")
 
+    if len(df) == 0:
+        normalized_frame = None
+    else:
+        normalized_frame = df
+        _remember_normalized(df, required, tuple(warnings))
+
     return NormalizedOHLCV(
         timeframe=timeframe,
-        frame=df if len(df) > 0 else None,
+        frame=normalized_frame,
         checks=checks,
         failed_checks=tuple(failed),
         warnings=tuple(warnings),
     )
+
+
+def prenormalize_ohlcv(
+    frame: pd.DataFrame, *, timeframe: Literal["daily", "weekly"]
+) -> pd.DataFrame:
+    """Normalize a frame once for sharing across detectors.
+
+    Returns the input unchanged when it cannot be normalized, so each detector
+    still reports its own prerequisite failure.
+    """
+    normalized = normalize_ohlcv_frame(frame, timeframe=timeframe, min_bars=0)
+    return frame if normalized.frame is None else normalized.frame
 
 
 def normalize_detector_input_ohlcv(

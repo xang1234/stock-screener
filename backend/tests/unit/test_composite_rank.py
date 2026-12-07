@@ -111,19 +111,23 @@ class _DictRedis:
         self.values[key] = value
 
     def pipeline(self):
-        redis, keys = self, []
+        redis, keys, writes = self, [], {}
 
         class _Pipeline:
             def get(self, key):
                 keys.append(key)
 
+            def setex(self, key, _ttl, value):
+                writes[key] = value
+
             def execute(self, raise_on_error=True):
+                redis.values.update(writes)
                 return [redis.values.get(key) for key in keys]
 
         return _Pipeline()
 
 
-def test_chart_prewarm_hydrates_the_top_rows_into_the_scan_market_from_the_database(
+def test_chart_prewarm_hydrates_the_top_rows_from_the_database(
     session, monkeypatch
 ):
     import app.services.price_cache_service as price_cache_module
@@ -158,8 +162,8 @@ def test_chart_prewarm_hydrates_the_top_rows_into_the_scan_market_from_the_datab
     module.prewarm_chart_cache_for_scan.run("scan-1", top_n=2)
 
     assert sorted(key for key in redis.values if key.endswith(":recent")) == [
-        "price:HK:BEST:recent",
-        "price:HK:CANSLIM:recent",
+        "price:BEST:recent",
+        "price:CANSLIM:recent",
     ]
 
 

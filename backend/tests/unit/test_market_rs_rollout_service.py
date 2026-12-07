@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import ANY, MagicMock
 
 import pytest
 from celery.exceptions import SoftTimeLimitExceeded
@@ -56,8 +56,19 @@ def _service(
     )
 
 
+LOOKBACK = max(HORIZON_SESSIONS.values())
+
+
+def _weekdays(start: date, end: date) -> list[date]:
+    return [
+        start + timedelta(days=offset)
+        for offset in range((end - start).days + 1)
+        if (start + timedelta(days=offset)).weekday() < 5
+    ]
+
+
 def test_candidate_dates_start_at_first_probe_with_two_eligible_stocks():
-    sessions = [date(2026, 4, 8), date(2026, 4, 9), date(2026, 4, 10)]
+    sessions = _weekdays(date(2025, 4, 1), date(2026, 4, 10))
     calendar = MagicMock()
     calendar.trading_days.return_value = sessions
     loader = MagicMock()
@@ -80,21 +91,22 @@ def test_candidate_dates_start_at_first_probe_with_two_eligible_stocks():
             market="us",
             through_date=sessions[-1],
         )
-        == sessions[1]
+        == sessions[LOOKBACK + 1]
     )
+    assert loader.load.call_args_list[0].kwargs["as_of_date"] == sessions[LOOKBACK]
     assert service.candidate_dates(
         MagicMock(),
         market="US",
         through_date=sessions[-1],
-        first_valid_date=sessions[1],
-    ) == (sessions[1], sessions[2])
+        first_valid_date=sessions[-2],
+    ) == (sessions[-2], sessions[-1])
 
 
 def test_earliest_backfillable_probe_starts_at_activation_coverage() -> None:
     coverage_start = date(2026, 1, 23)
     through_date = date(2026, 7, 29)
     calendar = MagicMock()
-    calendar.trading_days.return_value = [coverage_start, through_date]
+    calendar.trading_days.side_effect = lambda _market, start, end: _weekdays(start, end)
     loader = MagicMock()
     loader.load.return_value = SimpleNamespace(
         excess_returns_by_symbol={"AAA": {}, "BBB": {}},
@@ -113,22 +125,20 @@ def test_earliest_backfillable_probe_starts_at_activation_coverage() -> None:
         )
         == coverage_start
     )
-    calendar.trading_days.assert_called_once_with(
-        "US",
-        coverage_start,
-        through_date,
-    )
+    loader.load.assert_called_once()
+    assert loader.load.call_args.kwargs["as_of_date"] == coverage_start
 
 
 def test_earliest_backfillable_date_does_not_hide_unexpected_loader_errors():
-    session = date(2026, 4, 10)
+    sessions = _weekdays(date(2025, 4, 1), date(2026, 4, 10))
+    session = sessions[-1]
     calendar = MagicMock()
-    calendar.trading_days.return_value = [session]
+    calendar.trading_days.return_value = sessions
     loader = MagicMock()
     loader.load.side_effect = RuntimeError("database connection lost")
     service = _service(calendar=calendar, loader=loader)
     service.backfill_service._earliest_available_price_date = (  # type: ignore[method-assign]
-        lambda _db, _market: session
+        lambda _db, _market: sessions[0]
     )
 
     with pytest.raises(RuntimeError, match="database connection lost"):
@@ -481,6 +491,7 @@ def test_backfill_rebuilds_completed_incompatible_price_basis(monkeypatch):
         as_of_date=calculation_date,
         formula_version=BALANCED_RS_FORMULA_VERSION,
         rebuild_incompatible=True,
+        price_panel=ANY,
     )
     groups.calculate_and_store.assert_called_once_with(
         db,

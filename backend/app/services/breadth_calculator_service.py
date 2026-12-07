@@ -7,7 +7,6 @@ monthly/quarterly performance indicators.
 """
 
 import logging
-import math
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
 
@@ -20,6 +19,7 @@ from .breadth.engine import BreadthEngine
 from .breadth.formulas import (
     BREADTH_FEATURE_WARMUP_SESSIONS,
     prices_for_feature_window,
+    usable_target_sessions,
     validate_price_frame,
 )
 from .breadth.market_policy import get_breadth_market_policy
@@ -161,7 +161,7 @@ class BreadthCalculatorService:
                 except ValueError:
                     outcomes.record_error()
                     continue
-                if not self._has_usable_target_session(history, calculation_date):
+                if calculation_date not in usable_target_sessions(history):
                     outcomes.record_insufficient()
                     continue
                 usable[symbol] = history
@@ -219,24 +219,6 @@ class BreadthCalculatorService:
                 else None
             ),
         )
-
-    @staticmethod
-    def _has_usable_target_session(
-        history: pd.DataFrame,
-        calculation_date: date,
-    ) -> bool:
-        positions = [
-            position
-            for position, value in enumerate(history.index)
-            if pd.Timestamp(value).date() == calculation_date
-        ]
-        if not positions:
-            return False
-        try:
-            value = float(history["Adj Close"].iloc[positions[-1]])
-        except (TypeError, ValueError):
-            return False
-        return math.isfinite(value) and value > 0
 
     def _history_period_for_dates(
         self,

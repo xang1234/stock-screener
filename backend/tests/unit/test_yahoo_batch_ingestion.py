@@ -1447,7 +1447,7 @@ def test_get_many_without_redis_uses_bulk_database_fallback(monkeypatch):
     assert result["AAPL"] is expected_df
 
 
-def test_get_many_reads_market_scoped_redis_keys(monkeypatch):
+def test_get_many_reads_the_symbol_keys(monkeypatch):
     import app.services.price_cache_service as module
 
     closes = list(range(200))
@@ -1462,7 +1462,7 @@ def test_get_many_reads_market_scoped_redis_keys(monkeypatch):
         },
         index=pd.date_range(end="2026-03-18", periods=200),
     )
-    fake_redis = _FakeRedis([encode_frame(data), json.dumps({"needs_refresh_after_close": False}), None])
+    fake_redis = _FakeRedis([encode_frame(data), json.dumps({"needs_refresh_after_close": False}), None, None])
     service = PriceCacheService(redis_client=fake_redis, session_factory=lambda: MagicMock())
 
     monkeypatch.setattr(module, "get_bulk_redis_client", lambda: None)
@@ -1473,9 +1473,9 @@ def test_get_many_reads_market_scoped_redis_keys(monkeypatch):
 
     assert result["0700.HK"] is not None
     assert fake_redis.pipeline_instance.keys == [
-        "price:HK:0700.HK:recent",
+        "price:0700.HK:recent",
+        "price:0700.HK:fetch_meta",
         "price:HK:0700.HK:fetch_meta",
-        # Unscoped writers (e.g. the daily refresh) stamp the US key.
         "price:US:0700.HK:fetch_meta",
     ]
 
@@ -1537,7 +1537,7 @@ def test_bulk_fallback_writes_fetched_prices_to_symbol_market_scope(monkeypatch)
     assert stored == [({"0700.HK"}, "HK")]
 
 
-def test_bulk_fallback_warms_fresh_db_hits_to_inferred_symbol_market(monkeypatch):
+def test_bulk_fallback_warms_fresh_db_hits_without_fetch_metadata(monkeypatch):
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
     TestingSessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
@@ -1560,12 +1560,16 @@ def test_bulk_fallback_warms_fresh_db_hits_to_inferred_symbol_market(monkeypatch
 
     fresh_df = _price_df(date(2026, 3, 18), 200.0)
     monkeypatch.setattr(service, "_get_many_from_database", lambda symbols, period, **_kwargs: {"0700.HK": (fresh_df, date(2026, 3, 18))})
-    stored = []
-    monkeypatch.setattr(
-        service,
-        "_store_recent_in_redis",
-        lambda symbol, data, market=None, **_: stored.append((symbol, market)),
-    )
+    stored = {}
+
+    class _Pipeline:
+        def setex(self, key, _ttl, value):
+            stored[key] = value
+
+        def execute(self):
+            return []
+
+    service._redis_client = type("_Redis", (), {"pipeline": lambda self: _Pipeline()})()
 
     result = service._resolve_bulk_fallback(
         ["0700.HK"],
@@ -1576,7 +1580,7 @@ def test_bulk_fallback_warms_fresh_db_hits_to_inferred_symbol_market(monkeypatch
     )
 
     assert result["0700.HK"] is fresh_df
-    assert stored == [("0700.HK", "HK")]
+    assert set(stored) == {"price:0700.HK:recent", "price:0700.HK:last_update"}
 
 
 def test_get_cached_only_fresh_requires_requested_session(monkeypatch):
