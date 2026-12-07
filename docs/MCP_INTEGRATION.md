@@ -50,9 +50,10 @@ parse error, and the session continues.
 
 **HTTP** (Streamable HTTP, `MCP_HTTP_ENABLED`, on by default) accepts `POST` at both `/mcp` and
 `/mcp/`, so a client posting to `/mcp` gets an answer instead of a redirect. `GET` answers `405` and
-`DELETE` answers `200` at both paths. Responses echo `MCP-Protocol-Version`; requests carrying an
-unsupported `MCP-Protocol-Version`, malformed JSON, or a non-object JSON body return HTTP `400`
-with a JSON-RPC error payload.
+`DELETE` answers `200` at both paths. Responses echo `MCP-Protocol-Version`. Malformed JSON, a
+non-object JSON body, or a non-`initialize` request carrying an unsupported `MCP-Protocol-Version`
+header returns HTTP `400` with a JSON-RPC error payload (`initialize` ignores the header and
+negotiates the protocol version from its request body).
 
 With server auth on (`SERVER_AUTH_ENABLED`, on by default) or `MCP_API_KEY` set, every request needs
 one of:
