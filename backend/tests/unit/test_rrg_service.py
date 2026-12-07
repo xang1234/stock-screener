@@ -27,7 +27,7 @@ from app.models.industry import IBDGroupRank, IBDIndustryGroup
 from app.models.stock_universe import StockUniverse
 from app.services.group_rank_snapshot_reader import GroupSnapshotWindowResult
 from app.services.rrg_history_provider import StoredGroupRankHistoryProvider
-from app.services.rrg_service import RRGService
+from app.services.rrg_service import RRGService, compute_group_rrg
 from app.services.static_rrg_history_bundle import (
     StaticRRGHistoryBundleService,
     StaticRRGHistoryProvider,
@@ -289,6 +289,34 @@ def test_get_group_sector_map_majority_vote():
         session, market="US"
     )
     assert mapping["AlphaTech"] == "Technology"  # 2 vs 1
+
+
+def test_get_group_sector_map_breaks_vote_ties_by_sector_name_not_row_order():
+    session = _session()
+    rows = [
+        ("B1", "TechFirst", "Technology"),
+        ("B2", "TechFirst", "Healthcare"),
+        ("C1", "HealthFirst", "Healthcare"),
+        ("C2", "HealthFirst", "Technology"),
+    ]
+    for sym, group, sector in rows:
+        session.add(IBDIndustryGroup(symbol=sym, industry_group=group, market="US"))
+        session.add(StockUniverse(symbol=sym, market="US", sector=sector))
+    session.commit()
+
+    mapping = _service().get_group_sector_map(session, market="US")
+
+    assert mapping == {"TechFirst": "Healthcare", "HealthFirst": "Healthcare"}
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_a_non_finite_rating_reads_as_a_missing_day(bad):
+    days = _weekly_fridays(30)
+    clean = [(d, 40.0 + i) for i, d in enumerate(days)]
+    # The Saturday after week 10's Friday: same RRG week, later day, so it would win the bucket.
+    dirty = [*clean[:11], (days[10] + timedelta(days=1), bad), *clean[11:]]
+
+    assert compute_group_rrg(dirty) == compute_group_rrg(clean)
 
 
 def test_get_rrg_non_us_uses_feature_run_history_provider():
