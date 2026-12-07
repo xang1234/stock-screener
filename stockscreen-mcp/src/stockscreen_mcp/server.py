@@ -60,13 +60,17 @@ Daily stock-screening data from the open-source stock-screener project
 - rs_rating, rs_rating_1m/3m/12m are 1-99 relative-strength percentiles within
   the stock's own market (99 = strongest). Group ranks are IBD-style industry
   groups ranked by their stocks' RS (1 = strongest).
-- Start with list_screens / run_screen for candidates, get_stock for one ticker,
+- Start with list_screens / run_screen for candidates, search_stocks to find a ticker or
+  company in any market, get_stock for one ticker, compare_stocks to line several up,
   audit_stocks to check a watchlist or holdings against the screens, market_overview
   for market health and breadth, group_rankings for leading groups.
+- run_screen combines several screens (match all or any), filters with min/max, equals,
+  in or contains, pages with offset and has_more, and picks row fields with columns.
 - screen_track_record reports how stocks did after newly entering a screen, one holding
   period per call. Follow its how_to_read note when quoting the numbers.
 - what_changed compares two archived sessions, listing the stocks that entered and left each
   screen and the field changes of named stocks. Read its warnings before attributing a move to a stock.
+  It and screen_track_record take include_notes=False to skip how_to_read once you have read it.
 - Call describe_fields before quoting or filtering on an unfamiliar field. Names mislead, and what
   rows hold varies by market.
 - The stockscreen://skill resource teaches the full workflow and reading rules.
