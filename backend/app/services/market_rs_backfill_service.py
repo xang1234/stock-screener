@@ -75,25 +75,19 @@ class MarketRsBackfillService:
             .scalar()
         )
 
-    def earliest_backfillable_date(
+    def _discover_earliest_backfillable_date(
         self,
         db: Session,
         *,
         market: str,
         through_date: date,
         probe_start_date: date | None = None,
-    ) -> date | None:
-        """First session with at least two eligible stocks.
-
-        Eligibility is not monotonic (one missing benchmark bar fails every
-        date anchored on it), so dates are probed in order. Sessions before
-        index LOOKBACK_SESSIONS anchor their oldest horizon before the first
-        benchmark row, so they can never load and are skipped.
-        """
+    ) -> tuple[date | None, MarketRsPricePanel | None]:
+        """Find the first eligible session and return the warmed price panel for reuse."""
         normalized = normalize_rollout_market(market)
         available_start = self._earliest_available_price_date(db, normalized)
         if available_start is None or available_start > through_date:
-            return None
+            return None, None
         sessions = [
             session_date
             for session_date in self.calendar_service.trading_days(
@@ -119,8 +113,31 @@ class MarketRsBackfillService:
             except MarketRsInputUnavailable:
                 continue
             if len(inputs.excess_returns_by_symbol) >= 2:
-                return session_date
-        return None
+                return session_date, price_panel
+        return None, None
+
+    def earliest_backfillable_date(
+        self,
+        db: Session,
+        *,
+        market: str,
+        through_date: date,
+        probe_start_date: date | None = None,
+    ) -> date | None:
+        """First session with at least two eligible stocks.
+
+        Eligibility is not monotonic (one missing benchmark bar fails every
+        date anchored on it), so dates are probed in order. Sessions before
+        index LOOKBACK_SESSIONS anchor their oldest horizon before the first
+        benchmark row, so they can never load and are skipped.
+        """
+        first_valid, _ = self._discover_earliest_backfillable_date(
+            db,
+            market=market,
+            through_date=through_date,
+            probe_start_date=probe_start_date,
+        )
+        return first_valid
 
     def candidate_dates(
         self,
@@ -157,11 +174,23 @@ class MarketRsBackfillService:
         start_date: date | None = None,
     ) -> BackfillReport:
         normalized = normalize_rollout_market(market)
-        first_valid = self.earliest_backfillable_date(
-            db,
-            market=normalized,
-            through_date=through_date,
-        )
+        if (
+            "earliest_backfillable_date" not in self.__dict__
+            and type(self).earliest_backfillable_date
+            is MarketRsBackfillService.earliest_backfillable_date
+        ):
+            first_valid, price_panel = self._discover_earliest_backfillable_date(
+                db,
+                market=normalized,
+                through_date=through_date,
+            )
+        else:
+            first_valid = self.earliest_backfillable_date(
+                db,
+                market=normalized,
+                through_date=through_date,
+            )
+            price_panel = None
         candidates = (
             self.candidate_dates(
                 db,
@@ -179,6 +208,7 @@ class MarketRsBackfillService:
             start_date=start_date,
             first_valid=first_valid,
             candidates=candidates,
+            price_panel=price_panel,
         )
 
     def backfill_activation(
@@ -205,6 +235,7 @@ class MarketRsBackfillService:
         start_date: date | None,
         first_valid: date | None,
         candidates: tuple[date, ...],
+        price_panel: MarketRsPricePanel | None = None,
     ) -> BackfillReport:
         normalized = normalize_rollout_market(market)
         groups_applicable = (
@@ -229,11 +260,12 @@ class MarketRsBackfillService:
             )
 
         results: list[BackfillDateResult] = []
-        price_panel = MarketRsPricePanel(
-            market=normalized,
-            sessions=candidates,
-            market_calendar=self.calendar_service,
-        )
+        if price_panel is None:
+            price_panel = MarketRsPricePanel(
+                market=normalized,
+                sessions=candidates,
+                market_calendar=self.calendar_service,
+            )
         for calculation_date in candidates:
             run = self.repository.get_completed_exact(
                 db,
