@@ -265,8 +265,9 @@ class SqlOpportunityStateSummaryRepository:
 
     ``for_feature_run`` prefers the precomputed summary persisted in
     ``feature_runs.stats_json`` at completion, falling back to the counted or
-    grouped SQL paths for legacy or running snapshots. ``for_scan``/``_aggregate``
-    group legacy scan rows through the shared ``survivor_predicate``.
+    grouped SQL paths for legacy or running snapshots. ``_aggregate`` serves
+    both ``for_scan`` and the feature-run grouped fallback through the shared
+    ``survivor_predicate``.
     """
 
     def __init__(self, session: Session) -> None:

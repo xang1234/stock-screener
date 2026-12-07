@@ -86,6 +86,18 @@ class OpportunityStateSummary:
             ),
         )
 
+    def __reduce__(self) -> tuple[Any, ...]:
+        """Support ``pickle`` and ``copy.deepcopy`` despite ``MappingProxyType`` fields."""
+        return (
+            type(self),
+            (
+                self.rows_total,
+                self.survivor_count,
+                dict(self.action_state_counts),
+                dict(self.survivor_action_state_counts),
+            ),
+        )
+
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a versioned JSON-compatible payload for run stats."""
         return {
