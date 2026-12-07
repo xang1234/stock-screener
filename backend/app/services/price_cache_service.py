@@ -448,43 +448,6 @@ class PriceCacheService:
 
         return fresh_results
 
-    def _read_legacy_fetch_metadata_many(
-        self,
-        client: Any,
-        symbol_markets: list[tuple[str, str | None]],
-    ) -> Dict[str, Dict]:
-        """Batch-read pre-cutover 4-part fetch_meta keys, picking newest per symbol."""
-        legacy_pairs: list[tuple[str, str]] = [
-            (symbol, legacy_key)
-            for symbol, market in symbol_markets
-            for legacy_key in self._legacy_fetch_meta_keys(symbol, market)
-        ]
-        if not legacy_pairs:
-            return {}
-        raw_by_symbol: Dict[str, list[Dict]] = {}
-        try:
-            if hasattr(client, "mget"):
-                legacy_vals = client.mget([key for _sym, key in legacy_pairs])
-                if isinstance(legacy_vals, (list, tuple)) and len(legacy_vals) == len(legacy_pairs):
-                    for (symbol, _key), legacy_raw in zip(legacy_pairs, legacy_vals):
-                        parsed = self._parse_fetch_metadata(legacy_raw)
-                        if isinstance(parsed, dict):
-                            raw_by_symbol.setdefault(symbol, []).append(parsed)
-            elif hasattr(client, "get"):
-                for symbol, key in legacy_pairs:
-                    parsed = self._parse_fetch_metadata(client.get(key))
-                    if isinstance(parsed, dict):
-                        raw_by_symbol.setdefault(symbol, []).append(parsed)
-        except Exception:
-            logger.debug("Legacy fetch_meta cutover lookup failed", exc_info=True)
-            return {}
-        resolved: Dict[str, Dict] = {}
-        for symbol, metas in raw_by_symbol.items():
-            newest = latest_fetch_metadata(metas)
-            if newest is not None:
-                resolved[symbol] = newest
-        return resolved
-
     def _fetch_metadata_many(
         self,
         symbols: list[str],
@@ -2909,11 +2872,22 @@ class PriceCacheService:
                 chunk_symbols = symbols[chunk_idx:chunk_idx + chunk_size]
                 chunk_num = (chunk_idx // chunk_size) + 1
 
+                key_counts: list[int] = []
                 try:
                     pipeline = bulk_client.pipeline()
                     for symbol in chunk_symbols:
-                        pipeline.get(self._redis_recent_key(symbol))
-                        pipeline.get(self._redis_fetch_meta_key(symbol))
+                        # Queue recent frame, canonical fetch_meta, and legacy cutover
+                        # fetch_meta keys in one transactional pipeline so the frame
+                        # and its freshness marker always come from the same snapshot
+                        # without downloading DB-warmed frames twice.
+                        keys = (
+                            self._redis_recent_key(symbol),
+                            self._redis_fetch_meta_key(symbol),
+                            *self._legacy_fetch_meta_keys(symbol, calendar_markets[symbol]),
+                        )
+                        key_counts.append(len(keys))
+                        for key in keys:
+                            pipeline.get(key)
                     # One corrupted key (e.g. WRONGTYPE) must only miss its own symbol.
                     chunk_results = pipeline.execute(raise_on_error=False)
                 except (redis.exceptions.TimeoutError, redis.exceptions.ConnectionError, OSError) as pipe_err:
@@ -2927,82 +2901,26 @@ class PriceCacheService:
                     continue
 
                 chunk_hits = 0
-                raw_by_symbol: Dict[str, Any] = {}
-                missing_meta_with_frame: list[str] = []
-                missing_meta_no_frame: list[str] = []
-                results = iter(chunk_results)
-                for symbol in chunk_symbols:
-                    raw_data = next(results)
+                offset = 0
+                for symbol, count in zip(chunk_symbols, key_counts):
+                    sym_raws = chunk_results[offset:offset + count]
+                    offset += count
+                    raw_data = sym_raws[0] if sym_raws else None
                     if isinstance(raw_data, Exception):
                         raw_data = None  # per-key error: treat as a cache miss
-                    raw_by_symbol[symbol] = raw_data
-                    canonical_meta = self._parse_fetch_metadata(next(results))
-                    fetch_meta_by_symbol[symbol] = canonical_meta
-                    if canonical_meta is None:
-                        if raw_data is not None:
-                            missing_meta_with_frame.append(symbol)
-                        else:
-                            missing_meta_no_frame.append(symbol)
-
-                # Cutover fallback: when a cached Redis frame lacks usable canonical
-                # fetch_meta, atomically reread the frame together with canonical and
-                # legacy fetch_meta in one transactional pipeline so a concurrent
-                # refresh cannot pair an earlier partial frame with a deleted legacy
-                # marker. For Redis misses (no frame in hand), batch-read legacy
-                # markers before the DB fallback queries PostgreSQL.
-                if missing_meta_with_frame:
-                    reread_counts: list[int] = []
-                    try:
-                        reread_pipe = bulk_client.pipeline()
-                        for symbol in missing_meta_with_frame:
-                            keys = (
-                                self._redis_recent_key(symbol),
-                                self._redis_fetch_meta_key(symbol),
-                                *self._legacy_fetch_meta_keys(symbol, calendar_markets[symbol]),
-                            )
-                            reread_counts.append(len(keys))
-                            for key in keys:
-                                reread_pipe.get(key)
-                        reread_results = reread_pipe.execute(raise_on_error=False)
-                    except Exception:
-                        logger.debug("Legacy fetch_meta cutover reread failed", exc_info=True)
-                        for symbol in missing_meta_with_frame:
-                            raw_by_symbol[symbol] = None
-                            fetch_meta_by_symbol[symbol] = None
+                    canonical_meta = (
+                        self._parse_fetch_metadata(sym_raws[1]) if len(sym_raws) > 1 else None
+                    )
+                    if canonical_meta is not None:
+                        meta = canonical_meta
                     else:
-                        offset = 0
-                        for symbol, count in zip(missing_meta_with_frame, reread_counts):
-                            sym_raws = reread_results[offset:offset + count]
-                            offset += count
-                            reread_frame = sym_raws[0] if sym_raws else None
-                            if isinstance(reread_frame, Exception):
-                                reread_frame = None
-                            raw_by_symbol[symbol] = reread_frame
-                            canonical_meta = (
-                                self._parse_fetch_metadata(sym_raws[1])
-                                if len(sym_raws) > 1
-                                else None
-                            )
-                            if canonical_meta is not None:
-                                fetch_meta_by_symbol[symbol] = canonical_meta
-                            else:
-                                legacy_metas = [
-                                    parsed
-                                    for raw in sym_raws[2:]
-                                    if isinstance((parsed := self._parse_fetch_metadata(raw)), dict)
-                                ]
-                                fetch_meta_by_symbol[symbol] = latest_fetch_metadata(legacy_metas)
-
-                if missing_meta_no_frame:
-                    for symbol, legacy_meta in self._read_legacy_fetch_metadata_many(
-                        bulk_client,
-                        [(symbol, calendar_markets[symbol]) for symbol in missing_meta_no_frame],
-                    ).items():
-                        fetch_meta_by_symbol[symbol] = legacy_meta
-
-                for symbol in chunk_symbols:
-                    raw_data = raw_by_symbol[symbol]
-                    meta = fetch_meta_by_symbol[symbol]
+                        legacy_metas = [
+                            parsed
+                            for raw in sym_raws[2:]
+                            if isinstance((parsed := self._parse_fetch_metadata(raw)), dict)
+                        ]
+                        meta = latest_fetch_metadata(legacy_metas)
+                    fetch_meta_by_symbol[symbol] = meta
                     if raw_data:
                         try:
                             # A legacy (pickled) payload decodes to None: a miss.

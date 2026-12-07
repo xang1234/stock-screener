@@ -1796,6 +1796,7 @@ def test_store_batch_fallback_skips_acknowledged_chunks_and_newer_uncertain_writ
     import app.services.price_cache_service as module
 
     monkeypatch.setattr(module.settings, "redis_pipeline_chunk_size", 1)
+    _pin_service_clock(monkeypatch, 2026, 7, 3, 10, 0)
     monkeypatch.setattr(module, "get_eastern_now", lambda: _utc(2026, 7, 3, 10, 0))
 
     class _ChunkFailRedis(_DictRedis):
@@ -1864,11 +1865,32 @@ def test_store_batch_fallback_skips_acknowledged_chunks_and_newer_uncertain_writ
     assert json.loads(redis.values["price:SYM3:fetch_meta"])["fetch_timestamp"] == "2026-07-03T10:00:00+00:00"
 
 
+def _pin_service_clock(
+    monkeypatch,
+    year: int = 2026,
+    month: int = 7,
+    day: int = 3,
+    hour: int = 21,
+    minute: int = 0,
+) -> None:
+    """Pin ``price_cache_service.datetime.now`` so fixed-date fixtures never drift."""
+    import app.services.price_cache_service as module
+
+    class _PinnedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(year, month, day, hour, minute, tzinfo=tz)
+
+    monkeypatch.setattr(module, "datetime", _PinnedDatetime)
+
+
 def test_delta_merge_forces_5y_reread_on_unobserved_bundle_repair_or_committed_basis_mismatch(
-    session_factory, tmp_path
+    session_factory, tmp_path, monkeypatch
 ):
     from app.services.daily_price_bundle_service import DailyPriceBundleService
     from app.services.price_cache_service import _BUNDLE_REVISION_ATTR, _COVERAGE_ATTR
+
+    _pin_service_clock(monkeypatch, 2026, 7, 3, 21, 0)
 
     dates = pd.bdate_range("2025-01-02", "2026-07-03")
     bundle_dates = dates[:-1]
@@ -2032,6 +2054,8 @@ def test_delta_publish_and_reread_do_not_stamp_or_overwrite_newer_bundle_revisio
     from app.services.daily_price_bundle_contract import daily_price_sync_state_key
     from app.services.price_cache_service import _BUNDLE_REVISION_ATTR, _COVERAGE_ATTR
 
+    _pin_service_clock(monkeypatch, 2026, 7, 3, 21, 0)
+
     dates = pd.bdate_range("2025-01-02", "2026-07-03")
     bundle_dates = dates[:-1]
     cached_df = pd.DataFrame(
@@ -2191,6 +2215,7 @@ def test_real_redis_atomic_uncertain_chunk_fallback_blocks_stale_overwrite(
     if redis_server is None:
         pytest.skip("redis-server binary is not installed")
 
+    _pin_service_clock(monkeypatch, 2026, 7, 3, 10, 0)
     monkeypatch.setattr(module, "get_eastern_now", lambda: _utc(2026, 7, 3, 10, 0))
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="redis-") as sock_dir:
         sock = f"{sock_dir}/r.sock"
@@ -2274,6 +2299,8 @@ def test_store_batch_fallback_preserves_observed_absent_bundle_revision(session_
     from app.services.daily_price_bundle_contract import daily_price_sync_state_key
     from app.services.price_cache_service import _BUNDLE_REVISION_ATTR
 
+    _pin_service_clock(monkeypatch, 2026, 7, 3, 21, 0)
+
     class _CommitOnPipelineFailRedis(_DictRedis):
         def pipeline(self, *args, **kwargs):
             # First bundle commits R1 right when pipeline setup fails, after pre-read observed None.
@@ -2310,10 +2337,13 @@ def test_store_batch_fallback_preserves_observed_absent_bundle_revision(session_
     assert "bundle_revision" not in meta
 
 
-def test_db_warmup_overwriting_recent_cannot_inherit_fetch_meta_bundle_revision(session_factory):
+def test_db_warmup_overwriting_recent_cannot_inherit_fetch_meta_bundle_revision(
+    session_factory, monkeypatch
+):
     from app.models.app_settings import AppSetting
     from app.services.daily_price_bundle_contract import daily_price_sync_state_key
 
+    _pin_service_clock(monkeypatch, 2026, 7, 3, 21, 0)
     dates = pd.bdate_range("2025-01-02", "2026-07-03")
     hist_dates = dates[:-1]
     repaired_adj = [0.8 if i == 5 else 1.0 for i in range(len(hist_dates))]
@@ -2388,7 +2418,10 @@ def test_db_warmup_overwriting_recent_cannot_inherit_fetch_meta_bundle_revision(
     assert float(healed.iloc[5]["Adj Close"]) == pytest.approx(0.8)
 
 
-def test_delta_merge_uses_min_start_for_suffix_splice_across_staggered_topups(session_factory):
+def test_delta_merge_uses_min_start_for_suffix_splice_across_staggered_topups(
+    session_factory, monkeypatch
+):
+    _pin_service_clock(monkeypatch, 2026, 7, 3, 21, 0)
     # Mon=2026-06-29, Tue=2026-06-30, Wed=2026-07-01, Thu=2026-07-02, Fri=2026-07-03.
     dates = pd.bdate_range("2025-01-02", "2026-07-03")
     mon, tue, wed = pd.Timestamp("2026-06-29"), pd.Timestamp("2026-06-30"), pd.Timestamp("2026-07-01")
@@ -2448,11 +2481,12 @@ def test_delta_merge_uses_min_start_for_suffix_splice_across_staggered_topups(se
     assert len(stored_b) == len(dates)
 
 
-def test_get_many_rereads_frame_atomically_with_legacy_fetch_meta_on_cutover(
+def test_get_many_reads_frame_and_legacy_fetch_meta_in_single_pipeline_without_double_download(
     session_factory, monkeypatch
 ):
     import app.services.price_cache_service as module
 
+    _pin_service_clock(monkeypatch, 2026, 7, 3, 12, 0)
     monkeypatch.setattr(module, "get_bulk_redis_client", lambda: None)
     dates = pd.bdate_range("2025-01-02", "2026-07-03")
     partial_frame = pd.DataFrame(
@@ -2466,15 +2500,15 @@ def test_get_many_rereads_frame_atomically_with_legacy_fetch_meta_on_cutover(
     legacy_partial = json.dumps({"fetch_timestamp": "2026-07-03T04:00:00+00:00", "market": "HK"})
     canonical_closing = json.dumps({"fetch_timestamp": "2026-07-03T10:00:00+00:00", "market": "HK"})
 
-    class _CutoverRaceRedis(_DictRedis):
+    class _CountingPipeRedis(_DictRedis):
         def __init__(self, values):
             super().__init__(values)
             self.pipe_calls = 0
+            self.recent_gets = 0
 
         def pipeline(self):
             parent = self
             parent.pipe_calls += 1
-            call_num = parent.pipe_calls
 
             class _P:
                 def __init__(self):
@@ -2482,36 +2516,59 @@ def test_get_many_rereads_frame_atomically_with_legacy_fetch_meta_on_cutover(
 
                 def get(self, key):
                     self.keys.append(key)
+                    if key.endswith(":recent"):
+                        parent.recent_gets += 1
                     return self
 
                 def execute(self, raise_on_error=True):
-                    if call_num == 2:
-                        # Concurrent refresh completes right before the cutover reread:
-                        # writes closing frame + canonical fetch_meta and deletes legacy marker.
-                        parent.values["price:0700.HK:recent"] = encode_frame(closing_frame)
-                        parent.values["price:0700.HK:fetch_meta"] = canonical_closing
-                        parent.values.pop("price:HK:0700.HK:fetch_meta", None)
                     return [parent.values.get(key) for key in self.keys]
 
             return _P()
 
-    redis = _CutoverRaceRedis(
+    # 1. DB-warmed hit with no fetch_meta: must download the frame once in a single pipeline.
+    warm_redis = _CountingPipeRedis({"price:0700.HK:recent": encode_frame(closing_frame)})
+    warm_service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 12, 0)), warm_redis)
+    warm_res = warm_service.get_many(["0700.HK"], period="2y", market="HK")
+    assert warm_res["0700.HK"] is not None
+    assert float(warm_res["0700.HK"].iloc[-1]["Close"]) == pytest.approx(105.0)
+    assert warm_redis.pipe_calls == 1
+    assert warm_redis.recent_gets == 1
+
+    # 2. Cutover hit with only a legacy partial marker: rejected in the same single pipeline snapshot.
+    cutover_redis = _CountingPipeRedis(
         {
             "price:0700.HK:recent": encode_frame(partial_frame),
             "price:HK:0700.HK:fetch_meta": legacy_partial,
         }
     )
-    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 12, 0)), redis)
-    result = service.get_many(["0700.HK"], period="2y", market="HK")
-    assert result["0700.HK"] is not None
-    # Must return the closing frame (105.0) from the atomic reread, never the earlier partial frame (100.0).
-    assert float(result["0700.HK"].iloc[-1]["Close"]) == pytest.approx(105.0)
+    cutover_service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 12, 0)), cutover_redis)
+    cutover_res = cutover_service.get_many(["0700.HK"], period="2y", market="HK", cache_only=True)
+    assert cutover_res["0700.HK"] is None
+    assert cutover_redis.pipe_calls == 1
+    assert cutover_redis.recent_gets == 1
+
+    # 3. Usable canonical closing marker takes precedence over leftover legacy partial marker.
+    canonical_redis = _CountingPipeRedis(
+        {
+            "price:0700.HK:recent": encode_frame(closing_frame),
+            "price:0700.HK:fetch_meta": canonical_closing,
+            "price:HK:0700.HK:fetch_meta": legacy_partial,
+        }
+    )
+    canonical_service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 12, 0)), canonical_redis)
+    canonical_res = canonical_service.get_many(["0700.HK"], period="2y", market="HK")
+    assert canonical_res["0700.HK"] is not None
+    assert float(canonical_res["0700.HK"].iloc[-1]["Close"]) == pytest.approx(105.0)
+    assert canonical_redis.pipe_calls == 1
+    assert canonical_redis.recent_gets == 1
 
 
 def test_store_batch_pipeline_failure_fallback_preserves_symbol_market_and_count(
     session_factory, monkeypatch
 ):
     import app.services.price_cache_service as pcs_module
+
+    _pin_service_clock(monkeypatch, 2026, 7, 3, 4, 0)
 
     class _PipeFailRedis(_DictRedis):
         def pipeline(self, *args, **kwargs):

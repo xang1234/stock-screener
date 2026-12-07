@@ -1462,7 +1462,7 @@ def test_get_many_reads_the_symbol_keys(monkeypatch):
         },
         index=pd.date_range(end="2026-03-18", periods=200),
     )
-    fake_redis = _FakeRedis([encode_frame(data), json.dumps({"needs_refresh_after_close": False})])
+    fake_redis = _FakeRedis([encode_frame(data), json.dumps({"needs_refresh_after_close": False}), None, None])
     service = PriceCacheService(redis_client=fake_redis, session_factory=lambda: MagicMock())
 
     monkeypatch.setattr(module, "get_bulk_redis_client", lambda: None)
@@ -1472,7 +1472,12 @@ def test_get_many_reads_the_symbol_keys(monkeypatch):
     result = service.get_many(["0700.HK"], period="2y", market_by_symbol={"0700.HK": "HK"})
 
     assert result["0700.HK"] is not None
-    assert fake_redis.pipeline_instance.keys == ["price:0700.HK:recent", "price:0700.HK:fetch_meta"]
+    assert fake_redis.pipeline_instance.keys == [
+        "price:0700.HK:recent",
+        "price:0700.HK:fetch_meta",
+        "price:HK:0700.HK:fetch_meta",
+        "price:US:0700.HK:fetch_meta",
+    ]
 
 
 def test_bulk_fallback_writes_fetched_prices_to_symbol_market_scope(monkeypatch):
