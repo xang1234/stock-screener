@@ -234,6 +234,18 @@ async def test_health_caps_probe_timeout_for_readiness_checks(session_factory, m
     assert requested_timeouts == [5]
 
 
+def test_hermes_list_watchlists_call_runs_the_copilot_tool(session_factory, assistant_settings):
+    service = AssistantGatewayService(app_settings=assistant_settings, session_factory=session_factory)
+
+    _, _, tool_messages, results, _ = service._execute_tool_calls(
+        [{"id": "call_1", "name": "mcp_stockscreen_market_list_watchlists", "arguments": {}}]
+    )
+
+    assert results[0]["tool"] == "list_watchlists"
+    assert [row["name"] for row in results[0]["result"]["watchlists"]] == ["Leaders", "Breakouts"]
+    assert tool_messages[0]["tool_call_id"] == "call_1"
+
+
 def test_preview_watchlist_add_classifies_symbols(session_factory, assistant_settings):
     service = AssistantGatewayService(
         app_settings=assistant_settings,

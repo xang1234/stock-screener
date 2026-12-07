@@ -186,6 +186,10 @@ class ExplainSymbolArgs(BaseModel):
         return value.strip().upper()
 
 
+class ListWatchlistsArgs(BaseModel):
+    """list_watchlists takes no arguments."""
+
+
 class WatchlistSnapshotArgs(BaseModel):
     """Arguments for watchlist_snapshot."""
 

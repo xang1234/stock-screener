@@ -11,12 +11,13 @@ from sqlalchemy import delete
 from app.interfaces.mcp.market_copilot import MarketCopilotService
 from app.infra.db.models.feature_store import FeatureRun, StockFeatureDaily
 from app.models.theme import ThemeMetrics
-from app.models.user_watchlist import WatchlistItem
+from app.models.user_watchlist import UserWatchlist, WatchlistItem
 from tests.helpers.mcp_fixture import (
     _details,
     create_mcp_test_session_factory,
     seed_market_copilot_data,
 )
+from tests.helpers.query_counter import count_queries
 from tests.helpers.taxonomy_authority import set_economic_authority
 
 
@@ -50,6 +51,7 @@ def test_lists_expected_tools(read_only_service):
         "compare_feature_runs",
         "find_candidates",
         "explain_symbol",
+        "list_watchlists",
         "watchlist_snapshot",
         "theme_state",
         "task_status",
@@ -261,6 +263,63 @@ def test_economic_theme_state_counts_stocks_before_the_detail_limit(
     facts = {fact["key"]: fact["value"] for fact in payload["facts"]}
     assert facts["published_constituents"] == 2
     assert "has 2 published constituents" in payload["summary"]
+
+
+def test_list_watchlists_returns_each_watchlist_with_its_item_count(session_factory, read_only_service):
+    with session_factory() as db:
+        db.add(UserWatchlist(id=3, name="Archive", position=1, include_in_daily_scan=True))
+        db.commit()
+
+    payload = _tool_payload(read_only_service.call_tool("list_watchlists", {}))
+
+    assert [(row["name"], row["position"], row["item_count"]) for row in payload["watchlists"]] == [
+        ("Leaders", 0, 2),
+        ("Archive", 1, 0),
+        ("Breakouts", 1, 2),
+    ]
+    assert payload["watchlists"][0]["description"] == "Leadership names"
+    assert payload["watchlists"][0]["color"] == "#00838f"
+    assert payload["watchlists"][1]["include_in_daily_scan"] is True
+    assert payload["watchlists"][0]["updated_at"] is not None
+    facts = {fact["key"]: fact["value"] for fact in payload["facts"]}
+    assert facts == {"watchlist_count": 3, "total_watchlist_items": 4}
+    assert [c["reference"] for c in payload["citations"]] == [
+        "user_watchlists:1",
+        "user_watchlists:3",
+        "user_watchlists:2",
+    ]
+    assert payload["next_actions"] == [
+        "Use watchlist_snapshot with a watchlist name to inspect its current ratings and missing symbols."
+    ]
+
+
+def test_list_watchlists_reads_any_number_of_watchlists_in_two_queries():
+    factory, engine = create_mcp_test_session_factory()
+    seed_market_copilot_data(factory)
+    with factory() as db:
+        db.add_all(UserWatchlist(id=10 + n, name=f"List {n}", position=5) for n in range(8))
+        db.commit()
+    service = MarketCopilotService(factory, SimpleNamespace(mcp_watchlist_writes_enabled=False))
+
+    with count_queries(engine) as counter:
+        payload = _tool_payload(service.call_tool("list_watchlists", {}))
+    engine.dispose()
+
+    assert len(payload["watchlists"]) == 10
+    assert counter["count"] == 2
+
+
+def test_list_watchlists_without_watchlists_says_how_to_start(session_factory, read_only_service):
+    with session_factory() as db:
+        db.query(WatchlistItem).delete()
+        db.query(UserWatchlist).delete()
+        db.commit()
+
+    payload = _tool_payload(read_only_service.call_tool("list_watchlists", {}))
+
+    assert payload["watchlists"] == []
+    assert payload["citations"] == []
+    assert payload["next_actions"] == ["Create a watchlist in StockScreenClaude before using watchlist_snapshot."]
 
 
 def test_watchlist_snapshot_does_not_treat_like_wildcards_as_fuzzy_matches(read_only_service):

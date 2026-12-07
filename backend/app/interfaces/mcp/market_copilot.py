@@ -59,6 +59,7 @@ from .models import (
     ExplainSymbolArgs,
     FindCandidatesArgs,
     GroupRankingsArgs,
+    ListWatchlistsArgs,
     MarketCalendarStatusArgs,
     MarketOverviewArgs,
     StockLookupArgs,
@@ -210,13 +211,23 @@ class MarketCopilotService:
             for spec in (
                 ToolSpec(
                     name="market_overview",
-                    description="Summarize the latest published market state, including feature-run freshness, breadth, alerts, tasks, and a quick diff from the prior published run.",
+                    description=(
+                        "Summarize one market's latest published run: freshness, a diff against that "
+                        "market's previous run, top candidates, US breadth, theme alerts and failed "
+                        "tasks. Pass market (e.g. US, DE); omitted, the newest run of any market. "
+                        "Use daily_digest for the narrative digest."
+                    ),
                     args_model=MarketOverviewArgs,
                     handler=self._market_overview,
                 ),
                 ToolSpec(
                     name="compare_feature_runs",
-                    description="Compare two published feature runs and return added symbols, removed symbols, movers, and rating changes. Defaults to the latest two published runs.",
+                    description=(
+                        "Diff two published runs: added and removed symbols, score movers and rating "
+                        "changes. By default a market's latest run against its previous one (pass "
+                        "market; omitted, the newest run and the previous run of its market). Pass "
+                        "run_a and run_b to diff specific runs."
+                    ),
                     args_model=CompareFeatureRunsArgs,
                     handler=self._compare_feature_runs,
                 ),
@@ -228,13 +239,30 @@ class MarketCopilotService:
                 ),
                 ToolSpec(
                     name="explain_symbol",
-                    description="Explain why a symbol is rated the way it is in the latest published feature run. Use depth='full' for setup details and peers.",
+                    description=(
+                        "Explain why one symbol is rated as it is in its market's published run: "
+                        "screener breakdowns, plus setup details and industry peers with "
+                        "depth='full'. Use stock_snapshot for themes, breadth and watchlists."
+                    ),
                     args_model=ExplainSymbolArgs,
                     handler=self._explain_symbol,
                 ),
                 ToolSpec(
+                    name="list_watchlists",
+                    description=(
+                        "List every watchlist with its id, item count and daily-scan flag. Start here "
+                        "to find the name watchlist_snapshot and watchlist_add expect."
+                    ),
+                    args_model=ListWatchlistsArgs,
+                    handler=self._list_watchlists,
+                ),
+                ToolSpec(
                     name="watchlist_snapshot",
-                    description="Summarize a watchlist against the latest published feature run, including which symbols are present, missing, strong, or weak.",
+                    description=(
+                        "Rate one watchlist (by name or id) with each symbol in its own market's "
+                        "published run: present, missing and strongest symbols. Use list_watchlists "
+                        "first to find the name."
+                    ),
                     args_model=WatchlistSnapshotArgs,
                     handler=self._watchlist_snapshot,
                 ),
@@ -252,7 +280,11 @@ class MarketCopilotService:
                 ),
                 ToolSpec(
                     name="watchlist_add",
-                    description="Add symbols to an existing watchlist when MCP watchlist writes are explicitly enabled.",
+                    description=(
+                        "Add symbols to an existing watchlist. Writes only when the server enables MCP "
+                        "watchlist writes; symbols outside the active universe are reported invalid, "
+                        "never added, and symbols already present are skipped."
+                    ),
                     args_model=WatchlistAddArgs,
                     handler=self._watchlist_add,
                     annotations=WRITE_ANNOTATIONS,
@@ -265,19 +297,30 @@ class MarketCopilotService:
                 ),
                 ToolSpec(
                     name="stock_lookup",
-                    description="Look up a stock by symbol and return universe info, fundamentals, and optionally RS rating and stage from the latest feature run.",
+                    description=(
+                        "Universe facts for one symbol: name, sector, industry, market cap and "
+                        "exchange. With include_technicals, also score, rating, RS and stage from the "
+                        "symbol's market run. Use stock_snapshot for the combined view."
+                    ),
                     args_model=StockLookupArgs,
                     handler=self._stock_lookup,
                 ),
                 ToolSpec(
                     name="stock_snapshot",
-                    description="Return a combined snapshot for one symbol including universe metadata, latest feature-run posture, theme membership, breadth context, and watchlist presence.",
+                    description=(
+                        "The combined view of one symbol: universe facts, its full candidate record "
+                        "from its market's published run, theme membership, US breadth and the "
+                        "watchlists that hold it. Use explain_symbol for why it is rated as it is."
+                    ),
                     args_model=StockSnapshotArgs,
                     handler=self._stock_snapshot,
                 ),
                 ToolSpec(
                     name="breadth_snapshot",
-                    description="Return recent market breadth snapshots (up/down 4%+ counts and ratios) for the last N trading days.",
+                    description=(
+                        "US market breadth (stocks up and down 4%+, 5- and 10-day ratios) for the last "
+                        "N trading days. market_overview carries only the latest day."
+                    ),
                     args_model=BreadthSnapshotArgs,
                     handler=self._breadth_snapshot,
                 ),
@@ -297,14 +340,18 @@ class MarketCopilotService:
                     description=(
                         "Read the stored earnings-calendar observation for one symbol: next_earnings_date, "
                         "event_calendar_as_of_date, freshness_status, date_confirmation and machine-readable "
-                        "reasons. Missing or stale facts are named, never filled in."
+                        "reasons. Missing or stale facts are named, never filled in. The only tool "
+                        "that reports earnings dates."
                     ),
                     args_model=EarningsLookupArgs,
                     handler=self._earnings_lookup,
                 ),
                 ToolSpec(
                     name="daily_digest",
-                    description="Return the full daily digest including market stance, leaders, themes, watchlist highlights, and risk notes.",
+                    description=(
+                        "The narrative daily digest: market stance, leaders, themes, watchlist "
+                        "highlights and risk notes. Use market_overview for run-level facts and freshness."
+                    ),
                     args_model=DailyDigestArgs,
                     handler=self._daily_digest,
                 ),
@@ -1127,6 +1174,48 @@ class MarketCopilotService:
             explanation=explanation_payload,
             peers=peers,
             setup_payload=setup_payload if args.depth == "full" else None,
+        )
+
+    def _list_watchlists(self, args: ListWatchlistsArgs) -> ToolEnvelope:
+        with self._session_scope() as db:
+            item_counts = dict(
+                db.query(WatchlistItem.watchlist_id, func.count(WatchlistItem.id))
+                .group_by(WatchlistItem.watchlist_id)
+                .all()
+            )
+            rows = db.query(UserWatchlist).order_by(UserWatchlist.position.asc(), UserWatchlist.name.asc()).all()
+
+        watchlists = [
+            {
+                "id": row.id,
+                "name": row.name,
+                "description": row.description,
+                "color": row.color,
+                "position": row.position,
+                "include_in_daily_scan": row.include_in_daily_scan,
+                "item_count": item_counts.get(row.id, 0),
+                "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+            }
+            for row in rows
+        ]
+        total_items = sum(row["item_count"] for row in watchlists)
+        return self._envelope(
+            f"{len(watchlists)} watchlists hold {total_items} symbols.",
+            facts=[
+                self._fact("watchlist_count", len(watchlists), "user_watchlists"),
+                self._fact("total_watchlist_items", total_items, "watchlist_items"),
+            ],
+            citations=[
+                self._citation("watchlist", row["name"], f"user_watchlists:{row['id']}")
+                for row in watchlists[:5]
+            ],
+            next_actions=[
+                "Use watchlist_snapshot with a watchlist name to inspect its current ratings and missing symbols."
+                if watchlists
+                else "Create a watchlist in StockScreenClaude before using watchlist_snapshot."
+            ],
+            freshness=self._freshness(user_watchlists="current"),
+            watchlists=watchlists,
         )
 
     def _watchlist_snapshot(self, args: WatchlistSnapshotArgs) -> ToolEnvelope:

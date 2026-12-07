@@ -255,7 +255,7 @@ class TestMcpHttpTransport:
         body = resp.json()
         assert body["result"]["protocolVersion"] == "2025-03-26"
 
-    async def test_tools_list_returns_15_tools(self, client):
+    async def test_tools_list_returns_16_tools(self, client):
         resp = await client.post(
             "/mcp/",
             json={
@@ -267,7 +267,8 @@ class TestMcpHttpTransport:
         )
         body = resp.json()
         tool_names = {t["name"] for t in body["result"]["tools"]}
-        assert len(tool_names) == 15
+        assert len(tool_names) == 16
+        assert "list_watchlists" in tool_names
         assert "group_rankings" in tool_names
         assert "stock_lookup" in tool_names
         assert "stock_snapshot" in tool_names
