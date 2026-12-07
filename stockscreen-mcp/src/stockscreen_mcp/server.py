@@ -13,8 +13,12 @@ from typing import Annotated, Any, Literal
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
 from . import __version__
 from .data import HEAVY_FIELDS, SEARCH_FIELDS, StaticData
@@ -1184,6 +1188,32 @@ def find_candidates(market: Market = "US") -> str:
         "Call `market_overview` for the regime, `list_screens` and `screen_track_record` to choose screens, "
         "`run_screen` for the matches, `group_rankings` to confirm leadership, and `get_stock` for the finalists. "
         f"{CLOSING_INSTRUCTIONS}"
+    )
+
+
+@mcp.custom_route("/health", methods=["GET"])
+async def health(request: Request) -> JSONResponse:
+    """Liveness only. It never reads the publish, so container health checks stay fast and work offline."""
+    return JSONResponse({"status": "ok", "server": "stockscreen", "version": __version__})
+
+
+def create_http_app(
+    *,
+    path: str = "/mcp",
+    host: str = "127.0.0.1",
+    json_response: bool = True,
+    stateless_http: bool = True,
+    transport_security: TransportSecuritySettings | None = None,
+) -> Starlette:
+    """The server as a Streamable HTTP ASGI app with GET /health.
+
+    Stateless by default: each POST stands alone, so any replica behind a load balancer can answer it.
+    Without transport_security, a loopback `host` accepts only local Host and Origin headers, against DNS
+    rebinding, and any other `host` accepts every name, as a server behind a reverse proxy must.
+    """
+    return mcp.streamable_http_app(
+        streamable_http_path=path, json_response=json_response, stateless_http=stateless_http,
+        transport_security=transport_security, host=host,
     )
 
 

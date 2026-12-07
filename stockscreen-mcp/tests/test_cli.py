@@ -5,16 +5,19 @@ import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
 from mcp.types import LATEST_PROTOCOL_VERSION
 
-from stockscreen_mcp import cli, server
+from stockscreen_mcp import __version__, cli, server
 
 from conftest import publish, stock
 
@@ -491,6 +494,8 @@ def test_unreachable_data_is_one_line_and_exits_1(fake_publish, capsys):
         ["screen", "minervini", "--json", "--tradingview"],
         ["screen", "--tradingview", "minervini"],
         ["screen", "--json"],
+        ["serve", "--port", "many"],
+        ["serve", "--json-response", "--sse-response"],
     ],
 )
 def test_usage_errors_exit_2(argv, capsys):
@@ -561,6 +566,32 @@ def test_installed_entry_point_answers_an_mcp_handshake_over_stdio():
         "list_markets", "list_screens", "describe_fields", "run_screen", "get_stock", "audit_stocks", "screen_track_record",
         "market_overview", "group_rankings", "what_changed", "search_stocks", "compare_stocks",
     }
+
+
+def test_installed_entry_point_serves_streamable_http():
+    # The data URL refuses connections, so /health must answer without reading the publish.
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    process = subprocess.Popen(
+        [_entry_point(), "serve", "--port", str(port)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        env=_env("http://127.0.0.1:9/"),
+    )
+    deadline = time.monotonic() + 60
+    try:
+        while True:
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as response:
+                    health = json.load(response)
+                break
+            except OSError:
+                assert process.poll() is None and time.monotonic() < deadline, "the server did not start"
+                time.sleep(0.1)
+    finally:
+        process.terminate()
+        process.wait(timeout=30)
+
+    assert health == {"status": "ok", "server": "stockscreen", "version": __version__}
 
 
 @pytest.mark.parametrize("arguments", [["screen", "minervini"], ["screen", "minervini", "--tradingview", "-"]])
