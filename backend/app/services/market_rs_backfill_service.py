@@ -177,7 +177,7 @@ class MarketRsBackfillService:
         if (
             "earliest_backfillable_date" not in self.__dict__
             and type(self).earliest_backfillable_date
-            is MarketRsBackfillService.earliest_backfillable_date
+            is _ORIGINAL_EARLIEST_BACKFILLABLE_DATE
         ):
             first_valid, price_panel = self._discover_earliest_backfillable_date(
                 db,
@@ -406,5 +406,7 @@ class MarketRsBackfillService:
             results=tuple(results),
         )
 
+
+_ORIGINAL_EARLIEST_BACKFILLABLE_DATE = MarketRsBackfillService.earliest_backfillable_date
 
 __all__ = ["MarketRsBackfillService"]

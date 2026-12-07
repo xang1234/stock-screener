@@ -507,3 +507,27 @@ def test_panel_detects_tiny_price_edit_and_same_transaction_updates(db_session):
     assert not _valid_adjusted_prices_match_db(
         db_session, (REGULAR[0],), {day2}, {(REGULAR[0], day2): 1.0}
     )
+
+
+def test_backfill_honors_class_level_monkeypatch_of_earliest_backfillable_date(
+    db_session, monkeypatch
+):
+    service = _service(_loader(_seed_complete(db_session)))
+    forced_first_valid = SESSIONS[LOOKBACK + 5]
+    through_date = SESSIONS[LOOKBACK + 7]
+    calls: list[tuple[str, date]] = []
+
+    def _patched_earliest(self, db, *, market, through_date):
+        calls.append((market, through_date))
+        return forced_first_valid
+
+    monkeypatch.setattr(
+        MarketRsBackfillService, "earliest_backfillable_date", _patched_earliest
+    )
+
+    report = service.backfill(db_session, market=MARKET, through_date=through_date)
+
+    assert calls == [(MARKET, through_date)]
+    assert report.first_valid_date == forced_first_valid
+    assert report.candidate_count == 3
+    assert report.completed_count == 3
