@@ -75,7 +75,9 @@ from .models import (
 )
 from .run_resolver import (
     StoredFeatureRunInvalid,
+    latest_published_run_for_same_universe,
     previous_published_run_for_market,
+    resolve_latest_published_run,
     resolve_published_run_for_market,
     resolve_published_run_for_symbol,
 )
@@ -802,7 +804,7 @@ class MarketCopilotService:
         with self._uow_scope() as uow:
             db = uow.session
             if args.market is None:
-                selected_run = self._latest_published_run(db, selected_as_of)
+                selected_run = resolve_latest_published_run(uow, as_of_date=selected_as_of)
             else:
                 resolved = resolve_published_run_for_market(
                     uow, args.market, as_of_date=selected_as_of
@@ -1007,10 +1009,11 @@ class MarketCopilotService:
 
     def _find_candidates(self, args: FindCandidatesArgs) -> ToolEnvelope:
         market = args.market
-        with self._session_scope() as db:
+        with self._uow_scope() as uow:
+            db = uow.session
             latest_run = (
                 self._published_candidate_market_run(db, market)
-                if market is not None else self._latest_published_run(db)
+                if market is not None else resolve_latest_published_run(uow)
             )
             if latest_run is None:
                 return self._envelope(
@@ -2177,22 +2180,29 @@ class MarketCopilotService:
         if args.run_a is not None and args.run_b is not None:
             return db.get(FeatureRun, args.run_a), db.get(FeatureRun, args.run_b)
 
+        explicit_id = args.run_a if args.run_a is not None else args.run_b
+        if explicit_id is not None:
+            explicit = db.get(FeatureRun, explicit_id)
+            if explicit is None:
+                return None, None
+            if args.market is not None:
+                resolved = resolve_published_run_for_market(uow, args.market)
+                latest = resolved.run if resolved is not None else None
+            else:
+                latest = latest_published_run_for_same_universe(uow, explicit)
+            if latest is None:
+                return None, None
+            other = latest if latest.id != explicit.id else previous_published_run_for_market(uow, explicit)
+            return (explicit, other) if args.run_a is not None else (other, explicit)
+
         if args.market is None:
-            latest = self._latest_published_run(db)
+            latest = resolve_latest_published_run(uow)
         else:
             resolved = resolve_published_run_for_market(uow, args.market)
             latest = resolved.run if resolved is not None else None
         if latest is None:
             return None, None
-
-        explicit_id = args.run_a if args.run_a is not None else args.run_b
-        if explicit_id is None:
-            return previous_published_run_for_market(uow, latest), latest
-        explicit = db.get(FeatureRun, explicit_id)
-        if explicit is None:
-            return None, None
-        other = latest if latest.id != explicit.id else previous_published_run_for_market(uow, latest)
-        return (explicit, other) if args.run_a is not None else (other, explicit)
+        return previous_published_run_for_market(uow, latest), latest
 
     def _published_candidate_market_run(self, db: Session, market: str) -> FeatureRun:
         """Read only the canonical market publication; never substitute another run."""
@@ -2234,13 +2244,6 @@ class MarketCopilotService:
         ):
             raise CandidateMarketRunUnavailable("Stored publication market is missing or inconsistent")
         return run
-
-    def _latest_published_run(self, db: Session, as_of_date: date | None = None) -> FeatureRun | None:
-        """The newest published run of any market, the default when no market is named."""
-        query = db.query(FeatureRun).filter(FeatureRun.status == "published")
-        if as_of_date is not None:
-            query = query.filter(FeatureRun.as_of_date == as_of_date)
-        return query.order_by(FeatureRun.as_of_date.desc(), FeatureRun.id.desc()).first()
 
     def _breadth_run(self, uow: SqlUnitOfWork, run: Any, market: str | None) -> Any:
         """The run that dates breadth. Breadth is US-only, so another market's run date does not apply."""

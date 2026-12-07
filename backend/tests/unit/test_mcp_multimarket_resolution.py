@@ -226,24 +226,52 @@ def test_market_overview_for_a_date_reads_that_markets_run(service):
     assert payload["runs"]["previous"] is None
 
 
-def test_a_legacy_all_universe_install_keeps_its_run_comparison():
-    """Runs from before per-market publication compare with each other, not with nothing."""
+def test_a_legacy_all_universe_install_answers_every_tool_and_keeps_comparison():
+    """Runs from before per-market publication (universe_type='all') stay readable everywhere."""
     factory, engine = create_mcp_test_session_factory()
     seed_market_copilot_data(factory)
     _edit(factory, lambda db: db.query(FeatureRun).update({"config_json": {"universe_type": "all"}}))
     legacy = MarketCopilotService(factory, SimpleNamespace(mcp_watchlist_writes_enabled=False))
 
-    payload = _payload(legacy, "market_overview", {})
+    overview = _payload(legacy, "market_overview", {})
+    overview_us = _payload(legacy, "market_overview", {"market": "US"})
+    lookup = _payload(legacy, "stock_lookup", {"symbol": "NVDA", "include_technicals": True})
+    snapshot = _payload(legacy, "stock_snapshot", {"symbol": "NVDA"})
+    explain = _payload(legacy, "explain_symbol", {"symbol": "NVDA"})
+    watchlist = _payload(legacy, "watchlist_snapshot", {"watchlist": "Leaders"})
     engine.dispose()
 
-    assert (payload["runs"]["selected"]["id"], payload["runs"]["previous"]["id"]) == (2, 1)
+    assert (overview["runs"]["selected"]["id"], overview["runs"]["previous"]["id"]) == (2, 1)
+    assert (overview_us["runs"]["selected"]["id"], overview_us["runs"]["previous"]["id"]) == (2, 1)
+    assert lookup["technicals"]["run_id"] == 2
+    assert snapshot["technicals"]["run_id"] == 2
+    assert explain["run"]["id"] == 2
+    assert watchlist["run"]["id"] == 2
 
 
-@pytest.mark.parametrize("arguments,run_a,run_b", [({"market": "US"}, 1, 2), ({"market": "DE"}, 4, 3), ({}, 4, 3)])
+@pytest.mark.parametrize(
+    "arguments,run_a,run_b",
+    [
+        ({"market": "US"}, 1, 2),
+        ({"market": "DE"}, 4, 3),
+        ({}, 4, 3),
+        ({"run_a": 1}, 1, 2),
+        ({"run_b": 2}, 1, 2),
+    ],
+)
 def test_compare_feature_runs_diffs_two_runs_of_one_market(service, arguments, run_a, run_b):
     payload = _payload(service, "compare_feature_runs", arguments)
 
     assert (payload["runs"]["run_a"]["id"], payload["runs"]["run_b"]["id"]) == (run_a, run_b)
+
+
+def test_market_overview_ignores_newer_same_day_run_as_previous(install, service):
+    """After a pointer rollback, a newer same-day run must not become 'previous'."""
+    _edit(install, lambda db: db.add(_run(6, date(2026, 3, 29), US)))
+
+    payload = _payload(service, "market_overview", {"market": "US"})
+
+    assert (payload["runs"]["selected"]["id"], payload["runs"]["previous"]["id"]) == (2, 1)
 
 
 @pytest.mark.parametrize("tool", ["market_overview", "compare_feature_runs"])
@@ -310,6 +338,13 @@ def test_a_staged_rollout_run_answers_only_once_released(install, service, stamp
 
     staged = _payload(service, "stock_lookup", {"symbol": "NVDA", "include_technicals": True})
     assert staged["technicals"]["run_id"] == 2
+    assert _payload(service, "market_overview", {})["runs"]["selected"]["id"] == 3
+    assert _payload(service, "compare_feature_runs", {})["runs"]["run_b"]["id"] == 3
+
+    # A foreign market pointer does not release a US rollout run.
+    _edit(install, _point("latest_published_market:DE", 5))
+    foreign_pointed = _payload(service, "stock_lookup", {"symbol": "NVDA", "include_technicals": True})
+    assert foreign_pointed["technicals"]["run_id"] == 2
 
     _edit(install, _point("latest_published_market:US", 5))
     released = _payload(service, "stock_lookup", {"symbol": "NVDA", "include_technicals": True})
@@ -329,16 +364,19 @@ def test_a_custom_universe_run_never_answers_for_a_market(install, service):
 
     technicals = _payload(service, "stock_snapshot", {"symbol": "NVDA"})["technicals"]
     assert technicals["run_id"] == 2
+    assert _payload(service, "market_overview", {})["runs"]["selected"]["id"] == 3
+    assert _payload(service, "compare_feature_runs", {})["runs"]["run_b"]["id"] == 3
 
 
 def test_a_damaged_run_of_another_market_does_not_fail_this_market(install, service):
-    """The pointerless scan filters on raw config, so the damaged DE row is never parsed."""
+    """Both pointers and pointerless scans filter on raw config before parsing."""
 
     def add_damaged_de_run(db):
         db.add(_run(6, date(2026, 3, 31), DE, run_type="snapshot_typo"))
 
     _edit(install, add_damaged_de_run)
     _edit(install, _point("latest_published_market:US", None))
+    _edit(install, _point("latest_published", 6))
 
     technicals = _payload(service, "stock_lookup", {"symbol": "NVDA", "include_technicals": True})["technicals"]
 

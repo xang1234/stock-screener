@@ -75,14 +75,35 @@ def test_ndjson_stdio_session_handshakes_lists_and_calls_tools(tmp_path):
 
 
 def test_ndjson_stdio_reports_bad_lines_and_keeps_serving(tmp_path):
-    """A malformed line is a parse error and a batch is an invalid request; neither ends the session."""
-    raw = b"{not json\n" + b"[1, 2]\n" + json.dumps({"jsonrpc": "2.0", "id": 9, "method": "ping"}).encode() + b"\n"
+    """Malformed, non-UTF-8, or non-object opening lines stay in NDJSON mode without wedging."""
+    raw = (
+        b"not json\n"
+        + b"\xff\xfe\n"
+        + b"[1, 2]\n"
+        + b"\xef\xbb\xbf"
+        + json.dumps({"jsonrpc": "2.0", "id": 9, "method": "ping"}).encode()
+        + b"\n"
+    )
 
     output = _serve_stdio(_seeded_service(tmp_path, "ndjson-bad.sqlite3"), raw)
 
+    assert b"Content-Length" not in output
     replies = [json.loads(line) for line in output.decode().splitlines()]
-    assert [reply.get("error", {}).get("code") for reply in replies] == [-32700, -32600, None]
-    assert replies[2] == {"jsonrpc": "2.0", "id": 9, "result": {}}
+    assert [reply.get("error", {}).get("code") for reply in replies] == [-32700, -32700, -32600, None]
+    assert replies[3] == {"jsonrpc": "2.0", "id": 9, "result": {}}
+
+
+def test_content_length_stdio_rejects_negative_length_and_keeps_serving(tmp_path):
+    """A negative Content-Length header returns a parse error instead of consuming to EOF."""
+    instream = BytesIO(b"Content-Length: -1\r\n\r\n")
+    instream.seek(0, 2)
+    write_mcp_message(instream, {"jsonrpc": "2.0", "id": 10, "method": "ping"})
+
+    output = BytesIO(_serve_stdio(_seeded_service(tmp_path, "framed-neg.sqlite3"), instream.getvalue()))
+
+    error_reply = read_mcp_message(output)
+    assert error_reply["error"]["code"] == -32700
+    assert read_mcp_message(output) == {"jsonrpc": "2.0", "id": 10, "result": {}}
 
 
 def test_content_length_stdio_replies_in_content_length_framing(tmp_path):

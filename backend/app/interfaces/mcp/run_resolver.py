@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Callable, Literal
 
+from sqlalchemy import and_, or_
+
 from app.domain.feature_store.models import FeatureRunDomain, RunStatus
 from app.domain.feature_store.run_metadata import (
     feature_run_market,
@@ -35,6 +37,8 @@ ROLLOUT_POINTER_PREFIX = "rollout_rs:"
 # Enough rows to cover 12 markets across a two-week holiday window when an
 # install has no pointer for the requested market.
 PUBLISHED_RUN_SCAN_LIMIT = 200
+_MARKET_WIDE_UNIVERSE_TYPES = frozenset({"market", "all"})
+_VALID_STATUS_VALUES = frozenset(status.value for status in RunStatus)
 
 RunSource = Literal["market_pointer", "global_pointer", "published_run"]
 
@@ -52,7 +56,7 @@ class ResolvedFeatureRun:
 def run_applies_to_market(run_or_config: Any, market: str) -> bool:
     """True when the run may answer for *market* (empty: any market)."""
     universe_type = feature_run_universe_type(run_or_config)
-    if universe_type is not None and universe_type != "market":
+    if universe_type is not None and universe_type not in _MARKET_WIDE_UNIVERSE_TYPES:
         return False
     normalized = (market or "").strip().upper()
     declared = feature_run_market(run_or_config)
@@ -86,8 +90,21 @@ def resolve_published_run_for_market(
     if normalized:
         pointers.insert(0, (f"{MARKET_POINTER_PREFIX}{normalized}", "market_pointer"))
     for key, source in pointers:
-        run = _read(key, lambda: uow.feature_runs.get_latest_published(pointer_key=key))
-        if run is not None and run.status == RunStatus.PUBLISHED and applies(run):
+        row = (
+            uow.session.query(FeatureRun.id, FeatureRun.status, FeatureRun.config_json)
+            .join(FeatureRunPointer, FeatureRunPointer.run_id == FeatureRun.id)
+            .filter(FeatureRunPointer.key == key)
+            .first()
+        )
+        if row is None:
+            continue
+        run_id, status, config = row
+        if not applies(config):
+            continue
+        if status != RunStatus.PUBLISHED.value and status in _VALID_STATUS_VALUES:
+            continue
+        run = _read(key, lambda: uow.feature_runs.get_run(run_id))
+        if run is not None and run.status == RunStatus.PUBLISHED:
             return ResolvedFeatureRun(run, source)
 
     if allow_published_scan:
@@ -95,6 +112,16 @@ def resolve_published_run_for_market(
         if run is not None:
             return ResolvedFeatureRun(run, "published_run")
     return None
+
+
+def resolve_latest_published_run(
+    uow: SqlUnitOfWork,
+    *,
+    as_of_date: date | None = None,
+) -> FeatureRunDomain | None:
+    """Return the newest published, released market-wide run of any market."""
+    criteria = (FeatureRun.as_of_date == as_of_date,) if as_of_date is not None else ()
+    return _scan_published(uow, lambda config: run_applies_to_market(config, ""), *criteria)
 
 
 def resolve_published_run_for_symbol(
@@ -116,6 +143,30 @@ def resolve_published_run_for_symbol(
     )
 
 
+def _same_universe_predicate(reference_run: Any) -> Callable[[Any], bool]:
+    market = feature_run_market(reference_run)
+    universe_type = feature_run_universe_type(reference_run)
+
+    def same_universe(config: Any) -> bool:
+        kind = feature_run_universe_type(config)
+        if kind is not None and kind not in _MARKET_WIDE_UNIVERSE_TYPES:
+            return False
+        return kind == universe_type and feature_run_market(config) == market
+
+    return same_universe
+
+
+def latest_published_run_for_same_universe(
+    uow: SqlUnitOfWork, reference_run: Any
+) -> FeatureRunDomain | None:
+    """The newest released run of *reference_run*'s market and universe kind."""
+    market = feature_run_market(reference_run)
+    if market is not None:
+        resolved = resolve_published_run_for_market(uow, market)
+        return resolved.run if resolved is not None else None
+    return _scan_published(uow, _same_universe_predicate(reference_run))
+
+
 def previous_published_run_for_market(
     uow: SqlUnitOfWork, selected_run: Any
 ) -> FeatureRunDomain | None:
@@ -124,18 +175,16 @@ def previous_published_run_for_market(
     Same market and same universe kind, so a run without a declared market is
     compared only with other such runs. A custom universe has no predecessor.
     """
-    market = feature_run_market(selected_run)
-    universe_type = feature_run_universe_type(selected_run)
-
-    def same_universe(config: Any) -> bool:
-        kind = feature_run_universe_type(config)
-        return kind != "custom" and kind == universe_type and feature_run_market(config) == market
-
     return _scan_published(
         uow,
-        same_universe,
-        FeatureRun.id != selected_run.id,
-        FeatureRun.as_of_date <= selected_run.as_of_date,
+        _same_universe_predicate(selected_run),
+        or_(
+            FeatureRun.as_of_date < selected_run.as_of_date,
+            and_(
+                FeatureRun.as_of_date == selected_run.as_of_date,
+                FeatureRun.id < selected_run.id,
+            ),
+        ),
     )
 
 
@@ -143,11 +192,16 @@ def _scan_published(
     uow: SqlUnitOfWork, accepts: Callable[[Any], bool], *criteria: Any
 ) -> FeatureRunDomain | None:
     """Parse the newest published, released run whose raw config *accepts*."""
-    released: set[int] = set()
+    released_global: set[int] = set()
+    released_by_market: dict[str, set[int]] = {}
     rollout: set[int] = set()
     for key, run_id in uow.session.query(FeatureRunPointer.key, FeatureRunPointer.run_id):
-        if key == GLOBAL_POINTER_KEY or key.startswith(MARKET_POINTER_PREFIX):
-            released.add(run_id)
+        if key == GLOBAL_POINTER_KEY:
+            released_global.add(run_id)
+        elif key.startswith(MARKET_POINTER_PREFIX):
+            pointer_market = key[len(MARKET_POINTER_PREFIX) :].strip().upper()
+            if pointer_market:
+                released_by_market.setdefault(pointer_market, set()).add(run_id)
         elif key.startswith(ROLLOUT_POINTER_PREFIX):
             rollout.add(run_id)
 
@@ -158,13 +212,21 @@ def _scan_published(
         .limit(PUBLISHED_RUN_SCAN_LIMIT)
     )
     for run_id, config in rows:
+        if not accepts(config):
+            continue
         # A rollout staged before its config recorded the pointer key is still
         # known by the live rollout_rs pointer that targets it.
         staged = (feature_run_publish_pointer_key(config) or "").startswith(
             ROLLOUT_POINTER_PREFIX
         ) or run_id in rollout
-        if accepts(config) and not (staged and run_id not in released):
-            return _read(run_id, lambda: uow.feature_runs.get_run(run_id))
+        if staged:
+            run_market = feature_run_market(config)
+            is_released = run_id in released_global or (
+                run_market is not None and run_id in released_by_market.get(run_market, ())
+            )
+            if not is_released:
+                continue
+        return _read(run_id, lambda: uow.feature_runs.get_run(run_id))
     return None
 
 

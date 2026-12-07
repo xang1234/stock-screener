@@ -68,10 +68,10 @@ Each market publishes its own feature run under `latest_published_market:<MARKET
 2. the global pointer, when its run is that market's run;
 3. the newest published run that is that market's run.
 
-"That market's run" is a run whose universe kind is `market` or unrecorded and whose market is that
-market or unrecorded. A run of another market never answers, and neither does a run of another
-universe kind (`custom`, or the legacy `all`) or a staged RS rollout run (published under
-`rollout_rs:*` and not yet released by a public pointer).
+"That market's run" is a run whose universe kind is `market`, legacy `all`, or unrecorded and whose
+market is that market or unrecorded. A run of another market never answers, and neither does a
+custom or subset run (`custom`, `exchange`, `index`, `test`) or a staged RS rollout run (published
+under `rollout_rs:*` and not yet released by that market's or the global public pointer).
 
 | Tool | Which run |
 |------|-----------|

@@ -50,6 +50,7 @@ class JsonRpcError(Exception):
 
 
 Framing = Literal["auto", "ndjson", "content-length"]
+_HEADER_PREFIXES = (b"content-length:", b"content-type:")
 
 
 class StdioTransport:
@@ -57,8 +58,9 @@ class StdioTransport:
 
     Standard MCP clients send one JSON message per line (NDJSON). Older callers
     frame each message with a ``Content-Length`` header. With ``framing="auto"``
-    the first message decides: a line that opens with ``{`` or ``[`` is NDJSON,
-    anything else is a header. Replies use the framing the client chose.
+    the first message decides: a ``Content-Length:`` or ``Content-Type:`` header
+    selects ``content-length``, and everything else stays ``ndjson``. Replies use
+    the framing the client chose.
     """
 
     def __init__(self, instream=None, outstream=None, framing: Framing = "auto") -> None:
@@ -76,7 +78,8 @@ class StdioTransport:
 
         if self._detect:
             self._detect = False
-            self._framing = "ndjson" if line.lstrip()[:1] in (b"{", b"[") else "content-length"
+            head = line.lstrip().lower()
+            self._framing = "content-length" if head.startswith(_HEADER_PREFIXES) else "ndjson"
 
         if self._framing == "ndjson":
             return self._decode(line)
@@ -85,7 +88,10 @@ class StdioTransport:
     def _read_content_length_body(self, line: bytes) -> Any:
         headers: dict[str, str] = {}
         while line not in (b"\r\n", b"\n"):
-            decoded = line.decode("utf-8").strip()
+            try:
+                decoded = line.decode("utf-8").strip()
+            except UnicodeDecodeError as exc:
+                raise JsonRpcError(-32700, f"Malformed header encoding: {exc}") from exc
             if ":" not in decoded:
                 raise JsonRpcError(-32700, "Malformed header line")
             name, value = decoded.split(":", 1)
@@ -98,6 +104,8 @@ class StdioTransport:
             content_length = int(headers["content-length"])
         except (KeyError, ValueError) as exc:
             raise JsonRpcError(-32700, "Missing or invalid Content-Length header") from exc
+        if content_length < 0:
+            raise JsonRpcError(-32700, "Missing or invalid Content-Length header")
 
         body = self._instream.read(content_length)
         if len(body) != content_length:
@@ -107,7 +115,7 @@ class StdioTransport:
     @staticmethod
     def _decode(raw: bytes) -> Any:
         try:
-            return json.loads(raw)
+            return json.loads(raw.decode("utf-8-sig"))
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise JsonRpcError(-32700, f"Failed to decode JSON payload: {exc}") from exc
 
@@ -219,13 +227,20 @@ class MarketCopilotMcpServer:
 def main() -> None:
     """Run the stdio MCP server."""
 
-    # The stdio process never runs the FastAPI lifespan and is not a Celery
-    # worker, so nothing else builds the process-scoped runtime services. Tools
-    # that resolve a service - group_rankings and market_calendar_status among
-    # them - fail with "RuntimeServices are not initialized" without this call.
-    initialize_process_runtime_services(session_factory=SessionLocal)
-    service = MarketCopilotService(SessionLocal, settings)
-    MarketCopilotMcpServer(service).serve_forever()
+    original_stdout = sys.stdout
+    protocol_out = getattr(original_stdout, "buffer", None)
+    sys.stdout = sys.stderr
+    try:
+        # The stdio process never runs the FastAPI lifespan and is not a Celery
+        # worker, so nothing else builds the process-scoped runtime services. Tools
+        # that resolve a service - group_rankings and market_calendar_status among
+        # them - fail with "RuntimeServices are not initialized" without this call.
+        initialize_process_runtime_services(session_factory=SessionLocal)
+        service = MarketCopilotService(SessionLocal, settings)
+        transport = StdioTransport(outstream=protocol_out)
+        MarketCopilotMcpServer(service, transport=transport).serve_forever()
+    finally:
+        sys.stdout = original_stdout
 
 
 if __name__ == "__main__":

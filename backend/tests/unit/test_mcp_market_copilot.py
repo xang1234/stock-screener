@@ -293,20 +293,23 @@ def test_list_watchlists_returns_each_watchlist_with_its_item_count(session_fact
     ]
 
 
-def test_list_watchlists_reads_any_number_of_watchlists_in_two_queries():
+def test_list_watchlists_reads_any_number_of_watchlists_in_constant_queries():
     factory, engine = create_mcp_test_session_factory()
     seed_market_copilot_data(factory)
+    service = MarketCopilotService(factory, SimpleNamespace(mcp_watchlist_writes_enabled=False))
+
+    with count_queries(engine) as small:
+        small_payload = _tool_payload(service.call_tool("list_watchlists", {}))
     with factory() as db:
         db.add_all(UserWatchlist(id=10 + n, name=f"List {n}", position=5) for n in range(8))
         db.commit()
-    service = MarketCopilotService(factory, SimpleNamespace(mcp_watchlist_writes_enabled=False))
-
-    with count_queries(engine) as counter:
-        payload = _tool_payload(service.call_tool("list_watchlists", {}))
+    with count_queries(engine) as large:
+        large_payload = _tool_payload(service.call_tool("list_watchlists", {}))
     engine.dispose()
 
-    assert len(payload["watchlists"]) == 10
-    assert counter["count"] == 2
+    assert len(small_payload["watchlists"]) == 2
+    assert len(large_payload["watchlists"]) == 10
+    assert large["count"] == small["count"] <= 2
 
 
 def test_list_watchlists_without_watchlists_says_how_to_start(session_factory, read_only_service):
