@@ -110,6 +110,32 @@ async def test_serve_passes_its_options_to_uvicorn_and_allowed_hosts_restrict_ho
     assert origins == {"https://stocks.example.com": 200, "https://evil.example.com": 403}
 
 
+async def test_health_stays_reachable_from_loopback_when_allowed_host_restricts_mcp(monkeypatch):
+    served = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, **options: served.update(app=app, **options))
+
+    assert cli.main(["serve", "--host", "0.0.0.0", "--allowed-host", "stocks.example.com"]) == 0
+
+    async with asgi_client(served["app"], host="127.0.0.1:8000") as client:
+        health = await client.get("/health")
+        mcp_local = await client.post("/mcp", json=INITIALIZE, headers=HEADERS)
+    assert health.status_code == 200
+    assert mcp_local.status_code == 421
+
+
+async def test_serve_sse_response_flag_streams_events(monkeypatch):
+    served = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, **options: served.update(app=app, **options))
+
+    assert cli.main(["serve", "--sse-response"]) == 0
+
+    async with asgi_client(served["app"]) as client:
+        response = await client.post("/mcp", json=INITIALIZE, headers=HEADERS)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert '"serverInfo"' in response.text
+
+
 @pytest.fixture
 def live_server():
     config = uvicorn.Config(server.create_http_app(), host="127.0.0.1", port=0, log_level="warning")

@@ -284,7 +284,7 @@ async def test_prompts_name_only_real_tools_and_point_at_the_skill():
     }
     assert "brief for the HK market" in brief_text
     assert _backticked_names(brief_text) == {"market_overview", "what_changed", "group_rankings", "describe_fields"}
-    assert brief_text.endswith(server.CLOSING_INSTRUCTIONS)
+    assert "as_of_date" in brief_text and "not investment advice" in brief_text
     named = _backticked_names(watchlist_text) | _backticked_names(candidates_text) | _backticked_names(brief_text)
     assert sorted(named - tools) == []
     assert "stockscreen://skill" in watchlist_text

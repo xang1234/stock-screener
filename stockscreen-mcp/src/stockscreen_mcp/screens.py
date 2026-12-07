@@ -356,6 +356,8 @@ def search_rows(entries: list[dict[str, Any]], query: str) -> list[dict[str, Any
     """Entries whose symbol or company_name match query, best first: by tier, then rs_rating and
     market_cap_usd descending with nulls last, then symbol."""
     query = query.strip()
+    if not query:
+        return []
     ranked = []
     for entry in entries:
         tier = _search_tier(entry, query)

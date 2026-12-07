@@ -205,6 +205,24 @@ def _positive_int(text: str) -> int:
     return value
 
 
+def _port(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a whole number") from None
+    if not 1 <= value <= 65535:
+        raise argparse.ArgumentTypeError("must be between 1 and 65535")
+    return value
+
+
+def _endpoint_path(text: str) -> str:
+    if not text.startswith("/"):
+        raise argparse.ArgumentTypeError("must start with '/'")
+    if text == "/health":
+        raise argparse.ArgumentTypeError("'/health' is reserved for the health check")
+    return text
+
+
 def _serve(args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -240,8 +258,8 @@ def _parser() -> argparse.ArgumentParser:
     )
     serve = commands.add_parser("serve", help="Run the MCP server over stateless Streamable HTTP.")
     serve.add_argument("--host", default="127.0.0.1", help="Address to bind (default: 127.0.0.1).")
-    serve.add_argument("--port", type=_positive_int, default=8000, help="Port to bind (default: 8000).")
-    serve.add_argument("--path", default="/mcp", help="Endpoint path (default: /mcp).")
+    serve.add_argument("--port", type=_port, default=8000, help="Port to bind (default: 8000).")
+    serve.add_argument("--path", type=_endpoint_path, default="/mcp", help="Endpoint path (default: /mcp).")
     responses = serve.add_mutually_exclusive_group()
     responses.add_argument(
         "--json-response", dest="json_response", action="store_true", default=True,

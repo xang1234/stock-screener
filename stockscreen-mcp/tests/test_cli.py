@@ -495,6 +495,10 @@ def test_unreachable_data_is_one_line_and_exits_1(fake_publish, capsys):
         ["screen", "--tradingview", "minervini"],
         ["screen", "--json"],
         ["serve", "--port", "many"],
+        ["serve", "--port", "0"],
+        ["serve", "--port", "65536"],
+        ["serve", "--path", "mcp"],
+        ["serve", "--path", "/health"],
         ["serve", "--json-response", "--sse-response"],
     ],
 )

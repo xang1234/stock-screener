@@ -255,6 +255,7 @@ SEARCH_ENTRIES = [
         ("holdings", ["ASAP", "0700.HK"]),
         ("motor corp", ["7203.T"]),
         ("nothing like it", []),
+        ("   ", []),
     ],
 )
 def test_search_ranks_exact_tickers_then_prefixes_then_names_then_substrings(query, expected):

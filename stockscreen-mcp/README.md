@@ -38,7 +38,7 @@ uvx stockscreen-mcp screen minervini --tradingview        # save a TradingView w
 - "How healthy is the US market right now? Exposure, distribution days, breadth."
 - "What are the leading industry groups this week, and which groups moved up the most?"
 - "Tell me everything the scan knows about NVDA, and which screens it passes."
-- "Find Toyota and Tencent, then compare their RS, stage and growth side by side."
+- "Find Tencent and Alibaba, then compare their RS, stage and growth side by side."
 - "Which US stocks pass both the Minervini and CANSLIM screens? And which pass either?"
 - "Find Hong Kong stocks with RS above 90, in stage 2, with quarterly EPS growth over 25%."
 - "Check my watchlist of NVDA, AMD and TSLA against the screens. Which rules does each one fail, and which are one rule away from passing?"

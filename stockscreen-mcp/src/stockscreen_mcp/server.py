@@ -126,7 +126,6 @@ COMPARE_FIELDS = (
     "week_52_high_distance", "market_cap_usd", "adv_usd", "se_pattern_primary", "se_setup_ready", "se_pivot_price",
     "se_distance_to_pivot_pct", "action_state",
 )
-# What get_stock's missing_key_fields checks, the fields most answers lean on.
 KEY_STOCK_FIELDS = (
     "rs_rating", "rs_rating_3m", "stage", "composite_score", "minervini_score", "canslim_score", "ibd_industry_group",
     "ibd_group_rank", "eps_growth_qq", "sales_growth_qq", "growth_metric_basis", "se_pattern_primary",
@@ -346,7 +345,7 @@ def list_markets() -> MarketsResult:
     Each market returns its code (pass it as `market` to the other tools), name, as_of_date (the
     trading day the data covers), status ("current"; "late" if it is behind its latest completed
     session or its next update is over a day overdue; or "unknown"), and features: which of "scan"
-    (run_screen, get_stock, list_screens, audit_stocks), "breadth" (market_overview breadth), "groups"
+    (run_screen, search_stocks, get_stock, compare_stocks, list_screens, audit_stocks), "breadth" (market_overview breadth), "groups"
     (group_rankings) and "track_record" (screen_track_record) are published for it. unavailable_markets
     lists markets that failed this publish. Takes no arguments. Results are cached for up to 10 minutes;
     markets are published after their close by two scheduled runs, one for Asia and one for US/Europe.
@@ -455,9 +454,7 @@ def describe_fields(
         raise ToolError(f"Unknown group {group!r}. Groups: {', '.join(groups)}.")
     for name in fields or []:
         if name not in known:
-            close = difflib.get_close_matches(name, list(known), n=5)
-            hint = f" Did you mean: {', '.join(close)}?" if close else ""
-            raise ToolError(f"Unknown field {name!r}.{hint}")
+            raise _unknown_field(name, list(known))
     scan, rows = data.scan(market)
     names = fields or [name for name in known if name not in HIDDEN_STOCK_FIELDS]
     return {
@@ -531,7 +528,6 @@ def match_screen(
     for field, known in checks:
         if field not in known:
             raise _unknown_field(field, sorted(known))
-    # Each preset's whole expression (groups included), joined by `match`, AND every custom filter.
     custom = {"required": {"match": "all", "conditions": filters_to_conditions(filter_dicts)}, "groups": []}
     join = any if match == "any" else all
     matches = [
@@ -671,7 +667,10 @@ def search_stocks(
         raise ToolError("query is blank; pass a ticker or part of a company name.")
     if market is None:
         markets = data.manifest()["markets"]
-        codes = [code for code, entry in sorted(markets.items()) if entry.get("features", {}).get("scan")]
+        codes = [
+            code for code, entry in sorted(markets.items())
+            if entry.get("features", {}).get("scan") and entry.get("pages", {}).get("scan")
+        ]
     else:
         codes = [market.strip().upper()]
     found = []
@@ -693,7 +692,7 @@ def search_stocks(
     size = _response_chars(result)
     if size > MAX_RESPONSE_CHARS:
         raise ToolError(
-            f"{limit} matches would return {size:,} characters; the limit is {MAX_RESPONSE_CHARS:,}. Pass a lower `limit`."
+            f"{len(result['matches'])} matches would return {size:,} characters; the limit is {MAX_RESPONSE_CHARS:,}. Pass a lower `limit`."
         )
     return result
 
@@ -1215,6 +1214,10 @@ def create_http_app(
     Without transport_security, a loopback `host` accepts only local Host and Origin headers, against DNS
     rebinding, and any other `host` accepts every name, as a server behind a reverse proxy must.
     """
+    if not path.startswith("/"):
+        raise ValueError("path must start with '/'")
+    if path == "/health":
+        raise ValueError("path cannot be '/health', which is reserved for the health check")
     return mcp.streamable_http_app(
         streamable_http_path=path, json_response=json_response, stateless_http=stateless_http,
         transport_security=transport_security, host=host,
