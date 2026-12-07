@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 from collections.abc import Callable
@@ -29,7 +30,13 @@ class AtomicDirectoryPublisher:
         validate: Callable[[Path], object] | None = None,
         clean: bool = True,
     ) -> ResultT:
-        target = Path(destination)
+        # abspath, not resolve(): normalize "." and ".." without following a
+        # symlinked destination, which is replaced as a link.
+        target = Path(os.path.abspath(destination))
+        if Path.cwd().is_relative_to(target.parent.resolve() / target.name):
+            raise ValueError(
+                f"Cannot atomically replace {target}: it holds the working directory"
+            )
         target.parent.mkdir(parents=True, exist_ok=True)
         stage = Path(
             tempfile.mkdtemp(
