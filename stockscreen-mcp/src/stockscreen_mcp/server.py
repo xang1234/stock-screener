@@ -16,7 +16,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .data import HEAVY_FIELDS, StaticData
+from .data import HEAVY_FIELDS, SEARCH_FIELDS, StaticData
 from .history import TRACKED_FIELDS, History, diff, pick_sessions
 from .screens import (
     evaluate_expression,
@@ -25,6 +25,7 @@ from .screens import (
     filters_to_conditions,
     preset_requires_opportunity_state,
     row_value,
+    search_rows,
     sort_rows,
 )
 
@@ -89,6 +90,13 @@ GROUP_STOCK_FIELDS = (
 SNAPSHOT_FIELDS = (
     "company_name", "current_price", "price_change_1d", "rs_rating", "rs_rating_3m", "stage", "composite_score",
     "ibd_industry_group", "ibd_group_rank",
+)
+COMPARE_FIELDS = (
+    "company_name", "current_price", "currency", "price_change_1d", "perf_week", "perf_month", "rs_rating",
+    "rs_rating_1m", "rs_rating_3m", "rs_rating_12m", "stage", "composite_score", "minervini_score", "canslim_score",
+    "ibd_industry_group", "ibd_group_rank", "eps_growth_qq", "sales_growth_qq", "growth_metric_basis",
+    "week_52_high_distance", "market_cap_usd", "adv_usd", "se_pattern_primary", "se_setup_ready", "se_pivot_price",
+    "se_distance_to_pivot_pct", "action_state",
 )
 # Claude Code truncates tool results past 25,000 tokens by default, which is about 77,500 to 82,000 characters of
 # numeric indent-2 JSON at 3.1 to 3.28 characters per token (cl100k estimates). The worst 50-symbol audit summary
@@ -236,13 +244,17 @@ class ScreenResult:
         return len(self.rows)
 
 
+def _finite(value: Any) -> Any:
+    """None for inf/NaN (e.g. listing_aware_volume), which are not valid JSON."""
+    return None if isinstance(value, float) and not math.isfinite(value) else value
+
+
 def _pick(row: dict[str, Any], fields: tuple[str, ...] | list[str]) -> dict[str, Any]:
     picked = {}
     for field in fields:
-        value = row_value(row, field)
-        if value is None or (isinstance(value, float) and not math.isfinite(value)):
-            continue  # inf/NaN (e.g. listing_aware_volume) are not valid JSON
-        picked[field] = value
+        value = _finite(row_value(row, field))
+        if value is not None:
+            picked[field] = value
     return picked
 
 
@@ -572,9 +584,113 @@ def get_stock(
     row = next((r for r in rows if str(r.get("symbol", "")).upper() == wanted), None)
     if row is None:
         raise ToolError(f"{wanted} not found in the {market.upper()} scan. Check the symbol and market.")
-    passes = [p["id"] for p in _visible_presets(market, scan) if evaluate_expression(row, p["filter_expression"])]
     stock = {k: v for k, v in row.items() if k not in HIDDEN_STOCK_FIELDS and v is not None}
-    return {**stock, "as_of_date": scan.get("as_of_date"), "passes_screens": passes}
+    return {**stock, "as_of_date": scan.get("as_of_date"), "passes_screens": _passes(market, scan, row)}
+
+
+def _passes(market: str, scan: dict[str, Any], row: dict[str, Any]) -> list[str]:
+    return [p["id"] for p in _visible_presets(market, scan) if evaluate_expression(row, p["filter_expression"])]
+
+
+@mcp.tool(annotations=READ_ONLY)
+def search_stocks(
+    query: Annotated[str, Field(
+        min_length=1, description="Ticker or company name, or part of one, e.g. NVDA, 700, Toyota, semicon.",
+    )],
+    market: Annotated[str | None, Field(
+        description="Market code to search, e.g. US or HK; defaults to every market with a published scan.",
+    )] = None,
+    limit: Annotated[int, Field(ge=1, le=50, description="Matches to return; total_matches counts all.")] = 20,
+) -> dict[str, Any]:
+    """Find stocks by ticker or company name when you do not know the exact symbol or market.
+
+    Use it before get_stock, compare_stocks or audit_stocks when the user names a company, a ticker
+    without its exchange suffix (SAP for SAP.DE, 7203 for 7203.T, 700 for 0700.HK), or no market.
+
+    Matches rank exact tickers first, then ticker prefixes, then company names that start a word
+    with the query, then any substring; ties go to the higher rs_rating, then market_cap_usd. Each
+    match carries its market and that market's as_of_date, so pass both on to the other tools.
+    rs_rating is a percentile within its own market and does not compare across markets.
+    """
+    text = query.strip()
+    if not text:
+        raise ToolError("query is blank; pass a ticker or part of a company name.")
+    if market is None:
+        markets = data.manifest()["markets"]
+        codes = [code for code, entry in sorted(markets.items()) if entry.get("features", {}).get("scan")]
+    else:
+        codes = [market.strip().upper()]
+    found = []
+    for code in codes:
+        as_of_date, entries = data.search_index(code)
+        found += [
+            {"market": code, "as_of_date": as_of_date, **_pick(entry, SEARCH_FIELDS)}
+            for entry in search_rows(entries, text)
+        ]
+    # ponytail: ranks the merged matches again, which is cheap since only matches are left.
+    ranked = search_rows(found, text) if len(codes) > 1 else found
+    result = {
+        "query": text,
+        "markets_searched": codes,
+        "total_matches": len(ranked),
+        "truncated": len(ranked) > limit,
+        "matches": ranked[:limit],
+    }
+    size = _response_chars(result)
+    if size > MAX_RESPONSE_CHARS:
+        raise ToolError(
+            f"{limit} matches would return {size:,} characters; the limit is {MAX_RESPONSE_CHARS:,}. Pass a lower `limit`."
+        )
+    return result
+
+
+@mcp.tool(annotations=READ_ONLY)
+def compare_stocks(
+    symbols: Annotated[list[str], Field(
+        min_length=1, max_length=25, description="Tickers to line up side by side in this market, e.g. NVDA, AMD.",
+    )],
+    market: Market = "US",
+    fields: Annotated[list[str] | None, Field(
+        min_length=1,
+        description="Fields to compare, in order; defaults to price, moves, RS, stage, scores, group, growth, size, "
+        "liquidity and setup fields.",
+    )] = None,
+) -> dict[str, Any]:
+    """Line up several stocks in one market on the same fields, with the preset screens each passes.
+
+    Use it to compare candidates or holdings field by field. Use get_stock for every field on one
+    symbol and audit_stocks for near misses against the screens.
+
+    Each stock returns values, with every chosen field in order and null where the row has no value,
+    and passes_screens in list_screens order. fields echoes the chosen fields. Symbols absent from the
+    market's scan are listed in not_found. Responses over 80,000 characters are refused.
+    """
+    chosen = _public_fields(fields) if fields else list(COMPARE_FIELDS)
+    scan, rows = data.scan(market)
+    by_symbol = {str(r.get("symbol", "")).upper(): r for r in rows}
+    requested = list(dict.fromkeys(s.strip().upper() for s in symbols))
+    stocks = [
+        {
+            "symbol": row["symbol"],
+            "values": {field: _finite(row_value(row, field)) for field in chosen},
+            "passes_screens": _passes(market, scan, row),
+        }
+        for row in (by_symbol[s] for s in requested if s in by_symbol)
+    ]
+    result = {
+        "market": market.upper(),
+        "as_of_date": scan.get("as_of_date"),
+        "fields": chosen,
+        "stocks": stocks,
+        "not_found": [s for s in requested if s not in by_symbol],
+    }
+    size = _response_chars(result)
+    if size > MAX_RESPONSE_CHARS:
+        raise ToolError(
+            f"{len(stocks)} symbols over {len(chosen)} fields would return {size:,} characters; the limit is "
+            f"{MAX_RESPONSE_CHARS:,}. Pass fewer symbols or fewer `fields`."
+        )
+    return result
 
 
 def _near_miss(rule: dict[str, Any]) -> str:

@@ -4,7 +4,7 @@ import urllib.error
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
-from stockscreen_mcp.data import MANIFEST_TTL_SECONDS, StaticData
+from stockscreen_mcp.data import MANIFEST_TTL_SECONDS, SEARCH_FIELDS, StaticData
 
 from conftest import BASE
 
@@ -145,3 +145,51 @@ def test_network_errors_become_tool_errors(clock):
 
     with pytest.raises(ToolError, match="Could not reach the published data"):
         StaticData(base_url=BASE, fetch=offline, clock=clock).manifest()
+
+
+def chunk_fetches(fake_publish, code):
+    return sum(url.endswith(f"markets/{code}/scan/chunks/chunk-0001.json") for url in fake_publish.calls)
+
+
+def test_search_index_cuts_every_row_to_the_search_fields(static_data):
+    as_of_date, entries = static_data.search_index(" hk")
+
+    assert as_of_date == "2026-10-09"
+    assert [entry["symbol"] for entry in entries] == ["AAA", "BBB", "CCC", "DDD", "EEE"]
+    assert all(set(entry) == set(SEARCH_FIELDS) for entry in entries)
+    assert entries[0]["rs_rating"] == 95
+
+
+def test_searching_other_markets_neither_evicts_nor_keeps_full_rows(static_data, fake_publish):
+    static_data.scan("US")
+    static_data.scan("AU")
+
+    static_data.search_index("HK")
+    static_data.scan("US")
+    static_data.scan("AU")
+    assert (chunk_fetches(fake_publish, "us"), chunk_fetches(fake_publish, "au")) == (1, 1)
+
+    static_data.scan("HK")  # the index kept only its own cut of the rows
+    assert chunk_fetches(fake_publish, "hk") == 2
+
+
+def test_a_search_index_reuses_cached_full_rows_and_itself(static_data, fake_publish):
+    static_data.scan("US")
+    static_data.search_index("US")
+    static_data.search_index("HK")
+    static_data.search_index("HK")
+
+    assert (chunk_fetches(fake_publish, "us"), chunk_fetches(fake_publish, "hk")) == (1, 1)
+
+
+def test_a_search_index_is_rebuilt_for_a_new_publish(static_data, fake_publish, clock):
+    static_data.search_index("US")
+    fake_publish.republish("g/2/")
+    clock.now += MANIFEST_TTL_SECONDS + 1
+
+    static_data.search_index("US")
+
+    assert [u for u in fake_publish.calls if "/chunks/" in u] == [
+        BASE + "g/1/markets/us/scan/chunks/chunk-0001.json",
+        BASE + "g/2/markets/us/scan/chunks/chunk-0001.json",
+    ]

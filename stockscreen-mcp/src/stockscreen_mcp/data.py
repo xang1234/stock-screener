@@ -18,6 +18,7 @@ from typing import Any
 from mcp.server.mcpserver.exceptions import ToolError
 
 from . import __version__
+from .screens import row_value
 
 DEFAULT_BASE_URL = "https://xang1234.github.io/stock-screener/static-data/"
 # GitHub Pages serves the data with Cache-Control: max-age=600.
@@ -27,6 +28,11 @@ HEAVY_FIELDS = frozenset({"price_sparkline_data", "rs_sparkline_data", "field_av
 # ponytail: pruned US rows are ~100 MB as Python objects (more while a chunk is parsed),
 # so keep only the most recently used markets' files; raise it or switch to columnar rows.
 MAX_CACHED_MARKETS = 2
+# What search_stocks returns per match; a market's search index holds only these, so it stays small.
+SEARCH_FIELDS = (
+    "symbol", "company_name", "exchange", "currency", "current_price", "rs_rating", "stage", "ibd_industry_group",
+    "ibd_group_rank", "market_cap_usd",
+)
 
 
 def fetch_json(url: str) -> Any:
@@ -70,6 +76,8 @@ class StaticData:
         self._manifest_at = 0.0
         self._cache: dict[tuple[str, str], Any] = {}
         self._recent_markets: OrderedDict[str, None] = OrderedDict()
+        # Apart from _cache, so searching every market never evicts the full rows of the recent ones.
+        self._search: dict[tuple[str, str], tuple[str | None, list[dict[str, Any]]]] = {}
 
     def _get(self, path: str) -> Any:
         url = self.base_url + path
@@ -92,6 +100,7 @@ class StaticData:
                 self._manifest, self._manifest_at = manifest, self._clock()
                 root = manifest["data_root"]
                 self._cache = {k: v for k, v in self._cache.items() if k[0] == root}
+                self._search = {k: v for k, v in self._search.items() if k[0] == root}
             return self._manifest
 
     def market(self, code: str) -> dict[str, Any]:
@@ -122,18 +131,22 @@ class StaticData:
         if root == self.manifest()["data_root"]:
             self._cache[key] = value
 
-    def _load(self, path: str, root: str, *, cache: bool = True) -> Any:
-        """One file of the publish under `root` (pinned for the whole load)."""
-        key = (root, path)
-        self._touch_market(path)
-        if key in self._cache:
-            return self._cache[key]
+    def _read(self, path: str, root: str) -> Any:
+        """One file of the publish under `root` (pinned for the whole load), uncached and unpruned."""
         try:
-            value = prune(self._get(root + path))
+            return self._get(root + path)
         except urllib.error.HTTPError as exc:
             if exc.code == 404 and self.manifest(refresh=True)["data_root"] != root:
                 raise _GenerationReplaced from exc
             raise ToolError(f"Published file {root}{path} is unavailable ({exc.code}).") from exc
+
+    def _load(self, path: str, root: str, *, cache: bool = True) -> Any:
+        """One file of the publish under `root`, pruned, marking its market recently used."""
+        key = (root, path)
+        self._touch_market(path)
+        if key in self._cache:
+            return self._cache[key]
+        value = prune(self._read(path, root))
         if cache:
             self._store(root, key, value)
         return value
@@ -168,16 +181,25 @@ class StaticData:
     def page_entry(self, code: str, page: str) -> dict[str, Any] | None:
         return self.market(code).get("pages", {}).get(page)
 
+    def _scan_path(self, code: str) -> str:
+        entry = self.page_entry(code, "scan")
+        if entry is None:
+            raise ToolError(f"Scan results are not published for {code.strip().upper()}.")
+        return entry["path"]
+
+    @staticmethod
+    def _rows_key(root: str, scan_path: str) -> tuple[str, str]:
+        # Lives under the market's prefix so eviction drops it with the market's files.
+        return root, scan_path.rsplit("/", 1)[0] + "/rows"
+
     def scan(self, code: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """The scan manifest and every row, initial rows and chunks merged by symbol."""
-        if self.page_entry(code, "scan") is None:
-            raise ToolError(f"Scan results are not published for {code.upper()}.")
+        self._scan_path(code)
 
         def load_all(root: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-            scan_path = self.page_entry(code, "scan")["path"]
+            scan_path = self._scan_path(code)
             scan = self._load(scan_path, root)
-            # Lives under the market's prefix so eviction drops it with the market's files.
-            key = (root, scan_path.rsplit("/", 1)[0] + "/rows")
+            key = self._rows_key(root, scan_path)
             if key in self._cache:
                 return scan, self._cache[key]
             merged = {row["symbol"]: row for row in scan.get("initial_rows", [])}
@@ -189,3 +211,34 @@ class StaticData:
             return scan, rows
 
         return self._retrying(load_all)
+
+    def search_index(self, code: str) -> tuple[str | None, list[dict[str, Any]]]:
+        """A market's as_of_date and every scan row cut to SEARCH_FIELDS, read from the cached full rows when
+        they are there, else streamed chunk by chunk without caching the full rows or marking the market used."""
+        self._scan_path(code)
+
+        def load_index(root: str) -> tuple[str | None, list[dict[str, Any]]]:
+            key = (root, f"search/{code.strip().upper()}")
+            if key in self._search:
+                return self._search[key]
+            scan_path = self._scan_path(code)
+            scan = self._cache.get((root, scan_path)) or self._read(scan_path, root)
+            rows = self._cache.get(self._rows_key(root, scan_path))
+            if rows is None:
+                merged = {row["symbol"]: _search_entry(row) for row in scan.get("initial_rows", [])}
+                for chunk in scan.get("chunks", []):
+                    for row in self._read(chunk["path"], root)["rows"]:
+                        merged[row["symbol"]] = _search_entry(row)
+                entries = list(merged.values())
+            else:
+                entries = [_search_entry(row) for row in rows]
+            index = (scan.get("as_of_date"), entries)
+            if root == self.manifest()["data_root"]:
+                self._search[key] = index
+            return index
+
+        return self._retrying(load_index)
+
+
+def _search_entry(row: dict[str, Any]) -> dict[str, Any]:
+    return {field: row_value(row, field) for field in SEARCH_FIELDS}

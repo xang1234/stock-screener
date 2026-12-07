@@ -35,7 +35,7 @@ async def test_every_tool_is_listed_as_read_only():
 
     assert set(tools) == {
         "list_markets", "list_screens", "run_screen", "get_stock", "audit_stocks", "market_overview",
-        "group_rankings", "screen_track_record", "describe_fields", "what_changed",
+        "group_rankings", "screen_track_record", "describe_fields", "what_changed", "search_stocks", "compare_stocks",
     }
     for tool in tools.values():
         assert tool.annotations.read_only_hint is True
@@ -741,3 +741,89 @@ async def test_track_record_note_mentions_every_field_it_returns(fake_publish):
     assert set(server.TRACK_RECORD_STATS) <= row.keys()
     words = set(re.findall(r"\w+", result["how_to_read"]))
     assert (result.keys() - {"market", "how_to_read"}) | row.keys() <= words
+
+
+AAA_SEARCH = {
+    "symbol": "AAA", "company_name": "AAA Corp", "exchange": "XNAS", "current_price": 10.0, "rs_rating": 95,
+    "stage": 2, "ibd_industry_group": "Semiconductors", "ibd_group_rank": 3,
+}
+
+
+async def test_search_stocks_looks_in_every_scanned_market_by_default():
+    result = await call("search_stocks", query="aaa")
+
+    assert result == {
+        "query": "aaa",
+        "markets_searched": ["AU", "HK", "US"],
+        "total_matches": 3,
+        "truncated": False,
+        "matches": [
+            {"market": code, "as_of_date": "2026-10-09", **AAA_SEARCH} for code in ("AU", "HK", "US")
+        ],
+    }
+
+
+async def test_search_stocks_in_one_market_ranks_names_by_rs_and_says_when_it_cuts():
+    result = await call("search_stocks", query=" corp ", market="us", limit=2)
+
+    assert (result["query"], result["markets_searched"]) == ("corp", ["US"])
+    assert (result["total_matches"], result["truncated"]) == (5, True)
+    assert [m["symbol"] for m in result["matches"]] == ["CCC", "AAA"]
+
+
+async def test_search_stocks_skips_markets_without_a_scan(fake_publish):
+    del fake_publish.manifest["markets"]["AU"]["pages"]["scan"]
+    fake_publish.manifest["markets"]["AU"]["features"]["scan"] = False
+
+    assert (await call("search_stocks", query="aaa"))["markets_searched"] == ["HK", "US"]
+
+
+async def test_search_stocks_rejects_a_blank_query_and_an_unknown_market():
+    assert "query is blank" in await call_error("search_stocks", query="   ")
+    assert "Unknown market 'ZZ'" in await call_error("search_stocks", query="aaa", market="zz")
+
+
+async def test_compare_stocks_lines_up_the_default_fields_in_caller_order():
+    result = await call("compare_stocks", symbols=["ccc", " AAA ", "zzz", "aaa"])
+
+    assert (result["market"], result["as_of_date"]) == ("US", "2026-10-09")
+    assert result["fields"] == list(server.COMPARE_FIELDS)
+    assert [s["symbol"] for s in result["stocks"]] == ["CCC", "AAA"]
+    assert result["not_found"] == ["ZZZ"]
+    ccc, aaa = result["stocks"]
+    assert list(aaa["values"]) == list(server.COMPARE_FIELDS)
+    assert (aaa["values"]["rs_rating"], aaa["values"]["eps_growth_qq"], aaa["values"]["perf_month"]) == (95, 40.0, None)
+    assert aaa["passes_screens"] == ["minervini", "correction_survivors", "se_cup_handle"]
+    assert (ccc["values"]["stage"], ccc["passes_screens"]) == (3, [])
+
+
+async def test_compare_stocks_returns_the_chosen_fields_and_nulls_non_finite_numbers(use_fake_data):
+    _, rows = use_fake_data.scan("US")
+    next(r for r in rows if r["symbol"] == "AAA")["current_price"] = float("nan")
+
+    result = await call("compare_stocks", symbols=["AAA"], fields=["stage", "current_price", "price", "stage"])
+
+    assert result["fields"] == ["stage", "current_price", "price"]
+    assert result["stocks"][0]["values"] == {"stage": 2, "current_price": None, "price": None}
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        ({"symbols": ["AAA"], "fields": ["rs_ratng"]}, "Unknown field 'rs_ratng'. Did you mean: rs_rating"),
+        ({"symbols": ["AAA"], "fields": ["data_status"]}, "'data_status' is not returned by the tools"),
+        ({"symbols": ["AAA"], "fields": ["rs_sparkline_data"]}, "'rs_sparkline_data' is not returned by the tools"),
+        ({"symbols": []}, "symbols"),
+        ({"symbols": [f"S{i}" for i in range(26)]}, "symbols"),
+    ],
+)
+async def test_compare_stocks_refuses_bad_fields_and_symbol_lists(arguments, message):
+    assert message in await call_error("compare_stocks", **arguments)
+
+
+async def test_compare_stocks_refuses_a_response_too_large_for_the_client(monkeypatch):
+    monkeypatch.setattr(server, "MAX_RESPONSE_CHARS", 300)
+
+    message = await call_error("compare_stocks", symbols=["AAA", "BBB"])
+
+    assert message.endswith("Pass fewer symbols or fewer `fields`.")

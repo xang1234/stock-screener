@@ -331,3 +331,38 @@ def sort_rows(
         return _compare_values(left.get("symbol"), right.get("symbol"))
 
     return sorted(rows, key=functools.cmp_to_key(compare))
+
+
+def _search_tier(entry: dict[str, Any], query: str) -> int | None:
+    """0 exact ticker, 1 ticker prefix, 2 name prefix or word prefix, 3 substring, None no match."""
+    symbol = str(entry.get("symbol") or "").upper()
+    name = str(entry.get("company_name") or "").casefold()
+    wanted, folded = query.upper(), query.casefold()
+    base = symbol.partition(".")[0]
+    # HK codes drop leading zeros in common use: 700 is 0700.HK.
+    same_number = base.isdigit() and wanted.isdigit() and base.lstrip("0") == wanted.lstrip("0")
+    if wanted in (symbol, base) or same_number:
+        return 0
+    if symbol.startswith(wanted):
+        return 1
+    if re.search(r"(?:^|\W)" + re.escape(folded), name):
+        return 2
+    if wanted in symbol or folded in name:
+        return 3
+    return None
+
+
+def search_rows(entries: list[dict[str, Any]], query: str) -> list[dict[str, Any]]:
+    """Entries whose symbol or company_name match query, best first: by tier, then rs_rating and
+    market_cap_usd descending with nulls last, then symbol."""
+    query = query.strip()
+    ranked = []
+    for entry in entries:
+        tier = _search_tier(entry, query)
+        if tier is None:
+            continue
+        rs, cap = entry.get("rs_rating"), entry.get("market_cap_usd")
+        key = (tier, rs is None, -(rs or 0), cap is None, -(cap or 0), str(entry.get("symbol") or ""))
+        ranked.append((key, entry))
+    ranked.sort(key=lambda pair: pair[0])
+    return [entry for _, entry in ranked]
