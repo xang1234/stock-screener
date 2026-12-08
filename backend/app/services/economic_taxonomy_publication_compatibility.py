@@ -19,6 +19,7 @@ from app.models.economic_taxonomy_runtime import (
     ClaimAssignment,
     GenerationInputManifest,
     InterpretationSelection,
+    ProjectionCheckpoint,
     ServingGeneration,
     ServingGenerationEvent,
     TaxonomyProjectionEvent,
@@ -26,7 +27,14 @@ from app.models.economic_taxonomy_runtime import (
 )
 from app.models.stock_universe import StockUniverse
 from app.services.economic_taxonomy_publication_contracts import PreparationContext
+from app.services.economic_taxonomy_runtime import generation_delivery_scope
 from app.utils.file_hashing import canonical_json_sha256 as _hash
+
+# Stamped onto every staged payload; a new interpretation set alone changes
+# them, so they are not part of what a target holds.
+_PROVENANCE_KEYS = frozenset(
+    {"origin_representation", "selected_interpretation_version", "mapping_version"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,8 +135,8 @@ def _generation_modes():
 def live_ancestor_generation_id(session: Session, generation_id):
     """Return the nearest ancestor-or-self generation that was not shadow.
 
-    Shadow generations stage only shadow-scope projections, so the lineages
-    legacy readers last received live on the generation before them.
+    Shadow generations stage only shadow-scope projections, so the candidate
+    events to carry forward live on the generation before them.
     """
     start, rows = _generation_modes()
     chain = rows.where(start.id == generation_id).cte("live_ancestor", recursive=True)
@@ -147,7 +155,7 @@ def build_default_compatibility_projections(
     session: Session,
     context: PreparationContext,
 ) -> Sequence[CompatibilityProjection]:
-    """Build a complete candidate projection, carrying parent-owned lineages."""
+    """Build candidate projections, skipping any a checkpoint already holds."""
 
     manifest = session.get(GenerationInputManifest, context.manifest_id)
     # A merged theme's claims project onto its target, which retires the
@@ -220,8 +228,29 @@ def build_default_compatibility_projections(
         else {}
     )
 
+    checkpoints = session.execute(
+        select(
+            ProjectionCheckpoint.source_lineage,
+            ProjectionCheckpoint.projection_kind,
+            ProjectionCheckpoint.target_representation,
+            ProjectionCheckpoint.origin_representation,
+            ProjectionCheckpoint.payload,
+            TaxonomyProjectionEvent.projection_version,
+        ).outerjoin(
+            TaxonomyProjectionEvent,
+            TaxonomyProjectionEvent.id == ProjectionCheckpoint.projection_event_id,
+        )
+    ).all()
+    # Generations stage only changed projections, so the legacy reader's
+    # current lineages live in checkpoints, not in the parent's events.
+    previous_theme_lineages = {
+        row.source_lineage
+        for row in checkpoints
+        if row.target_representation == "legacy"
+        and row.projection_kind == "legacy_theme"
+        and (row.payload or {}).get("themes")
+    }
     projections: dict[tuple[str, str, str], CompatibilityProjection] = {}
-    previous_theme_lineages: set[str] = set()
     parent_id = live_ancestor_generation_id(
         session, context.expected_parent_generation_id
     )
@@ -249,7 +278,6 @@ def build_default_compatibility_projections(
                 event.projection_kind == "legacy_theme"
                 and event.target_representation == "legacy"
             ):
-                previous_theme_lineages.add(event.source_lineage)
                 continue
             payload = dict(event.payload)
             selected_version = str(
@@ -316,4 +344,33 @@ def build_default_compatibility_projections(
             selected_interpretation_version=str(context.interpretation_set_id),
             mapping_version=str(context.taxonomy_version_id),
         )
-    return list(projections.values())
+    candidates = list(projections.values())
+    # Shadow events are never delivered, so no checkpoint stands for them.
+    if generation_delivery_scope(context.target_mode) != "candidate":
+        return candidates
+    delivered = {
+        (row.source_lineage, row.projection_kind, row.target_representation): (
+            row.projection_version,
+            row.origin_representation,
+            _hash(
+                {
+                    key: value
+                    for key, value in (row.payload or {}).items()
+                    if key not in _PROVENANCE_KEYS
+                }
+            ),
+        )
+        for row in checkpoints
+    }
+    return [
+        projection
+        for projection in candidates
+        if delivered.get(
+            (projection.source_lineage, projection.projection_kind, projection.target)
+        )
+        != (
+            projection.projection_version,
+            projection.origin_representation,
+            _hash(dict(projection.payload)),
+        )
+    ]

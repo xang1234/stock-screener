@@ -4,8 +4,10 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
-from app.domain.economic_taxonomy.policy import DEPLOYED_POLICY_VERSIONS
+from sqlalchemy import event, func, select
+
 from app.domain.economic_taxonomy.contracts import AdminPrincipal
+from app.domain.economic_taxonomy.policy import DEPLOYED_POLICY_VERSIONS
 from app.infra.db.repositories.economic_taxonomy_publication_repo import (
     EconomicTaxonomyPublicationRepository,
     PublicationInvariantError,
@@ -43,7 +45,7 @@ from app.services.economic_taxonomy_publication_compatibility import (
     CompatibilityProjection as SplitCompatibilityProjection,
 )
 from app.services.economic_taxonomy_runtime import EconomicTaxonomyRuntimeService
-from sqlalchemy import event, func, select
+from tests.unit.test_economic_taxonomy_interpretations import _admit, _attempt
 
 NOW = datetime(2026, 9, 21, 12, 0, tzinfo=timezone.utc)
 ADMIN = AdminPrincipal(
@@ -723,6 +725,92 @@ def test_dual_after_shadow_retracts_lineages_the_live_ancestor_delivered(db_sess
     clusters = _legacy_clusters(db_session, theme_id)
     assert clusters
     assert not any(c.is_active for c in clusters)
+
+
+def test_publish_stages_only_projections_that_changed_since_delivery(db_session):
+    taxonomy, capability = _seed(db_session)
+    repository = EconomicTaxonomyRepository(db_session)
+
+    def theme(draft_id, name):
+        return repository.create_theme(
+            draft_id,
+            display_name=name,
+            definition=f"{name} economics.",
+            mechanism=f"{name} demand drives revenue.",
+            lifecycle="established",
+            lifecycle_policy_version="lifecycle-v1",
+            actor=SYSTEM_ACTOR,
+        )
+
+    def derive(parent, edit):
+        draft = repository.clone_draft(parent.id, actor=SYSTEM_ACTOR, reason="diff")
+        edited = edit(draft.id)
+        child = repository.seal_draft(draft.id)
+        db_session.get(TaxonomyAuthority, 1).processing_taxonomy_version_id = child.id
+        db_session.commit()
+        return child, edited
+
+    themed, (memory, copper) = derive(
+        taxonomy,
+        lambda draft_id: (theme(draft_id, "Memory"), theme(draft_id, "Copper")),
+    )
+    memory_post = _admit(db_session, item="post-memory")
+    copper_post = _admit(db_session, item="post-copper")
+    for post, owner in ((memory_post, memory), (copper_post, copper)):
+        _attempt(db_session, admitted=post, taxonomy_id=themed.id, theme_id=owner.id)
+    coordinator = _coordinator(db_session)
+
+    def publish():
+        prepared = coordinator.prepare_generation(
+            coordinator.capture_cutoff(principal=ADMIN),
+            principal=ADMIN,
+            reader_capability_manifest_id=capability.id,
+            target_mode="economic",
+        )
+        coordinator.publish_generation(prepared.id, principal=ADMIN)
+        with db_session.__class__(bind=db_session.get_bind()) as check:
+            staged = [
+                (row.source_lineage, row.projection_revision, row.payload["themes"])
+                for row in check.scalars(
+                    select(TaxonomyProjectionEvent).where(
+                        TaxonomyProjectionEvent.serving_generation_id == prepared.id
+                    )
+                )
+            ]
+            return staged, check.get(TaxonomyAuthority, 1).rollback_state
+
+    first, _state = publish()
+    assert sorted(first) == sorted(
+        [
+            (str(memory_post.source_lineage_id), 1, [str(memory.id)]),
+            (str(copper_post.source_lineage_id), 1, [str(copper.id)]),
+        ]
+    )
+    assert len(_deliver_all(db_session)) == 2
+
+    assert publish() == ([], "ready")
+
+    def merge_memory(draft_id):
+        chips = theme(draft_id, "Memory Chips")
+        repository.add_theme_redirect(
+            draft_id,
+            source_theme_id=memory.id,
+            target_theme_id=chips.id,
+            actor=SYSTEM_ACTOR,
+            reason="duplicate theme",
+        )
+        return chips
+
+    _merged, chips = derive(themed, merge_memory)
+
+    assert publish() == (
+        [(str(memory_post.source_lineage_id), 2, [str(chips.id)])],
+        "temporarily_unavailable",
+    )
+    assert len(_deliver_all(db_session)) == 1
+    assert {c.display_name for c in _legacy_clusters(db_session, chips.id)} == {
+        "Memory Chips"
+    }
 
 
 def test_processor_lineage_without_a_reviewed_anchor_fails_closed(db_session):
