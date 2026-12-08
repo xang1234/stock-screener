@@ -8,33 +8,59 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from types import MappingProxyType
-from typing import Any, Callable, Mapping, get_args
+from typing import Any, Callable, Mapping
 
 from pydantic import ValidationError
 from sqlalchemy import desc, func
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import settings
-from app.domain.common.query import FilterSpec, PageSpec, SortOrder, SortSpec
+from app.contracts.filter_expression import (
+    FilterExpressionFieldPolicy,
+    FilterExpressionPayload,
+)
+from app.domain.common.query import (
+    FilterSpec,
+    PageSpec,
+    RangeFilter,
+    SortOrder,
+    SortSpec,
+)
 from app.domain.feature_store.models import RunStatus
 from app.domain.feature_store.run_metadata import feature_run_market
 from app.domain.markets.symbol_suffixes import market_symbol_suffix_registry
-from app.domain.scanning.filter_expression_model import QuerySpec
+from app.domain.scanning.filter_capabilities import LEGACY_RANGE_FILTER_FIELDS, SORT_FIELDS
+from app.domain.scanning.filter_expression_evaluator import (
+    evaluate_expression,
+    scan_result_values,
+)
+from app.domain.scanning.filter_expression_model import (
+    FilterCondition,
+    FilterExpression,
+    FilterGroup,
+    MatchOperator,
+    QuerySpec,
+    filter_spec_to_expression,
+)
+from app.domain.scanning.legacy_filter_expression import legacy_filters_to_expression
 from app.domain.scanning.scoring import is_core_scored
 from app.infra.db.models.feature_store import FeatureRun
 from app.infra.db.uow import SqlUnitOfWork
+from app.models.filter_preset import FilterPreset
 from app.models.market_breadth import MarketBreadth
 from app.models.stock import StockFundamental
 from app.models.stock_universe import StockUniverse
 from app.models.theme import ThemeAlert, ThemeCluster, ThemeConstituent, ThemeMetrics
 from app.models.user_watchlist import UserWatchlist, WatchlistItem
 from app.schemas.scanning import ExplainResponse, ScanResultItem
+from app.schemas.strategy_profile import StrategyProfileDetail
 from app.services import yahoo_earnings_calendar
 from app.services.breadth.query import breadth_query, latest_breadth
 from app.services.economic_theme_read_service import (
     EconomicThemeReader,
     distinct_constituents,
 )
+from app.services.strategy_profile_service import StrategyProfileService
 from app.services.task_registry_service import SCHEDULED_TASKS
 from app.services.watchlist_capacity import check_watchlist_capacity, lock_watchlist
 from app.tasks.market_queues import SUPPORTED_MARKETS
@@ -53,13 +79,13 @@ from app.wiring.bootstrap import (
 from .models import (
     BreadthSnapshotArgs,
     CandidateFilters,
-    CandidateSortField,
     CompareFeatureRunsArgs,
     DailyDigestArgs,
     EarningsLookupArgs,
     ExplainSymbolArgs,
     FindCandidatesArgs,
     GroupRankingsArgs,
+    ListPresetsArgs,
     ListWatchlistsArgs,
     MarketCalendarStatusArgs,
     MarketOverviewArgs,
@@ -130,7 +156,95 @@ CANDIDATE_FIELDS = frozenset(
 
 logger = logging.getLogger(__name__)
 
-_SUPPORTED_SORT_FIELDS = frozenset(get_args(CandidateSortField))
+# find_candidates filter -> (strategy-profile custom_filters key, scan field).
+# A profile contributes these four minimums; its other scan defaults (price,
+# volume, market cap, MA alignment) configure scans, not candidate searches.
+PROFILE_THRESHOLDS: Mapping[str, tuple[str, str]] = MappingProxyType(
+    {
+        "min_score": ("min_score", "composite_score"),
+        "min_rs_rating": ("rs_rating_min", "rs_rating"),
+        "min_eps_growth_qq": ("eps_growth_min", "eps_growth_qq"),
+        "min_sales_growth_qq": ("sales_growth_min", "sales_growth_qq"),
+    }
+)
+
+
+def profile_summary(profile: StrategyProfileDetail) -> dict[str, Any]:
+    """One strategy profile and the find_candidates minimums it applies."""
+    custom_filters = profile.scan_defaults.criteria.get("custom_filters") or {}
+    return {
+        "profile": profile.profile,
+        "label": profile.label,
+        "description": profile.description,
+        "filter_defaults": {
+            name: custom_filters.get(key) for name, (key, _field) in PROFILE_THRESHOLDS.items()
+        },
+    }
+
+
+# Equivalent fields across legacy preset conditions and CandidateFilters so
+# explicit filters replace the preset's matching rule instead of ANDing both.
+_FIELD_OVERRIDE_ALIAS: Mapping[str, str] = MappingProxyType(
+    {
+        "listing_search": "symbol",
+        "listing_aware_volume": "volume",
+    }
+)
+
+
+def _read_preset(raw: Any, today: date | None = None) -> tuple[dict[str, Any], FilterExpression]:
+    """A stored preset's filters and their canonical expression.
+
+    Supports both v2 grouped expression payloads (``schema_version: 2`` saved by
+    the scan page) and legacy flat filter dicts (seeded and pre-v2 presets).
+    Raises ValueError or TypeError when the stored row cannot be read.
+    """
+    filters = json.loads(raw)
+    if not isinstance(filters, dict):
+        raise TypeError("stored preset filters are not a JSON object")
+    if "schema_version" in filters:
+        schema_version = filters.get("schema_version")
+        if schema_version != 2:
+            raise ValueError(f"unsupported preset schema_version: {schema_version!r}")
+        raw_expression = filters.get("expression")
+        if not isinstance(raw_expression, Mapping):
+            raise TypeError("v2 preset is missing an expression object")
+        payload = FilterExpressionPayload.model_validate(raw_expression)
+        return filters, payload.to_domain_expression(FilterExpressionFieldPolicy.API)
+    for key in LEGACY_RANGE_FILTER_FIELDS:
+        value = filters.get(key)
+        if value is not None and not isinstance(value, Mapping):
+            raise TypeError(f"legacy range filter {key!r} must be a JSON object")
+    return filters, legacy_filters_to_expression(filters, today=today)
+
+
+def _active_filters(filters: Mapping[str, Any]) -> dict[str, Any]:
+    """Summarize active preset filters concisely for list_presets."""
+    if filters.get("schema_version") == 2 and isinstance(filters.get("expression"), Mapping):
+        expr = filters["expression"]
+        summary: dict[str, Any] = {"schema_version": 2}
+        required = expr.get("required")
+        if isinstance(required, Mapping) and required.get("conditions"):
+            summary["required_conditions"] = list(required["conditions"])
+        groups = [g for g in (expr.get("groups") or []) if isinstance(g, Mapping) and g.get("enabled", True)]
+        if groups:
+            summary["group_join"] = expr.get("group_join", "any")
+            summary["groups"] = groups
+        return summary
+
+    active: dict[str, Any] = {}
+    for key, value in filters.items():
+        if isinstance(value, Mapping):
+            if "values" in value:  # an include/exclude selector
+                if value.get("values"):
+                    active[key] = dict(value)
+                continue
+            value = {bound: limit for bound, limit in value.items() if limit is not None}
+        if value is not None and value != "" and value != [] and value != {}:
+            active[key] = value
+    return active
+
+
 _MARKET_OVERVIEW_TASK_LIMIT = max(5, len(SUPPORTED_MARKETS))
 
 # Names reported next to the stored observation. They identify the canonical
@@ -228,9 +342,25 @@ class MarketCopilotService:
                 ),
                 ToolSpec(
                     name="find_candidates",
-                    description="Find current stock candidates from the latest published feature run using opinionated score, RS, price, growth, and classification filters.",
+                    description=(
+                        "Find current stock candidates from the latest published feature run using "
+                        "opinionated score, RS, price, growth, and classification filters. preset starts "
+                        "from a saved filter preset and its sort, profile applies a strategy profile's "
+                        "minimums, and explicit filters replace both on the fields they set. Use "
+                        "list_presets for preset names."
+                    ),
                     args_model=FindCandidatesArgs,
                     handler=self._find_candidates,
+                ),
+                ToolSpec(
+                    name="list_presets",
+                    description=(
+                        "List the saved filter presets (id, name, sort and the filters each one sets) "
+                        "and the strategy profiles with their minimums. Pass a preset's name or id, or "
+                        "a profile, to find_candidates."
+                    ),
+                    args_model=ListPresetsArgs,
+                    handler=self._list_presets,
                 ),
                 ToolSpec(
                     name="explain_symbol",
@@ -1033,7 +1163,7 @@ class MarketCopilotService:
 
             watchlist_scope = None
             if args.universe and args.universe.lower() not in {"all", "latest_published"}:
-                watchlist_scope = self._resolve_watchlist(db, args.universe)
+                watchlist_scope = self._resolve_named(db, UserWatchlist, args.universe)
                 if watchlist_scope is None:
                     return self._envelope(
                         f"Universe scope {args.universe!r} was not found as a watchlist.",
@@ -1044,10 +1174,31 @@ class MarketCopilotService:
                         symbols=[],
                     )
 
+            preset = None
+            if args.preset is not None:
+                preset = self._resolve_named(db, FilterPreset, args.preset)
+                if preset is None:
+                    return self._envelope(
+                        f"Filter preset {args.preset!r} was not found.",
+                        facts=[],
+                        citations=[],
+                        next_actions=["Use list_presets to see available saved filter presets."],
+                        freshness=self._freshness(as_of_date=latest_run.as_of_date),
+                        symbols=[],
+                    )
+
+        profile = StrategyProfileService().get_profile(args.profile) if args.profile else None
+        expression = self._candidate_expression(args.filters, preset, profile, today=latest_run.as_of_date)
+        # A caller who sets either sort key owns the sort; otherwise a preset's stored sort applies.
+        caller_sorts = bool({"sort_field", "sort_order"} & args.filters.model_fields_set)
+        preset_sort = self._preset_sort(preset) if preset is not None and not caller_sorts else None
+        sort = preset_sort or SortSpec(field=args.filters.sort_field, order=SortOrder(args.filters.sort_order))
         if watchlist_scope is not None:
-            symbols = self._find_candidates_for_watchlist(latest_run.id, watchlist_scope.id, args)
+            symbols = self._find_candidates_for_watchlist(
+                latest_run.id, watchlist_scope.id, expression, sort, args.limit
+            )
         else:
-            symbols = self._find_candidates_for_run(latest_run.id, args)
+            symbols = self._find_candidates_for_run(latest_run.id, expression, sort, args.limit)
 
         scope_label = (
             watchlist_scope.name if watchlist_scope is not None
@@ -1065,6 +1216,22 @@ class MarketCopilotService:
         next_actions: list[str] = []
         if not symbols:
             next_actions.append("Broaden the filter thresholds or use a wider universe scope.")
+        citations = [
+            self._citation("feature_run", f"Feature run {latest_run.id}", f"feature_runs:{latest_run.id}", latest_run.as_of_date),
+        ]
+        # preset and profile appear only when requested, so the default response keeps its shape.
+        requested: dict[str, Any] = {}
+        if preset is not None:
+            citations.append(self._citation("filter_preset", preset.name, f"filter_presets:{preset.id}"))
+            requested["preset"] = {
+                "id": preset.id,
+                "name": preset.name,
+                "sort_by": preset.sort_by,
+                "sort_order": preset.sort_order,
+                "sort_applied": preset_sort is not None,
+            }
+        if profile is not None:
+            requested["profile"] = profile_summary(profile)
 
         return self._envelope(
             f"Found {len(symbols)} candidates in {scope_label}.",
@@ -1072,15 +1239,65 @@ class MarketCopilotService:
                 self._fact("candidate_count", len(symbols), "feature_runs", latest_run.as_of_date),
                 self._fact("run_id", latest_run.id, "feature_runs", latest_run.as_of_date),
             ],
-            citations=[
-                self._citation("feature_run", f"Feature run {latest_run.id}", f"feature_runs:{latest_run.id}", latest_run.as_of_date),
-            ],
+            citations=citations,
             next_actions=next_actions,
             freshness=self._freshness(as_of_date=latest_run.as_of_date, feature_run=latest_run.published_at.isoformat() if latest_run.published_at else None),
             run=run_record,
             scope=scope,
             symbols=symbols,
+            **requested,
         )
+
+    def _list_presets(self, args: ListPresetsArgs) -> ToolEnvelope:
+        with self._session_scope() as db:
+            rows = db.query(FilterPreset).order_by(FilterPreset.position.asc(), FilterPreset.name.asc()).all()
+
+        presets = [self._preset_record(row) for row in rows]
+        profiles = [profile_summary(profile) for profile in StrategyProfileService().list_profiles().profiles]
+        unreadable = [preset["name"] for preset in presets if preset["filters_invalid"]]
+        next_actions = [
+            "Pass a preset name or id, a profile, or both to find_candidates."
+            if presets
+            else "Save a filter preset on the scan page, or pass a profile to find_candidates."
+        ]
+        if unreadable:
+            next_actions.append(
+                f"Re-save {', '.join(unreadable)} on the scan page: find_candidates cannot read the stored filters."
+            )
+        return self._envelope(
+            f"{len(presets)} saved filter presets and {len(profiles)} strategy profiles.",
+            facts=[
+                self._fact("preset_count", len(presets), "filter_presets"),
+                self._fact("strategy_profile_count", len(profiles), "strategy_profiles"),
+            ],
+            citations=[
+                self._citation("filter_preset", preset["name"], f"filter_presets:{preset['id']}")
+                for preset in presets[:5]
+            ],
+            next_actions=next_actions,
+            freshness=self._freshness(filter_presets="current"),
+            filter_presets=presets,
+            strategy_profiles=profiles,
+        )
+
+    @staticmethod
+    def _preset_record(row: FilterPreset) -> dict[str, Any]:
+        """A preset with only the filters it sets; an unreadable row is flagged, not fatal."""
+        try:
+            filters, _expression = _read_preset(row.filters)
+            active, invalid = _active_filters(filters), False
+        except (TypeError, ValueError):
+            active, invalid = {}, True
+        return {
+            "id": row.id,
+            "name": row.name,
+            "description": row.description,
+            "sort_by": row.sort_by,
+            "sort_order": row.sort_order,
+            "position": row.position,
+            "active_filters": active,
+            "filters_invalid": invalid,
+        }
 
     def _explain_symbol(self, args: ExplainSymbolArgs) -> ToolEnvelope:
         """Build the explanation for one symbol from its market's published run.
@@ -1231,7 +1448,7 @@ class MarketCopilotService:
         """Rate each symbol in its own market's published run."""
         with self._uow_scope() as uow:
             db = uow.session
-            watchlist = self._resolve_watchlist(db, args.watchlist)
+            watchlist = self._resolve_named(db, UserWatchlist, args.watchlist)
             if watchlist is None:
                 return self._envelope(
                     f"Watchlist {args.watchlist!r} was not found.",
@@ -1558,7 +1775,7 @@ class MarketCopilotService:
     def _watchlist_add(self, args: WatchlistAddArgs) -> ToolEnvelope:
         writes_enabled = bool(getattr(self._settings, "mcp_watchlist_writes_enabled", False))
         with self._session_scope() as db:
-            watchlist = self._resolve_watchlist(db, args.watchlist)
+            watchlist = self._resolve_named(db, UserWatchlist, args.watchlist)
             if watchlist is None:
                 return self._envelope(
                     f"Watchlist {args.watchlist!r} was not found.",
@@ -2093,22 +2310,82 @@ class MarketCopilotService:
             digest=digest.model_dump(mode="json"),
         )
 
-    def _find_candidates_for_run(self, run_id: int, args: FindCandidatesArgs) -> list[dict[str, Any]]:
+    def _candidate_expression(
+        self,
+        filters: CandidateFilters,
+        preset: FilterPreset | None,
+        profile: StrategyProfileDetail | None,
+        *,
+        today: date,
+    ) -> FilterExpression:
+        """Layer preset, profile and explicit filters into one canonical expression.
+
+        Precedence runs explicit filters > profile minimums > preset filters. A
+        layer that sets a field replaces every condition earlier layers put on that
+        field, so an explicit max_price drops the preset's whole price range.
+        """
+        preset_conditions: tuple[FilterCondition, ...] = ()
+        preset_groups: tuple[FilterGroup, ...] = ()
+        preset_group_join = MatchOperator.ANY
+        if preset is not None:
+            try:
+                _filters, preset_expression = _read_preset(preset.filters, today=today)
+            except (TypeError, ValueError) as exc:
+                raise ToolSourceUnavailable(
+                    "invalid_stored_data",
+                    f"Filter preset {preset.name!r} has stored filters this server cannot read.",
+                ) from exc
+            preset_conditions = preset_expression.required_conditions
+            preset_groups = preset_expression.groups
+            preset_group_join = preset_expression.group_join
+        profile_conditions = (
+            tuple(
+                RangeFilter(PROFILE_THRESHOLDS[name][1], minimum, None)
+                for name, minimum in profile_summary(profile)["filter_defaults"].items()
+                if minimum is not None
+            )
+            if profile is not None
+            else ()
+        )
+        explicit_conditions = filter_spec_to_expression(self._build_filter_spec(filters)).required_conditions
+
+        conditions: tuple[FilterCondition, ...] = ()
+        for layer in (preset_conditions, profile_conditions, explicit_conditions):
+            owned = {_FIELD_OVERRIDE_ALIAS.get(condition.field, condition.field) for condition in layer}
+            conditions = (
+                *(c for c in conditions if _FIELD_OVERRIDE_ALIAS.get(c.field, c.field) not in owned),
+                *layer,
+            )
+        return FilterExpression(
+            required_conditions=conditions,
+            group_join=preset_group_join,
+            groups=preset_groups,
+        )
+
+    @staticmethod
+    def _preset_sort(preset: FilterPreset) -> SortSpec | None:
+        """The preset's stored sort, or None when it names no sortable field."""
+        order = str(preset.sort_order or "").strip().lower()
+        if preset.sort_by in SORT_FIELDS and order in ("asc", "desc"):
+            return SortSpec(field=preset.sort_by, order=SortOrder(order))
+        return None
+
+    def _find_candidates_for_run(
+        self, run_id: int, expression: FilterExpression, sort: SortSpec, limit: int
+    ) -> list[dict[str, Any]]:
         with self._uow_scope() as uow:
             page = uow.feature_store.query_run_as_scan_results(
                 run_id,
-                QuerySpec.from_filter_spec(
-                    self._build_filter_spec(args.filters),
-                    sort=self._build_sort_spec(args.filters),
-                    page=PageSpec(page=1, per_page=args.limit),
-                ),
+                QuerySpec(expression=expression, sort=sort, page=PageSpec(page=1, per_page=limit)),
                 include_sparklines=False,
                 include_setup_payload=False,
             )
             return [self._candidate_record(item) for item in page.items]
 
-    def _find_candidates_for_watchlist(self, run_id: int, watchlist_id: int, args: FindCandidatesArgs) -> list[dict[str, Any]]:
-        sort_spec = self._build_sort_spec(args.filters)
+    def _find_candidates_for_watchlist(
+        self, run_id: int, watchlist_id: int, expression: FilterExpression, sort: SortSpec, limit: int
+    ) -> list[dict[str, Any]]:
+        """Filter and sort a watchlist's rows with the expression the run query compiles to SQL."""
         with self._session_scope() as db:
             symbols = [
                 row.symbol
@@ -2127,18 +2404,19 @@ class MarketCopilotService:
                     include_sparklines=False,
                     include_setup_payload=False,
                 )
-                if item is not None and self._matches_candidate_filters(item, args.filters):
+                if item is not None and evaluate_expression(scan_result_values(item), expression):
                     items.append(item)
 
-        tiered = sort_spec.field == "composite_score" and sort_spec.order == SortOrder.DESC
-        items.sort(
-            key=lambda row: (
-                tiered and self._is_core_scored(row),
-                self._candidate_sort_value(self._candidate_record(row), sort_spec.field),
-            ),
-            reverse=sort_spec.order == SortOrder.DESC,
-        )
-        return [self._candidate_record(item) for item in items[: args.limit]]
+        descending = sort.order == SortOrder.DESC
+        tiered = descending and sort.field == "composite_score"
+
+        def sort_key(item: Any) -> tuple[bool, bool, Any]:
+            value = scan_result_values(item).get(sort.field)
+            # A missing value sorts last either way, as the run query's NULLS LAST does.
+            return (tiered and self._is_core_scored(item), (value is not None) == descending, value)
+
+        items.sort(key=sort_key, reverse=descending)
+        return [self._candidate_record(item) for item in items[:limit]]
 
     def _build_filter_spec(self, filters: CandidateFilters) -> FilterSpec:
         spec = FilterSpec()
@@ -2162,49 +2440,10 @@ class MarketCopilotService:
             spec.add_text_search("symbol", filters.text_query)
         return spec
 
-    def _build_sort_spec(self, filters: CandidateFilters) -> SortSpec:
-        if filters.sort_field not in _SUPPORTED_SORT_FIELDS:
-            raise ValueError(
-                f"Unsupported sort_field {filters.sort_field!r}; use one of {sorted(_SUPPORTED_SORT_FIELDS)}"
-            )
-        return SortSpec(field=filters.sort_field, order=SortOrder(filters.sort_order))
-
-    def _matches_candidate_filters(self, item: Any, filters: CandidateFilters) -> bool:
-        record = self._candidate_record(item)
-        return all(
-            (
-                filters.min_score is None or (record.get("composite_score") or 0) >= filters.min_score,
-                filters.min_rs_rating is None or (record.get("rs_rating") or 0) >= filters.min_rs_rating,
-                filters.min_eps_growth_qq is None or (record.get("eps_growth_qq") or 0) >= filters.min_eps_growth_qq,
-                filters.min_sales_growth_qq is None or (record.get("sales_growth_qq") or 0) >= filters.min_sales_growth_qq,
-                filters.min_market_cap is None or (record.get("market_cap") or 0) >= filters.min_market_cap,
-                filters.max_market_cap is None or (record.get("market_cap") or 0) <= filters.max_market_cap,
-                filters.min_price is None or (record.get("current_price") or 0) >= filters.min_price,
-                filters.max_price is None or (record.get("current_price") or 0) <= filters.max_price,
-                filters.min_volume is None or (record.get("volume") or 0) >= filters.min_volume,
-                filters.stage is None or record.get("stage") == filters.stage,
-                not self._rating_values(filters.rating) or record.get("rating") in self._rating_values(filters.rating),
-                not filters.sector or filters.sector.lower() in (record.get("gics_sector") or "").lower(),
-                not filters.industry_group or filters.industry_group.lower() in (record.get("ibd_industry_group") or "").lower(),
-                not filters.text_query
-                or filters.text_query.lower() in record["symbol"].lower()
-                or filters.text_query.lower() in (record.get("company_name") or "").lower(),
-            )
-        )
-
     @staticmethod
     def _is_core_scored(item: Any) -> bool:
         fields = item.extended_fields
         return is_core_scored(fields.get("minervini_score"), fields.get("canslim_score"))
-
-    def _candidate_sort_value(self, record: dict[str, Any], sort_field: str) -> Any:
-        field_map = {
-            "price": "current_price",
-            "volume": "volume",
-        }
-        key = field_map.get(sort_field, sort_field)
-        value = record.get(key)
-        return value if value is not None else float("-inf")
 
     def _build_stock_explanation(self, use_case: ExplainStockUseCase, item: Any) -> Any:
         return use_case.build_explanation_from_item(item)
@@ -2335,20 +2574,21 @@ class MarketCopilotService:
         )
         return [self._alert_record(row) for row in rows]
 
-    def _resolve_watchlist(self, db: Session, watchlist: str) -> UserWatchlist | None:
-        needle = watchlist.strip()
-        query = db.query(UserWatchlist)
+    def _resolve_named(self, db: Session, model: type[Any], name_or_id: str) -> Any:
+        """Find a watchlist or preset row by id, exact name (any case), then literal substring."""
+        needle = name_or_id.strip()
+        query = db.query(model)
         if needle.isdigit():
-            row = query.filter(UserWatchlist.id == int(needle)).first()
+            row = query.filter(model.id == int(needle)).first()
             if row is not None:
                 return row
-        exact = query.filter(func.lower(UserWatchlist.name) == needle.lower()).first()
+        exact = query.filter(func.lower(model.name) == needle.lower()).first()
         if exact is not None:
             return exact
         escaped = self._escape_like_pattern(needle)
         return (
-            query.filter(UserWatchlist.name.ilike(f"%{escaped}%", escape="\\"))
-            .order_by(UserWatchlist.position.asc())
+            query.filter(model.name.ilike(f"%{escaped}%", escape="\\"))
+            .order_by(model.position.asc())
             .first()
         )
 

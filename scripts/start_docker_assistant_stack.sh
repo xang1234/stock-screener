@@ -222,6 +222,7 @@ mcp_servers:
         - market_overview
         - compare_feature_runs
         - find_candidates
+        - list_presets
         - explain_symbol
         - watchlist_snapshot
         - watchlist_add

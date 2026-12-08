@@ -131,7 +131,8 @@ The current deterministic MCP surface is:
 
 - `market_overview`
 - `compare_feature_runs`
-- `find_candidates`
+- `find_candidates` (optional `preset` and `profile`)
+- `list_presets`
 - `explain_symbol`
 - `list_watchlists`
 - `watchlist_snapshot`
@@ -153,6 +154,10 @@ Every tool returns the same top-level envelope:
 - `citations`
 - `freshness`
 - `next_actions`
+
+The server also serves MCP resources (`stockscreen://copilot/guide`, `stockscreen://copilot/fields`,
+`stockscreen://copilot/strategy-profiles`) and prompts (`daily_market_brief`, `watchlist_audit`,
+`stock_deep_dive`, `candidate_hunt`). See [docs/MCP_INTEGRATION.md](../../docs/MCP_INTEGRATION.md#resources).
 
 ## Manual smoke checks
 

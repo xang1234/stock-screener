@@ -246,6 +246,24 @@ def test_hermes_list_watchlists_call_runs_the_copilot_tool(session_factory, assi
     assert tool_messages[0]["tool_call_id"] == "call_1"
 
 
+def test_hermes_list_presets_call_runs_the_copilot_tool(session_factory, assistant_settings):
+    service = AssistantGatewayService(app_settings=assistant_settings, session_factory=session_factory)
+
+    _, _, tool_messages, results, _ = service._execute_tool_calls(
+        [{"id": "call_2", "name": "mcp_stockscreen_market_list_presets", "arguments": {}}]
+    )
+
+    assert results[0]["tool"] == "list_presets"
+    assert results[0]["result"]["filter_presets"] == []
+    assert {row["profile"] for row in results[0]["result"]["strategy_profiles"]} == {
+        "default",
+        "growth",
+        "momentum",
+        "risk_off",
+    }
+    assert tool_messages[0]["tool_call_id"] == "call_2"
+
+
 def test_preview_watchlist_add_classifies_symbols(session_factory, assistant_settings):
     service = AssistantGatewayService(
         app_settings=assistant_settings,
