@@ -527,7 +527,7 @@ class MarketCopilotService:
         **sources: str | None,
     ) -> ToolFreshness:
         return ToolFreshness(
-            generated_at=(generated_at or datetime.now(UTC)).isoformat(),
+            generated_at=(generated_at or self._now()).isoformat(),
             as_of_date=as_of_date.isoformat() if isinstance(as_of_date, date) else None,
             sources=sources,
         )
