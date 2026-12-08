@@ -1,4 +1,8 @@
-"""Weekly deletion of failed social runs nothing references."""
+"""Weekly deletion of failed social runs nothing references or still reads.
+
+Runs scoring can read and runs holding a source's collection progress stay
+(app/services/social_run_retention.py).
+"""
 
 from dataclasses import asdict
 

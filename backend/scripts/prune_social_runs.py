@@ -1,10 +1,15 @@
 """Prune unreferenced social runs, then optionally compact the tables they lived in.
 
 Dry run by default, and failed runs only. --keep-published also prunes the
-oldest published runs beyond the newest N. --vacuum-full rewrites the social
-run tables and scan_results; each VACUUM FULL holds an exclusive lock on its
-table while it runs, blocking reads, and needs free disk about the size of the
-rows that stay.
+oldest published runs beyond the newest N. Whatever the windows, a run stays
+while scoring can read it (created within RETAINED_EVIDENCE, 15 days, before
+now, the published run, or an open run) or while it holds a source's
+collection progress, so neither flag can thin the evidence a refresh scores or
+restart a source's initial backfill.
+
+--vacuum-full rewrites the social run tables and scan_results; each VACUUM FULL
+holds an exclusive lock on its table while it runs, blocking reads, and needs
+free disk about the size of the rows that stay.
 """
 
 from __future__ import annotations
@@ -21,7 +26,10 @@ sys.path.insert(0, str(backend_dir))
 from sqlalchemy import text
 
 from app.database import SessionLocal, engine
-from app.services.social_run_retention import prune_social_runs
+from app.services.social_run_retention import (
+    DEFAULT_KEEP_FAILED_DAYS,
+    prune_social_runs,
+)
 
 VACUUM_TABLES = (
     "social_signal_snapshots",
@@ -46,9 +54,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--keep-failed-days",
         type=_non_negative_int,
-        default=7,
+        default=DEFAULT_KEEP_FAILED_DAYS,
         metavar="N",
-        help="keep failed runs younger than N days (default 7)",
+        help=f"keep failed runs closed less than N days ago (default {DEFAULT_KEEP_FAILED_DAYS})",
     )
     parser.add_argument(
         "--keep-published",
