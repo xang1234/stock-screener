@@ -20,11 +20,8 @@ from ...schemas.assistant import (
     AssistantWatchlistAddPreviewResponse,
 )
 from ...services.assistant_gateway_service import (
-    AssistantConversationNotFoundError,
     AssistantGatewayError,
     AssistantGatewayService,
-    AssistantUpstreamAuthError,
-    AssistantUpstreamUnavailableError,
     AssistantWatchlistNotFoundError,
 )
 
@@ -74,24 +71,17 @@ def send_message(
     db: Session = Depends(get_db),
     gateway: AssistantGatewayService = Depends(_get_assistant_gateway_service),
 ):
-    conversation = gateway.get_conversation(db, conversation_id)
-    if conversation is None or not conversation.is_active:
+    if not gateway.conversation_is_active(db, conversation_id):
         raise HTTPException(status_code=404, detail="Conversation not found")
 
+    # FastAPI closes `db` before the body streams, so the stream opens its own sessions.
     async def generate():
         try:
             async for chunk in gateway.stream_message(
-                db,
                 conversation_id=conversation_id,
                 content=request.content,
             ):
                 yield f"data: {json.dumps(chunk)}\n\n"
-        except AssistantConversationNotFoundError as exc:
-            yield f"data: {json.dumps({'type': 'error', 'error': str(exc), 'error_code': exc.error_code})}\n\n"
-        except AssistantUpstreamAuthError as exc:
-            yield f"data: {json.dumps({'type': 'error', 'error': str(exc), 'error_code': exc.error_code})}\n\n"
-        except AssistantUpstreamUnavailableError as exc:
-            yield f"data: {json.dumps({'type': 'error', 'error': str(exc), 'error_code': exc.error_code})}\n\n"
         except AssistantGatewayError as exc:
             yield f"data: {json.dumps({'type': 'error', 'error': str(exc), 'error_code': exc.error_code})}\n\n"
 

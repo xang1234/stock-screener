@@ -1,30 +1,20 @@
+# The product assistant gets web research, skills, and the StockScreen MCP
+# server only: no terminal, file, code_execution, browser, cron, or delegation.
+# Naming the MCP server makes it an allowlist, so other enabled MCP servers stay off.
+platform_toolsets:
+  api_server: [web, skills, mcp-stockscreen_market]
+
 mcp_servers:
   stockscreen_market:
     url: "http://backend:8000/mcp/"
     headers:
-      x-server-auth: "REPLACE_WITH_SERVER_AUTH_PASSWORD"
+      # MCP_API_KEY only unlocks /mcp. Never put SERVER_AUTH_PASSWORD here.
+      Authorization: "Bearer REPLACE_WITH_MCP_API_KEY"
     tools:
-      include:
-        - market_overview
-        - compare_feature_runs
-        - find_candidates
-        - find_setups
-        - list_presets
-        - explain_symbol
-        - watchlist_snapshot
-        - watchlist_add
-        - theme_state
-        - task_status
-        - group_rankings
-        - search_stocks
-        - stock_lookup
-        - stock_snapshot
-        - breadth_snapshot
-        - daily_digest
-        - rs_line_summary
-        - options_analytics
+      # No include list: Hermes discovers every tool the server exposes.
+      # watchlist_add stays gated server-side by MCP_WATCHLIST_WRITES_ENABLED.
       prompts: false
-      resources: false
+      resources: true
 
 skills:
   external_dirs:

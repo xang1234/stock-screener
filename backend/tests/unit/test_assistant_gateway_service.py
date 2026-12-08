@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+import asyncio
+import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import httpx
 import pytest
-import pytest_asyncio
 
 from app.models.chatbot import Conversation, Message
-from app.services.assistant_gateway_service import AssistantGatewayService
+from app.services.assistant_gateway_service import (
+    AssistantGatewayError,
+    AssistantGatewayService,
+    AssistantUpstreamUnavailableError,
+)
 from tests.helpers.mcp_fixture import create_mcp_test_session_factory, seed_market_copilot_data
 
 
@@ -234,59 +239,6 @@ async def test_health_caps_probe_timeout_for_readiness_checks(session_factory, m
     assert requested_timeouts == [5]
 
 
-def test_hermes_list_watchlists_call_runs_the_copilot_tool(session_factory, assistant_settings):
-    service = AssistantGatewayService(app_settings=assistant_settings, session_factory=session_factory)
-
-    _, _, tool_messages, results, _ = service._execute_tool_calls(
-        [{"id": "call_1", "name": "mcp_stockscreen_market_list_watchlists", "arguments": {}}]
-    )
-
-    assert results[0]["tool"] == "list_watchlists"
-    assert [row["name"] for row in results[0]["result"]["watchlists"]] == ["Leaders", "Breakouts"]
-    assert tool_messages[0]["tool_call_id"] == "call_1"
-
-
-def test_hermes_list_presets_call_runs_the_copilot_tool(session_factory, assistant_settings):
-    service = AssistantGatewayService(app_settings=assistant_settings, session_factory=session_factory)
-
-    _, _, tool_messages, results, _ = service._execute_tool_calls(
-        [{"id": "call_2", "name": "mcp_stockscreen_market_list_presets", "arguments": {}}]
-    )
-
-    assert results[0]["tool"] == "list_presets"
-    assert results[0]["result"]["filter_presets"] == []
-    assert {row["profile"] for row in results[0]["result"]["strategy_profiles"]} == {
-        "default",
-        "growth",
-        "momentum",
-        "risk_off",
-    }
-    assert tool_messages[0]["tool_call_id"] == "call_2"
-
-
-@pytest.mark.parametrize(
-    "tool,arguments,check",
-    [
-        ("search_stocks", {"query": "nvidia"}, lambda result: [row["symbol"] for row in result["matches"]] == ["NVDA"]),
-        ("find_setups", {"limit": 2}, lambda result: [row["symbol"] for row in result["setups"]] == ["NVDA", "PANW"]),
-        # The fixture caches no prices, so the summary is unavailable rather than fetched.
-        ("rs_line_summary", {"symbol": "NVDA"}, lambda result: result["available"] is False),
-        # The fixture has no options tables, so the read fails closed.
-        ("options_analytics", {}, lambda result: result["error"]["code"] == "options_analytics_unavailable"),
-    ],
-)
-def test_hermes_routes_each_db_tool_to_the_copilot(session_factory, assistant_settings, tool, arguments, check):
-    service = AssistantGatewayService(app_settings=assistant_settings, session_factory=session_factory)
-
-    _, _, tool_messages, results, _ = service._execute_tool_calls(
-        [{"id": "call_db", "name": f"mcp_stockscreen_market_{tool}", "arguments": arguments}]
-    )
-
-    assert results[0]["tool"] == tool
-    assert check(results[0]["result"])
-    assert tool_messages[0]["tool_call_id"] == "call_db"
-
-
 def test_preview_watchlist_add_classifies_symbols(session_factory, assistant_settings):
     service = AssistantGatewayService(
         app_settings=assistant_settings,
@@ -340,135 +292,128 @@ def test_get_conversation_orders_tied_timestamps_by_id(session_factory, assistan
     assert [message.id for message in loaded.messages] == sorted(message.id for message in loaded.messages)
 
 
-def test_normalize_stream_chunk_keeps_explicit_custom_tool_index_zero(session_factory, assistant_settings):
-    service = AssistantGatewayService(
-        app_settings=assistant_settings,
-        session_factory=session_factory,
-    )
-    tool_calls = {
-        0: {
-            "index": 0,
-            "name": "stock_snapshot",
-            "arguments_parts": [],
-        }
-    }
-
-    service._normalize_stream_chunk(
-        {
-            "type": "tool_call",
-            "index": 0,
-            "tool": "stock_snapshot",
-            "params": {"symbol": "NVDA"},
-        },
-        tool_calls,
-    )
-
-    assert set(tool_calls) == {0}
-    assert tool_calls[0]["arguments"] == {"symbol": "NVDA"}
+def _hermes_client(handler):
+    return lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
 
-@pytest.mark.asyncio
-async def test_stream_message_persists_transcript_and_tool_results(session_factory, assistant_settings):
-    stream_responses = [
-        b"""data: {\"choices\": [{\"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_1\", \"function\": {\"name\": \"mcp_stockscreen_market_stock_snapshot\", \"arguments\": \"{\\\"symbol\\\":\\\"NVDA\\\"}\"}}]}}]}\n\ndata: [DONE]\n\n""",
-        b"""data: {\"choices\": [{\"delta\": {\"content\": \"Use [1] for the internal snapshot. See [Reuters](https://example.com) for broader context.\"}}]}\n\ndata: [DONE]\n\n""",
-    ]
-    request_payloads: list[str] = []
+def _sse(*frames: str) -> bytes:
+    return "".join(f"{frame}\n\n" for frame in frames).encode()
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/v1/chat/completions"
-        payload = request.content.decode("utf-8")
-        request_payloads.append(payload)
-        assert "StockScreenClaude Assistant" in payload
-        assert "\"role\":\"user\"" in payload
-        return httpx.Response(
-            200,
-            headers={"Content-Type": "text/event-stream"},
-            content=stream_responses[len(request_payloads) - 1],
-        )
 
-    service = AssistantGatewayService(
-        app_settings=assistant_settings,
-        session_factory=session_factory,
-        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
-    )
+def _content_frame(text: str) -> str:
+    return "data: " + json.dumps({"object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"content": text}}]})
 
+
+def _persisted_messages(session_factory, conversation_id: str) -> list[Message]:
     with session_factory() as db:
-        conversation = service.create_conversation(db, "NVDA review")
-        chunks = [
-            chunk
-            async for chunk in service.stream_message(
-                db,
-                conversation_id=conversation.conversation_id,
-                content="Review NVDA using internal data first.",
-            )
-        ]
-
-    assert any(chunk["type"] == "tool_result" for chunk in chunks)
-    assert any(chunk["type"] == "content" for chunk in chunks)
-    done_chunk = next(chunk for chunk in chunks if chunk["type"] == "done")
-    assert done_chunk["message"]["role"] == "assistant"
-    assert done_chunk["message"]["content"] == "Use [1] for the internal snapshot. See [Reuters](https://example.com) for broader context."
-    assert done_chunk["tool_calls"][0]["tool"] == "stock_snapshot"
-    assert done_chunk["references"][0]["reference_number"] == 1
-    assert done_chunk["references"][0]["url"] == "/stocks/NVDA"
-    assert any(reference["url"] == "https://example.com" and reference["reference_number"] is None for reference in done_chunk["references"])
-    assert len(request_payloads) == 2
-    assert "\"role\":\"tool\"" in request_payloads[1]
-    assert "\"tool_call_id\":\"call_1\"" in request_payloads[1]
-
-    with session_factory() as db:
-        persisted_messages = (
+        return (
             db.query(Message)
-            .filter(Message.conversation_id == conversation.conversation_id)
+            .filter(Message.conversation_id == conversation_id)
             .order_by(Message.id.asc())
             .all()
         )
-        assert [message.role for message in persisted_messages] == ["user", "assistant"]
-        assert persisted_messages[1].agent_type == "hermes"
-        assert persisted_messages[1].tool_calls[0]["tool"] == "stock_snapshot"
-        assert persisted_messages[1].content.startswith("Use [1] for the internal snapshot.")
 
 
 @pytest.mark.asyncio
-async def test_stream_message_preserves_partial_content_when_tool_round_trips_hit_limit(session_factory, assistant_settings):
-    stream_responses = [
-        b"""data: {\"choices\": [{\"delta\": {\"content\": \"Round one. \", \"tool_calls\": [{\"index\": 0, \"id\": \"call_1\", \"function\": {\"name\": \"mcp_stockscreen_market_stock_snapshot\", \"arguments\": \"{\\\"symbol\\\":\\\"NVDA\\\"}\"}}]}}]}\n\ndata: [DONE]\n\n""",
-        b"""data: {\"choices\": [{\"delta\": {\"content\": \"Round two. \", \"tool_calls\": [{\"index\": 0, \"id\": \"call_2\", \"function\": {\"name\": \"mcp_stockscreen_market_stock_snapshot\", \"arguments\": \"{\\\"symbol\\\":\\\"MSFT\\\"}\"}}]}}]}\n\ndata: [DONE]\n\n""",
-        b"""data: {\"choices\": [{\"delta\": {\"content\": \"Round three partial. \", \"tool_calls\": [{\"index\": 0, \"id\": \"call_3\", \"function\": {\"name\": \"mcp_stockscreen_market_stock_snapshot\", \"arguments\": \"{\\\"symbol\\\":\\\"AVGO\\\"}\"}}]}}]}\n\ndata: [DONE]\n\n""",
-    ]
-    request_count = 0
+async def test_stream_message_yields_content_before_hermes_finishes(session_factory, assistant_settings):
+    hermes_may_finish = asyncio.Event()
 
-    def handler(_request: httpx.Request) -> httpx.Response:
-        nonlocal request_count
-        response = httpx.Response(
-            200,
-            headers={"Content-Type": "text/event-stream"},
-            content=stream_responses[request_count],
-        )
-        request_count += 1
-        return response
+    async def hermes_body():
+        yield _sse(_content_frame("Breadth "))
+        await hermes_may_finish.wait()
+        yield _sse(_content_frame("is improving."), "data: [DONE]")
 
     service = AssistantGatewayService(
         app_settings=assistant_settings,
         session_factory=session_factory,
-        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        client_factory=_hermes_client(lambda request: httpx.Response(200, content=hermes_body())),
     )
-
     with session_factory() as db:
-        conversation = service.create_conversation(db, "Round trip limit")
-        chunks = [
-            chunk
-            async for chunk in service.stream_message(
-                db,
-                conversation_id=conversation.conversation_id,
-                content="Keep calling tools until the limit is hit.",
-            )
-        ]
+        conversation_id = service.create_conversation(db, "Breadth").conversation_id
 
-    done_chunk = next(chunk for chunk in chunks if chunk["type"] == "done")
-    assert done_chunk["message"]["content"] == "Round three partial."
-    assert request_count == 3
+    stream = service.stream_message(conversation_id=conversation_id, content="How is breadth?")
+    first = await asyncio.wait_for(anext(stream), timeout=5)
+    assert first == {"type": "content", "content": "Breadth "}
+
+    hermes_may_finish.set()
+    rest = [chunk async for chunk in stream]
+
+    assert rest[0] == {"type": "content", "content": "is improving."}
+    assert rest[-1]["type"] == "done"
+    assert rest[-1]["message"]["content"] == "Breadth is improving."
+    persisted = _persisted_messages(session_factory, conversation_id)
+    assert [(row.role, row.content) for row in persisted] == [
+        ("user", "How is breadth?"),
+        ("assistant", "Breadth is improving."),
+    ]
+
+
+@pytest.mark.parametrize(
+    "tool_frames,live_event,summary",
+    [
+        pytest.param(
+            [
+                "event: hermes.tool.progress\ndata: "
+                + json.dumps({"tool": "mcp_stockscreen_market_stock_snapshot", "emoji": "\U0001f527",
+                              "label": "NVDA", "toolCallId": "call_1", "status": "running"}),
+                ": keepalive",
+                "event: hermes.tool.progress\ndata: "
+                + json.dumps({"tool": "mcp_stockscreen_market_stock_snapshot", "toolCallId": "call_1",
+                              "status": "completed"}),
+            ],
+            {"type": "tool_call", "tool": "mcp_stockscreen_market_stock_snapshot", "status": "running",
+             "params": {"detail": "NVDA"}},
+            {"tool": "mcp_stockscreen_market_stock_snapshot", "status": "completed", "args": {"detail": "NVDA"}},
+            id="hermes-tool-progress",
+        ),
+        pytest.param(
+            [
+                "data: " + json.dumps({"type": "tool_call", "tool": "stock_snapshot", "id": "c1",
+                                       "params": {"symbol": "NVDA"}}),
+                "data: " + json.dumps({"type": "tool_result", "tool": "stock_snapshot", "id": "c1",
+                                       "status": "success"}),
+            ],
+            {"type": "tool_call", "tool": "stock_snapshot", "status": "running", "params": {"symbol": "NVDA"}},
+            {"tool": "stock_snapshot", "status": "success", "args": {"symbol": "NVDA"}},
+            id="direct-gateway-chunks",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_stream_message_reports_tool_activity_once_and_persists_it(
+    session_factory, assistant_settings, tool_frames, live_event, summary
+):
+    body = _sse(
+        "data: " + json.dumps({"choices": [{"index": 0, "delta": {"role": "assistant"}}]}),
+        *tool_frames,
+        _content_frame("NVDA holds its 50-day. See [Reuters](https://example.com)."),
+        "data: [DONE]",
+    )
+    service = AssistantGatewayService(
+        app_settings=assistant_settings,
+        session_factory=session_factory,
+        client_factory=_hermes_client(lambda request: httpx.Response(200, content=body)),
+    )
+    with session_factory() as db:
+        conversation_id = service.create_conversation(db, "NVDA review").conversation_id
+
+    chunks = [
+        chunk
+        async for chunk in service.stream_message(conversation_id=conversation_id, content="Review NVDA.")
+    ]
+
+    assert [chunk["type"] for chunk in chunks] == ["tool_call", "content", "done"]
+    assert chunks[0] == live_event
+    done = chunks[-1]
+    assert done["tool_calls"] == [summary]
+    assert done["message"]["content"] == "NVDA holds its 50-day. See [Reuters](https://example.com)."
+    assert [ref["url"] for ref in done["references"]] == ["https://example.com"]
+
+    assistant_row = _persisted_messages(session_factory, conversation_id)[-1]
+    assert assistant_row.role == "assistant"
+    assert assistant_row.agent_type == "hermes"
+    assert assistant_row.tool_calls == [summary]
+    assert assistant_row.content == "NVDA holds its 50-day. See [Reuters](https://example.com)."
 
 
 @pytest.mark.asyncio
@@ -503,15 +448,11 @@ async def test_stream_message_uses_localhost_fallback_for_local_runs(session_fac
     monkeypatch.setattr(service, "_is_running_in_container", lambda: False)
 
     with session_factory() as db:
-        conversation = service.create_conversation(db, "Fallback")
-        chunks = [
-            chunk
-            async for chunk in service.stream_message(
-                db,
-                conversation_id=conversation.conversation_id,
-                content="Ping the assistant.",
-            )
-        ]
+        conversation_id = service.create_conversation(db, "Fallback").conversation_id
+    chunks = [
+        chunk
+        async for chunk in service.stream_message(conversation_id=conversation_id, content="Ping the assistant.")
+    ]
 
     done_chunk = next(chunk for chunk in chunks if chunk["type"] == "done")
     assert done_chunk["message"]["content"] == "Fallback worked."
@@ -520,3 +461,63 @@ async def test_stream_message_uses_localhost_fallback_for_local_runs(session_fac
         ("GET", "127.0.0.1"),
         ("POST", "127.0.0.1"),
     ]
+
+
+@pytest.mark.parametrize(
+    "error_frame,expected_message",
+    [
+        pytest.param(
+            "data: " + json.dumps({"error": {"message": "Invalid provider key"}}),
+            "Invalid provider key",
+            id="error-object",
+        ),
+        pytest.param(
+            "data: " + json.dumps({"choices": [{"index": 0, "delta": {}, "finish_reason": "error"}]}),
+            "Hermes failed while generating a response.",
+            id="finish-reason-error",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_stream_message_surfaces_upstream_stream_error_frames(
+    session_factory, assistant_settings, error_frame, expected_message
+):
+    body = _sse(error_frame, "data: [DONE]")
+    service = AssistantGatewayService(
+        app_settings=assistant_settings,
+        session_factory=session_factory,
+        client_factory=_hermes_client(lambda request: httpx.Response(200, content=body)),
+    )
+    with session_factory() as db:
+        conversation_id = service.create_conversation(db, "Error frame").conversation_id
+
+    with pytest.raises(AssistantGatewayError, match=expected_message):
+        async for _ in service.stream_message(conversation_id=conversation_id, content="Hello"):
+            pass
+
+    persisted = _persisted_messages(session_factory, conversation_id)
+    assert [row.role for row in persisted] == ["user"]
+
+
+@pytest.mark.asyncio
+async def test_stream_message_maps_mid_stream_disconnect_to_upstream_unavailable(
+    session_factory, assistant_settings
+):
+    async def broken_body():
+        yield _sse(_content_frame("Partial "))
+        raise httpx.RemoteProtocolError("peer closed connection without sending complete message body")
+
+    service = AssistantGatewayService(
+        app_settings=assistant_settings,
+        session_factory=session_factory,
+        client_factory=_hermes_client(lambda request: httpx.Response(200, content=broken_body())),
+    )
+    with session_factory() as db:
+        conversation_id = service.create_conversation(db, "Disconnect").conversation_id
+
+    received: list[dict] = []
+    with pytest.raises(AssistantUpstreamUnavailableError):
+        async for chunk in service.stream_message(conversation_id=conversation_id, content="Hello"):
+            received.append(chunk)
+
+    assert received == [{"type": "content", "content": "Partial "}]

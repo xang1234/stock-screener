@@ -16,6 +16,9 @@ load_env_file() {
     local key="${line%%=*}"
     local value="${line#*=}"
     key="${key%"${key##*[![:space:]]}"}"
+    if [[ "$value" =~ ^\"(.*)\"$ || "$value" =~ ^\'(.*)\'$ ]]; then
+      value="${BASH_REMATCH[1]}"
+    fi
     export "$key=$value"
   done < "$file_path"
 }
@@ -60,6 +63,7 @@ fi
 load_env_file "$ENV_FILE"
 
 : "${SERVER_AUTH_PASSWORD:?Set SERVER_AUTH_PASSWORD in $ENV_FILE}"
+: "${MCP_API_KEY:?Set MCP_API_KEY in $ENV_FILE so Hermes can call /mcp without sharing SERVER_AUTH_PASSWORD}"
 
 resolve_hermes_provider() {
   if [[ -n "${HERMES_INFERENCE_PROVIDER:-}" ]]; then
@@ -205,40 +209,24 @@ MINIMAX_BASE_URL_VALUE="${MINIMAX_BASE_URL:-${MINIMAX_API_BASE:-https://api.mini
 validate_provider_credentials "$HERMES_PROVIDER_VALUE"
 
 render_hermes_config() {
-  local escaped_server_auth_password
-  escaped_server_auth_password="$(yaml_escape "$SERVER_AUTH_PASSWORD")"
+  local escaped_mcp_api_key
+  escaped_mcp_api_key="$(yaml_escape "$MCP_API_KEY")"
   cat <<EOF
 model:
   provider: ${HERMES_PROVIDER_VALUE}
   default: ${HERMES_DEFAULT_MODEL_VALUE}
 
+platform_toolsets:
+  api_server: [web, skills, mcp-stockscreen_market]
+
 mcp_servers:
   stockscreen_market:
     url: "http://backend:8000/mcp/"
     headers:
-      x-server-auth: "${escaped_server_auth_password}"
+      Authorization: "Bearer ${escaped_mcp_api_key}"
     tools:
-      include:
-        - market_overview
-        - compare_feature_runs
-        - find_candidates
-        - find_setups
-        - list_presets
-        - explain_symbol
-        - watchlist_snapshot
-        - watchlist_add
-        - theme_state
-        - task_status
-        - group_rankings
-        - search_stocks
-        - stock_lookup
-        - stock_snapshot
-        - breadth_snapshot
-        - daily_digest
-        - rs_line_summary
-        - options_analytics
       prompts: false
-      resources: false
+      resources: true
 
 skills:
   external_dirs:

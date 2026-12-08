@@ -13,12 +13,12 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import desc, func
 from sqlalchemy.orm import Session, joinedload, sessionmaker
 
 from ..config import settings
 from ..database import SessionLocal
-from ..interfaces.mcp.market_copilot import MarketCopilotService
 from ..models.chatbot import Conversation, Message
 from ..models.stock_universe import StockUniverse
 from ..models.user_watchlist import UserWatchlist, WatchlistItem
@@ -40,29 +40,9 @@ advice. Prefer concise, evidence-based responses with citations where possible.
 
 _CONTENT_LINK_PATTERN = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)(?:\s+\"([^\"]+)\")?\)")
 _RAW_URL_PATTERN = re.compile(r"(?<!\()(?P<url>https?://[^\s)]+)")
-_MAX_TOOL_ROUND_TRIPS = 3
 _HEALTH_PROBE_TIMEOUT_SECONDS = 5.0
-_TOOL_NAME_SUFFIXES = (
-    "market_overview",
-    "compare_feature_runs",
-    "find_candidates",
-    "find_setups",
-    "list_presets",
-    "explain_symbol",
-    "list_watchlists",
-    "watchlist_snapshot",
-    "watchlist_add",
-    "theme_state",
-    "task_status",
-    "group_rankings",
-    "search_stocks",
-    "stock_lookup",
-    "stock_snapshot",
-    "breadth_snapshot",
-    "daily_digest",
-    "rs_line_summary",
-    "options_analytics",
-)
+_HISTORY_LIMIT = 20
+_TOOL_PROGRESS_EVENT = "hermes.tool.progress"
 
 
 class AssistantGatewayError(ServiceError):
@@ -104,12 +84,10 @@ class AssistantGatewayService:
         app_settings: Any = settings,
         session_factory: sessionmaker = SessionLocal,
         client_factory: Callable[[], httpx.AsyncClient] | None = None,
-        market_copilot_service: MarketCopilotService | None = None,
     ) -> None:
         self._settings = app_settings
         self._session_factory = session_factory
         self._client_factory = client_factory
-        self._market_copilot = market_copilot_service or MarketCopilotService(session_factory, app_settings)
 
     def create_conversation(self, db: Session, title: str | None = None) -> Conversation:
         conversation = Conversation(
@@ -134,6 +112,14 @@ class AssistantGatewayService:
             .all()
         )
         return conversations, total
+
+    def conversation_is_active(self, db: Session, conversation_id: str) -> bool:
+        row = (
+            db.query(Conversation.id)
+            .filter(Conversation.conversation_id == conversation_id, Conversation.is_active.is_(True))
+            .first()
+        )
+        return row is not None
 
     def get_conversation(self, db: Session, conversation_id: str) -> Conversation | None:
         conversation = (
@@ -309,106 +295,53 @@ class AssistantGatewayService:
 
     async def stream_message(
         self,
-        db: Session,
         *,
         conversation_id: str,
         content: str,
     ) -> AsyncIterator[dict[str, Any]]:
-        conversation = (
-            db.query(Conversation)
-            .filter(Conversation.conversation_id == conversation_id, Conversation.is_active.is_(True))
-            .first()
-        )
-        if conversation is None:
-            raise AssistantConversationNotFoundError("Conversation not found")
+        """Stream one Hermes turn, persisting the transcript in short-lived sessions.
 
-        user_message = Message(
-            conversation_id=conversation_id,
-            role="user",
-            content=content.strip(),
-        )
-        db.add(user_message)
-        conversation.message_count = int(conversation.message_count or 0) + 1
-        if not conversation.title or conversation.title == "New Conversation":
-            conversation.title = self._summarize_title(content)
-        db.commit()
-
-        history = self._conversation_history(db, conversation_id, limit=20)
-        request_messages: list[dict[str, Any]] = list(history)
-        combined_tool_calls: list[dict[str, Any]] = []
-        source_references: list[dict[str, Any]] = []
-        final_content_events: list[dict[str, Any]] = []
-        final_content_parts: list[str] = []
+        No session stays open while Hermes streams, and all DB work runs off the event loop.
+        """
+        history = await run_in_threadpool(self._record_user_message, conversation_id, content)
+        content_parts: list[str] = []
+        tool_calls: dict[str, dict[str, Any]] = {}
 
         try:
             async with self._open_client() as client:
                 api_base = await self._resolve_chat_api_base(client)
-                for _ in range(_MAX_TOOL_ROUND_TRIPS):
-                    tool_calls = self._initial_tool_call_state()
-                    buffered_content_events: list[dict[str, Any]] = []
-                    buffered_content_parts: list[str] = []
+                async with client.stream(
+                    "POST",
+                    self._chat_url(api_base),
+                    json=self._build_chat_payload(history),
+                    headers=self._request_headers(),
+                ) as response:
+                    await self._ensure_upstream_success(response)
 
-                    async with client.stream(
-                        "POST",
-                        self._chat_url(api_base),
-                        json=self._build_chat_payload(request_messages),
-                        headers=self._request_headers(),
-                    ) as response:
-                        await self._ensure_upstream_success(response)
-
-                        async for line in response.aiter_lines():
-                            if not line or not line.startswith("data:"):
-                                continue
-                            data = line[5:].strip()
-                            if not data:
-                                continue
-                            if data == "[DONE]":
-                                break
-
-                            chunk = self._parse_stream_chunk(data)
-                            if chunk is None:
-                                continue
-
-                            normalized_chunks = self._normalize_stream_chunk(chunk, tool_calls)
-                            for normalized in normalized_chunks:
-                                if normalized["type"] == "content":
-                                    buffered_content_events.append(normalized)
-                                    buffered_content_parts.append(normalized["content"])
-                                    continue
-                                yield normalized
-
-                    finalized_tool_calls = self._finalize_tool_calls(tool_calls)
-                    (
-                        round_tool_calls,
-                        assistant_tool_message,
-                        tool_messages,
-                        result_chunks,
-                        reference_items,
-                    ) = self._execute_tool_calls(finalized_tool_calls)
-                    combined_tool_calls.extend(round_tool_calls)
-                    source_references.extend(reference_items)
-
-                    if assistant_tool_message is None:
-                        final_content_events = buffered_content_events
-                        final_content_parts = buffered_content_parts
-                        break
-
-                    for result_chunk in result_chunks:
-                        yield result_chunk
-                    request_messages.extend([assistant_tool_message, *tool_messages])
-                else:
-                    final_content_events = buffered_content_events
-                    final_content_parts = buffered_content_parts
+                    event_name: str | None = None
+                    async for line in response.aiter_lines():
+                        if not line:
+                            event_name = None
+                            continue
+                        if line.startswith("event:"):
+                            event_name = line[6:].strip()
+                            continue
+                        if not line.startswith("data:"):
+                            continue
+                        data = line[5:].strip()
+                        if data == "[DONE]":
+                            break
+                        chunk = self._parse_stream_chunk(data)
+                        if chunk is None:
+                            continue
+                        event = self._normalize_stream_chunk(event_name, chunk, tool_calls)
+                        if event is None:
+                            continue
+                        if event["type"] == "content":
+                            content_parts.append(event["content"])
+                        yield event
         except AssistantGatewayError:
             raise
-        except (httpx.ConnectError, httpx.NetworkError) as exc:
-            detail = self._unreachable_hermes_detail(exc)
-            logger.warning(
-                "Hermes request failed for %s during assistant stream: %s",
-                self._configured_hermes_api_base(),
-                detail,
-            )
-            raise AssistantUpstreamUnavailableError(detail) from exc
         except httpx.TimeoutException as exc:
             logger.warning(
                 "Hermes request timed out for %s after %s second(s).",
@@ -416,37 +349,83 @@ class AssistantGatewayService:
                 self._settings.hermes_request_timeout_seconds,
             )
             raise AssistantUpstreamUnavailableError("Hermes response timed out.") from exc
-
-        for content_chunk in final_content_events:
-            yield content_chunk
-
-        source_references.extend(
-            self._extract_content_references(
-                "".join(final_content_parts),
+        except httpx.TransportError as exc:
+            detail = self._unreachable_hermes_detail(exc)
+            logger.warning(
+                "Hermes request failed for %s during assistant stream: %s",
+                self._configured_hermes_api_base(),
+                detail,
             )
-        )
-        source_references = self._dedupe_references(source_references)
+            raise AssistantUpstreamUnavailableError(detail) from exc
 
-        assistant_message = Message(
-            conversation_id=conversation_id,
-            role="assistant",
-            content=("".join(final_content_parts)).strip() or "No assistant response returned.",
-            agent_type="hermes",
-            tool_calls=combined_tool_calls or None,
-            source_references=source_references or None,
+        final_content = "".join(content_parts)
+        source_references = self._dedupe_references(self._extract_content_references(final_content))
+        tool_call_summaries = list(tool_calls.values())
+        message = await run_in_threadpool(
+            self._record_assistant_message,
+            conversation_id,
+            final_content,
+            tool_call_summaries,
+            source_references,
         )
-        db.add(assistant_message)
-        conversation.message_count = int(conversation.message_count or 0) + 1
-        db.commit()
-        db.refresh(assistant_message)
-
         yield {
             "type": "done",
-            "message_id": assistant_message.id,
-            "message": self._message_payload(assistant_message),
+            "message_id": message["id"],
+            "message": message,
             "references": source_references,
-            "tool_calls": combined_tool_calls,
+            "tool_calls": tool_call_summaries,
         }
+
+    def _record_user_message(self, conversation_id: str, content: str) -> list[dict[str, Any]]:
+        """Persist the user turn and return the history Hermes should see."""
+        with self._session_factory() as db:
+            conversation = (
+                db.query(Conversation)
+                .filter(Conversation.conversation_id == conversation_id, Conversation.is_active.is_(True))
+                .first()
+            )
+            if conversation is None:
+                raise AssistantConversationNotFoundError("Conversation not found")
+
+            db.add(Message(conversation_id=conversation_id, role="user", content=content.strip()))
+            updates: dict[Any, Any] = {
+                Conversation.message_count: func.coalesce(Conversation.message_count, 0) + 1
+            }
+            if not conversation.title or conversation.title == "New Conversation":
+                updates[Conversation.title] = self._summarize_title(content)
+            db.query(Conversation).filter(Conversation.conversation_id == conversation_id).update(
+                updates,
+                synchronize_session=False,
+            )
+            db.flush()
+            history = self._conversation_history(db, conversation_id, limit=_HISTORY_LIMIT)
+            db.commit()
+            return history
+
+    def _record_assistant_message(
+        self,
+        conversation_id: str,
+        content: str,
+        tool_calls: list[dict[str, Any]],
+        source_references: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        with self._session_factory() as db:
+            message = Message(
+                conversation_id=conversation_id,
+                role="assistant",
+                content=content.strip() or "No assistant response returned.",
+                agent_type="hermes",
+                tool_calls=tool_calls or None,
+                source_references=source_references or None,
+            )
+            db.add(message)
+            db.query(Conversation).filter(Conversation.conversation_id == conversation_id).update(
+                {Conversation.message_count: func.coalesce(Conversation.message_count, 0) + 1},
+                synchronize_session=False,
+            )
+            db.commit()
+            db.refresh(message)
+            return self._message_payload(message)
 
     def _build_chat_payload(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
         return {
@@ -600,196 +579,60 @@ class AssistantGatewayService:
             return parsed
         return None
 
-    def _initial_tool_call_state(self) -> dict[int, dict[str, Any]]:
-        return {}
-
     def _normalize_stream_chunk(
         self,
+        event_name: str | None,
         chunk: dict[str, Any],
-        tool_calls: dict[int, dict[str, Any]],
-    ) -> list[dict[str, Any]]:
-        if chunk.get("type") in {"content", "tool_call", "tool_result", "error"}:
-            normalized = [chunk]
-            if chunk["type"] == "tool_call":
-                index = chunk.get("index")
-                if index is None:
-                    index = len(tool_calls)
-                index = int(index)
-                entry = tool_calls.setdefault(index, {"index": index, "arguments_parts": []})
-                entry["name"] = chunk.get("tool") or chunk.get("name")
-                entry["id"] = chunk.get("id")
-                params = chunk.get("params")
-                if params is not None:
-                    entry["arguments"] = params if isinstance(params, dict) else {"raw": params}
-            return normalized
+        tool_calls: dict[str, dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        if event_name == _TOOL_PROGRESS_EVENT or chunk.get("type") in {"tool_call", "tool_result"}:
+            return self._record_tool_progress(chunk, tool_calls)
+
+        error_payload = chunk.get("error")
+        if error_payload:
+            if isinstance(error_payload, dict):
+                detail = str(error_payload.get("message") or error_payload.get("detail") or "").strip()
+            else:
+                detail = str(error_payload).strip()
+            raise AssistantGatewayError(detail or "Hermes returned a stream error.")
 
         choices = chunk.get("choices")
         if not isinstance(choices, list) or not choices:
-            return []
-
-        delta = (choices[0] or {}).get("delta") or {}
-        normalized: list[dict[str, Any]] = []
-        content = delta.get("content")
-        if isinstance(content, str) and content:
-            normalized.append({"type": "content", "content": content})
-
-        for tool_delta in delta.get("tool_calls") or []:
-            if not isinstance(tool_delta, dict):
-                continue
-            index = int(tool_delta.get("index") or 0)
-            entry = tool_calls.setdefault(index, {"index": index, "arguments_parts": []})
-            entry["id"] = tool_delta.get("id") or entry.get("id")
-            function = tool_delta.get("function") or {}
-            entry["name"] = function.get("name") or entry.get("name")
-            arguments = function.get("arguments")
-            if isinstance(arguments, str) and arguments:
-                entry.setdefault("arguments_parts", []).append(arguments)
-            if not entry.get("announced") and entry.get("name"):
-                entry["announced"] = True
-                normalized.append(
-                    {
-                        "type": "tool_call",
-                        "tool": entry["name"],
-                        "params": self._safe_json_loads("".join(entry.get("arguments_parts", []))),
-                    }
-                )
-        return normalized
-
-    def _finalize_tool_calls(self, tool_calls: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
-        finalized: list[dict[str, Any]] = []
-        for index in sorted(tool_calls):
-            entry = dict(tool_calls[index])
-            arguments = entry.get("arguments")
-            if arguments is None:
-                arguments = self._safe_json_loads("".join(entry.get("arguments_parts", [])))
-            if not isinstance(arguments, dict):
-                arguments = {"raw": arguments}
-            finalized.append(
-                {
-                    "id": entry.get("id"),
-                    "index": index,
-                    "name": entry.get("name"),
-                    "arguments": arguments,
-                }
-            )
-        return finalized
-
-    def _execute_tool_calls(
-        self,
-        tool_calls: list[dict[str, Any]],
-    ) -> tuple[
-        list[dict[str, Any]],
-        dict[str, Any] | None,
-        list[dict[str, Any]],
-        list[dict[str, Any]],
-        list[dict[str, Any]],
-    ]:
-        combined_tool_calls: list[dict[str, Any]] = []
-        wire_tool_calls: list[dict[str, Any]] = []
-        tool_messages: list[dict[str, Any]] = []
-        result_chunks: list[dict[str, Any]] = []
-        references: list[dict[str, Any]] = []
-
-        for tool_call in tool_calls:
-            raw_tool_name = tool_call.get("name") or "tool"
-            normalized_tool_name = self._match_market_copilot_tool(raw_tool_name)
-            arguments = tool_call.get("arguments") or {}
-            tool_call_id = str(tool_call.get("id") or f"call_{tool_call.get('index', len(combined_tool_calls))}")
-            combined = {
-                "tool": normalized_tool_name or raw_tool_name,
-                "args": arguments,
-                "result": None,
-            }
-
-            if normalized_tool_name is not None:
-                result = self._market_copilot.call_tool(normalized_tool_name, arguments)
-                payload = result.get("structuredContent")
-                combined["result"] = payload
-                references.extend(self._references_from_tool_payload(normalized_tool_name, payload))
-                result_chunks.append(
-                    {
-                        "type": "tool_result",
-                        "tool": normalized_tool_name,
-                        "status": "success" if result.get("isError") is not True else "error",
-                        "result": payload,
-                    }
-                )
-                wire_tool_calls.append(
-                    {
-                        "id": tool_call_id,
-                        "type": "function",
-                        "function": {
-                            "name": raw_tool_name,
-                            "arguments": self._json_dumps(arguments),
-                        },
-                    }
-                )
-                tool_messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": tool_call_id,
-                        "content": self._json_dumps(payload or {}),
-                    }
-                )
-
-            combined_tool_calls.append(combined)
-
-        assistant_tool_message = None
-        if wire_tool_calls:
-            assistant_tool_message = {
-                "role": "assistant",
-                "content": None,
-                "tool_calls": wire_tool_calls,
-            }
-
-        return combined_tool_calls, assistant_tool_message, tool_messages, result_chunks, references
-
-    def _match_market_copilot_tool(self, raw_name: str | None) -> str | None:
-        if not raw_name:
             return None
-        if raw_name in _TOOL_NAME_SUFFIXES:
-            return raw_name
-        for suffix in _TOOL_NAME_SUFFIXES:
-            if raw_name.endswith(f"_{suffix}") or raw_name.endswith(f".{suffix}"):
-                return suffix
+        first_choice = choices[0] or {}
+        content = (first_choice.get("delta") or {}).get("content")
+        if isinstance(content, str) and content:
+            return {"type": "content", "content": content}
+        if first_choice.get("finish_reason") == "error":
+            raise AssistantGatewayError("Hermes failed while generating a response.")
         return None
 
-    def _references_from_tool_payload(
+    def _record_tool_progress(
         self,
-        tool_name: str,
-        payload: dict[str, Any] | None,
-    ) -> list[dict[str, Any]]:
-        if not isinstance(payload, dict):
-            return []
-        summary = str(payload.get("summary") or "").strip()
-        references: list[dict[str, Any]] = []
-        citations = payload.get("citations") or []
-        for index, citation in enumerate(citations, start=1):
-            if not isinstance(citation, dict):
-                continue
-            references.append(
-                {
-                    "type": "internal",
-                    "title": str(citation.get("label") or citation.get("source") or tool_name),
-                    "url": self._citation_link(citation.get("source"), citation.get("reference")),
-                    "section": str(citation.get("as_of") or "") or None,
-                    "snippet": summary or None,
-                    "reference_number": index,
-                }
-            )
-        return references
+        chunk: dict[str, Any],
+        tool_calls: dict[str, dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """Record a tool lifecycle frame; emit a ``tool_call`` event the first time a call appears.
 
-    def _citation_link(self, source: Any, reference: Any) -> str:
-        reference_str = str(reference or "")
-        source_str = str(source or "")
-        if source_str in {"stock_universe", "feature_runs"} and ":" in reference_str:
-            _, symbol = reference_str.split(":", 1)
-            return f"/stocks/{symbol}"
-        if source_str == "theme_clusters":
-            return "/themes"
-        if source_str == "market_breadth":
-            return "/breadth"
-        return "/"
+        Hermes sends ``{tool, emoji, label, toolCallId, status: "running"}`` when a tool starts and
+        ``{tool, toolCallId, status: "completed"}`` when it ends. Later frames only update the status
+        of the recorded call, so the UI lists each call once.
+        """
+        tool = str(chunk.get("tool") or chunk.get("name") or "tool")
+        status = str(chunk.get("status") or ("completed" if chunk.get("type") == "tool_result" else "running"))
+        # A frame without an id is keyed by tool name, so repeat id-less calls of one
+        # tool merge. Hermes always sends toolCallId.
+        key = str(chunk.get("toolCallId") or chunk.get("id") or tool)
+        if key in tool_calls:
+            tool_calls[key]["status"] = status
+            return None
+
+        params = chunk.get("params")
+        if not isinstance(params, dict):
+            label = chunk.get("label")
+            params = {"detail": label} if label and label != tool else {}
+        tool_calls[key] = {"tool": tool, "status": status, "args": params}
+        return {"type": "tool_call", "tool": tool, "status": status, "params": params}
 
     def _extract_content_references(self, content: str) -> list[dict[str, Any]]:
         references: list[dict[str, Any]] = []
@@ -897,19 +740,3 @@ class AssistantGatewayService:
         if len(cleaned) <= 60:
             return cleaned
         return f"{cleaned[:57].rstrip()}..."
-
-    def _safe_json_loads(self, raw: Any) -> Any:
-        if isinstance(raw, dict):
-            return raw
-        if not isinstance(raw, str):
-            return raw
-        candidate = raw.strip()
-        if not candidate:
-            return {}
-        try:
-            return json.loads(candidate)
-        except json.JSONDecodeError:
-            return candidate
-
-    def _json_dumps(self, value: Any) -> str:
-        return json.dumps(value, separators=(",", ":"), sort_keys=True)

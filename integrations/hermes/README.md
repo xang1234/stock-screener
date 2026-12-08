@@ -22,6 +22,7 @@ In `backend/.env` or your Docker env source, keep these explicit:
 ```dotenv
 DATABASE_URL=postgresql://user:password@localhost/stockscanner
 SERVER_AUTH_PASSWORD=replace-me
+MCP_API_KEY=replace-me
 HERMES_API_BASE=http://127.0.0.1:8642/v1
 HERMES_API_KEY=replace-me
 HERMES_MODEL=hermes-agent
@@ -41,7 +42,10 @@ Important points:
 
 - Keep Hermes private on the Docker network or localhost.
 - Configure Hermes to call `http://backend:8000/mcp/` in Docker or `http://127.0.0.1:8000/mcp/` locally.
-- Send the same `SERVER_AUTH_PASSWORD` as an `x-server-auth` header so Hermes can reach the protected MCP transport.
+- Authenticate with the scoped `MCP_API_KEY` as `Authorization: Bearer <MCP_API_KEY>`. That key unlocks `/mcp` only, never `/api/v1/*`. Do not put `SERVER_AUTH_PASSWORD` or an `x-server-auth` header in Hermes' `config.yaml`.
+- Lock the API-server toolsets with `platform_toolsets.api_server: [web, skills, mcp-stockscreen_market]`. The product assistant gets web research, skills, and the StockScreen MCP server, and no `terminal`, `file`, `code_execution`, `browser`, `cronjob`, or `delegation` tools. Naming `mcp-stockscreen_market` makes the list an MCP allowlist on Hermes builds containing upstream commit `db8d8e1` (older builds still load `stockscreen_market`, but do not isolate extra MCP servers).
+- Leave out `tools.include`. Hermes discovers every tool the server exposes (all 21 below), so the config cannot drift from the server. `watchlist_add` stays gated server-side by `MCP_WATCHLIST_WRITES_ENABLED`.
+- Set `tools.resources: true` so Hermes can read `stockscreen://copilot/guide`, `stockscreen://copilot/fields`, and `stockscreen://copilot/strategy-profiles`. `tools.prompts` stays `false`.
 - Register the external skills directory so Hermes can load `market-copilot`.
 
 For local development, prefer the repo helper instead of hand-editing `~/.hermes`:
@@ -55,6 +59,7 @@ That script:
 - sources the repo `.env` and `backend/.env`
 - runs Hermes with `HERMES_HOME=data/hermes`
 - generates `data/hermes/config.yaml` with the local MCP URL `http://127.0.0.1:8000/mcp/`
+- sends `MCP_API_KEY` as the MCP bearer token. It refuses to start without one unless `SERVER_AUTH_ENABLED=false`, in which case it writes no `headers:` block
 - starts the OpenAI-compatible Hermes API on `http://127.0.0.1:8642/v1`
 
 ## Docker Compose
@@ -63,14 +68,14 @@ For Docker-first local or server runs, prefer the repo helper:
 
 ```bash
 cp .env.docker.example .env.docker
-# edit .env.docker and set at least SERVER_AUTH_PASSWORD plus your provider keys
+# edit .env.docker and set at least SERVER_AUTH_PASSWORD, MCP_API_KEY, and your provider keys
 bash scripts/start_docker_assistant_stack.sh .env.docker
 ```
 
 That script:
 
 - uses `.env.docker` instead of the root `.env`, so local `HERMES_API_BASE=http://127.0.0.1:8642/v1` values do not leak into the backend container
-- writes `data/hermes/config.yaml` with Docker MCP access at `http://backend:8000/mcp/`
+- writes `data/hermes/config.yaml` with Docker MCP access at `http://backend:8000/mcp/`, authenticated with `MCP_API_KEY` (the script fails when it is unset)
 - writes `data/hermes/.env` with Hermes API-server and provider/search keys
 - forwards the same Hermes provider keys directly into the container environment
 - starts `postgres`, `redis`, `backend`, `frontend`, and `hermes` under the `assistant` profile
@@ -162,6 +167,7 @@ Every tool returns the same top-level envelope:
 The server also serves MCP resources (`stockscreen://copilot/guide`, `stockscreen://copilot/fields`,
 `stockscreen://copilot/strategy-profiles`) and prompts (`daily_market_brief`, `watchlist_audit`,
 `stock_deep_dive`, `candidate_hunt`). See [docs/MCP_INTEGRATION.md](../../docs/MCP_INTEGRATION.md#resources).
+Hermes reads the resources (`tools.resources: true`) but not the prompts (`tools.prompts: false`).
 
 ## Manual smoke checks
 
@@ -179,7 +185,7 @@ MCP transport:
 ```bash
 curl -s \
   -H "Content-Type: application/json" \
-  -H "x-server-auth: $SERVER_AUTH_PASSWORD" \
+  -H "Authorization: Bearer $MCP_API_KEY" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' \
   http://127.0.0.1:8000/mcp/
 ```
@@ -200,7 +206,7 @@ If you want backend and Hermes both under Docker Compose:
 1. Copy the Docker env file:
    `cp .env.docker.example .env.docker`
 2. Set at least:
-   `SERVER_AUTH_PASSWORD`, one Hermes inference key such as `MINIMAX_API_KEY`, and optional `TAVILY_API_KEY` / `SERPER_API_KEY` / `FIRECRAWL_API_KEY`
+   `SERVER_AUTH_PASSWORD`, `MCP_API_KEY`, one Hermes inference key such as `MINIMAX_API_KEY`, and optional `TAVILY_API_KEY` / `SERPER_API_KEY` / `FIRECRAWL_API_KEY`
 3. Start the stack:
    `bash scripts/start_docker_assistant_stack.sh .env.docker`
 4. Verify:
@@ -222,6 +228,7 @@ It will:
 - boot `postgres`, `redis`, `backend`, `frontend`, and `hermes`
 - wait for frontend and assistant health through the real reverse-proxy path
 - verify Hermes has both `/opt/data/config.yaml` and `/opt/data/.env`
+- verify `config.yaml` has `platform_toolsets:` and the `MCP_API_KEY` bearer header, and contains no `x-server-auth` header or server password
 - log in through `/api/v1/auth/login`
 - create an assistant conversation through `/api/v1/assistant/conversations`
 - tear the stack down on exit
