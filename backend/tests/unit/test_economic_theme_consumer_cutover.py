@@ -11,7 +11,7 @@ AUTHORITY_AWARE_CONSUMERS = (
     "services/digest_service.py",
     "services/social_confirmation_reader.py",
     "services/social_theme_market_service.py",
-    "interfaces/mcp/market_copilot.py",
+    "interfaces/mcp/tools/themes.py",
     "services/ui_snapshot_service.py",
 )
 LEGACY_SEMANTIC_NAMES = {
@@ -47,7 +47,7 @@ def test_legacy_semantic_consumers_are_explicit_authority_adapters():
         "services/digest_service.py",
         "services/social_confirmation_reader.py",
         "services/social_theme_market_service.py",
-        "interfaces/mcp/market_copilot.py",
+        "interfaces/mcp/tools/themes.py",
         "services/ui_snapshot_service.py",
     }
     actual_legacy_adapters = set()
