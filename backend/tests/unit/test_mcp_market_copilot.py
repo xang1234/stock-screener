@@ -52,6 +52,7 @@ def test_lists_expected_tools(read_only_service):
         "market_overview",
         "compare_feature_runs",
         "find_candidates",
+        "find_setups",
         "list_presets",
         "explain_symbol",
         "list_watchlists",
@@ -68,6 +69,8 @@ def test_lists_expected_tools(read_only_service):
         # Read-only facts that used to come from the temporary gateway.
         "market_calendar_status",
         "earnings_lookup",
+        "rs_line_summary",
+        "options_analytics",
     }
 
 

@@ -314,7 +314,7 @@ class TestMcpHttpTransport:
         )
         body = resp.json()
         tool_names = {t["name"] for t in body["result"]["tools"]}
-        assert len(tool_names) == 18
+        assert len(tool_names) == 21
         assert "list_presets" in tool_names
         assert "list_watchlists" in tool_names
         assert "group_rankings" in tool_names
@@ -325,6 +325,9 @@ class TestMcpHttpTransport:
         assert "daily_digest" in tool_names
         assert "market_calendar_status" in tool_names
         assert "earnings_lookup" in tool_names
+        assert "find_setups" in tool_names
+        assert "rs_line_summary" in tool_names
+        assert "options_analytics" in tool_names
 
     async def test_tool_call_market_overview(self, client):
         resp = await client.post(

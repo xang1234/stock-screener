@@ -145,6 +145,7 @@ def test_fields_resource_is_generated_from_the_field_contract(rpc):
     assert fields["scan_fields"]["minervini_score"]["preset_key"] == "minerviniScore"
     assert fields["scan_fields"]["vcp_detected"]["filter_kinds"] == ["boolean"]
     assert "composite_score" in fields["find_candidates_sort_fields"]
+    assert fields["find_setups_sort_fields"][0] == "se_setup_score"
     assert fields["rating_scale"][:4] == ["Strong Buy", "Buy", "Watch", "Pass"]
     assert fields["stages"] == {"1": "Basing", "2": "Advancing", "3": "Topping", "4": "Declining"}
     assert set(fields["envelope"]) == {"summary", "facts", "citations", "freshness", "next_actions"}
