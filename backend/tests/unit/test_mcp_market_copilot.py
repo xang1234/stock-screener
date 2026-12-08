@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import date
+import json
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +11,7 @@ from sqlalchemy import delete
 
 from app.interfaces.mcp.market_copilot import MarketCopilotService
 from app.infra.db.models.feature_store import FeatureRun, StockFeatureDaily
+from app.models.stock import StockFundamental
 from app.models.theme import ThemeMetrics
 from app.models.user_watchlist import UserWatchlist, WatchlistItem
 from tests.helpers.mcp_fixture import (
@@ -537,6 +539,109 @@ def test_stock_snapshot_returns_combined_context(read_only_service):
     assert payload["themes"][0]["display_name"] == "AI Infrastructure"
     assert payload["watchlists"][0]["name"] == "Leaders"
     assert payload["breadth"]["date"] == "2026-03-29"
+    assert "earnings" not in payload
+    assert "explanation" not in payload
+
+
+def test_stock_snapshot_include_earnings_and_explanation(session_factory):
+    with session_factory() as db:
+        db.add(
+            StockFundamental(
+                symbol="NVDA",
+                event_calendar_as_of_date=date(2026, 3, 27),
+                next_earnings_date=date(2026, 5, 20),
+            )
+        )
+        db.commit()
+
+    service = MarketCopilotService(
+        session_factory,
+        SimpleNamespace(
+            mcp_watchlist_writes_enabled=False,
+            mcp_server_name="stockscreen-market-copilot",
+        ),
+        now_provider=lambda: datetime(2026, 3, 29, 16, 0, tzinfo=UTC),
+    )
+
+    payload = _tool_payload(
+        service.call_tool(
+            "stock_snapshot",
+            {"symbol": "NVDA", "include_earnings": True, "include_explanation": True},
+        )
+    )
+
+    assert payload["earnings"]["available"] is True
+    assert payload["earnings"]["freshness_status"] == "ok"
+    assert payload["earnings"]["next_earnings_date"] == "2026-05-20"
+    assert payload["earnings"]["date_confirmation"] == "unknown"
+    assert payload["explanation"]["symbol"] == "NVDA"
+    assert payload["explanation"]["rating"] == "Strong Buy"
+    assert payload["explanation"]["screener_explanations"]
+    assert payload["freshness"]["sources"]["earnings_calendar"] == "xang_yahoo_calendar"
+    assert payload["freshness"]["sources"]["fundamentals"] == "stock_fundamentals"
+    citation_sources = {c["source"] for c in payload["citations"]}
+    assert {"stock_fundamentals", "feature_run"}.issubset(citation_sources)
+
+
+def test_stock_snapshot_include_explanation_without_run_returns_none(session_factory):
+    with session_factory() as db:
+        db.query(FeatureRun).update({FeatureRun.status: "failed"})
+        db.commit()
+
+    service = MarketCopilotService(
+        session_factory,
+        SimpleNamespace(
+            mcp_watchlist_writes_enabled=False,
+            mcp_server_name="stockscreen-market-copilot",
+        ),
+    )
+
+    payload = _tool_payload(
+        service.call_tool("stock_snapshot", {"symbol": "NVDA", "include_explanation": True})
+    )
+
+    assert payload["technicals"] is None
+    assert payload["explanation"] is None
+
+
+def test_stock_snapshot_unknown_symbol_with_optional_flags(read_only_service):
+    payload = _tool_payload(
+        read_only_service.call_tool(
+            "stock_snapshot",
+            {"symbol": "ZZZZ", "include_earnings": True, "include_explanation": True},
+        )
+    )
+
+    assert payload["stock"] is None
+    assert payload["earnings"] is None
+    assert payload["explanation"] is None
+
+
+def test_find_candidates_schema_exposes_sort_field_enum(read_only_service):
+    tools = {tool["name"]: tool for tool in read_only_service.list_tools()}
+    filters_schema = tools["find_candidates"]["inputSchema"]["$defs"]["CandidateFilters"]
+    sort_enum = set(filters_schema["properties"]["sort_field"]["enum"])
+
+    assert sort_enum == {
+        "composite_score",
+        "rs_rating",
+        "price",
+        "market_cap",
+        "volume",
+        "eps_growth_qq",
+        "sales_growth_qq",
+        "stage",
+    }
+
+
+def test_call_tool_and_errors_emit_compact_json_text(read_only_service):
+    ok = read_only_service.call_tool("list_watchlists", {})
+    err = read_only_service.call_tool("no_such_tool", {})
+
+    for result in (ok, err):
+        text = result["content"][0]["text"]
+        assert "\n" not in text
+        assert json.loads(text) == result["structuredContent"]
 
 
 def test_stock_snapshot_without_published_run_does_not_duplicate_theme_rows(session_factory):

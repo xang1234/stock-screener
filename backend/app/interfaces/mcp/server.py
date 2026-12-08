@@ -16,6 +16,7 @@ from .market_copilot import MarketCopilotService
 logger = logging.getLogger(__name__)
 
 SUPPORTED_PROTOCOL_VERSIONS = (
+    "2025-11-25",
     "2025-11-05",
     "2025-06-18",
     "2025-03-26",
@@ -29,8 +30,9 @@ SERVER_INSTRUCTIONS = (
     "Watchlists: list_watchlists finds a watchlist's name, watchlist_snapshot rates it, "
     "watchlist_add adds symbols to it. "
     "One stock: stock_lookup for universe facts (optionally score, RS and stage), "
-    "stock_snapshot for the combined view (themes, breadth, watchlists), explain_symbol "
-    "for why it is rated as it is, earnings_lookup for the stored next earnings date. "
+    "stock_snapshot for the combined view (themes, breadth, watchlists, plus optional "
+    "include_earnings and include_explanation), explain_symbol for full setup details "
+    "and industry peers, earnings_lookup for standalone stored earnings freshness. "
     "Market: market_overview for the latest run, breadth, alerts and task health; "
     "daily_digest for the narrative digest; breadth_snapshot for US breadth history. "
     "Runs are published per market (US, HK, JP, DE and others): stock and watchlist "

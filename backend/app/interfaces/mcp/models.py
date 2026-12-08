@@ -129,6 +129,18 @@ class CompareFeatureRunsArgs(BaseModel):
     limit: int = Field(25, ge=1, le=100)
 
 
+CandidateSortField = Literal[
+    "composite_score",
+    "rs_rating",
+    "price",
+    "market_cap",
+    "volume",
+    "eps_growth_qq",
+    "sales_growth_qq",
+    "stage",
+]
+
+
 class CandidateFilters(BaseModel):
     """Supported filters for find_candidates."""
 
@@ -146,7 +158,7 @@ class CandidateFilters(BaseModel):
     sector: str | None = None
     industry_group: str | None = None
     text_query: str | None = None
-    sort_field: str = "composite_score"
+    sort_field: CandidateSortField = "composite_score"
     sort_order: Literal["asc", "desc"] = "desc"
 
     @field_validator("rating", mode="before")
@@ -257,6 +269,14 @@ class StockSnapshotArgs(BaseModel):
     """Arguments for stock_snapshot."""
 
     symbol: str = Field(..., min_length=1, max_length=20)
+    include_earnings: bool = Field(
+        False,
+        description="Include the stored earnings-calendar observation using the same canonical freshness rules as earnings_lookup.",
+    )
+    include_explanation: bool = Field(
+        False,
+        description="Include brief screener scoring breakdowns from the symbol's resolved market run.",
+    )
 
     @field_validator("symbol")
     @classmethod

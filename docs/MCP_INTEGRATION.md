@@ -21,7 +21,7 @@ The MCP server exposes 16 tools:
 | `watchlist_add` | Add symbols to a watchlist (requires opt-in) |
 | `group_rankings` | IBD industry group rankings and rank movers |
 | `stock_lookup` | Universe facts for one symbol, optionally with score, rating, RS and stage |
-| `stock_snapshot` | Combined view of one symbol: candidate record, themes, US breadth, watchlists |
+| `stock_snapshot` | Combined view of one symbol: candidate record, themes, US breadth, watchlists, plus optional `include_earnings` and `include_explanation` |
 | `breadth_snapshot` | US breadth for the last N trading days |
 | `daily_digest` | The narrative daily digest: stance, leaders, themes and risks |
 | `market_calendar_status` | Canonical market-calendar facts for one market |
@@ -50,12 +50,18 @@ parse error, and the session continues.
 
 **HTTP** (Streamable HTTP, `MCP_HTTP_ENABLED`, on by default) accepts `POST` at both `/mcp` and
 `/mcp/`, so a client posting to `/mcp` gets an answer instead of a redirect. `GET` answers `405` and
-`DELETE` answers `200` at both paths. With server auth on (`SERVER_AUTH_ENABLED`, on by default),
-every request needs one of:
+`DELETE` answers `200` at both paths. Responses echo `MCP-Protocol-Version`. Malformed JSON, a
+non-object JSON body, or a non-`initialize` request carrying an unsupported `MCP-Protocol-Version`
+header returns HTTP `400` with a JSON-RPC error payload (`initialize` ignores the header and
+negotiates the protocol version from its request body).
 
-- `Authorization: Bearer <SERVER_AUTH_PASSWORD>`
-- `x-server-auth: <SERVER_AUTH_PASSWORD>`
-- the session cookie from `POST /api/v1/auth/login`
+With server auth on (`SERVER_AUTH_ENABLED`, on by default) or `MCP_API_KEY` set, every request needs
+one of:
+
+- `Authorization: Bearer <MCP_API_KEY>` or `x-mcp-api-key: <MCP_API_KEY>` (when `MCP_API_KEY` is set; scoped to `/mcp` only and never accepted on `/api/v1/*`)
+- `Authorization: Bearer <SERVER_AUTH_PASSWORD>` (when `SERVER_AUTH_ENABLED=true`)
+- `x-server-auth: <SERVER_AUTH_PASSWORD>` (when `SERVER_AUTH_ENABLED=true`)
+- the session cookie from `POST /api/v1/auth/login` (when `SERVER_AUTH_ENABLED=true`)
 
 A missing or wrong secret is `401`.
 
@@ -76,7 +82,7 @@ released by that market's or the global public pointer).
 
 | Tool | Which run |
 |------|-----------|
-| `stock_lookup`, `stock_snapshot` | The symbol's market. `technicals.run_source` names the step that chose the run: `market_pointer`, `global_pointer` or `published_run`. US breadth is dated by the US run. |
+| `stock_lookup`, `stock_snapshot` | The symbol's market. `technicals.run_source` names the step that chose the run: `market_pointer`, `global_pointer` or `published_run`. When `include_explanation=true`, `stock_snapshot` explains that same resolved run. US breadth is dated by the US run. |
 | `watchlist_snapshot` | Each symbol's own market. `run` is the run most of its symbols map to; when the symbols span several runs, `runs_by_market` lists each one and `citations` cites each one. A symbol outside the active universe is rated in `run`. |
 | `market_overview` | With `market`, that market's run, compared with that market's previous run. Without it, the newest published run, still compared only with a run of the same market. |
 | `compare_feature_runs` | With `market`, that market's latest two runs. Without it, the newest run and the previous run of its market. Explicit `run_a`/`run_b` are diffed as given. |
@@ -214,9 +220,10 @@ In `backend/.env`:
 ```dotenv
 MCP_SERVER_NAME=stockscreen-market-copilot
 MCP_WATCHLIST_WRITES_ENABLED=false
+MCP_API_KEY=
 ```
 
-`MCP_WATCHLIST_WRITES_ENABLED=false` is the safe default. Enable it only if you want MCP clients to modify watchlists via `watchlist_add`.
+`MCP_WATCHLIST_WRITES_ENABLED=false` is the safe default. Enable it only if you want MCP clients to modify watchlists via `watchlist_add`. Set `MCP_API_KEY` to issue a dedicated Bearer / `x-mcp-api-key` credential for remote HTTP MCP clients without sharing `SERVER_AUTH_PASSWORD`.
 
 ## Setup
 
