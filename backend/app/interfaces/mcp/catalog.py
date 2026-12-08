@@ -16,7 +16,6 @@ from app.domain.scanning.filter_capabilities import (
 )
 from app.services.strategy_profile_service import StrategyProfileService
 
-from .market_copilot import CANDIDATE_FIELDS, PROFILE_THRESHOLDS, profile_summary
 from .models import (
     CandidateSortField,
     EarningsLookupArgs,
@@ -26,6 +25,8 @@ from .models import (
     Symbol,
     ToolEnvelope,
 )
+from .tools.presets import PROFILE_THRESHOLDS, profile_summary
+from .tools.projection import CANDIDATE_FIELDS
 
 GUIDE = """\
 # StockScreenClaude Market Copilot

@@ -4,24 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DRY_RUN=false
 
-load_env_file() {
-  local file_path="$1"
-  [[ -f "$file_path" ]] || return 0
-  while IFS= read -r raw_line || [[ -n "$raw_line" ]]; do
-    local line="$raw_line"
-    line="${line#"${line%%[![:space:]]*}"}"
-    [[ -z "$line" || "${line:0:1}" == "#" ]] && continue
-    [[ "$line" == *=* ]] || continue
-
-    local key="${line%%=*}"
-    local value="${line#*=}"
-    key="${key%"${key##*[![:space:]]}"}"
-    if [[ "$value" =~ ^\"(.*)\"$ || "$value" =~ ^\'(.*)\'$ ]]; then
-      value="${BASH_REMATCH[1]}"
-    fi
-    export "$key=$value"
-  done < "$file_path"
-}
+source "$ROOT_DIR/scripts/lib/hermes_common.sh"
 
 usage() {
   cat <<'EOF'
@@ -65,114 +48,7 @@ load_env_file "$ENV_FILE"
 : "${SERVER_AUTH_PASSWORD:?Set SERVER_AUTH_PASSWORD in $ENV_FILE}"
 : "${MCP_API_KEY:?Set MCP_API_KEY in $ENV_FILE so Hermes can call /mcp without sharing SERVER_AUTH_PASSWORD}"
 
-resolve_hermes_provider() {
-  if [[ -n "${HERMES_INFERENCE_PROVIDER:-}" ]]; then
-    printf '%s' "${HERMES_INFERENCE_PROVIDER}"
-    return
-  fi
-  if [[ -n "${MINIMAX_API_KEY:-}" ]]; then
-    printf '%s' "minimax"
-    return
-  fi
-  if [[ -n "${GLM_API_KEY:-}" || -n "${ZAI_API_KEY:-}" || -n "${Z_AI_API_KEY:-}" ]]; then
-    printf '%s' "zai"
-    return
-  fi
-  if [[ -n "${OPENROUTER_API_KEY:-}" ]]; then
-    printf '%s' "openrouter"
-    return
-  fi
-  if [[ -n "${OPENAI_API_KEY:-}" || -n "${OPENAI_BASE_URL:-}" ]]; then
-    printf '%s' "custom"
-    return
-  fi
-  printf '%s' "auto"
-}
-
-yaml_escape() {
-  local escaped="${1//\\/\\\\}"
-  escaped="${escaped//\"/\\\"}"
-  escaped="${escaped//$'\n'/\\n}"
-  printf '%s' "$escaped"
-}
-
-validate_provider_credentials() {
-  local provider="$1"
-  case "$provider" in
-    minimax)
-      [[ -n "${MINIMAX_API_KEY:-}" ]] || {
-        echo "MINIMAX_API_KEY is required when HERMES_INFERENCE_PROVIDER=minimax." >&2
-        exit 1
-      }
-      ;;
-    zai)
-      [[ -n "${GLM_API_KEY:-}" || -n "${ZAI_API_KEY:-}" || -n "${Z_AI_API_KEY:-}" ]] || {
-        echo "GLM_API_KEY, ZAI_API_KEY, or Z_AI_API_KEY is required when HERMES_INFERENCE_PROVIDER=zai." >&2
-        exit 1
-      }
-      ;;
-    openrouter)
-      [[ -n "${OPENROUTER_API_KEY:-}" ]] || {
-        echo "OPENROUTER_API_KEY is required when HERMES_INFERENCE_PROVIDER=openrouter." >&2
-        exit 1
-      }
-      ;;
-    custom)
-      [[ -n "${OPENAI_API_KEY:-}" && -n "${OPENAI_BASE_URL:-}" ]] || {
-        echo "OPENAI_API_KEY and OPENAI_BASE_URL are required when HERMES_INFERENCE_PROVIDER=custom." >&2
-        exit 1
-      }
-      ;;
-    auto)
-      ;;
-    *)
-      echo "Invalid HERMES_INFERENCE_PROVIDER: ${provider}. Allowed values: minimax|zai|openrouter|custom|auto." >&2
-      exit 1
-      ;;
-  esac
-}
-
-resolve_hermes_model() {
-  local provider="$1"
-  if [[ -n "${HERMES_DEFAULT_MODEL:-}" ]]; then
-    printf '%s' "${HERMES_DEFAULT_MODEL}"
-    return
-  fi
-  case "$provider" in
-    minimax)
-      printf '%s' "MiniMax-M2.7"
-      ;;
-    zai)
-      printf '%s' "glm-4.5-flash"
-      ;;
-    openrouter)
-      printf '%s' "anthropic/claude-sonnet-4"
-      ;;
-    custom)
-      printf '%s' "gpt-4o-mini"
-      ;;
-    *)
-      printf '%s' "MiniMax-M2.7"
-      ;;
-  esac
-}
-
-HERMES_HAS_PROVIDER_KEY=false
-for provider_key in OPENROUTER_API_KEY OPENAI_API_KEY MINIMAX_API_KEY GLM_API_KEY ZAI_API_KEY Z_AI_API_KEY; do
-  if [[ "$provider_key" == "OPENAI_API_KEY" ]]; then
-    if [[ -n "${OPENAI_API_KEY:-}" && -n "${OPENAI_BASE_URL:-}" ]]; then
-      HERMES_HAS_PROVIDER_KEY=true
-      break
-    fi
-    continue
-  fi
-  if [[ -n "${!provider_key:-}" ]]; then
-    HERMES_HAS_PROVIDER_KEY=true
-    break
-  fi
-done
-
-if [[ "${HERMES_HAS_PROVIDER_KEY}" != "true" ]]; then
+if ! has_provider_credentials; then
   cat >&2 <<EOF
 Set at least one Hermes inference key in $ENV_FILE before starting the assistant stack.
 
@@ -207,35 +83,6 @@ HERMES_DEFAULT_MODEL_VALUE="$(resolve_hermes_model "$HERMES_PROVIDER_VALUE")"
 MINIMAX_BASE_URL_VALUE="${MINIMAX_BASE_URL:-${MINIMAX_API_BASE:-https://api.minimax.io/v1}}"
 
 validate_provider_credentials "$HERMES_PROVIDER_VALUE"
-
-render_hermes_config() {
-  local escaped_mcp_api_key
-  escaped_mcp_api_key="$(yaml_escape "$MCP_API_KEY")"
-  cat <<EOF
-model:
-  provider: ${HERMES_PROVIDER_VALUE}
-  default: ${HERMES_DEFAULT_MODEL_VALUE}
-
-platform_toolsets:
-  api_server: [web, skills, mcp-stockscreen_market]
-
-mcp_servers:
-  stockscreen_market:
-    url: "http://backend:8000/mcp/"
-    headers:
-      Authorization: "Bearer ${escaped_mcp_api_key}"
-    tools:
-      prompts: false
-      resources: true
-
-skills:
-  external_dirs:
-    - /opt/external-skills
-EOF
-  if [[ -n "${HERMES_WEB_BACKEND:-}" ]]; then
-    printf '\nweb:\n  backend: "%s"\n' "$(yaml_escape "$HERMES_WEB_BACKEND")"
-  fi
-}
 
 render_hermes_env() {
   cat <<EOF
@@ -288,9 +135,12 @@ if [[ "$DRY_RUN" == "true" ]]; then
 fi
 
 mkdir -p "$HERMES_DATA_DIR"
-render_hermes_config > "$HERMES_DATA_DIR/config.yaml"
+write_hermes_config "$HERMES_DATA_DIR/config.yaml" \
+  "$HERMES_PROVIDER_VALUE" "$HERMES_DEFAULT_MODEL_VALUE" \
+  "http://backend:8000/mcp/" /opt/external-skills \
+  "$MCP_API_KEY" "${HERMES_WEB_BACKEND:-}"
 render_hermes_env > "$HERMES_DATA_DIR/.env"
-chmod 600 "$HERMES_DATA_DIR/config.yaml" "$HERMES_DATA_DIR/.env"
+chmod 600 "$HERMES_DATA_DIR/.env"
 
 echo "Prepared ${HERMES_DATA_DIR}/config.yaml and ${HERMES_DATA_DIR}/.env"
 echo "Using env file: $ENV_FILE"

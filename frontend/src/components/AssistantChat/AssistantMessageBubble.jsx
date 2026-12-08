@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import {
   Box,
   CircularProgress,
@@ -295,4 +295,5 @@ function AssistantMessageBubble({ message }) {
   );
 }
 
-export default AssistantMessageBubble;
+// Streaming replaces only the newest message object, so older bubbles skip Markdown work.
+export default memo(AssistantMessageBubble);

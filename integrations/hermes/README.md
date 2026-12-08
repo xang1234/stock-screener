@@ -60,6 +60,7 @@ That script:
 - runs Hermes with `HERMES_HOME=data/hermes`
 - generates `data/hermes/config.yaml` with the local MCP URL `http://127.0.0.1:8000/mcp/`
 - sends `MCP_API_KEY` as the MCP bearer token. It refuses to start without one unless `SERVER_AUTH_ENABLED=false`, in which case it writes no `headers:` block
+- writes `web.backend` from `HERMES_WEB_BACKEND` when it is set, as the Docker helper does
 - starts the OpenAI-compatible Hermes API on `http://127.0.0.1:8642/v1`
 
 ## Docker Compose
@@ -85,6 +86,7 @@ The service is internal-only:
 - no browser-facing Hermes port is published
 - backend uses `HERMES_API_BASE=http://hermes:8642/v1`
 - Hermes state lives under `data/hermes/`
+- the Hermes image defaults to `nousresearch/hermes-agent:v1.0.0`. Override it with `HERMES_IMAGE` in `.env.docker`
 - the Hermes image is pinned to `linux/amd64` by default because the upstream image is not currently multi-arch
 
 Manual equivalent:

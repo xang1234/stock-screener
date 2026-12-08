@@ -56,6 +56,51 @@ async def test_health_reports_available(session_factory, assistant_settings):
     assert payload["status"] == "healthy"
 
 
+_AUTH_ERROR = {
+    "status": "auth_error",
+    "available": False,
+    "popup_enabled": False,
+    "detail": "Hermes rejected the configured API key.",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status_code", "expected"),
+    [
+        (200, {"status": "healthy", "available": True, "popup_enabled": True, "detail": None}),
+        (401, _AUTH_ERROR),
+        (403, _AUTH_ERROR),
+        (502, {"status": "error", "available": False, "popup_enabled": False, "detail": "Hermes returned HTTP 502."}),
+    ],
+)
+async def test_health_payload_for_upstream_status(session_factory, assistant_settings, status_code, expected):
+    service = AssistantGatewayService(
+        app_settings=assistant_settings,
+        session_factory=session_factory,
+        client_factory=lambda: httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda request: httpx.Response(status_code))
+        ),
+    )
+
+    assert await service.health() == {**expected, "streaming": True, "model": "hermes-agent"}
+
+
+@pytest.mark.asyncio
+async def test_health_reports_misconfigured_without_api_base(session_factory, assistant_settings):
+    assistant_settings.hermes_api_base = "  "
+    service = AssistantGatewayService(app_settings=assistant_settings, session_factory=session_factory)
+
+    assert await service.health() == {
+        "status": "misconfigured",
+        "available": False,
+        "streaming": True,
+        "popup_enabled": False,
+        "model": "hermes-agent",
+        "detail": "HERMES_API_BASE is not configured.",
+    }
+
+
 @pytest.mark.asyncio
 async def test_health_falls_back_to_localhost_for_local_runs(session_factory, monkeypatch):
     requested_hosts: list[str] = []

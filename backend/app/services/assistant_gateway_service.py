@@ -139,67 +139,27 @@ class AssistantGatewayService:
     async def health(self) -> dict[str, Any]:
         configured_api_base = self._configured_hermes_api_base()
         if not configured_api_base:
-            return {
-                "status": "misconfigured",
-                "available": False,
-                "streaming": True,
-                "popup_enabled": False,
-                "model": getattr(self._settings, "hermes_model", None),
-                "detail": "HERMES_API_BASE is not configured.",
-            }
+            return self._health_payload("misconfigured", "HERMES_API_BASE is not configured.")
 
         last_network_error: Exception | None = None
         timed_out = False
         timeout_seconds = self._health_probe_timeout_seconds()
-        try:
-            async with self._open_client(timeout_seconds=timeout_seconds) as client:
-                for api_base in self._candidate_api_bases():
-                    try:
-                        response = await client.get(self._models_url(api_base), headers=self._request_headers())
-                    except (httpx.ConnectError, httpx.NetworkError) as exc:
-                        last_network_error = exc
-                        continue
-                    except httpx.TimeoutException:
-                        timed_out = True
-                        continue
+        async with self._open_client(timeout_seconds=timeout_seconds) as client:
+            for api_base in self._candidate_api_bases():
+                try:
+                    response = await client.get(self._models_url(api_base), headers=self._request_headers())
+                except (httpx.ConnectError, httpx.NetworkError) as exc:
+                    last_network_error = exc
+                    continue
+                except httpx.TimeoutException:
+                    timed_out = True
+                    continue
 
-                    if response.status_code in {401, 403}:
-                        return {
-                            "status": "auth_error",
-                            "available": False,
-                            "streaming": True,
-                            "popup_enabled": False,
-                            "model": getattr(self._settings, "hermes_model", None),
-                            "detail": "Hermes rejected the configured API key.",
-                        }
-
-                    if response.is_success:
-                        return {
-                            "status": "healthy",
-                            "available": True,
-                            "streaming": True,
-                            "popup_enabled": True,
-                            "model": getattr(self._settings, "hermes_model", None),
-                            "detail": None,
-                        }
-
-                    return {
-                        "status": "error",
-                        "available": False,
-                        "streaming": True,
-                        "popup_enabled": False,
-                        "model": getattr(self._settings, "hermes_model", None),
-                        "detail": f"Hermes returned HTTP {response.status_code}.",
-                    }
-        except AssistantUpstreamAuthError:
-            return {
-                "status": "auth_error",
-                "available": False,
-                "streaming": True,
-                "popup_enabled": False,
-                "model": getattr(self._settings, "hermes_model", None),
-                "detail": "Hermes rejected the configured API key.",
-            }
+                if response.status_code in {401, 403}:
+                    return self._health_payload("auth_error", "Hermes rejected the configured API key.")
+                if response.is_success:
+                    return self._health_payload("healthy")
+                return self._health_payload("error", f"Hermes returned HTTP {response.status_code}.")
 
         if timed_out:
             logger.warning(
@@ -207,14 +167,7 @@ class AssistantGatewayService:
                 configured_api_base,
                 timeout_seconds,
             )
-            return {
-                "status": "timeout",
-                "available": False,
-                "streaming": True,
-                "popup_enabled": False,
-                "model": getattr(self._settings, "hermes_model", None),
-                "detail": "Hermes health check timed out.",
-            }
+            return self._health_payload("timeout", "Hermes health check timed out.")
         if last_network_error is not None:
             detail = self._unreachable_hermes_detail(last_network_error)
             logger.warning(
@@ -222,22 +175,18 @@ class AssistantGatewayService:
                 configured_api_base,
                 detail,
             )
-            return {
-                "status": "unavailable",
-                "available": False,
-                "streaming": True,
-                "popup_enabled": False,
-                "model": getattr(self._settings, "hermes_model", None),
-                "detail": detail,
-            }
+            return self._health_payload("unavailable", detail)
+        return self._health_payload("error", "Hermes health check failed before receiving a usable response.")
 
+    def _health_payload(self, status: str, detail: str | None = None) -> dict[str, Any]:
+        healthy = status == "healthy"
         return {
-            "status": "error",
-            "available": False,
+            "status": status,
+            "available": healthy,
             "streaming": True,
-            "popup_enabled": False,
+            "popup_enabled": healthy,
             "model": getattr(self._settings, "hermes_model", None),
-            "detail": "Hermes health check failed before receiving a usable response.",
+            "detail": detail,
         }
 
     def preview_watchlist_add(

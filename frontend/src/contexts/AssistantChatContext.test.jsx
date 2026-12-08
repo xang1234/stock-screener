@@ -297,4 +297,65 @@ describe('AssistantChatContext', () => {
       expect(screen.getByTestId('streaming-state')).toHaveTextContent('idle');
     });
   });
+
+  it('ignores a second send while the first is still creating the conversation', async () => {
+    let resolveConversation;
+    createConversation.mockReturnValueOnce(new Promise((resolve) => {
+      resolveConversation = resolve;
+    }));
+    sendMessageStream.mockImplementation(() => vi.fn());
+
+    renderWithProviders(
+      <AssistantChatProvider>
+        <AssistantConsumer />
+      </AssistantChatProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('assistant-health')).toHaveTextContent('online'));
+
+    const sendButton = screen.getByRole('button', { name: 'Send' });
+    fireEvent.click(sendButton);
+    fireEvent.click(sendButton);
+
+    await act(async () => {
+      resolveConversation({
+        id: 1,
+        conversation_id: 'conv-1',
+        title: 'Assistant',
+        created_at: '2026-04-09T00:00:00Z',
+        updated_at: '2026-04-09T00:00:00Z',
+        is_active: true,
+        message_count: 0,
+      });
+    });
+
+    await waitFor(() => expect(screen.getByTestId('streaming-state')).toHaveTextContent('streaming'));
+    expect(createConversation).toHaveBeenCalledTimes(1);
+    expect(sendMessageStream).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('message-log').textContent.match(/user:/g)).toHaveLength(1);
+  });
+
+  it('aborts the active stream when the provider unmounts', async () => {
+    const controller = new AbortController();
+    sendMessageStream.mockImplementation((_conversationId, _content, onChunk) => {
+      onChunk({ type: 'content', content: 'Streaming reply' });
+      return () => controller.abort();
+    });
+
+    const { unmount } = renderWithProviders(
+      <AssistantChatProvider>
+        <AssistantConsumer />
+      </AssistantChatProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('assistant-health')).toHaveTextContent('online'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(screen.getByTestId('streaming-state')).toHaveTextContent('streaming'));
+    expect(controller.signal.aborted).toBe(false);
+
+    unmount();
+
+    expect(controller.signal.aborted).toBe(true);
+  });
 });

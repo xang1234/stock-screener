@@ -924,3 +924,25 @@ def test_symbol_validation_accepts_nse_ampersand_tickers(read_only_service, tool
     result = read_only_service.call_tool(tool, {"symbol": "M&M.NS"})
 
     assert result.get("isError") is not True
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("market_overview", {}),
+        ("find_candidates", {}),
+        ("list_watchlists", {}),
+        ("theme_state", {}),
+    ],
+)
+def test_freshness_generated_at_follows_the_injected_clock(session_factory, tool, arguments):
+    service = MarketCopilotService(
+        session_factory,
+        SimpleNamespace(mcp_watchlist_writes_enabled=False),
+        now_provider=lambda: datetime(2026, 3, 29, 16, 0),
+    )
+
+    payload = _tool_payload(service.call_tool(tool, arguments))
+
+    # A naive clock reading is UTC, as every other timestamp the service stamps.
+    assert payload["freshness"]["generated_at"] == "2026-03-29T16:00:00+00:00"
