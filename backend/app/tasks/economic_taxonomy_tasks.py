@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from threading import Lock
 from typing import Any, Protocol
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import aliased
 
@@ -78,6 +80,8 @@ POLICY_BUNDLE_VERSION = "economic-taxonomy-v1"
 MAX_BATCH_SIZE = 500
 PUBLICATION_COALESCE_WINDOW = timedelta(minutes=5)
 METRICS_REFRESH_BUCKET_HOURS = 6
+REFRESH_LOCK_KEY = 0x45434F5245465253  # "ECOREFRS"
+_sqlite_refresh_lock = Lock()
 
 # Per-request provider and claim-review outcomes terminalize one processing
 # request. That request contributes no interpretation (the lineage keeps its
@@ -209,6 +213,45 @@ def refresh_is_coalesced(last_published_at: datetime | None, *, now: datetime) -
     if last_published_at is None:
         return False
     return _utc(now) - _utc(last_published_at) < PUBLICATION_COALESCE_WINDOW
+
+
+@contextmanager
+def _single_flight_refresh(session_factory) -> Iterator[bool]:
+    """Yield whether this worker holds the refresh lock.
+
+    The session advisory lock lives on its own AUTOCOMMIT connection, so it
+    spans the refresh's internal commits without sitting idle in transaction.
+    SQLite, the unit-test harness, uses a process lock.
+    """
+    with session_factory() as session:
+        engine = session.get_bind().engine
+    if engine.dialect.name != "postgresql":
+        acquired = _sqlite_refresh_lock.acquire(blocking=False)
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                _sqlite_refresh_lock.release()
+        return
+    with engine.connect() as connection:
+        connection.execution_options(isolation_level="AUTOCOMMIT")
+        acquired = connection.execute(
+            text("SELECT pg_try_advisory_lock(:key)"), {"key": REFRESH_LOCK_KEY}
+        ).scalar_one()
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                try:
+                    connection.execute(
+                        text("SELECT pg_advisory_unlock(:key)"),
+                        {"key": REFRESH_LOCK_KEY},
+                    )
+                except Exception:
+                    # A pooled connection that kept the lock would block every
+                    # later refresh; closing it releases the lock server-side.
+                    connection.invalidate()
+                    raise
 
 
 def classify_dirty_revisions(
@@ -540,6 +583,12 @@ class EconomicTaxonomyTaskService:
         }
 
     def refresh(self) -> dict[str, Any]:
+        with _single_flight_refresh(self.session_factory) as acquired:
+            if not acquired:
+                return {"status": "skipped", "reason": "refresh_in_progress"}
+            return self._refresh()
+
+    def _refresh(self) -> dict[str, Any]:
         with self.session_factory() as session:
             authority = session.get(TaxonomyAuthority, 1)
             if authority is None or authority.mode != "economic":
@@ -591,6 +640,13 @@ class EconomicTaxonomyTaskService:
                     "status": "skipped",
                     "reason": "coalesced",
                     "dirty_revision_count": len(dirty),
+                }
+            if not EconomicTaxonomyRuntimeService(session).generation_acknowledged(
+                current.id
+            ):
+                return {
+                    "status": "skipped",
+                    "reason": "prior_generation_unacknowledged",
                 }
             capability_id = current.reader_capability_manifest_id
         cutoff = self.coordinator.capture_cutoff(principal=SYSTEM_PRINCIPAL)

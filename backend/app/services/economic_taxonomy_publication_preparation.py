@@ -87,10 +87,6 @@ class PublicationPreparer:
         reader_capability_manifest_id,
         target_mode: str,
     ) -> PreparedGeneration:
-        interpretation = EconomicTaxonomyInterpretationService(
-            self.session_factory
-        ).build_interpretation_set(cutoff.manifest_id, actor=principal.subject)
-
         with self.session_factory() as session:
             manifest = session.get(GenerationInputManifest, cutoff.manifest_id)
             taxonomy = session.get(
@@ -113,6 +109,18 @@ class PublicationPreparer:
             )
             require_prior_acknowledgement(session, cutoff.expected_parent_generation_id)
 
+        interpretation = EconomicTaxonomyInterpretationService(
+            self.session_factory
+        ).build_interpretation_set(cutoff.manifest_id, actor=principal.subject)
+
+        with self.session_factory() as session:
+            manifest = session.get(GenerationInputManifest, cutoff.manifest_id)
+            taxonomy = session.get(
+                TaxonomyVersion, cutoff.processing_taxonomy_version_id
+            )
+            capability = session.get(
+                ReaderCapabilityManifest, reader_capability_manifest_id
+            )
             metrics = EconomicThemeMetricsService(session).calculate_metrics(
                 taxonomy_version_id=taxonomy.id,
                 interpretation_set_id=interpretation.id,

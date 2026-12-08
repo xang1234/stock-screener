@@ -19,6 +19,8 @@ from app.infra.db.repositories.economic_taxonomy_work_repo import (
     EconomicTaxonomyWorkRepository,
 )
 from app.models.economic_taxonomy_runtime import (
+    GenerationInputManifest,
+    InterpretationSet,
     ProcessingRequest,
     ReaderCapabilityManifest,
     ServingGenerationEvent,
@@ -51,7 +53,7 @@ from app.tasks.economic_taxonomy_tasks import (
     configure_economic_taxonomy_pipeline,
     refresh_is_coalesced,
 )
-from sqlalchemy import event, select
+from sqlalchemy import event, func, select
 
 NOW = datetime(2026, 9, 21, 12, 0, tzinfo=timezone.utc)
 ADMIN = AdminPrincipal(
@@ -733,3 +735,79 @@ def test_refresh_rechecks_revisions_committed_while_capturing_cutoff(db_session)
 
     assert result["status"] == "held"
     assert result["held_revision_ids"] == [str(raced_revision_id)]
+
+
+def _routine_revision_after_coalesce_window(db_session, generation_id):
+    published_at = db_session.scalar(
+        select(ServingGenerationEvent.created_at).where(
+            ServingGenerationEvent.serving_generation_id == generation_id,
+            ServingGenerationEvent.event_type == "published",
+        )
+    )
+    authority = db_session.get(TaxonomyAuthority, 1)
+    EconomicTaxonomyPublicationRepository(db_session).append_source_revision(
+        producer_kind="economic_taxonomy",
+        logical_source_key="classification:routine",
+        revision_kind="classification_attempt",
+        revision_number=1,
+        content_hash="routine",
+        authority_epoch=authority.authority_epoch,
+    )
+    db_session.commit()
+    return _Clock(published_at + timedelta(minutes=6))
+
+
+def _artifact_counts(db_session):
+    with db_session.__class__(bind=db_session.get_bind()) as check:
+        return {
+            model.__name__: check.scalar(select(func.count()).select_from(model))
+            for model in (GenerationInputManifest, InterpretationSet)
+        }
+
+
+def test_refresh_skips_before_capture_while_prior_generation_is_unacknowledged(
+    db_session,
+):
+    coordinator, generation_id, _capability_id = _published_generation(
+        db_session, with_projection=True
+    )
+    clock = _routine_revision_after_coalesce_window(db_session, generation_id)
+    before = _artifact_counts(db_session)
+
+    result = EconomicTaxonomyTaskService(
+        SessionLocal, coordinator=coordinator, clock=clock
+    ).refresh()
+
+    assert result == {
+        "status": "skipped",
+        "reason": "prior_generation_unacknowledged",
+    }
+    assert _artifact_counts(db_session) == before
+
+
+def test_refresh_skips_while_another_worker_is_refreshing(db_session):
+    coordinator, generation_id, _capability_id = _published_generation(
+        db_session, with_projection=False
+    )
+    clock = _routine_revision_after_coalesce_window(db_session, generation_id)
+    service = EconomicTaxonomyTaskService(
+        SessionLocal, coordinator=coordinator, clock=clock
+    )
+    original_capture = coordinator.capture_cutoff
+    concurrent = []
+
+    def capture_while_another_worker_refreshes(*, principal):
+        coordinator.capture_cutoff = original_capture
+        concurrent.append(service.refresh())
+        return original_capture(principal=principal)
+
+    coordinator.capture_cutoff = capture_while_another_worker_refreshes
+    before = _artifact_counts(db_session)
+
+    result = service.refresh()
+
+    assert concurrent == [{"status": "skipped", "reason": "refresh_in_progress"}]
+    assert result["status"] == "published"
+    assert _artifact_counts(db_session) == {
+        name: count + 1 for name, count in before.items()
+    }
