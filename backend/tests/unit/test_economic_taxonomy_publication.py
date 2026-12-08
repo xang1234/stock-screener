@@ -14,6 +14,7 @@ from app.infra.db.repositories.economic_taxonomy_repo import EconomicTaxonomyRep
 from app.models.economic_taxonomy import TaxonomyVersion
 from app.models.economic_taxonomy_runtime import (
     GenerationInputManifest,
+    InterpretationSelection,
     InterpretationSet,
     MetricsRevision,
     ReaderCapabilityManifest,
@@ -32,6 +33,7 @@ from app.services.economic_taxonomy_benchmark_store import (
 from app.services.economic_taxonomy_processor import SYSTEM_ACTOR
 from app.services.economic_taxonomy_publication import (
     BenchmarkRejected,
+    CompatibilityNotAcknowledged,
     CompatibilityProjection,
     EconomicTaxonomyPublicationCoordinator,
     InjectedPublicationCrash,
@@ -41,7 +43,7 @@ from app.services.economic_taxonomy_publication_compatibility import (
     CompatibilityProjection as SplitCompatibilityProjection,
 )
 from app.services.economic_taxonomy_runtime import EconomicTaxonomyRuntimeService
-from sqlalchemy import event, select
+from sqlalchemy import event, func, select
 
 NOW = datetime(2026, 9, 21, 12, 0, tzinfo=timezone.utc)
 ADMIN = AdminPrincipal(
@@ -629,6 +631,40 @@ def _legacy_clusters(db_session, theme_id):
                 ThemeCluster.canonical_key == f"economic_{theme_id.hex}"
             )
         ).all()
+
+
+def test_unacknowledged_parent_rejects_prepare_before_building_interpretations(
+    db_session,
+):
+    _taxonomy, capability = _seed(db_session)
+    coordinator = _coordinator(
+        db_session, compatibility_builder=_legacy_theme_compatibility(uuid4())
+    )
+    parent = coordinator.prepare_generation(
+        coordinator.capture_cutoff(principal=ADMIN, selections=[]),
+        principal=ADMIN,
+        reader_capability_manifest_id=capability.id,
+    )
+    coordinator.publish_generation(parent.id, principal=ADMIN)
+    cutoff = coordinator.capture_cutoff(principal=ADMIN, selections=[])
+
+    def interpretation_rows():
+        with db_session.__class__(bind=db_session.get_bind()) as check:
+            return tuple(
+                check.scalar(select(func.count()).select_from(model))
+                for model in (InterpretationSet, InterpretationSelection)
+            )
+
+    before = interpretation_rows()
+
+    with pytest.raises(CompatibilityNotAcknowledged):
+        coordinator.prepare_generation(
+            cutoff,
+            principal=ADMIN,
+            reader_capability_manifest_id=capability.id,
+        )
+
+    assert interpretation_rows() == before
 
 
 def test_shadow_generation_never_delivers_to_legacy_tables(db_session):
