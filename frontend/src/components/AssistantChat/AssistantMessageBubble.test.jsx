@@ -1,7 +1,20 @@
+import { useState } from 'react';
 import { fireEvent, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { renderWithProviders } from '../../test/renderWithProviders';
 import AssistantMessageBubble from './AssistantMessageBubble';
+
+const markdownRenders = vi.hoisted(() => vi.fn());
+
+vi.mock('react-markdown', async (importOriginal) => {
+  const { default: ReactMarkdown } = await importOriginal();
+  return {
+    default: (props) => {
+      markdownRenders();
+      return <ReactMarkdown {...props} />;
+    },
+  };
+});
 
 describe('AssistantMessageBubble', () => {
   it('renders inline citations and expandable source details', () => {
@@ -77,5 +90,35 @@ describe('AssistantMessageBubble', () => {
     expect(container.innerHTML).not.toContain('evil.example');
     expect(screen.getByText('firm').tagName).toBe('STRONG');
     expect(screen.getByRole('link', { name: 'Reuters' })).toHaveAttribute('href', 'https://example.com/reuters');
+  });
+
+  it('re-renders Markdown only for the streaming bubble when a token arrives', () => {
+    const olderMessage = {
+      role: 'assistant',
+      content: 'Breadth is **firm**.',
+      created_at: '2026-04-09T00:00:00Z',
+    };
+    // State lives below the providers, as in AssistantChatProvider, so only the list re-renders.
+    function StreamingList() {
+      const [draft, setDraft] = useState('Partial');
+      return (
+        <>
+          <AssistantMessageBubble message={olderMessage} />
+          <AssistantMessageBubble
+            message={{ role: 'assistant', content: draft, created_at: '2026-04-09T00:01:00Z', isStreaming: true }}
+          />
+          <button type="button" onClick={() => setDraft((current) => `${current} token`)}>
+            Next token
+          </button>
+        </>
+      );
+    }
+    renderWithProviders(<StreamingList />);
+    const rendersAfterMount = markdownRenders.mock.calls.length;
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next token' }));
+
+    expect(markdownRenders).toHaveBeenCalledTimes(rendersAfterMount + 1);
+    expect(screen.getByText('Partial token')).toBeInTheDocument();
   });
 });

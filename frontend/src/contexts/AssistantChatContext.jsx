@@ -50,6 +50,7 @@ export function AssistantChatProvider({ children }) {
   const [isStreaming, setIsStreaming] = useState(false);
   const abortRef = useRef(null);
   const draftRef = useRef(null);
+  const sendingRef = useRef(false);
   const initialConversationIdRef = useRef(conversationId);
   const assistantEnabled = Boolean(features?.chatbot);
   const authSatisfied = !auth?.required || Boolean(auth?.authenticated);
@@ -62,6 +63,9 @@ export function AssistantChatProvider({ children }) {
     staleTime: 30_000,
     refetchInterval: 30_000,
   });
+
+  // abortRef changes per stream; read it at unmount, not at mount.
+  useEffect(() => () => abortRef.current?.(), []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -168,11 +172,19 @@ export function AssistantChatProvider({ children }) {
 
   const sendMessage = useCallback(async (content) => {
     const normalizedContent = content.trim();
-    if (!normalizedContent || isStreaming) {
+    // Refs, not isStreaming: a second click can land before React re-renders.
+    if (!normalizedContent || sendingRef.current || draftRef.current) {
       return;
     }
 
-    const targetConversationId = await ensureConversation();
+    sendingRef.current = true;
+    let targetConversationId;
+    try {
+      targetConversationId = await ensureConversation();
+    } finally {
+      // Everything below is synchronous; draftRef guards from updateDraft on.
+      sendingRef.current = false;
+    }
     const userMessage = {
       id: `user-${Date.now()}`,
       role: 'user',
@@ -276,7 +288,7 @@ export function AssistantChatProvider({ children }) {
       },
       finalizeUnexpectedStreamEnd
     );
-  }, [ensureConversation, finalizeUnexpectedStreamEnd, isStreaming, resetDraft, updateDraft]);
+  }, [ensureConversation, finalizeUnexpectedStreamEnd, resetDraft, updateDraft]);
 
   const displayedMessages = useMemo(() => {
     if (!draftMessage) return messages;
