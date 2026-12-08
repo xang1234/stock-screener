@@ -533,6 +533,52 @@ def test_rs_line_summary_uses_the_symbols_market_benchmark(session_factory):
     assert benchmarks.reads == [("^HSI", "2y", "HK"), ("2800.HK", "2y", "HK")]
 
 
+def test_rs_line_summary_keeps_inactive_symbols_market_and_rejects_unknown_market(session_factory):
+    with session_factory() as db:
+        db.add(StockUniverse(symbol="0700.HK", name="Tencent", market="HK", currency="HKD",
+                             exchange="XHKG", is_active=False, status="inactive_manual", source="fixture"))
+        db.commit()
+    service, _, benchmarks = _rs_service(
+        session_factory, {"0700.HK": _STOCK, "UNLISTED": _STOCK}, {"2800.HK": _BENCHMARK, "SPY": _BENCHMARK}
+    )
+
+    inactive = _ok(service.call_tool("rs_line_summary", {"symbol": "0700.HK", "period": "3mo"}))
+    assert inactive["available"] is True
+    assert (inactive["market"], inactive["benchmark_symbol"]) == ("HK", "2800.HK")
+
+    unknown = _ok(service.call_tool("rs_line_summary", {"symbol": "UNLISTED", "period": "3mo"}))
+    assert unknown["available"] is False
+    assert (unknown["market"], unknown["benchmark_symbol"]) == (None, None)
+    assert all(symbol != "SPY" for symbol, _, _ in benchmarks.reads)
+
+
+@pytest.mark.parametrize(
+    "symbol,market,tz,bench_symbol",
+    [
+        ("NVDA", "US", "America/New_York", "SPY"),
+        ("0700.HK", "HK", "Asia/Hong_Kong", "^HSI"),
+    ],
+)
+def test_rs_line_summary_aligns_tz_aware_benchmark_with_naive_stock_dates(
+    session_factory, symbol, market, tz, bench_symbol
+):
+    if market != "US":
+        with session_factory() as db:
+            db.add(StockUniverse(symbol=symbol, name="Tencent", market=market, currency="HKD",
+                                 exchange="XHKG", is_active=True, status="active", source="fixture"))
+            db.commit()
+    tz_benchmark = _BENCHMARK.copy()
+    tz_benchmark.index = tz_benchmark.index.tz_localize(tz)
+    service, _, _ = _rs_service(session_factory, {symbol: _STOCK}, {bench_symbol: tz_benchmark})
+
+    payload = _ok(service.call_tool("rs_line_summary", {"symbol": symbol, "period": "3mo"}))
+
+    assert payload["available"] is True
+    assert payload["as_of_date"] == _DAY[-1]
+    assert payload["rs_line"]["period_high"] == 1.1667
+    assert payload["blue_dots"] == {"count": 2, "latest_date": _DAY[293], "recent_dates": [_DAY[291], _DAY[293]]}
+
+
 @pytest.mark.parametrize(
     "prices,benchmarks",
     [({}, {"SPY": _BENCHMARK}), ({"NVDA": _STOCK}, {}), ({}, {})],

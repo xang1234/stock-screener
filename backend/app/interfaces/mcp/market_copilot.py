@@ -17,7 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.analysis.patterns.rs_line import blue_dot_series, compute_rs_line
-from app.api.v1._price_history import PERIOD_DAYS, resolve_symbol_market, window_cutoff
+from app.api.v1._price_history import PERIOD_DAYS, window_cutoff
 from app.config import settings
 from app.contracts.filter_expression import (
     FilterExpressionFieldPolicy,
@@ -265,18 +265,37 @@ def _pct_change(value: float, base: float) -> float | None:
     return round((float(value) / float(base) - 1) * 100, 2)
 
 
+def _session_date_series(series: pd.Series) -> pd.Series:
+    """Normalize positive close bars onto timezone-naive local session dates.
+
+    Redis benchmark frames keep the exchange timezone while database price bars
+    are timezone-naive. Stripping tz without converting to UTC preserves local
+    session dates (including UTC+ markets such as HK and JP) so reindex aligns.
+    """
+    values = series.astype(float)
+    values = values[values > 0]
+    if values.empty:
+        return values
+    if isinstance(values.index, pd.DatetimeIndex):
+        index = values.index.tz_localize(None) if values.index.tz is not None else values.index
+    else:
+        index = pd.DatetimeIndex([pd.Timestamp(ts).replace(tzinfo=None) for ts in values.index])
+    normalized = values.copy()
+    normalized.index = index.normalize()
+    return normalized[~normalized.index.duplicated(keep="last")]
+
+
 def _summarize_rs_line(stock_close: pd.Series, benchmark_close: pd.Series, days: int) -> dict[str, Any] | None:
     """Compact RS-line facts for the last ``days``, or None when no session aligns.
 
     Same series as the /stocks/{symbol}/rs-line chart: the RS line is normalized
     and blue dots are detected over the whole cached history (a 252-session
     lookback needs more than the period), then both are trimmed to the period.
-    Non-positive cached closes are excluded so bad bars cannot trigger division by zero.
+    Non-positive cached closes are excluded and indexes are normalized to local
+    session dates so mixed Redis/DB cache frames align cleanly.
     """
-    positive_close = stock_close.astype(float)
-    positive_close = positive_close[positive_close > 0]
-    positive_benchmark = benchmark_close.astype(float)
-    positive_benchmark = positive_benchmark[positive_benchmark > 0]
+    positive_close = _session_date_series(stock_close)
+    positive_benchmark = _session_date_series(benchmark_close)
     if positive_close.empty or positive_benchmark.empty:
         return None
     rs_full = compute_rs_line(positive_close, positive_benchmark, normalize=True)
@@ -2556,7 +2575,32 @@ class MarketCopilotService:
 
     def _rs_line_summary(self, args: RsLineSummaryArgs) -> ToolEnvelope:
         with self._session_scope() as db:
-            market = resolve_symbol_market(db, args.symbol) or "US"
+            # Read retained market metadata regardless of active status so an inactive
+            # non-US symbol (e.g. 0700.HK) never falls back to US/SPY.
+            raw_market = (
+                db.query(StockUniverse.market)
+                .filter(StockUniverse.symbol == args.symbol)
+                .scalar()
+            )
+        market = str(raw_market or "").strip().upper() or None
+        if market is None:
+            return self._envelope(
+                f"The {args.period} RS line for {args.symbol} is unavailable: the symbol's market "
+                f"could not be established from stock_universe.",
+                facts=[self._fact("available", False, "stock_universe")],
+                citations=[],
+                next_actions=["Use search_stocks to confirm the symbol exists in stock_universe."],
+                freshness=self._freshness(stock_prices=None),
+                available=False,
+                symbol=args.symbol,
+                market=None,
+                benchmark_symbol=None,
+                period=args.period,
+                price=None,
+                rs_line=None,
+                blue_dots={"count": 0, "latest_date": None, "recent_dates": []},
+                recent_points=[],
+            )
         # Every supported period (3mo..2y) reads the 2y cache, which both Redis and DB serve.
         cache_period = "2y"
         stock_df = (self._price_cache or get_price_cache()).get_cached_only(args.symbol, period=cache_period)

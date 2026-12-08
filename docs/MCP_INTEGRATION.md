@@ -240,7 +240,7 @@ feature-store query as `find_candidates`:
 A boolean condition needs a stored value, as in the scan filters (`app/infra/query/sql_filter_compiler.py`):
 `exclude_extended` drops a row that records no extension fact. `sort_field` is `se_setup_score`
 (default, descending), `se_distance_to_pivot_pct`, `rs_rating` or `composite_score`;
-`se_readiness_score` and `se_quality_score` filter but do not sort. Each record is the
+`se_readiness_score` filters (via `min_readiness_score`) but does not sort. Each record is the
 `find_candidates` projection plus `se_rs_line_new_high`, `se_rs_line_blue_dot` and `se_bb_squeeze`.
 `market` selects the run exactly as in [Selecting a candidate market](#selecting-a-candidate-market).
 
@@ -254,15 +254,16 @@ answer is a summary, not the bars: `price` (latest close, period return, high, l
 the high), `rs_line` (latest, period change, high, low, `at_period_high`, distance from the high),
 `blue_dots` (count, latest date, up to 10 recent dates) and the last 10 sessions in `recent_points`.
 
-The market comes from the symbol's active universe row (default `US`). The benchmark is the first of
-that market's benchmark candidates (primary, then fallback) with cached bars. Prices come from
-`PriceCacheService.get_cached_only` and the benchmark from `BenchmarkCacheService`'s Redis and
-database readers for the `2y` cache window. The tool never calls `get_benchmark_data`, which fetches
-from Yahoo when the cache is cold or stale. Missing history is `available: false` with `price`,
-`rs_line` and `recent_points` empty, never a guess. A stale benchmark ends the window at its last
-bar, and `as_of_date` names that session; `start_date` and the summary name the actual first
-aligned session when history is shorter than `period`. During a session the cache can hold a partial
-bar for today; `as_of_date` then shows today.
+The market comes from the symbol's `stock_universe` row (including retained inactive rows); if the
+symbol has no universe market, the tool returns `available: false` instead of assuming `US`. The
+benchmark is the first of that market's benchmark candidates (primary, then fallback) with cached
+bars. Prices come from `PriceCacheService.get_cached_only` and the benchmark from
+`BenchmarkCacheService`'s Redis and database readers for the `2y` cache window. The tool never calls
+`get_benchmark_data`, which fetches from Yahoo when the cache is cold or stale. Missing history is
+`available: false` with `price`, `rs_line` and `recent_points` empty, never a guess. A stale
+benchmark ends the window at its last bar, and `as_of_date` names that session; `start_date` and the
+summary name the actual first aligned session when history is shorter than `period`. During a
+session the cache can hold a partial bar for today; `as_of_date` then shows today.
 
 ### `options_analytics`
 
