@@ -134,7 +134,7 @@ class EarningsLookupArgs(BaseModel):
 class RsLineSummaryArgs(EarningsLookupArgs):
     """Arguments for rs_line_summary."""
 
-    period: Literal["3mo", "6mo", "1y", "2y", "5y"] = "6mo"
+    period: Literal["3mo", "6mo", "1y", "2y"] = "6mo"
 
 
 class OptionsAnalyticsArgs(BaseModel):
@@ -149,7 +149,17 @@ class OptionsAnalyticsArgs(BaseModel):
     @classmethod
     def strip_symbol(cls, value: object) -> object:
         # Stripped before the length check, so "   " fails min_length.
-        return value.strip().upper() if isinstance(value, str) else value
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("symbol")
+    @classmethod
+    def normalize_symbol(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.upper()
+        if not _SYMBOL_RE.match(normalized):
+            raise ValueError("symbol must look like a ticker (A-Z, 0-9, '.', '-')")
+        return normalized
 
 
 class CompareFeatureRunsArgs(BaseModel):
@@ -252,6 +262,17 @@ class FindCandidatesArgs(BaseModel):
         return value.strip() if isinstance(value, str) else value
 
 
+# Setup Engine primary patterns; a unit test keeps this equal to default_pattern_detectors().
+SetupPattern = Literal[
+    "vcp",
+    "cup_with_handle",
+    "double_bottom",
+    "three_weeks_tight",
+    "high_tight_flag",
+    "first_pullback",
+    "nr7_inside_day",
+]
+
 # Setup fields the feature-store query sorts in SQL; a unit test keeps each in
 # SORT_FIELDS. se_readiness_score and se_quality_score filter but do not sort.
 SetupSortField = Literal["se_setup_score", "se_distance_to_pivot_pct", "rs_rating", "composite_score"]
@@ -266,12 +287,10 @@ class FindSetupsArgs(BaseModel):
         "publication fails closed. Omit for the newest published run of any market.",
     )
     ready_only: bool = Field(True, description="Only setups the Setup Engine marks ready.")
-    pattern: Annotated[str | None, BeforeValidator(_lowercase)] = Field(
+    pattern: Annotated[SetupPattern | None, BeforeValidator(_lowercase)] = Field(
         None,
-        min_length=1,
-        max_length=60,
-        description="Primary pattern: vcp, cup_with_handle, three_weeks_tight, high_tight_flag, "
-        "first_pullback or nr7_inside_day.",
+        description="Primary pattern: vcp, cup_with_handle, double_bottom, three_weeks_tight, "
+        "high_tight_flag, first_pullback or nr7_inside_day.",
     )
     in_early_zone: bool | None = Field(None, description="Price inside (true) or outside (false) the early entry zone.")
     exclude_extended: bool = Field(False, description="Drop setups already extended from the pivot.")

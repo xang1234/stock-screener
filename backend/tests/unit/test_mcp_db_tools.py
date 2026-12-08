@@ -13,6 +13,7 @@ from typing import get_args
 import pandas as pd
 import pytest
 
+from app.analysis.patterns.detectors import default_pattern_detectors
 from app.domain.scanning.filter_capabilities import SORT_FIELDS
 from app.infra.db.models.feature_store import FeatureRun, FeatureRunPointer, StockFeatureDaily
 from app.infra.db.models.options_analytics import (
@@ -22,7 +23,7 @@ from app.infra.db.models.options_analytics import (
     OptionsAnalyticsStrikePoint,
 )
 from app.interfaces.mcp.market_copilot import MarketCopilotService
-from app.interfaces.mcp.models import SetupSortField
+from app.interfaces.mcp.models import SetupPattern, SetupSortField
 from app.models.industry import IBDGroupRank
 from app.models.stock import StockPrice
 from app.models.stock_universe import StockUniverse
@@ -375,10 +376,15 @@ def test_find_setups_with_an_unpublished_market_fails_closed(service, setups):
 @pytest.mark.parametrize(
     "arguments",
     [{"sort_field": "se_readiness_score"}, {"sort_field": "se_quality_score"}, {"pattern": "   "},
-     {"pattern": "x" * 61}, {"min_setup_score": 101}, {"limit": 0}, {"limit": 101}, {"market": "XX"}],
+     {"pattern": "flag"}, {"pattern": "x" * 61}, {"min_setup_score": 101}, {"limit": 0}, {"limit": 101}, {"market": "XX"}],
 )
 def test_find_setups_rejects_invalid_arguments(service, arguments):
     assert _error_code(service.call_tool("find_setups", arguments)) == "invalid_arguments"
+
+
+def test_find_setups_accepts_double_bottom_and_matches_detector_registry(service, setups):
+    assert set(get_args(SetupPattern)) == {detector.name for detector in default_pattern_detectors()}
+    assert _ok(service.call_tool("find_setups", {"pattern": "DOUBLE_BOTTOM"}))["setups"] == []
 
 
 def test_every_setup_sort_field_sorts_in_sql():
@@ -486,13 +492,30 @@ def test_rs_line_summary_at_a_new_high_says_so(session_factory):
     assert "at its period high" in payload["summary"]
 
 
-def test_rs_line_summary_reads_the_5y_cache_for_a_5y_period(session_factory):
+def test_rs_line_summary_names_start_date_in_summary(session_factory):
     service, prices, benchmarks = _rs_service(session_factory, {"NVDA": _STOCK}, {"SPY": _BENCHMARK})
 
-    _ok(service.call_tool("rs_line_summary", {"symbol": "NVDA", "period": "5y"}))
+    payload = _ok(service.call_tool("rs_line_summary", {"symbol": "NVDA", "period": "2y"}))
 
-    assert prices.reads == [("NVDA", "5y")]
-    assert benchmarks.reads == [("SPY", "5y", "US")]
+    assert payload["available"] is True
+    assert f"since {payload['start_date']}" in payload["summary"]
+    assert prices.reads == [("NVDA", "2y")]
+    assert benchmarks.reads == [("SPY", "2y", "US")]
+
+
+def test_rs_line_summary_ignores_non_positive_closes(session_factory):
+    zero_first = _closes([0.0] + [100.0] * 298 + [110.0])
+    service, _, _ = _rs_service(session_factory, {"NVDA": zero_first}, {"SPY": _closes([100.0] * 300)})
+
+    payload = _ok(service.call_tool("rs_line_summary", {"symbol": "NVDA", "period": "2y"}))
+
+    assert payload["available"] is True
+    assert payload["price"]["period_return_pct"] == 10.0
+    assert payload["rs_line"]["period_change_pct"] == 10.0
+
+    all_zero = _closes([0.0] * 300)
+    empty_service, _, _ = _rs_service(session_factory, {"NVDA": all_zero}, {"SPY": _closes([100.0] * 300)})
+    assert _ok(empty_service.call_tool("rs_line_summary", {"symbol": "NVDA"}))["available"] is False
 
 
 def test_rs_line_summary_uses_the_symbols_market_benchmark(session_factory):
@@ -585,8 +608,9 @@ def test_rs_line_summary_rejects_a_malformed_symbol(service, symbol):
     assert _error_code(service.call_tool("rs_line_summary", {"symbol": symbol})) == "invalid_arguments"
 
 
-def test_rs_line_summary_rejects_an_unsupported_period(service):
-    assert _error_code(service.call_tool("rs_line_summary", {"symbol": "NVDA", "period": "1mo"})) == "invalid_arguments"
+@pytest.mark.parametrize("period", ["1mo", "5y"])
+def test_rs_line_summary_rejects_an_unsupported_period(service, period):
+    assert _error_code(service.call_tool("rs_line_summary", {"symbol": "NVDA", "period": period})) == "invalid_arguments"
 
 
 # ---------------------------------------------------------------------------
@@ -738,6 +762,9 @@ def test_options_analytics_with_empty_tables_is_unavailable(session_factory, ser
     assert payload["available"] is False
 
 
-@pytest.mark.parametrize("arguments", [{"symbol": ""}, {"symbol": "   "}, {"symbol": "x" * 21}, {"limit": 0}, {"limit": 81}])
+@pytest.mark.parametrize(
+    "arguments",
+    [{"symbol": ""}, {"symbol": "   "}, {"symbol": "NV DA"}, {"symbol": "x" * 21}, {"limit": 0}, {"limit": 81}],
+)
 def test_options_analytics_rejects_invalid_arguments(service, arguments):
     assert _error_code(service.call_tool("options_analytics", arguments)) == "invalid_arguments"

@@ -231,7 +231,7 @@ feature-store query as `find_candidates`:
 | Argument | Condition |
 |----------|-----------|
 | `ready_only` (default `true`) | `se_setup_ready` is true |
-| `pattern` | `se_pattern_primary` equals the lower-cased value (`vcp`, `cup_with_handle`, `three_weeks_tight`, `high_tight_flag`, `first_pullback`, `nr7_inside_day`) |
+| `pattern` | `se_pattern_primary` equals the lower-cased value (`vcp`, `cup_with_handle`, `double_bottom`, `three_weeks_tight`, `high_tight_flag`, `first_pullback`, `nr7_inside_day`) |
 | `in_early_zone`, `rs_line_new_high`, `rs_line_blue_dot`, `bb_squeeze` | the matching `se_*` flag equals the given value |
 | `exclude_extended` | `se_extended_from_pivot` is false |
 | `min_setup_score`, `min_readiness_score` | lower bound on `se_setup_score`, `se_readiness_score` |
@@ -246,7 +246,7 @@ A boolean condition needs a stored value, as in the scan filters (`app/infra/que
 
 ### `rs_line_summary`
 
-Input: `{"symbol": "NVDA", "period": "6mo"}` (`3mo`, `6mo`, `1y`, `2y` or `5y`). The series is the
+Input: `{"symbol": "NVDA", "period": "6mo"}` (`3mo`, `6mo`, `1y` or `2y`). The series is the
 one `GET /api/v1/stocks/{symbol}/rs-line` draws: close divided by the benchmark close, scaled to 1.0
 at the first cached session, with a blue dot where the RS line makes a new 252-session high while
 price does not. Both are computed over the whole cached history, then trimmed to the period. The
@@ -257,12 +257,12 @@ the high), `rs_line` (latest, period change, high, low, `at_period_high`, distan
 The market comes from the symbol's active universe row (default `US`). The benchmark is the first of
 that market's benchmark candidates (primary, then fallback) with cached bars. Prices come from
 `PriceCacheService.get_cached_only` and the benchmark from `BenchmarkCacheService`'s Redis and
-database readers. The tool never calls `get_benchmark_data`, which fetches from Yahoo when the cache
-is cold or stale. Missing history is `available: false` with `price`, `rs_line` and
-`recent_points` empty, never a guess. A stale benchmark ends the window at its last bar, and
-`as_of_date` names that session. During a session the cache can hold a partial bar for today;
-`as_of_date` then shows today. The benchmark's database reader keeps one year for every period but
-`2y`, so a `5y` summary served from the database covers about a year; `start_date` says so.
+database readers for the `2y` cache window. The tool never calls `get_benchmark_data`, which fetches
+from Yahoo when the cache is cold or stale. Missing history is `available: false` with `price`,
+`rs_line` and `recent_points` empty, never a guess. A stale benchmark ends the window at its last
+bar, and `as_of_date` names that session; `start_date` and the summary name the actual first
+aligned session when history is shorter than `period`. During a session the cache can hold a partial
+bar for today; `as_of_date` then shows today.
 
 ### `options_analytics`
 

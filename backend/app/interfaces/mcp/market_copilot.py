@@ -259,7 +259,9 @@ def _active_filters(filters: Mapping[str, Any]) -> dict[str, Any]:
     return active
 
 
-def _pct_change(value: float, base: float) -> float:
+def _pct_change(value: float, base: float) -> float | None:
+    if base <= 0:
+        return None
     return round((float(value) / float(base) - 1) * 100, 2)
 
 
@@ -269,11 +271,18 @@ def _summarize_rs_line(stock_close: pd.Series, benchmark_close: pd.Series, days:
     Same series as the /stocks/{symbol}/rs-line chart: the RS line is normalized
     and blue dots are detected over the whole cached history (a 252-session
     lookback needs more than the period), then both are trimmed to the period.
+    Non-positive cached closes are excluded so bad bars cannot trigger division by zero.
     """
-    rs_full = compute_rs_line(stock_close, benchmark_close, normalize=True)
-    blue_full = blue_dot_series(stock_close, benchmark_close)
+    positive_close = stock_close.astype(float)
+    positive_close = positive_close[positive_close > 0]
+    positive_benchmark = benchmark_close.astype(float)
+    positive_benchmark = positive_benchmark[positive_benchmark > 0]
+    if positive_close.empty or positive_benchmark.empty:
+        return None
+    rs_full = compute_rs_line(positive_close, positive_benchmark, normalize=True)
+    blue_full = blue_dot_series(positive_close, positive_benchmark)
     cutoff = window_cutoff(rs_full.index, days)
-    window = pd.DataFrame({"close": stock_close.astype(float), "rs": rs_full})
+    window = pd.DataFrame({"close": positive_close, "rs": rs_full})
     window = window[window.index >= cutoff].dropna()
     if window.empty:
         return None
@@ -2548,8 +2557,8 @@ class MarketCopilotService:
     def _rs_line_summary(self, args: RsLineSummaryArgs) -> ToolEnvelope:
         with self._session_scope() as db:
             market = resolve_symbol_market(db, args.symbol) or "US"
-        # The chart endpoint's windows: 5y needs the 5y cache, every shorter period the 2y one.
-        cache_period = "5y" if args.period == "5y" else "2y"
+        # Every supported period (3mo..2y) reads the 2y cache, which both Redis and DB serve.
+        cache_period = "2y"
         stock_df = (self._price_cache or get_price_cache()).get_cached_only(args.symbol, period=cache_period)
         benchmark_symbol, benchmark_df = self._cached_benchmark(market, cache_period)
         summary = None
@@ -2580,8 +2589,8 @@ class MarketCopilotService:
         as_of = date.fromisoformat(summary["as_of_date"])
         position = "at its period high" if rs["at_period_high"] else f"{-rs['distance_from_high_pct']}% below its period high"
         return self._envelope(
-            f"{args.symbol} RS line vs {benchmark_symbol} over {args.period}: {rs['period_change_pct']:+}%, "
-            f"{position}; price {price['period_return_pct']:+}%; {blue['count']} blue dots.",
+            f"{args.symbol} RS line vs {benchmark_symbol} ({args.period}, since {summary['start_date']}): "
+            f"{rs['period_change_pct']:+}%, {position}; price {price['period_return_pct']:+}%; {blue['count']} blue dots.",
             facts=[
                 self._fact("available", True, "stock_prices", as_of),
                 self._fact("rs_line_period_change_pct", rs["period_change_pct"], "stock_prices", as_of),
