@@ -23,6 +23,7 @@ from .models import (
     MarketCode,
     ProfileCode,
     SetupSortField,
+    Symbol,
     ToolEnvelope,
 )
 
@@ -48,9 +49,12 @@ breadth and task history. Every tool answers with the same envelope (`summary`, 
 ## Runs are per market
 
 Each market (US, HK, JP, DE and others) publishes its own feature run. Stock and watchlist tools
-rate each symbol in its own market's run. `market_overview`, `compare_feature_runs` and
-`find_candidates` and `find_setups` take a `market` argument, and both fail closed with it
-(`market_run_unavailable`) instead of reading another market's run. `group_rankings` takes a
+rate each symbol in its own market's run. `market_overview`, `compare_feature_runs`,
+`find_candidates` and `find_setups` take an optional `market`. Without one they read the US run;
+an install that has never published a US run uses the newest run of any market. With one, none of
+them reads another market's run: when that market has no valid publication, `find_candidates` and
+`find_setups` fail closed with `market_run_unavailable`, while `market_overview` and
+`compare_feature_runs` return an answer with no run. `group_rankings` takes a
 `market` (default US) and ranks that market's industry groups only. `search_stocks` searches every
 market unless given one.
 
@@ -218,11 +222,11 @@ class _WatchlistAudit(BaseModel):
 
 
 class _StockDeepDive(EarningsLookupArgs):
-    symbol: str = Field(min_length=1, max_length=20, description="Ticker, e.g. NVDA or 0700.HK.")
+    symbol: Symbol = Field(description="Ticker, e.g. NVDA or 0700.HK.")
 
 
 class _CandidateHunt(BaseModel):
-    market: MarketCode = Field(None, description="Market to search, e.g. US or DE. Default: the newest run.")
+    market: MarketCode = Field(None, description="Market to search, e.g. US or DE. Default: the US run.")
     preset: str | None = Field(None, max_length=100, description="Saved filter preset name or id (see list_presets).")
     profile: ProfileCode = Field(None, description="Strategy profile: default, growth, momentum or risk_off.")
 
@@ -294,10 +298,15 @@ def _candidate_hunt(args: _CandidateHunt) -> str:
         if args.market
         else "4. Call market_calendar_status for the returned run's market and say whether its as_of_date is last_completed_trading_day."
     )
+    unavailable = (
+        f" If it fails with market_run_unavailable, say {args.market} has no valid publication and stop."
+        if args.market
+        else ""
+    )
     return f"""Find setups worth a closer look{where} with StockScreenClaude.
 
 {first}
-2. Call find_candidates with {json.dumps(call)}. Explicit filters replace the preset's and the profile's conditions on the fields they set.
+2. Call find_candidates with {json.dumps(call)}. Explicit filters replace the preset's and the profile's conditions on the fields they set.{unavailable}
 3. Call explain_symbol with depth full for the top five.
 {calendar_step}
 

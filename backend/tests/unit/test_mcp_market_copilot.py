@@ -720,3 +720,29 @@ def test_invalid_sort_field_returns_tool_error_for_watchlist_scope(read_only_ser
 
     assert result["isError"] is True
     assert result["structuredContent"]["error"]["code"] == "invalid_arguments"
+
+
+_SYMBOL_TOOLS = (
+    "explain_symbol",
+    "stock_lookup",
+    "stock_snapshot",
+    "earnings_lookup",
+    "rs_line_summary",
+    "options_analytics",
+)
+
+
+@pytest.mark.parametrize("tool", _SYMBOL_TOOLS)
+@pytest.mark.parametrize("symbol", ["   ", "NV DA", "AAPL; DROP TABLE", "X" * 21])
+def test_every_symbol_tool_rejects_a_malformed_ticker(read_only_service, tool, symbol):
+    result = read_only_service.call_tool(tool, {"symbol": symbol})
+
+    assert result["structuredContent"]["error"]["code"] == "invalid_arguments"
+
+
+@pytest.mark.parametrize("tool", _SYMBOL_TOOLS)
+@pytest.mark.parametrize("symbol,expected", [("  brk.b ", "BRK.B"), ("0700.hk", "0700.HK"), ("rds-a", "RDS-A")])
+def test_every_symbol_tool_normalizes_a_ticker_the_same_way(read_only_service, tool, symbol, expected):
+    args = read_only_service._tool_specs[tool].args_model.model_validate({"symbol": symbol})
+
+    assert args.symbol == expected

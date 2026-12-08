@@ -82,10 +82,11 @@ def test_explicit_market_selects_its_own_publication(markets, market, run_id):
     assert all(row["symbol"].endswith(".DE") == (canonical == "DE") for row in payload["symbols"])
 
 
-def test_legacy_omitted_market_keeps_global_behavior(markets):
+def test_omitted_market_reads_the_us_run_with_the_unscoped_shape(markets):
+    """German run 3 finished last; an omitted market still reads US run 2."""
     service, _, _ = markets
     payload = service.call_tool("find_candidates", {"limit": 100})["structuredContent"]
-    assert payload["run"]["id"] == 3
+    assert payload["run"]["id"] == 2
     assert "market" not in payload["run"]
     assert payload["scope"] == {"type": "published_run", "value": "latest published run"}
 

@@ -30,7 +30,7 @@ from app.domain.common.query import (
     SortOrder,
     SortSpec,
 )
-from app.domain.feature_store.models import RunStatus
+from app.domain.feature_store.models import FeatureRunDomain
 from app.domain.feature_store.run_metadata import feature_run_market
 from app.domain.markets.symbol_suffixes import market_symbol_suffix_registry
 from app.domain.scanning.filter_capabilities import LEGACY_RANGE_FILTER_FIELDS, SORT_FIELDS
@@ -113,12 +113,14 @@ from .models import (
     WatchlistSnapshotArgs,
 )
 from .run_resolver import (
+    MarketRunUnavailable,
     StoredFeatureRunInvalid,
     latest_published_run_for_same_universe,
     previous_published_run_for_market,
-    resolve_latest_published_run,
+    resolve_default_published_run,
     resolve_published_run_for_market,
     resolve_published_run_for_symbol,
+    resolve_strict_market_run,
     run_applies_to_market,
 )
 
@@ -382,15 +384,6 @@ class ToolSpec:
     args_model: type
     handler: Callable[[Any], ToolEnvelope]
     annotations: Mapping[str, bool] = field(default_factory=lambda: READ_ONLY_ANNOTATIONS)
-
-
-def _status_value(status: Any) -> Any:
-    """An ORM row stores the status string, a domain run carries RunStatus."""
-    return getattr(status, "value", status)
-
-
-class CandidateMarketRunUnavailable(RuntimeError):
-    """An explicitly requested candidate market has no trustworthy publication."""
 
 
 class MarketCopilotService:
@@ -699,7 +692,7 @@ class MarketCopilotService:
                 code="invalid_stored_data",
                 details={"message": str(exc)},
             )
-        except CandidateMarketRunUnavailable as exc:
+        except MarketRunUnavailable as exc:
             return self._tool_error(
                 "Requested candidate market publication is unavailable",
                 code="market_run_unavailable",
@@ -1086,7 +1079,7 @@ class MarketCopilotService:
         with self._uow_scope() as uow:
             db = uow.session
             if args.market is None:
-                selected_run = resolve_latest_published_run(uow, as_of_date=selected_as_of)
+                selected_run = resolve_default_published_run(uow, as_of_date=selected_as_of)
             else:
                 resolved = resolve_published_run_for_market(
                     uow, args.market, as_of_date=selected_as_of
@@ -1141,7 +1134,7 @@ class MarketCopilotService:
             facts.extend(
                 [
                     self._fact("latest_run_id", selected_run.id, "feature_runs", selected_run.as_of_date),
-                    self._fact("latest_run_status", _status_value(selected_run.status), "feature_runs", selected_run.as_of_date),
+                    self._fact("latest_run_status", selected_run.status.value, "feature_runs", selected_run.as_of_date),
                 ]
             )
             citations.append(
@@ -1294,8 +1287,8 @@ class MarketCopilotService:
         with self._uow_scope() as uow:
             db = uow.session
             latest_run = (
-                self._published_candidate_market_run(db, market)
-                if market is not None else resolve_latest_published_run(uow)
+                resolve_strict_market_run(uow, market)
+                if market is not None else resolve_default_published_run(uow)
             )
             if latest_run is None:
                 return self._envelope(
@@ -1394,8 +1387,8 @@ class MarketCopilotService:
         market = args.market
         with self._uow_scope() as uow:
             run = (
-                self._published_candidate_market_run(uow.session, market)
-                if market is not None else resolve_latest_published_run(uow)
+                resolve_strict_market_run(uow, market)
+                if market is not None else resolve_default_published_run(uow)
             )
         if run is None:
             return self._envelope(
@@ -2937,54 +2930,13 @@ class MarketCopilotService:
             return (explicit, other) if args.run_a is not None else (other, explicit)
 
         if args.market is None:
-            latest = resolve_latest_published_run(uow)
+            latest = resolve_default_published_run(uow)
         else:
             resolved = resolve_published_run_for_market(uow, args.market)
             latest = resolved.run if resolved is not None else None
         if latest is None:
             return None, None
         return previous_published_run_for_market(uow, latest), latest
-
-    def _published_candidate_market_run(self, db: Session, market: str) -> FeatureRun:
-        """Read only the canonical market publication; never substitute another run."""
-        with self._uow_scope() as uow:
-            try:
-                published = uow.feature_runs.get_latest_published(
-                    pointer_key=f"latest_published_market:{market}"
-                )
-            except ValueError as exc:
-                # RunStatus/RunType reject stored values outside the enum. The
-                # request was valid, the row is not: report stored-data damage
-                # instead of letting the generic ValueError branch call it an
-                # argument error.
-                raise StoredFeatureRunInvalid(
-                    f"Stored run for market {market} has an unknown status or run type"
-                ) from exc
-        if published is None or published.status != RunStatus.PUBLISHED:
-            raise CandidateMarketRunUnavailable("Requested market has no valid published pointer")
-        run = db.get(FeatureRun, published.id)
-        if run is None or run.status != "published":
-            raise CandidateMarketRunUnavailable("Requested market publication is unavailable")
-        config = run.config_json
-        if not isinstance(config, dict) or config.get("universe_type") != "market":
-            raise CandidateMarketRunUnavailable("Market publication lacks a verified market universe")
-        universe = config.get("universe")
-        if universe is not None and not isinstance(universe, dict):
-            raise CandidateMarketRunUnavailable("Market publication has invalid universe metadata")
-        # One definition of "which market a run belongs to": the run-metadata
-        # helper normalizes ``universe.market`` and is the evidence that makes
-        # the run verifiable. A flat ``market`` key alone does not identify the
-        # universe, so it can only contradict, never substitute.
-        run_market = feature_run_market(run)
-        flat_market = config.get("market")
-        normalized_flat = (
-            flat_market.strip().upper() if isinstance(flat_market, str) else flat_market
-        )
-        if run_market != market or (
-            normalized_flat is not None and normalized_flat != market
-        ):
-            raise CandidateMarketRunUnavailable("Stored publication market is missing or inconsistent")
-        return run
 
     def _breadth_run(self, uow: SqlUnitOfWork, run: Any, market: str | None) -> Any:
         """The run that dates breadth. Breadth is US-only, so another market's run date does not apply."""
@@ -3129,22 +3081,22 @@ class MarketCopilotService:
             "total_stocks_scanned": row.total_stocks_scanned,
         }
 
-    def _run_record(self, run: FeatureRun | None) -> dict[str, Any] | None:
+    def _run_record(self, run: FeatureRunDomain | None) -> dict[str, Any] | None:
         if run is None:
             return None
         return {
             "id": run.id,
             "as_of_date": run.as_of_date.isoformat(),
-            "status": _status_value(run.status),
+            "status": run.status.value,
             "published_at": run.published_at.isoformat() if run.published_at else None,
             "completed_at": run.completed_at.isoformat() if run.completed_at else None,
         }
 
-    def _market_run_record(self, run: FeatureRun, market: str | None) -> dict[str, Any]:
+    def _market_run_record(self, run: FeatureRunDomain, market: str | None) -> dict[str, Any]:
         """The run record, plus its market provenance when an explicit market selected it."""
         record = self._run_record(run)
         if market is not None:
-            # _published_candidate_market_run verified the stored metadata against this market.
+            # resolve_strict_market_run verified the stored metadata against this market.
             record.update(market=market, universe_type="market", pointer_key=f"latest_published_market:{market}")
         return record
 
