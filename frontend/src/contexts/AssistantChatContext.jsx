@@ -51,6 +51,7 @@ export function AssistantChatProvider({ children }) {
   const abortRef = useRef(null);
   const draftRef = useRef(null);
   const sendingRef = useRef(false);
+  const mountedRef = useRef(true);
   const initialConversationIdRef = useRef(conversationId);
   const assistantEnabled = Boolean(features?.chatbot);
   const authSatisfied = !auth?.required || Boolean(auth?.authenticated);
@@ -65,7 +66,13 @@ export function AssistantChatProvider({ children }) {
   });
 
   // abortRef changes per stream; read it at unmount, not at mount.
-  useEffect(() => () => abortRef.current?.(), []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -184,6 +191,9 @@ export function AssistantChatProvider({ children }) {
     } finally {
       // Everything below is synchronous; draftRef guards from updateDraft on.
       sendingRef.current = false;
+    }
+    if (!mountedRef.current) {
+      return;
     }
     const userMessage = {
       id: `user-${Date.now()}`,

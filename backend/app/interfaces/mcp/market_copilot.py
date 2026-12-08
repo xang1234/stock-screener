@@ -470,16 +470,16 @@ class MarketCopilotService:
         and the Eastern date had to stand in. The basis travels to the caller so
         a successful answer cannot be mistaken for market-local evidence.
         """
-        market = market_symbol_suffix_registry.market_for_symbol(symbol)
-        if market is None:
+        symbol_market = market_symbol_suffix_registry.market_for_symbol(symbol)
+        if symbol_market is None:
             return to_eastern_date(now), "eastern"
         try:
-            market_date = self._calendar().market_now(market, now=now).date()
+            market_date = self._calendar().market_now(symbol_market, now=now).date()
         except Exception as exc:  # noqa: BLE001 - the read must stay available
             logger.warning(
                 "market date for %s (%s) unavailable, using the Eastern date: %s",
                 symbol,
-                market,
+                symbol_market,
                 type(exc).__name__,
             )
             return to_eastern_date(now), "eastern_fallback"
