@@ -6,13 +6,14 @@ StockScreenClaude exposes a [Model Context Protocol](https://modelcontextprotoco
 
 ## Available Tools
 
-The MCP server exposes 16 tools:
+The MCP server exposes 17 tools, 3 [resources](#resources) and 4 [prompts](#prompts):
 
 | Tool | Description |
 |------|-------------|
 | `market_overview` | One market's latest run, its diff against that market's previous run, top candidates, US breadth, alerts and failed tasks; optional `market` |
 | `compare_feature_runs` | Diff two published runs of one market (optional `market`), or two explicit runs |
-| `find_candidates` | Query stocks with opinionated filters; a `market` argument pins that market's published run (see [Selecting a candidate market](#selecting-a-candidate-market)) |
+| `find_candidates` | Query stocks with opinionated filters, optionally starting from a saved `preset` and a strategy `profile` (see [Screening with presets and profiles](#screening-with-presets-and-profiles)); a `market` argument pins that market's published run (see [Selecting a candidate market](#selecting-a-candidate-market)) |
+| `list_presets` | The saved filter presets with the filters each one sets, and the strategy profiles with their minimums |
 | `explain_symbol` | Why a stock is rated as it is (brief or full depth) |
 | `list_watchlists` | Every watchlist with its id, item count and daily-scan flag |
 | `watchlist_snapshot` | Rate one watchlist, each symbol in its own market's run |
@@ -29,16 +30,49 @@ The MCP server exposes 16 tools:
 
 Every tool returns a structured envelope with `summary`, `facts`, `citations`, `freshness`, and `next_actions`.
 
-Every tool also publishes MCP `annotations`. The 15 read-only tools carry `readOnlyHint: true`,
+Every tool also publishes MCP `annotations`. The 16 read-only tools carry `readOnlyHint: true`,
 `destructiveHint: false`, `idempotentHint: true` and `openWorldHint: false`. `watchlist_add` is the
 one write: `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true` (a symbol already
 in the watchlist is skipped) and `openWorldHint: false`. Clients can use these hints to decide which
 calls need confirmation. The `initialize` result's `instructions` say which tool to pick within each
-group.
+group, and its `capabilities` advertise `tools`, `resources` and `prompts`.
 
 Both transports resolve services the same way: the stdio entry point builds the process-scoped
 runtime container at startup (`initialize_process_runtime_services()`), as the FastAPI lifespan and
 the Celery worker do, so `group_rankings` and the calendar tools work over stdio too.
+
+## Resources
+
+`resources/list` names three read-only resources, and `resources/read` returns one as
+`{"contents": [{"uri", "mimeType", "text"}]}`. `resources/templates/list` is empty.
+
+| URI | Type | Content |
+|-----|------|---------|
+| `stockscreen://copilot/guide` | `text/markdown` | How to read this server: tool groups, per-market runs and why RS compares only within a market, US-only breadth and group rankings, calendar and earnings freshness, presets and profiles, the `watchlist_add` write gate |
+| `stockscreen://copilot/fields` | `application/json` | Candidate fields, which fields sort and filter, each field's preset key, the rating scale, stages 1-4 and the envelope sections |
+| `stockscreen://copilot/strategy-profiles` | `application/json` | Each strategy profile: the minimums `find_candidates` applies, its scan defaults, and its digest, stewardship and stock-action settings |
+
+The two JSON resources are generated on each read from `CANDIDATE_FIELDS`, the scan field contract
+(`app/domain/scanning/scan_filter_fields.json`), `RATING_TO_INT`, `ToolEnvelope` and
+`StrategyProfileService`, so they change when those sources change. An unknown URI is error
+`-32002` (`Resource not found: <uri>`); a missing or non-string `uri` is `-32602`.
+
+## Prompts
+
+`prompts/list` names four prompts with their arguments, and `prompts/get` returns one user message
+that walks an agent through the tool calls. MCP prompt arguments are strings.
+
+| Prompt | Arguments | Workflow |
+|--------|-----------|----------|
+| `daily_market_brief` | `market` (optional, default `US`) | Calendar freshness, `market_overview`, `compare_feature_runs`, US breadth and group rankings (skipped outside the US), themes |
+| `watchlist_audit` | `watchlist` (required), `include_earnings` (`"true"`/`"false"`, default `"false"`) | `watchlist_snapshot`, `explain_symbol` for strong and weak symbols, per-market freshness, optional `earnings_lookup`; never writes |
+| `stock_deep_dive` | `symbol` (required) | `stock_snapshot` with earnings and explanation, `explain_symbol` at full depth, calendar freshness |
+| `candidate_hunt` | `market`, `preset`, `profile` (all optional) | `list_presets`, `find_candidates` with the given arguments, `explain_symbol` for the top five, calendar freshness |
+
+Arguments are checked with the tools' own rules: `market` against the supported markets, `profile`
+against the strategy profiles, `symbol` against the ticker shape. A blank value counts as missing.
+An unknown prompt or argument name, a non-object `arguments`, a missing required argument or a
+value that fails its check is `-32602`.
 
 ## Transports
 
@@ -197,6 +231,43 @@ Call `market_calendar_status` for the market, then `earnings_lookup` for each he
 
 ### Theme Scouting
 Use `theme_state` to review trending and emerging themes, then `find_candidates` to discover stocks associated with high-momentum themes.
+
+### Screening with presets and profiles
+`list_presets` returns the saved filter presets (ordered by position, then name) and the strategy
+profiles. Each preset lists only the filters it sets in `active_filters`; a preset whose stored
+filters cannot be read is listed with `filters_invalid: true`. Each profile lists the four
+`filter_defaults` that `find_candidates` applies.
+
+`find_candidates` takes both by name:
+
+```json
+{"preset":"Minervini Leaders","profile":"growth","filters":{"min_rs_rating":85},"limit":25}
+```
+
+The arguments build one filter expression in three layers, and each layer replaces every
+condition the earlier layers set on the same field:
+
+1. `preset`: the saved filters, translated by `legacy_filters_to_expression`, which also serves
+   the static site's preset screens. A relative `ipoAfter` such as `1y` counts back from the
+   run's `as_of_date`.
+2. `profile`: the profile's minimum `composite_score`, `rs_rating`, `eps_growth_qq` and
+   `sales_growth_qq`. Its price, volume and market-cap defaults configure scans and do not apply.
+3. `filters`: the explicit filters. `min_rs_rating: 85` above replaces both the preset's and the
+   growth profile's RS bound; an explicit `max_price` replaces the preset's whole price range.
+
+A caller who sets `filters.sort_field` or `filters.sort_order` owns the sort. Otherwise the
+preset's stored sort applies when it names a sortable field, and the default is `composite_score`
+descending. `preset.sort_applied` in the response says whether the stored sort was used.
+
+`preset` matches an id, then a name in any case, then a substring. An unknown preset returns the
+not-found envelope with empty `symbols`; a preset whose stored filters cannot be read is
+`invalid_stored_data`. The response adds `preset` (id, name, stored sort) and `profile` (the
+profile's `filter_defaults`) only when they were requested, and cites `filter_presets:<id>`.
+Without either argument the response keeps its previous shape.
+
+Run scope and watchlist scope (`universe`) apply the same expression: the run query compiles it to
+SQL, and a watchlist's rows go through `evaluate_expression`. In both scopes `text_query` matches
+the symbol, a missing value never satisfies a bound, and missing sort values sort last.
 
 ### Selecting a candidate market
 `find_candidates` takes an optional top-level `market` argument:
