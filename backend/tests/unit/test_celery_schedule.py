@@ -29,3 +29,18 @@ def test_factor_returns_refresh_runs_sundays_on_the_shared_data_fetch_queue():
     # A worker imports the included modules; the beat entry's name must be a task they register.
     celery_app.loader.import_default_modules()
     assert entry["task"] in celery_app.tasks
+
+
+def test_failed_feature_run_cleanup_runs_sundays_after_the_scan_cleanup():
+    entry = celery_app.conf.beat_schedule["weekly-failed-feature-run-cleanup"]
+    scans = celery_app.conf.beat_schedule["weekly-orphaned-scan-cleanup"]["schedule"]
+
+    assert entry["task"] == "app.tasks.feature_run_retention_tasks.prune_failed_feature_runs"
+    assert entry["schedule"]._orig_day_of_week == scans._orig_day_of_week == 0
+    assert (entry["schedule"]._orig_hour, entry["schedule"]._orig_minute) > (
+        scans._orig_hour,
+        scans._orig_minute,
+    )
+    assert "app.tasks.feature_run_retention_tasks" in celery_app.conf.include
+    celery_app.loader.import_default_modules()
+    assert entry["task"] in celery_app.tasks

@@ -11,6 +11,7 @@ carries those -- all three kinds of run must answer every query identically.
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 from datetime import date
 from pathlib import Path
@@ -41,8 +42,10 @@ from app.infra.db.models.feature_store import (
     FeatureRun,
     StockFeatureDaily,
     derived_details_columns,
+    table_details,
 )
 from app.infra.db.repositories.feature_store_repo import SqlFeatureStoreRepository
+from app.infra.query.feature_store_query import _FIELD_BINDINGS
 
 AS_OF = date(2026, 2, 17)
 SETUP_PAYLOAD = {
@@ -173,6 +176,69 @@ def test_inserting_a_row_stores_its_details_without_the_setup_payload(session):
 
     stored = session.execute(select(StockFeatureDaily.table_details_json)).scalar_one()
     assert stored == {"rs_rating": 91, "setup_engine": {"setup_score": 7.5}}
+
+
+def _screener_details(setup: dict) -> dict:
+    """``details`` as the scan result assembler nests each screener's output."""
+    return {
+        "screeners": {
+            "setup_engine": {
+                "score": 7.5,
+                "passes": True,
+                "rating": "Buy",
+                "breakdown": {"setup_score": 7.5},
+                "details": {"setup_engine": dict(setup)},
+            },
+            "minervini": {"score": 80.0, "details": {"stage": 2}},
+        },
+        "data_errors": None,
+    }
+
+
+def test_the_screener_copy_of_the_setup_payload_is_stripped_too():
+    """The assembler stores the setup payload twice: promoted to
+    ``setup_engine`` and inside the setup_engine screener's own details."""
+    setup = {"setup_score": 7.5, "pattern_primary": "vcp", **SETUP_PAYLOAD}
+    details = {
+        "rs_rating": 91,
+        "setup_engine": dict(setup),
+        "details": _screener_details(setup),
+    }
+    original = copy.deepcopy(details)
+
+    stored = table_details(details)
+
+    assert details == original
+    summary = {"setup_score": 7.5, "pattern_primary": "vcp"}
+    assert stored == {
+        "rs_rating": 91,
+        "setup_engine": summary,
+        "details": _screener_details(summary),
+    }
+
+
+def test_every_filter_and_sort_field_survives_the_strip():
+    details = {
+        "setup_engine": dict(SETUP_PAYLOAD),
+        "details": _screener_details(SETUP_PAYLOAD),
+    }
+    paths = [b.json_path for b in _FIELD_BINDINGS.values() if b.json_path]
+    for value, path in enumerate(paths):
+        node = details
+        for key in path[:-1]:
+            node = node.setdefault(key, {})
+        node[path[-1]] = value
+
+    stored = table_details(details)
+
+    def at(document, path):
+        for key in path:
+            document = document[key]
+        return document
+
+    assert {path: at(stored, path) for path in paths} == {
+        path: at(details, path) for path in paths
+    }
 
 
 def test_replacing_details_refreshes_the_stored_copy(session):
@@ -544,6 +610,11 @@ def test_indexed_numeric_fields_cover_every_float_cast_index():
         "20260821_0028_seed_correction_survivors_preset": lambda m: ["resilience_score"],
         "20260925_0057_add_avg_dollar_volume_filter_indexes": lambda m: m._FIELDS,
         "20261011_0064_feature_table_details": lambda m: m._NUMERIC_FIELDS,
+        # Its downgrade rebuilds the float-cast indexes it drops.
+        "20261209_0083_drop_superseded_sfd_indexes": lambda m: (
+            *m._DETAILS_FIELDS,
+            *m._TYPED_TABLE_DETAILS_FIELDS,
+        ),
     }
     with_float_cast = {
         path.stem for path in versions.glob("*.py") if "AS FLOAT" in path.read_text()
