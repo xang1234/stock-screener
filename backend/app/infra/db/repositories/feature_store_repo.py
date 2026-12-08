@@ -701,11 +701,13 @@ class SqlFeatureStoreRepository(FeatureStoreRepository):
     ) -> dict[str, ScanResultItemDomain]:
         if self._session.get(FeatureRun, run_id) is None:
             raise EntityNotFoundError("FeatureRun", run_id)
-        # ponytail: one IN list; watchlists cap at MAX_CUSTOM_UNIVERSE_SYMBOLS
-        # (2000). Chunk it if a caller ever passes more than a bind limit allows.
+        unique_symbols = set(symbols)
+        if not unique_symbols:
+            return {}
+        # Watchlists cap at MAX_CUSTOM_UNIVERSE_SYMBOLS (2000), well within bind limits.
         rows = (
             _feature_results_query(self._session, run_id)
-            .filter(StockFeatureDaily.symbol.in_(set(symbols)))
+            .filter(StockFeatureDaily.symbol.in_(unique_symbols))
             .all()
         )
         items = (

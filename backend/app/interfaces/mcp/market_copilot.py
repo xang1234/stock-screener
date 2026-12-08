@@ -1431,9 +1431,13 @@ class MarketCopilotService:
         spec.add_range("se_setup_score", min_value=args.min_setup_score)
         spec.add_range("se_readiness_score", min_value=args.min_readiness_score)
         spec.add_range("se_distance_to_pivot_pct", max_value=args.max_distance_to_pivot_pct)
+        try:
+            expression = filter_spec_to_expression(spec)
+        except ValueError as exc:
+            raise InvalidToolArguments(str(exc)) from exc
         setups = self._find_candidates_for_run(
             run.id,
-            filter_spec_to_expression(spec),
+            expression,
             SortSpec(field=args.sort_field, order=SortOrder(args.sort_order)),
             args.limit,
             fields=SETUP_FIELDS,
@@ -2764,7 +2768,10 @@ class MarketCopilotService:
             if profile is not None
             else ()
         )
-        explicit_conditions = filter_spec_to_expression(self._build_filter_spec(filters)).required_conditions
+        try:
+            explicit_conditions = filter_spec_to_expression(self._build_filter_spec(filters)).required_conditions
+        except ValueError as exc:
+            raise InvalidToolArguments(str(exc)) from exc
 
         conditions: tuple[FilterCondition, ...] = ()
         for layer in (preset_conditions, profile_conditions, explicit_conditions):
@@ -2773,11 +2780,14 @@ class MarketCopilotService:
                 *(c for c in conditions if _FIELD_OVERRIDE_ALIAS.get(c.field, c.field) not in owned),
                 *layer,
             )
-        return FilterExpression(
-            required_conditions=conditions,
-            group_join=preset_group_join,
-            groups=preset_groups,
-        )
+        try:
+            return FilterExpression(
+                required_conditions=conditions,
+                group_join=preset_group_join,
+                groups=preset_groups,
+            )
+        except ValueError as exc:
+            raise InvalidToolArguments(str(exc)) from exc
 
     @staticmethod
     def _preset_sort(preset: FilterPreset) -> SortSpec | None:

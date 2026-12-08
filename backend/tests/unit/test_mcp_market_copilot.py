@@ -899,3 +899,28 @@ def test_comparing_a_run_with_itself_is_an_argument_error(read_only_service):
     result = read_only_service.call_tool("compare_feature_runs", {"run_a": 2, "run_b": 2})
 
     assert result["structuredContent"]["error"]["code"] == "invalid_arguments"
+
+
+@pytest.mark.parametrize(
+    "tool,arguments",
+    [
+        ("find_candidates", {"filters": {"min_price": 100, "max_price": 10}}),
+        ("find_candidates", {"filters": {"text_query": "   "}}),
+        ("find_candidates", {"filters": {"rating": ""}}),
+        ("find_candidates", {"filters": {"min_eps_growth_qq": float("nan")}}),
+        ("find_setups", {"max_distance_to_pivot_pct": float("inf")}),
+    ],
+    ids=["min-gt-max", "blank-text-query", "empty-rating", "nan-bound", "inf-pivot-bound"],
+)
+def test_invalid_domain_filter_arguments_return_invalid_arguments(read_only_service, tool, arguments):
+    result = read_only_service.call_tool(tool, arguments)
+
+    assert result["isError"] is True
+    assert result["structuredContent"]["error"]["code"] == "invalid_arguments"
+
+
+@pytest.mark.parametrize("tool", ["stock_lookup", "stock_snapshot", "explain_symbol"])
+def test_symbol_validation_accepts_nse_ampersand_tickers(read_only_service, tool):
+    result = read_only_service.call_tool(tool, {"symbol": "M&M.NS"})
+
+    assert result.get("isError") is not True
