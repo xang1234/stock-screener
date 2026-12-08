@@ -696,25 +696,70 @@ class SqlFeatureStoreRepository(FeatureStoreRepository):
             include_setup_payload=include_setup_payload,
         )
 
+    def get_by_symbols_for_run(
+        self, run_id: int, symbols: Sequence[str]
+    ) -> dict[str, ScanResultItemDomain]:
+        if self._session.get(FeatureRun, run_id) is None:
+            raise EntityNotFoundError("FeatureRun", run_id)
+        # ponytail: one IN list; watchlists cap at MAX_CUSTOM_UNIVERSE_SYMBOLS
+        # (2000). Chunk it if a caller ever passes more than a bind limit allows.
+        rows = (
+            _feature_results_query(self._session, run_id)
+            .filter(StockFeatureDaily.symbol.in_(set(symbols)))
+            .all()
+        )
+        items = (
+            _map_feature_to_scan_result(
+                *_unpack_feature_joined_row(row),
+                include_sparklines=False,
+                include_setup_payload=False,
+            )
+            for row in rows
+        )
+        return {item.symbol: item for item in items}
+
+    def get_row_and_item_for_run(
+        self, run_id: int, symbol: str
+    ) -> tuple[FeatureRow, ScanResultItemDomain] | None:
+        if self._session.get(FeatureRun, run_id) is None:
+            raise EntityNotFoundError("FeatureRun", run_id)
+        result = (
+            _feature_results_query(self._session, run_id)
+            .filter(StockFeatureDaily.symbol == symbol)
+            .first()
+        )
+        if result is None:
+            return None
+        row, joined = _unpack_feature_joined_row(result)
+        item = _map_feature_to_scan_result(row, joined, include_sparklines=False)
+        return self._to_domain_row(row), item
+
     def get_peers_by_industry_for_run(
         self,
         run_id: int,
         ibd_industry_group: str,
         *,
         include_sparklines: bool = False,
+        limit: int | None = None,
+        exclude_symbol: str | None = None,
     ) -> tuple[ScanResultItemDomain, ...]:
-        """Return all stocks in the same IBD industry group for a feature run.
+        """Return stocks in the same IBD industry group for a feature run.
 
         Bridge method for dual-source queries — matches the return type
-        of ``ScanResultRepository.get_peers_by_industry()``.
+        of ``ScanResultRepository.get_peers_by_industry()``. ``limit`` and
+        ``exclude_symbol`` bound the read in SQL; omitted, every member returns.
         """
         industry_col = self._details_field(
             self._require_run(run_id), "ibd_industry_group"
         )
+        query = _feature_results_query(self._session, run_id).filter(
+            industry_col == ibd_industry_group
+        )
+        if exclude_symbol is not None:
+            query = query.filter(StockFeatureDaily.symbol != exclude_symbol)
         rows = (
-            _feature_results_query(self._session, run_id)
-            .filter(industry_col == ibd_industry_group)
-            .order_by(*composite_rank_order(StockFeatureDaily))
+            query.order_by(*composite_rank_order(StockFeatureDaily))
+            .limit(limit)
             .all()
         )
         return tuple(

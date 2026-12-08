@@ -821,6 +821,33 @@ class TestPeerOrdering:
 
         assert [peer.symbol for peer in peers] == ["HIGH", "MID", "NULLIPO"]
 
+    def test_industry_peers_bound_by_limit_and_exclusion_keep_rank_order(
+        self, repo: SqlFeatureStoreRepository, session: Session
+    ):
+        run_id = _create_run(session)
+        repo.upsert_snapshot_rows(
+            run_id,
+            [
+                FeatureRowWrite(
+                    symbol=f"S{score}",
+                    as_of_date=date(2026, 2, 17),
+                    composite_score=float(score),
+                    overall_rating=4,
+                    passes_count=2,
+                    details={"ibd_industry_group": "Software"},
+                )
+                for score in (90, 80, 70, 60)
+            ],
+        )
+
+        bounded = repo.get_peers_by_industry_for_run(
+            run_id, "Software", limit=2, exclude_symbol="S90"
+        )
+        everyone = repo.get_peers_by_industry_for_run(run_id, "Software")
+
+        assert [peer.symbol for peer in bounded] == ["S80", "S70"]
+        assert [peer.symbol for peer in everyone] == ["S90", "S80", "S70", "S60"]
+
     def test_industry_peers_can_include_sparklines(
         self, repo: SqlFeatureStoreRepository, session: Session
     ):

@@ -1111,6 +1111,7 @@ class MarketCopilotService:
                     QuerySpec(page=PageSpec(page=1, per_page=5)),
                     include_sparklines=False,
                     include_setup_payload=False,
+                    include_counts=False,
                 )
                 top_candidates = [self._candidate_record(item) for item in page.items]
 
@@ -1148,7 +1149,7 @@ class MarketCopilotService:
             if comparison is not None:
                 diff_summary = comparison["summary"]
                 summary_parts.append(
-                    f"Versus run {comparison['run_a']['id']}, the latest run added {len(comparison['added'])} symbols, removed {len(comparison['removed'])}, and recorded {len(comparison['movers'])} movers."
+                    f"Versus run {comparison['run_a']['id']}, the latest run added {diff_summary['added_count']} symbols, removed {diff_summary['removed_count']}, and recorded {len(comparison['movers'])} movers."
                 )
                 facts.append(
                     self._fact(
@@ -1256,7 +1257,7 @@ class MarketCopilotService:
 
         comparison = self._compare_runs_payload(run_a.id, run_b.id, args.limit)
         return self._envelope(
-            f"Compared published runs {run_a.id} ({run_a.as_of_date.isoformat()}) and {run_b.id} ({run_b.as_of_date.isoformat()}): {len(comparison['added'])} added, {len(comparison['removed'])} removed, {len(comparison['movers'])} movers.",
+            f"Compared published runs {run_a.id} ({run_a.as_of_date.isoformat()}) and {run_b.id} ({run_b.as_of_date.isoformat()}): {comparison['summary']['added_count']} added, {comparison['summary']['removed_count']} removed, {len(comparison['movers'])} movers.",
             facts=[
                 self._fact("run_a_id", run_a.id, "feature_runs", run_a.as_of_date),
                 self._fact("run_b_id", run_b.id, "feature_runs", run_b.as_of_date),
@@ -1526,14 +1527,8 @@ class MarketCopilotService:
                     symbol=args.symbol,
                 )
 
-            row = uow.feature_store.get_row_by_symbol(latest_run.id, args.symbol)
-            scan_item = uow.feature_store.get_by_symbol_for_run(
-                latest_run.id,
-                args.symbol,
-                include_sparklines=False,
-                include_setup_payload=True,
-            )
-            if row is None:
+            detail = uow.feature_store.get_row_and_item_for_run(latest_run.id, args.symbol)
+            if detail is None:
                 return self._envelope(
                     f"{args.symbol} is not present in the latest published feature run.",
                     facts=[self._fact("symbol", args.symbol, "feature_runs", latest_run.as_of_date)],
@@ -1542,15 +1537,7 @@ class MarketCopilotService:
                     freshness=self._freshness(as_of_date=latest_run.as_of_date),
                     symbol=args.symbol,
                 )
-            if scan_item is None:
-                return self._envelope(
-                    f"{args.symbol} could not be mapped from the latest published feature run.",
-                    facts=[self._fact("symbol", args.symbol, "feature_runs", latest_run.as_of_date)],
-                    citations=[self._citation("feature_run", f"Feature run {latest_run.id}", f"feature_runs:{latest_run.id}", latest_run.as_of_date)],
-                    next_actions=["Inspect the stored feature row for missing detail fields."],
-                    freshness=self._freshness(as_of_date=latest_run.as_of_date),
-                    symbol=args.symbol,
-                )
+            row, scan_item = detail
 
             explanation_item = explain_use_case._build_item_from_feature_row(row)
             explanation = self._build_stock_explanation(explain_use_case, explanation_item)
@@ -1562,10 +1549,14 @@ class MarketCopilotService:
                 if group_name:
                     peers = [
                         self._candidate_record(peer)
-                        for peer in uow.feature_store.get_peers_by_industry_for_run(latest_run.id, group_name)
-                        if peer.symbol != args.symbol
-                    ][:5]
-                setup_payload = uow.feature_store.get_setup_payload_for_run(latest_run.id, args.symbol)
+                        for peer in uow.feature_store.get_peers_by_industry_for_run(
+                            latest_run.id, group_name, limit=5, exclude_symbol=args.symbol
+                        )
+                    ]
+                setup_payload = {
+                    "se_explain": scan_item.extended_fields.get("se_explain"),
+                    "se_candidates": scan_item.extended_fields.get("se_candidates"),
+                }
 
         composite_score = explanation.composite_score
         if composite_score is None:
@@ -1702,25 +1693,17 @@ class MarketCopilotService:
                 run_by_market.values(),
                 key=lambda run: (symbols_per_run[run.id], run.as_of_date, run.id),
             )
-            present = []
-            missing_symbols = []
-            for symbol in symbols:
+            symbols_by_run: dict[int, list[str]] = {}
+            for symbol, market in market_of.items():
                 # A symbol outside the active universe has no market; the leading run rates it.
-                run = run_by_market.get(market_of[symbol]) if market_of[symbol] else latest_run
-                candidate = (
-                    uow.feature_store.get_by_symbol_for_run(
-                        run.id,
-                        symbol,
-                        include_sparklines=False,
-                        include_setup_payload=False,
-                    )
-                    if run is not None
-                    else None
-                )
-                if candidate is None:
-                    missing_symbols.append(symbol)
-                else:
-                    present.append(candidate)
+                run = run_by_market.get(market) if market else latest_run
+                if run is not None:
+                    symbols_by_run.setdefault(run.id, []).append(symbol)
+            found: dict[str, Any] = {}
+            for run_id, run_symbols in symbols_by_run.items():
+                found.update(uow.feature_store.get_by_symbols_for_run(run_id, run_symbols))
+            present = [found[symbol] for symbol in symbols if symbol in found]
+            missing_symbols = [symbol for symbol in symbols if symbol not in found]
 
         other_runs = sorted(
             {run.id: run for run in run_by_market.values() if run.id != latest_run.id}.values(),
@@ -2293,23 +2276,17 @@ class MarketCopilotService:
                 )
             resolved = resolve_published_run_for_symbol(uow, args.symbol, market=stock.market)
             run = resolved.run if resolved is not None else None
-            row = (
-                uow.feature_store.get_by_symbol_for_run(
-                    run.id,
-                    args.symbol,
-                    include_sparklines=False,
-                    include_setup_payload=False,
-                )
+            detail = (
+                uow.feature_store.get_row_and_item_for_run(run.id, args.symbol)
                 if run is not None
                 else None
             )
-            if args.include_explanation and run is not None:
-                feature_row = uow.feature_store.get_row_by_symbol(run.id, args.symbol)
-                if feature_row is not None:
-                    explain_use_case = ExplainStockUseCase()
-                    explanation_item = explain_use_case._build_item_from_feature_row(feature_row)
-                    explanation_obj = self._build_stock_explanation(explain_use_case, explanation_item)
-                    explanation_payload = ExplainResponse.from_domain(explanation_obj).model_dump(mode="json")
+            feature_row, row = detail if detail is not None else (None, None)
+            if args.include_explanation and feature_row is not None:
+                explain_use_case = ExplainStockUseCase()
+                explanation_item = explain_use_case._build_item_from_feature_row(feature_row)
+                explanation_obj = self._build_stock_explanation(explain_use_case, explanation_item)
+                explanation_payload = ExplainResponse.from_domain(explanation_obj).model_dump(mode="json")
             if args.include_earnings:
                 try:
                     fundamental_row = (
@@ -2813,6 +2790,7 @@ class MarketCopilotService:
                 QuerySpec(expression=expression, sort=sort, page=PageSpec(page=1, per_page=limit)),
                 include_sparklines=False,
                 include_setup_payload=False,
+                include_counts=False,
             )
             return [self._candidate_record(item, fields) for item in page.items]
 
@@ -2820,26 +2798,20 @@ class MarketCopilotService:
         self, run_id: int, watchlist_id: int, expression: FilterExpression, sort: SortSpec, limit: int
     ) -> list[dict[str, Any]]:
         """Filter and sort a watchlist's rows with the expression the run query compiles to SQL."""
-        with self._session_scope() as db:
+        with self._uow_scope() as uow:
             symbols = [
                 row.symbol
-                for row in db.query(WatchlistItem)
+                for row in uow.session.query(WatchlistItem)
                 .filter(WatchlistItem.watchlist_id == watchlist_id)
                 .order_by(WatchlistItem.position.asc())
                 .all()
             ]
-
-        with self._uow_scope() as uow:
-            items = []
-            for symbol in symbols:
-                item = uow.feature_store.get_by_symbol_for_run(
-                    run_id,
-                    symbol,
-                    include_sparklines=False,
-                    include_setup_payload=False,
-                )
-                if item is not None and evaluate_expression(scan_result_values(item), expression):
-                    items.append(item)
+            found = uow.feature_store.get_by_symbols_for_run(run_id, symbols)
+        items = [
+            found[symbol]
+            for symbol in symbols
+            if symbol in found and evaluate_expression(scan_result_values(found[symbol]), expression)
+        ]
 
         descending = sort.order == SortOrder.DESC
         tiered = descending and sort.field == "composite_score"
@@ -2895,9 +2867,12 @@ class MarketCopilotService:
                 "upgraded_count": result.summary.upgraded_count,
                 "downgraded_count": result.summary.downgraded_count,
                 "avg_score_change": result.summary.avg_score_change,
+                # The lists below stop at limit; these count every symbol.
+                "added_count": len(result.added),
+                "removed_count": len(result.removed),
             },
-            "added": [self._symbol_entry_record(entry) for entry in result.added],
-            "removed": [self._symbol_entry_record(entry) for entry in result.removed],
+            "added": [self._symbol_entry_record(entry) for entry in result.added[:limit]],
+            "removed": [self._symbol_entry_record(entry) for entry in result.removed[:limit]],
             "movers": [self._symbol_delta_record(entry) for entry in result.movers],
         }
 

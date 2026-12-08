@@ -324,6 +324,39 @@ class FeatureStoreRepository(abc.ABC):
         """
         ...
 
+    def get_by_symbols_for_run(
+        self, run_id: int, symbols: Sequence[str]
+    ) -> dict[str, ScanResultItemDomain]:
+        """Look up several symbols in one read, keyed by symbol; absent ones are left out.
+
+        Items carry no sparklines and no setup payload. This default reads one
+        symbol at a time; the SQL repository reads them all in one query.
+
+        Raises:
+            EntityNotFoundError: If *run_id* does not exist.
+        """
+        items = (
+            self.get_by_symbol_for_run(
+                run_id, symbol, include_sparklines=False, include_setup_payload=False
+            )
+            for symbol in dict.fromkeys(symbols)
+        )
+        return {item.symbol: item for item in items if item is not None}
+
+    def get_row_and_item_for_run(
+        self, run_id: int, symbol: str
+    ) -> tuple[FeatureRow, ScanResultItemDomain] | None:
+        """The stored row and its scan-result item (setup payload included), or None.
+
+        This default reads twice; the SQL repository builds both from one read.
+
+        Raises:
+            EntityNotFoundError: If *run_id* does not exist.
+        """
+        item = self.get_by_symbol_for_run(run_id, symbol, include_sparklines=False)
+        row = self.get_row_by_symbol(run_id, symbol) if item is not None else None
+        return (row, item) if row is not None else None
+
     @abc.abstractmethod
     def get_peers_by_industry_for_run(
         self,
@@ -331,8 +364,12 @@ class FeatureStoreRepository(abc.ABC):
         ibd_industry_group: str,
         *,
         include_sparklines: bool = False,
+        limit: int | None = None,
+        exclude_symbol: str | None = None,
     ) -> tuple[ScanResultItemDomain, ...]:
-        """Return peers sharing the same IBD industry group.
+        """Return peers sharing the same IBD industry group, best composite first.
+
+        ``limit`` caps the count and ``exclude_symbol`` drops one member.
 
         Raises:
             EntityNotFoundError: If *run_id* does not exist.

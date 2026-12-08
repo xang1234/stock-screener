@@ -746,3 +746,108 @@ def test_every_symbol_tool_normalizes_a_ticker_the_same_way(read_only_service, t
     args = read_only_service._tool_specs[tool].args_model.model_validate({"symbol": symbol})
 
     assert args.symbol == expected
+
+
+def _feature_row_reads(counter: dict) -> list[str]:
+    """Statements that read feature rows (a run's readiness probe selects none)."""
+    return [s for s in counter["statements"] if "stock_feature_daily.symbol as" in s.lower()]
+
+
+def test_compare_feature_runs_caps_added_and_removed_at_the_limit(session_factory, read_only_service):
+    stamp = datetime(2026, 3, 31, 21, tzinfo=UTC)
+    with session_factory() as db:
+        for run_id, prefix in ((3, "OLD"), (4, "NEW")):
+            db.add(
+                FeatureRun(
+                    id=run_id, as_of_date=date(2026, 3, 27 + run_id), run_type="daily_snapshot",
+                    status="published", created_at=stamp, completed_at=stamp, published_at=stamp,
+                )
+            )
+            db.add_all(
+                StockFeatureDaily(
+                    run_id=run_id, symbol=f"{prefix}{n}", as_of_date=date(2026, 3, 27 + run_id),
+                    composite_score=50.0 + n, overall_rating=3, passes_count=1, details_json={},
+                )
+                for n in range(5)
+            )
+        db.commit()
+
+    payload = _tool_payload(
+        read_only_service.call_tool("compare_feature_runs", {"run_a": 3, "run_b": 4, "limit": 2})
+    )
+
+    assert [row["symbol"] for row in payload["added"]] == ["NEW4", "NEW3"]
+    assert [row["symbol"] for row in payload["removed"]] == ["OLD4", "OLD3"]
+    assert (payload["summary_stats"]["added_count"], payload["summary_stats"]["removed_count"]) == (5, 5)
+    assert "5 added, 5 removed" in payload["summary"]
+
+
+@pytest.mark.parametrize(
+    "tool,arguments,rows_key",
+    [
+        ("watchlist_snapshot", {"watchlist": "Leaders"}, "items"),
+        ("find_candidates", {"universe": "Leaders", "limit": 100}, "symbols"),
+    ],
+)
+def test_a_watchlist_of_any_size_takes_one_feature_store_query(tool, arguments, rows_key):
+    factory, engine = create_mcp_test_session_factory()
+    seed_market_copilot_data(factory)
+    service = MarketCopilotService(factory, SimpleNamespace(mcp_watchlist_writes_enabled=False))
+
+    with count_queries(engine) as small:
+        _tool_payload(service.call_tool(tool, arguments))
+    with factory() as db:
+        for n in range(18):  # Leaders grows from 2 to 20 symbols.
+            symbol = f"T{n:02d}"
+            db.add(WatchlistItem(watchlist_id=1, symbol=symbol, position=10 + n))
+            db.add(
+                StockFeatureDaily(
+                    run_id=2, symbol=symbol, as_of_date=date(2026, 3, 29), composite_score=70.0,
+                    overall_rating=4, passes_count=2,
+                    details_json=_details(symbol, 70.0, "Buy", 2, 80, "Software", 50.0, 1_000_000, 1_000_000_000, 10.0, 10.0),
+                )
+            )
+        db.commit()
+    with count_queries(engine) as large:
+        payload = _tool_payload(service.call_tool(tool, arguments))
+    engine.dispose()
+
+    # NVDA and the 18 new symbols; AAPL has no row in run 2.
+    assert len(payload[rows_key]) == 19
+    assert len(_feature_row_reads(large)) == len(_feature_row_reads(small)) == 1
+
+
+@pytest.mark.parametrize("tool", ["find_candidates", "find_setups", "market_overview"])
+def test_run_queries_skip_the_total_count_nobody_reads(tool):
+    factory, engine = create_mcp_test_session_factory()
+    seed_market_copilot_data(factory)
+    service = MarketCopilotService(factory, SimpleNamespace(mcp_watchlist_writes_enabled=False))
+
+    with count_queries(engine) as counter:
+        _tool_payload(service.call_tool(tool, {}))
+    engine.dispose()
+
+    statements = [s.lower() for s in counter["statements"]]
+    assert _feature_row_reads(counter)
+    assert not [s for s in statements if "count(" in s and "stock_feature_daily" in s]
+
+
+@pytest.mark.parametrize(
+    "tool,arguments,reads",
+    [
+        ("explain_symbol", {"symbol": "NVDA"}, 1),
+        ("explain_symbol", {"symbol": "NVDA", "depth": "full"}, 2),  # the row, then at most 5 peers
+        ("stock_snapshot", {"symbol": "NVDA", "include_explanation": True}, 1),
+    ],
+)
+def test_symbol_tools_read_the_feature_row_once(tool, arguments, reads):
+    factory, engine = create_mcp_test_session_factory()
+    seed_market_copilot_data(factory)
+    service = MarketCopilotService(factory, SimpleNamespace(mcp_watchlist_writes_enabled=False))
+
+    with count_queries(engine) as counter:
+        payload = _tool_payload(service.call_tool(tool, arguments))
+    engine.dispose()
+
+    assert payload.get("explanation") is not None
+    assert len(_feature_row_reads(counter)) == reads
