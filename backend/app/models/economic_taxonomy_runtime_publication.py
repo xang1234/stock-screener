@@ -482,6 +482,10 @@ class ProjectionCheckpoint(Base):
         onupdate=func.now(),
     )
 
+    __table_args__ = (
+        Index("ix_economic_projection_checkpoints_event_id", "projection_event_id"),
+    )
+
 
 class TaxonomyAuthority(Base):
     __tablename__ = "taxonomy_authority"

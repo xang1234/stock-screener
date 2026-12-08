@@ -322,6 +322,9 @@ _CREATE_RUNTIME_TRIGGER_FUNCTIONS = DDL(
     CREATE OR REPLACE FUNCTION economic_runtime_reject_mutation()
     RETURNS trigger AS $$
     BEGIN
+      IF TG_OP = 'DELETE' AND current_setting('stockscanner.economic_gc', true) = 'on' THEN
+        RETURN OLD;
+      END IF;
       RAISE EXCEPTION 'runtime_payload_immutable';
     END;
     $$ LANGUAGE plpgsql;
@@ -329,6 +332,9 @@ _CREATE_RUNTIME_TRIGGER_FUNCTIONS = DDL(
     CREATE OR REPLACE FUNCTION economic_runtime_seal_once()
     RETURNS trigger AS $$
     BEGIN
+      IF TG_OP = 'DELETE' AND current_setting('stockscanner.economic_gc', true) = 'on' THEN
+        RETURN OLD;
+      END IF;
       IF TG_OP = 'DELETE' OR OLD.status = 'sealed' THEN
         RAISE EXCEPTION 'sealed_payload_immutable';
       END IF;
@@ -378,6 +384,9 @@ _CREATE_RUNTIME_TRIGGER_FUNCTIONS = DDL(
     DECLARE
       bundle_id uuid;
     BEGIN
+      IF TG_OP = 'DELETE' AND current_setting('stockscanner.economic_gc', true) = 'on' THEN
+        RETURN OLD;
+      END IF;
       bundle_id := CASE WHEN TG_OP = 'DELETE'
                         THEN OLD.reader_snapshot_bundle_id
                         ELSE NEW.reader_snapshot_bundle_id END;
