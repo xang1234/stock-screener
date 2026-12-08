@@ -9,9 +9,12 @@ from sqlalchemy import (
     Index,
     Text,
     UniqueConstraint,
+    case,
+    or_,
 )
 from sqlalchemy.sql import func
 from ..database import Base
+from ..infra.query.like_pattern import escape_like
 
 UNIVERSE_STATUS_ACTIVE = "active"
 UNIVERSE_STATUS_INACTIVE_MISSING_SOURCE = "inactive_missing_source"
@@ -81,6 +84,38 @@ class StockUniverse(Base):
     def active_filter(cls):
         """Return the authoritative DB predicate for active-universe membership."""
         return cls.is_active.is_(True)
+
+    @classmethod
+    def search(cls, session, text: str, market: str | None = None):
+        """Active rows whose symbol or name contains ``text``, best match first.
+
+        ``text`` matches literally and case-insensitively. Order: exact symbol,
+        symbol prefix, symbol substring, name prefix, name substring, then the
+        shorter symbol and the symbol itself. Nothing ranks by score or RS, so a
+        cross-market result never compares percentiles between markets.
+        """
+        needle = text.lower()
+        escaped = escape_like(needle)
+        symbol = func.lower(func.coalesce(cls.symbol, ""))
+        name = func.lower(func.coalesce(cls.name, ""))
+        query = session.query(cls).filter(
+            cls.active_filter(),
+            or_(
+                symbol.like(f"%{escaped}%", escape="\\"),
+                name.like(f"%{escaped}%", escape="\\"),
+            ),
+        )
+        if market is not None:
+            query = query.filter(cls.market == market)
+        return query.order_by(
+            case((symbol == needle, 0), else_=1),
+            case((symbol.like(f"{escaped}%", escape="\\"), 0), else_=1),
+            case((symbol.like(f"%{escaped}%", escape="\\"), 0), else_=1),
+            case((name.like(f"{escaped}%", escape="\\"), 0), else_=1),
+            case((name.like(f"%{escaped}%", escape="\\"), 0), else_=1),
+            func.length(func.coalesce(cls.symbol, "")),
+            symbol,
+        )
 
 
 class StockUniverseStatusEvent(Base):

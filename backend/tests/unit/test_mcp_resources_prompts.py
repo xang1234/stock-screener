@@ -205,6 +205,7 @@ def test_daily_market_brief_defaults_to_us_and_skips_us_only_tools_elsewhere(rpc
     assert "the US market" in us and "Call breadth_snapshot" in us
     assert "the HK market" in hk and "Skip breadth_snapshot" in hk
     assert "market_calendar_status with market HK" in hk
+    assert "group_rankings with market HK" in hk
 
 
 def test_watchlist_audit_checks_earnings_only_when_asked(rpc):

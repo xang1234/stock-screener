@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import and_, case, func, or_
+from sqlalchemy import and_, func
 from sqlalchemy.orm import Session
 
 from ...database import get_db
@@ -323,10 +323,6 @@ def _build_chart_data_payload(latest_run, item) -> dict:
     }
 
 
-def _escape_like(term: str) -> str:
-    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
 def _build_decision_factor_records(explanation) -> tuple[list[dict], list[dict]]:
     strengths = []
     weaknesses = []
@@ -501,31 +497,7 @@ def search_stocks(
     if not query:
         return []
 
-    query_lower = query.lower()
-    escaped_query = _escape_like(query_lower)
-    symbol_lower = func.lower(func.coalesce(StockUniverse.symbol, ""))
-    name_lower = func.lower(func.coalesce(StockUniverse.name, ""))
-    rows = (
-        db.query(StockUniverse)
-        .filter(
-            StockUniverse.active_filter(),
-            or_(
-                symbol_lower.like(f"%{escaped_query}%", escape="\\"),
-                name_lower.like(f"%{escaped_query}%", escape="\\"),
-            ),
-        )
-        .order_by(
-            case((symbol_lower == query_lower, 0), else_=1),
-            case((symbol_lower.like(f"{escaped_query}%", escape="\\"), 0), else_=1),
-            case((symbol_lower.like(f"%{escaped_query}%", escape="\\"), 0), else_=1),
-            case((name_lower.like(f"{escaped_query}%", escape="\\"), 0), else_=1),
-            case((name_lower.like(f"%{escaped_query}%", escape="\\"), 0), else_=1),
-            func.length(func.coalesce(StockUniverse.symbol, "")),
-            symbol_lower,
-        )
-        .limit(limit)
-        .all()
-    )
+    rows = StockUniverse.search(db, query).limit(limit).all()
 
     return [
         StockSearchResult(

@@ -108,6 +108,6 @@ def test_stdio_subprocess_emits_only_ndjson_on_stdout():
     tools_reply = json.loads(lines[1])
     assert init_reply["result"]["protocolVersion"] == "2025-11-05"
     tools = {tool["name"]: tool for tool in tools_reply["result"]["tools"]}
-    assert len(tools) == 17
+    assert len(tools) == 18
     assert tools["list_watchlists"]["annotations"]["readOnlyHint"] is True
     assert tools["watchlist_add"]["annotations"]["readOnlyHint"] is False

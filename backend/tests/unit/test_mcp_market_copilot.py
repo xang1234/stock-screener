@@ -60,6 +60,7 @@ def test_lists_expected_tools(read_only_service):
         "task_status",
         "watchlist_add",
         "group_rankings",
+        "search_stocks",
         "stock_lookup",
         "stock_snapshot",
         "breadth_snapshot",

@@ -297,6 +297,23 @@ class GroupRankingsArgs(BaseModel):
 
     limit: int = Field(20, ge=1, le=197)
     period: Literal["1w", "1m", "3m", "6m"] = "1w"
+    market: MarketCode = Field("US", description="Market whose IBD industry group rankings to return (default US).")
+
+
+class SearchStocksArgs(BaseModel):
+    """Arguments for search_stocks."""
+
+    query: str = Field(..., min_length=1, max_length=50, description="Ticker or company-name fragment.")
+    market: MarketCode = Field(
+        None, description="Optional market filter (e.g. US, HK, JP, DE). Omit to search all markets."
+    )
+    limit: int = Field(10, ge=1, le=50)
+
+    @field_validator("query", mode="before")
+    @classmethod
+    def strip_query(cls, value: object) -> object:
+        # Stripped before the length check, so "   " fails min_length.
+        return value.strip() if isinstance(value, str) else value
 
 
 class StockLookupArgs(BaseModel):
@@ -346,3 +363,6 @@ class DailyDigestArgs(BaseModel):
     """Arguments for daily_digest."""
 
     as_of_date: date | None = None
+    profile: ProfileCode = Field(
+        None, description="Optional strategy profile overlay (default, growth, momentum, risk_off)."
+    )

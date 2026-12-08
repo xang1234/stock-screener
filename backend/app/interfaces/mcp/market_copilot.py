@@ -89,6 +89,7 @@ from .models import (
     ListWatchlistsArgs,
     MarketCalendarStatusArgs,
     MarketOverviewArgs,
+    SearchStocksArgs,
     StockLookupArgs,
     StockSnapshotArgs,
     TaskStatusArgs,
@@ -416,9 +417,23 @@ class MarketCopilotService:
                 ),
                 ToolSpec(
                     name="group_rankings",
-                    description="Get current IBD industry group rankings and biggest rank movers over a configurable period (1w, 1m, 3m, 6m).",
+                    description=(
+                        "Current IBD industry group rankings for one market (default US) and the "
+                        "biggest rank movers over 1w, 1m, 3m or 6m. Ranks compare groups within that "
+                        "market only."
+                    ),
                     args_model=GroupRankingsArgs,
                     handler=self._group_rankings,
+                ),
+                ToolSpec(
+                    name="search_stocks",
+                    description=(
+                        "Find active stocks by ticker or company-name fragment, in one market or all. "
+                        "Ranked by match quality only (exact ticker, ticker prefix, then name), never "
+                        "by score or RS. Use stock_snapshot on a result for the full view."
+                    ),
+                    args_model=SearchStocksArgs,
+                    handler=self._search_stocks,
                 ),
                 ToolSpec(
                     name="stock_lookup",
@@ -1877,18 +1892,22 @@ class MarketCopilotService:
         )
 
     def _group_rankings(self, args: GroupRankingsArgs) -> ToolEnvelope:
+        market = args.market or "US"
         with self._session_scope() as db:
             service = get_group_rank_service()
-            rankings = service.get_current_rankings(db, limit=args.limit)
-            movers = service.get_rank_movers(db, period=args.period, limit=min(args.limit, 10))
+            rankings = service.get_current_rankings(db, limit=args.limit, market=market)
+            movers = service.get_rank_movers(
+                db, period=args.period, limit=min(args.limit, 10), market=market
+            )
 
         if not rankings:
             return self._envelope(
-                "No IBD group ranking data is available.",
+                f"No {market} IBD group ranking data is available.",
                 facts=[],
                 citations=[],
-                next_actions=["Run a group ranking calculation before using group_rankings."],
+                next_actions=[f"Run a {market} group ranking calculation before using group_rankings."],
                 freshness=self._freshness(),
+                market=market,
                 rankings=[],
                 movers={"gainers": [], "losers": []},
             )
@@ -1909,25 +1928,70 @@ class MarketCopilotService:
         ]
 
         return self._envelope(
-            f"Top {len(top_rankings)} IBD group rankings as of {ranking_date}. "
+            f"Top {len(top_rankings)} {market} IBD group rankings as of {ranking_date}. "
             f"Showing {args.period} movers ({len(movers.get('gainers', []))} gainers, {len(movers.get('losers', []))} losers).",
             facts=[
+                self._fact("market", market, "ibd_group_ranks", ranking_date),
                 self._fact("ranking_date", str(ranking_date), "ibd_group_ranks"),
                 self._fact("returned_groups", len(rankings), "ibd_group_ranks"),
                 self._fact("top_group", rankings[0]["industry_group"], "ibd_group_ranks", ranking_date),
             ],
-            citations=[self._citation("ibd_group_ranks", "Group Rankings", f"ibd_group_ranks:{ranking_date}", ranking_date)],
+            citations=[
+                self._citation(
+                    "ibd_group_ranks",
+                    f"{market} Group Rankings",
+                    f"ibd_group_ranks:{market}:{ranking_date}",
+                    ranking_date,
+                )
+            ],
             next_actions=[
                 "Use find_candidates with industry_group filter to drill into a top-ranked group.",
                 "Use explain_symbol for the top_symbol in a leading group.",
             ],
             freshness=self._freshness(as_of_date=ranking_date, ibd_group_ranks=ranking_date_str or ""),
+            market=market,
             rankings=top_rankings,
             movers={
                 "period": movers.get("period", args.period),
                 "gainers": movers.get("gainers", []),
                 "losers": movers.get("losers", []),
             },
+        )
+
+    def _search_stocks(self, args: SearchStocksArgs) -> ToolEnvelope:
+        with self._session_scope() as db:
+            rows = StockUniverse.search(db, args.query, market=args.market).limit(args.limit).all()
+
+        matches = [
+            {
+                "symbol": row.symbol,
+                "name": row.name,
+                "market": row.market,
+                "exchange": row.exchange,
+                "sector": row.sector,
+                "industry": row.industry,
+                "market_cap": row.market_cap,
+                "currency": row.currency,
+            }
+            for row in rows
+        ]
+        where = f" in {args.market}" if args.market else ""
+        return self._envelope(
+            f"Found {len(matches)} active stocks matching {args.query!r}{where}.",
+            facts=[self._fact("match_count", len(matches), "stock_universe")],
+            citations=[
+                self._citation("stock_universe", match["symbol"], f"stock_universe:{match['symbol']}")
+                for match in matches[:5]
+            ],
+            next_actions=(
+                ["Use stock_snapshot or explain_symbol with a returned symbol."]
+                if matches
+                else ["Try a shorter ticker or company-name fragment, or omit market."]
+            ),
+            freshness=self._freshness(stock_universe="current"),
+            query=args.query,
+            market=args.market,
+            matches=matches,
         )
 
     def _stock_lookup(self, args: StockLookupArgs) -> ToolEnvelope:
@@ -2280,7 +2344,7 @@ class MarketCopilotService:
 
         with self._session_scope() as db:
             service = DigestService()
-            digest = service.get_daily_digest(db, as_of_date=args.as_of_date)
+            digest = service.get_daily_digest(db, as_of_date=args.as_of_date, profile=args.profile)
 
         digest_date = date.fromisoformat(digest.as_of_date) if digest.as_of_date else None
 
@@ -2308,6 +2372,8 @@ class MarketCopilotService:
                 }.items() if v is not None},
             ),
             digest=digest.model_dump(mode="json"),
+            # Only when requested, so the default response keeps its shape.
+            **({"profile": args.profile} if args.profile is not None else {}),
         )
 
     def _candidate_expression(
