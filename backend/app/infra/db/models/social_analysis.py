@@ -10,6 +10,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
@@ -188,6 +189,10 @@ class EconomicSocialAssociationRevision(Base):
         CheckConstraint(
             "NOT live OR (state = 'accepted' AND admission_state = 'live' AND mirror_state != 'pending')",
             name="ck_economic_social_live_state",
+        ),
+        Index(
+            "ix_economic_social_assoc_rev_projection_event_id",
+            "projection_event_id",
         ),
     )
 

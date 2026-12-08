@@ -36,6 +36,19 @@ VACUUM_TABLES = (
     "economic_reader_snapshot_bundles",
     "economic_serving_generations",
 )
+# --orphans-only prunes only these, so it leaves the other tables unlocked.
+ORPHAN_VACUUM_TABLES = (
+    "economic_generation_input_manifests",
+    "economic_interpretation_selections",
+    "economic_interpretation_sets",
+)
+
+
+def _non_negative_int(value: str) -> int:
+    number = int(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError("must be >= 0")
+    return number
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -52,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--keep-published",
-        type=int,
+        type=_non_negative_int,
         default=5,
         metavar="N",
         help="newest published generations to keep (default 5)",
@@ -79,7 +92,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.vacuum_full:
         with engine.execution_options(isolation_level="AUTOCOMMIT").connect() as connection:
-            for table in VACUUM_TABLES:
+            tables = ORPHAN_VACUUM_TABLES if args.orphans_only else VACUUM_TABLES
+            for table in tables:
                 print(f"VACUUM FULL ANALYZE {table}", flush=True)
                 connection.execute(text(f"VACUUM FULL ANALYZE {table}"))
     return 0

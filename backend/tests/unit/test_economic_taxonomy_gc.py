@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import importlib.util
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -469,6 +471,62 @@ def test_orphans_only_keeps_every_generation(history):
         "economic_interpretation_sets": 1,
         "economic_generation_input_manifests": 1,
     }
+    pruned = {table for table, rows in report.deleted.items() if rows}
+    assert pruned == set(_prune_script().ORPHAN_VACUUM_TABLES)
+
+
+def _prune_script():
+    path = Path(__file__).parents[2] / "scripts" / "prune_economic_storage.py"
+    spec = importlib.util.spec_from_file_location("prune_economic_storage", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_prune_script_rejects_negative_keep_published(capsys):
+    with pytest.raises(SystemExit) as exc:
+        _prune_script().main(["--keep-published", "-1"])
+    assert exc.value.code == 2
+    assert "must be >= 0" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("orphans_only", [True, False])
+def test_prune_script_vacuums_only_pruned_tables(monkeypatch, orphans_only):
+    script = _prune_script()
+    vacuumed = []
+
+    class FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def commit(self):
+            pass
+
+    class FakeConnection(FakeSession):
+        def execute(self, statement):
+            vacuumed.append(str(statement).removeprefix("VACUUM FULL ANALYZE "))
+
+    monkeypatch.setattr(script, "SessionLocal", FakeSession)
+    monkeypatch.setattr(
+        script,
+        "prune_economic_storage",
+        lambda *_a, **_k: EconomicGcReport(dry_run=False, deleted={}),
+    )
+    monkeypatch.setattr(
+        script,
+        "engine",
+        SimpleNamespace(
+            execution_options=lambda **_k: SimpleNamespace(connect=FakeConnection)
+        ),
+    )
+    argv = ["--apply", "--vacuum-full"] + (["--orphans-only"] if orphans_only else [])
+
+    assert script.main(argv) == 0
+    expected = script.ORPHAN_VACUUM_TABLES if orphans_only else script.VACUUM_TABLES
+    assert tuple(vacuumed) == expected
 
 
 def test_orm_deletes_stay_rejected_after_gc(history):

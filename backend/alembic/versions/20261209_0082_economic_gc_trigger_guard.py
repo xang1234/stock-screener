@@ -3,6 +3,9 @@
 The immutability triggers now pass a DELETE when the transaction has run
 ``SET LOCAL stockscanner.economic_gc = 'on'``. Every UPDATE, and every DELETE
 without that setting, is rejected exactly as before.
+
+It also indexes the two foreign keys into projection events that had none, so
+deleting projection events does not seq-scan their referrers once per row.
 """
 
 from alembic import op
@@ -67,11 +70,29 @@ $$ LANGUAGE plpgsql;
 """
 
 
+_FK_INDEXES = (
+    (
+        "ix_economic_projection_checkpoints_event_id",
+        "economic_taxonomy_projection_checkpoints",
+    ),
+    (
+        "ix_economic_social_assoc_rev_projection_event_id",
+        "economic_social_association_revisions",
+    ),
+)
+
+
 def upgrade() -> None:
     if op.get_bind().dialect.name == "postgresql":
         op.execute(_trigger_functions(_GC_GUARD))
+    for index_name, table in _FK_INDEXES:
+        op.execute(
+            f"CREATE INDEX IF NOT EXISTS {index_name} ON {table} (projection_event_id)"
+        )
 
 
 def downgrade() -> None:
+    for index_name, _table in _FK_INDEXES:
+        op.execute(f"DROP INDEX IF EXISTS {index_name}")
     if op.get_bind().dialect.name == "postgresql":
         op.execute(_trigger_functions(""))
