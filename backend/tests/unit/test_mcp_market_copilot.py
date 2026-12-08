@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import delete
 
+import app.interfaces.mcp.market_copilot as market_copilot_module
 from app.interfaces.mcp.market_copilot import MarketCopilotService
 from app.infra.db.models.feature_store import FeatureRun, StockFeatureDaily
 from app.models.stock import StockFundamental
@@ -851,3 +852,50 @@ def test_symbol_tools_read_the_feature_row_once(tool, arguments, reads):
 
     assert payload.get("explanation") is not None
     assert len(_feature_row_reads(counter)) == reads
+
+
+class _StubGroupRanks:
+    """A group-rank service whose stored rows are damaged or whose driver fails."""
+
+    def __init__(self, *, rankings=None, error=None):
+        self._rankings = rankings
+        self._error = error
+
+    def get_current_rankings(self, db, **kwargs):
+        if self._error is not None:
+            raise self._error
+        return self._rankings
+
+    def get_rank_movers(self, db, **kwargs):
+        return {"gainers": [], "losers": []}
+
+
+def test_an_internal_value_error_is_not_blamed_on_the_arguments(read_only_service, monkeypatch):
+    """A stored date that will not parse is a ValueError; the request was still valid."""
+    stub = _StubGroupRanks(rankings=[{"date": "2026-13-45", "industry_group": "Software", "rank": 1}])
+    monkeypatch.setattr(market_copilot_module, "get_group_rank_service", lambda: stub)
+
+    result = read_only_service.call_tool("group_rankings", {})
+
+    assert result["isError"] is True
+    assert result["structuredContent"]["error"]["code"] == "tool_execution_failed"
+    assert "2026-13-45" not in result["content"][0]["text"]
+
+
+def test_an_unhandled_failure_never_reaches_the_client(read_only_service, monkeypatch):
+    secret = "connection refused for postgresql://user:hunter2@db/app"
+    stub = _StubGroupRanks(error=RuntimeError(secret))
+    monkeypatch.setattr(market_copilot_module, "get_group_rank_service", lambda: stub)
+
+    result = read_only_service.call_tool("group_rankings", {})
+
+    error = result["structuredContent"]["error"]
+    assert error["code"] == "tool_execution_failed"
+    assert error["message"] == "group_rankings failed due to an internal error."
+    assert "hunter2" not in result["content"][0]["text"]
+
+
+def test_comparing_a_run_with_itself_is_an_argument_error(read_only_service):
+    result = read_only_service.call_tool("compare_feature_runs", {"run_a": 2, "run_b": 2})
+
+    assert result["structuredContent"]["error"]["code"] == "invalid_arguments"

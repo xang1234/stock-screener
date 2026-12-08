@@ -67,7 +67,11 @@ from app.services.economic_theme_read_service import (
 )
 from app.services.strategy_profile_service import StrategyProfileService
 from app.services.task_registry_service import SCHEDULED_TASKS
-from app.services.watchlist_capacity import check_watchlist_capacity, lock_watchlist
+from app.services.watchlist_capacity import (
+    WatchlistCapacityError,
+    check_watchlist_capacity,
+    lock_watchlist,
+)
 from app.tasks.market_queues import SUPPORTED_MARKETS
 from app.use_cases.feature_store.compare_runs import (
     CompareFeatureRunsUseCase,
@@ -348,6 +352,10 @@ _MARKET_OVERVIEW_TASK_LIMIT = max(5, len(SUPPORTED_MARKETS))
 # are literals here and have to be kept in step with the module names.
 _EARNINGS_SOURCE = "xang_yahoo_calendar"
 _CALENDAR_SOURCE = "xang_market_calendar_service"
+
+
+class InvalidToolArguments(ValueError):
+    """A handler rejected the caller's input after argument parsing."""
 
 
 class ToolSourceUnavailable(RuntimeError):
@@ -671,9 +679,8 @@ class MarketCopilotService:
         try:
             payload = spec.handler(parsed_args).model_dump(mode="json")
         except ValidationError as exc:
-            # ValidationError subclasses ValueError, so without this clause a
-            # stored row the schema rejects reads as invalid_arguments - the
-            # caller's request was fine, the persisted data is not.
+            # Arguments parsed above, so a schema rejection here is a stored
+            # row: the caller's request was fine, the persisted data is not.
             logger.warning("Stored data rejected by the schema in %s: %s", name, exc)
             return self._tool_error(
                 f"{name} could not read the stored row",
@@ -698,7 +705,10 @@ class MarketCopilotService:
                 code="market_run_unavailable",
                 details={"message": str(exc)},
             )
-        except ValueError as exc:
+        except (InvalidToolArguments, WatchlistCapacityError) as exc:
+            # Only errors raised for the caller's input. Any other ValueError
+            # (a stored date that will not parse, say) is internal and falls
+            # through to tool_execution_failed below.
             return self._tool_error(
                 f"Invalid arguments for {name}",
                 code="invalid_arguments",
@@ -712,10 +722,12 @@ class MarketCopilotService:
                 "%s unavailable (%s)", name, exc.code, exc_info=exc.__cause__ or exc
             )
             return self._tool_error(exc.message, code=exc.code)
-        except Exception as exc:  # pragma: no cover - defensive guard
+        except Exception:
+            # The cause can carry driver text or a connection string; it goes
+            # to the log, never to the MCP client.
             logger.exception("Unhandled MCP tool failure for %s", name)
             return self._tool_error(
-                f"{name} failed: {exc}",
+                f"{name} failed due to an internal error.",
                 code="tool_execution_failed",
             )
 
@@ -817,7 +829,7 @@ class MarketCopilotService:
         try:
             market = calendar.normalize_market(args.market)
         except ValueError as exc:
-            raise ValueError(f"Unsupported market: {args.market}") from exc
+            raise InvalidToolArguments(f"Unsupported market: {args.market}") from exc
         except Exception as exc:  # noqa: BLE001 - provider/catalog drift
             raise self._calendar_error(args.market, exc) from exc
 
@@ -2022,7 +2034,7 @@ class MarketCopilotService:
                 for symbol in args.symbols
                 if symbol not in existing_symbols and symbol in name_map
             ]
-            # A WatchlistCapacityError is a ValueError, which call_tool reports.
+            # call_tool reports a WatchlistCapacityError as invalid_arguments.
             check_watchlist_capacity(len(existing_items), len(addable))
 
             added: list[dict[str, Any]] = []

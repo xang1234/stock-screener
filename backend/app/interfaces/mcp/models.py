@@ -13,6 +13,7 @@ from pydantic import (
     ConfigDict,
     Field,
     field_validator,
+    model_validator,
 )
 
 from app.tasks.market_queues import SUPPORTED_MARKETS
@@ -166,6 +167,12 @@ class CompareFeatureRunsArgs(BaseModel):
         f"{_DEFAULT_MARKET_RUN}",
     )
     limit: int = Field(25, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def runs_differ(self) -> CompareFeatureRunsArgs:
+        if self.run_a is not None and self.run_a == self.run_b:
+            raise ValueError("run_a and run_b must be different runs")
+        return self
 
 
 CandidateSortField = Literal[
