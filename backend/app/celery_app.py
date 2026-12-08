@@ -823,9 +823,12 @@ def _build_cache_warmup_beat_schedule(enabled_markets: list[str]) -> dict:
             'schedule': crontab(hour=2, minute=10),
             'options': {'queue': 'celery'},
         },
+        # One run per 6-hour UTC metrics bucket; these ET hours land 25-85 min
+        # into each. Hourly runs would not idle: every metrics_refresh
+        # publishes a new interpretation set that the next run recomputes.
         'economic-taxonomy-metrics': {
             'task': 'app.tasks.economic_taxonomy_tasks.calculate_economic_theme_metrics',
-            'schedule': crontab(minute='25,55'),
+            'schedule': crontab(minute=25, hour='2,8,14,20'),
             'options': {'queue': 'celery'},
         },
 

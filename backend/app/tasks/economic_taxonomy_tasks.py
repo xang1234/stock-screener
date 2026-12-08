@@ -77,6 +77,7 @@ SYSTEM_PRINCIPAL = AdminPrincipal(
 POLICY_BUNDLE_VERSION = "economic-taxonomy-v1"
 MAX_BATCH_SIZE = 500
 PUBLICATION_COALESCE_WINDOW = timedelta(minutes=5)
+METRICS_REFRESH_BUCKET_HOURS = 6
 
 # Per-request provider and claim-review outcomes terminalize one processing
 # request. That request contributes no interpretation (the lineage keeps its
@@ -182,6 +183,16 @@ class DirtyRevisionClassification:
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _metrics_bucket(moment: datetime) -> datetime:
+    moment = _utc(moment)
+    return moment.replace(
+        hour=moment.hour - moment.hour % METRICS_REFRESH_BUCKET_HOURS,
+        minute=0,
+        second=0,
+        microsecond=0,
+    )
 
 
 def _bounded_limit(limit: int) -> int:
@@ -682,6 +693,7 @@ class EconomicTaxonomyTaskService:
         taxonomy_version_id: UUID | None = None,
         interpretation_set_id: UUID | None = None,
         generation_input_manifest_id: UUID | None = None,
+        as_of: datetime | None = None,
     ) -> dict[str, Any]:
         with self.session_factory() as session:
             authority = session.get(TaxonomyAuthority, 1)
@@ -713,7 +725,7 @@ class EconomicTaxonomyTaskService:
                     taxonomy_version_id=taxonomy_id,
                     interpretation_set_id=interpretation_id,
                     generation_input_manifest_id=manifest_id,
-                    as_of=self.clock(),
+                    as_of=as_of or _metrics_bucket(self.clock()),
                     actor=SYSTEM_PRINCIPAL.subject,
                 )
                 logical_key = "metrics:economic-theme-metrics-v1"
@@ -749,7 +761,10 @@ class EconomicTaxonomyTaskService:
                         authority_epoch=locked.authority_epoch,
                     )
                 session.commit()
-            return {"status": "ok", "metrics_revision_id": str(revision.id)}
+            return {
+                "status": "ok" if already_logged is None else "unchanged",
+                "metrics_revision_id": str(revision.id),
+            }
 
     def _mode(self) -> str | None:
         with self.session_factory() as session:

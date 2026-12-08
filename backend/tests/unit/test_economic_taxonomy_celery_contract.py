@@ -53,5 +53,7 @@ def test_economic_taxonomy_beat_contract_uses_existing_worker_queue():
     )
     assert schedule["economic-taxonomy-delivery"]["schedule"].minute == set(range(60))
     assert schedule["economic-taxonomy-refresh"]["schedule"].minute == set(range(60))
+    assert schedule["economic-taxonomy-metrics"]["schedule"].hour == {2, 8, 14, 20}
+    assert schedule["economic-taxonomy-metrics"]["schedule"].minute == {25}
     assert schedule["economic-taxonomy-lifecycle"]["schedule"].hour == {2}
     assert schedule["economic-taxonomy-lifecycle"]["schedule"].minute == {10}
