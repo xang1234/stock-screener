@@ -94,11 +94,11 @@ class StockFeatureDaily(Base):
 
     __tablename__ = "stock_feature_daily"
 
+    # No index of its own: the primary key (run_id, symbol) leads with it.
     run_id = Column(
         Integer,
         ForeignKey("feature_runs.id", ondelete="CASCADE"),
         primary_key=True,
-        index=True,
     )
     symbol = Column(Text, nullable=False, primary_key=True, index=True)
     as_of_date = Column(Date, nullable=False, index=True)  # denormalized from FeatureRun
@@ -160,20 +160,33 @@ class StockFeatureDaily(Base):
     )
 
 
-_SETUP_PAYLOAD_KEYS = ("explain", "candidates")
+SETUP_PAYLOAD_KEYS = ("explain", "candidates")
+# The scan result assembler stores the setup payload twice: promoted to
+# ``setup_engine``, and in the setup_engine screener's own details.
+SETUP_PAYLOAD_PATHS = (
+    ("setup_engine",),
+    ("details", "screeners", "setup_engine", "details", "setup_engine"),
+)
+
+
+def _without_setup_payload(node, path):
+    """``node`` with the payload keys dropped from the dict at ``path``,
+    copying only the dicts along it."""
+    if not isinstance(node, dict):
+        return node
+    if not path:
+        return {key: value for key, value in node.items() if key not in SETUP_PAYLOAD_KEYS}
+    head, *rest = path
+    if not isinstance(node.get(head), dict):
+        return node
+    return {**node, head: _without_setup_payload(node[head], rest)}
 
 
 def table_details(details):
-    """``details`` without the setup engine's explain/candidates payload."""
-    setup = details.get("setup_engine") if isinstance(details, dict) else None
-    if not isinstance(setup, dict):
-        return details
-    return {
-        **details,
-        "setup_engine": {
-            key: value for key, value in setup.items() if key not in _SETUP_PAYLOAD_KEYS
-        },
-    }
+    """``details`` without either copy of the setup engine's explain/candidates."""
+    for path in SETUP_PAYLOAD_PATHS:
+        details = _without_setup_payload(details, path)
+    return details
 
 
 # Hot details keys stored as typed columns of the same name.
