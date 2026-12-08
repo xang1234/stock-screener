@@ -1,0 +1,89 @@
+"""Prune unreachable economic taxonomy storage, then optionally compact it.
+
+Dry run by default. Pause celery-general and celery-beat before --apply:
+an in-flight refresh fails when its unpublished artifacts are pruned, and
+VACUUM FULL holds an exclusive lock on each table while it rewrites it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from dataclasses import asdict
+from pathlib import Path
+
+backend_dir = Path(__file__).parent.parent
+sys.path.insert(0, str(backend_dir))
+
+from sqlalchemy import text
+
+from app.database import SessionLocal, engine
+from app.services.economic_taxonomy_gc import prune_economic_storage
+
+# Largest expected reclaim first, so free disk grows before the later rewrites.
+VACUUM_TABLES = (
+    "economic_generation_input_manifests",
+    "economic_interpretation_selections",
+    "economic_reader_snapshot_entries",
+    "economic_taxonomy_projection_events",
+    "economic_taxonomy_projection_delivery_attempts",
+    "economic_taxonomy_projection_delivery_events",
+    "economic_theme_metrics",
+    "economic_serving_generation_events",
+    "economic_interpretation_sets",
+    "economic_metrics_revisions",
+    "economic_reader_snapshot_bundles",
+    "economic_serving_generations",
+)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--dry-run", action="store_true", help="count rows to delete (default)"
+    )
+    mode.add_argument("--apply", action="store_true", help="delete and commit")
+    parser.add_argument(
+        "--orphans-only",
+        action="store_true",
+        help="keep every generation; prune only unreferenced sets and manifests",
+    )
+    parser.add_argument(
+        "--keep-published",
+        type=int,
+        default=5,
+        metavar="N",
+        help="newest published generations to keep (default 5)",
+    )
+    parser.add_argument(
+        "--vacuum-full",
+        action="store_true",
+        help="run VACUUM FULL ANALYZE on the pruned tables after --apply",
+    )
+    args = parser.parse_args(argv)
+    if args.vacuum_full and not args.apply:
+        parser.error("--vacuum-full requires --apply")
+
+    with SessionLocal() as session:
+        report = prune_economic_storage(
+            session,
+            keep_published_generations=args.keep_published,
+            include_superseded=not args.orphans_only,
+            dry_run=not args.apply,
+        )
+        if args.apply:
+            session.commit()
+    print(json.dumps(asdict(report), indent=2), flush=True)
+
+    if args.vacuum_full:
+        with engine.execution_options(isolation_level="AUTOCOMMIT").connect() as connection:
+            for table in VACUUM_TABLES:
+                print(f"VACUUM FULL ANALYZE {table}", flush=True)
+                connection.execute(text(f"VACUUM FULL ANALYZE {table}"))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

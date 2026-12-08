@@ -17,6 +17,8 @@ from app.models.economic_taxonomy import TaxonomyVersion
 from app.models.economic_taxonomy_runtime import (
     GenerationInputManifest,
     ReaderCapabilityManifest,
+    ReaderSnapshotEntry,
+    ServingGeneration,
     ServingGenerationEvent,
     TaxonomyAuthority,
     TaxonomyBenchmarkResult,
@@ -37,9 +39,10 @@ from app.services.economic_taxonomy_publication import (
     InjectedPublicationCrash,
     ManifestChanged,
 )
+from app.services.economic_taxonomy_gc import prune_economic_storage
 from app.services.economic_taxonomy_processor import SYSTEM_ACTOR
 from app.services.economic_taxonomy_runtime import EconomicTaxonomyRuntimeService
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.exc import DBAPIError
 
 pytestmark = pytest.mark.skipif(
@@ -444,3 +447,66 @@ def test_benchmark_anchor_walk_on_postgres(seeded):
         assert benchmark_anchor_version(session, head_id).id == taxonomy_id
         with pytest.raises(LookupError, match="benchmark_anchor_missing"):
             benchmark_anchor_version(session, loop.id)
+
+
+def test_storage_gc_deletes_only_inside_its_own_transaction(seeded):
+    _taxonomy_id, capability_id = seeded
+    coordinator = _coordinator(compatibility_builder=_compatibility)
+    _cutoff, prepared = _prepare(coordinator, capability_id)
+    coordinator.abandon(prepared.id, principal=ADMIN, reason="gc fixture")
+    with SessionLocal() as session:
+        generation = session.get(ServingGeneration, prepared.id)
+        manifest_id = generation.generation_input_manifest_id
+        bundle_id = generation.reader_snapshot_bundle_id
+
+    guarded = (
+        (
+            delete(ServingGenerationEvent).where(
+                ServingGenerationEvent.serving_generation_id == prepared.id
+            ),
+            "runtime_payload_immutable",
+        ),
+        (
+            delete(GenerationInputManifest).where(
+                GenerationInputManifest.id == manifest_id
+            ),
+            "sealed_payload_immutable",
+        ),
+        (
+            delete(ReaderSnapshotEntry).where(
+                ReaderSnapshotEntry.reader_snapshot_bundle_id == bundle_id
+            ),
+            "sealed_payload_immutable",
+        ),
+    )
+    with SessionLocal() as session:
+        for statement, error in guarded:
+            with pytest.raises(DBAPIError, match=error):
+                session.execute(statement)
+            session.rollback()
+        session.execute(text("SET LOCAL stockscanner.economic_gc = 'on'"))
+        with pytest.raises(DBAPIError, match="sealed_payload_immutable"):
+            session.execute(
+                update(GenerationInputManifest)
+                .where(GenerationInputManifest.id == manifest_id)
+                .values(created_by="admin:rewrite")
+            )
+        session.rollback()
+
+    with SessionLocal() as session:
+        report = prune_economic_storage(session, dry_run=False)
+        session.commit()
+    assert report.deleted["economic_serving_generations"] == 1
+    assert report.deleted["economic_generation_input_manifests"] == 1
+    assert report.deleted["economic_reader_snapshot_entries"] > 0
+    assert report.deleted["economic_taxonomy_projection_events"] > 0
+
+    with SessionLocal() as session:
+        assert session.get(ServingGeneration, prepared.id) is None
+        benchmark = session.scalar(select(TaxonomyBenchmarkResult))
+        with pytest.raises(DBAPIError, match="runtime_payload_immutable"):
+            session.execute(
+                delete(TaxonomyBenchmarkResult).where(
+                    TaxonomyBenchmarkResult.id == benchmark.id
+                )
+            )
