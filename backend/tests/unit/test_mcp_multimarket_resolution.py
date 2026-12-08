@@ -26,6 +26,7 @@ from tests.helpers.mcp_fixture import (
 
 US = {"market": "US", "universe_type": "market", "universe": {"type": "market", "market": "US"}}
 DE = {"market": "DE", "universe_type": "market", "universe": {"type": "market", "market": "DE"}}
+HK = {"market": "HK", "universe_type": "market", "universe": {"type": "market", "market": "HK"}}
 
 
 def _run(run_id: int, as_of: date, config: dict | None, **overrides) -> FeatureRun:
@@ -212,11 +213,54 @@ def test_market_overview_for_a_market_reads_and_compares_within_it(service, mark
     assert payload["top_candidates"][0]["symbol"] == leader
 
 
-def test_market_overview_without_a_market_never_diffs_across_markets(service):
+def test_market_overview_without_a_market_reads_the_us_run(service):
+    """DE finished last, but an omitted market means US: run 2 against run 1."""
     payload = _payload(service, "market_overview", {})
 
-    assert payload["runs"]["selected"]["id"] == 3
-    assert payload["runs"]["previous"]["id"] == 4
+    assert payload["runs"]["selected"]["id"] == 2
+    assert payload["runs"]["previous"]["id"] == 1
+
+
+def test_an_omitted_market_reads_the_us_run_when_another_market_is_newer(install, service):
+    """HK publishing day D must not answer a market-less question while US has D-1."""
+
+    def add_newer_hk_run(db):
+        db.add(_run(5, date(2026, 3, 30), HK))
+        db.add(FeatureRunPointer(key="latest_published_market:HK", run_id=5))
+
+    _edit(install, add_newer_hk_run)
+
+    assert _payload(service, "market_overview", {})["runs"]["selected"]["id"] == 2
+    assert _payload(service, "find_candidates", {})["run"]["id"] == 2
+    assert _payload(service, "find_setups", {})["run"]["id"] == 2
+    compared = _payload(service, "compare_feature_runs", {})["runs"]
+    assert (compared["run_a"]["id"], compared["run_b"]["id"]) == (1, 2)
+    # A day only HK published has no US run, and HK's run is no answer for it.
+    assert _payload(service, "market_overview", {"as_of_date": "2026-03-30"})["runs"]["selected"] is None
+
+
+def test_an_install_without_us_runs_answers_an_omitted_market_from_its_own_runs():
+    factory, engine = create_mcp_test_session_factory()
+    seed_market_copilot_data(factory)
+
+    def make_de_only(db):
+        db.query(FeatureRun).update({"config_json": DE})
+        db.query(FeatureRunPointer).delete()
+        db.add(FeatureRunPointer(key="latest_published_market:DE", run_id=2))
+
+    _edit(factory, make_de_only)
+    de_only = MarketCopilotService(factory, SimpleNamespace(mcp_watchlist_writes_enabled=False))
+
+    overview = _payload(de_only, "market_overview", {})
+    candidates = _payload(de_only, "find_candidates", {})
+    setups = _payload(de_only, "find_setups", {})
+    compared = _payload(de_only, "compare_feature_runs", {})["runs"]
+    engine.dispose()
+
+    assert (overview["runs"]["selected"]["id"], overview["runs"]["previous"]["id"]) == (2, 1)
+    assert candidates["run"]["id"] == 2
+    assert setups["run"]["id"] == 2
+    assert (compared["run_a"]["id"], compared["run_b"]["id"]) == (1, 2)
 
 
 def test_market_overview_for_a_date_reads_that_markets_run(service):
@@ -254,7 +298,7 @@ def test_a_legacy_all_universe_install_answers_every_tool_and_keeps_comparison()
     [
         ({"market": "US"}, 1, 2),
         ({"market": "DE"}, 4, 3),
-        ({}, 4, 3),
+        ({}, 1, 2),
         ({"run_a": 1}, 1, 2),
         ({"run_b": 2}, 1, 2),
     ],
@@ -390,8 +434,8 @@ def test_a_staged_rollout_run_answers_only_once_released(install, service, stamp
 
     staged = _payload(service, "stock_lookup", {"symbol": "NVDA", "include_technicals": True})
     assert staged["technicals"]["run_id"] == 2
-    assert _payload(service, "market_overview", {})["runs"]["selected"]["id"] == 3
-    assert _payload(service, "compare_feature_runs", {})["runs"]["run_b"]["id"] == 3
+    assert _payload(service, "market_overview", {})["runs"]["selected"]["id"] == 2
+    assert _payload(service, "compare_feature_runs", {})["runs"]["run_b"]["id"] == 2
 
     # A foreign market pointer does not release a US rollout run.
     _edit(install, _point("latest_published_market:DE", 5))
@@ -416,8 +460,8 @@ def test_a_custom_universe_run_never_answers_for_a_market(install, service):
 
     technicals = _payload(service, "stock_snapshot", {"symbol": "NVDA"})["technicals"]
     assert technicals["run_id"] == 2
-    assert _payload(service, "market_overview", {})["runs"]["selected"]["id"] == 3
-    assert _payload(service, "compare_feature_runs", {})["runs"]["run_b"]["id"] == 3
+    assert _payload(service, "market_overview", {})["runs"]["selected"]["id"] == 2
+    assert _payload(service, "compare_feature_runs", {})["runs"]["run_b"]["id"] == 2
 
 
 def test_a_damaged_run_of_another_market_does_not_fail_this_market(install, service):

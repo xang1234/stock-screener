@@ -13,6 +13,7 @@ from pydantic import (
     ConfigDict,
     Field,
     field_validator,
+    model_validator,
 )
 
 from app.tasks.market_queues import SUPPORTED_MARKETS
@@ -78,22 +79,46 @@ def _supported_market(value: str | None) -> str | None:
 MarketCode = Annotated[str | None, AfterValidator(_supported_market)]
 
 
+# What an omitted market means for the run-reading tools.
+_DEFAULT_MARKET_RUN = (
+    "Omit for the US run; an install that has never published a US run uses the newest run of any market."
+)
+
+
 class MarketOverviewArgs(BaseModel):
     """Arguments for market_overview."""
 
     as_of_date: date | None = None
     market: MarketCode = Field(
         None,
-        description="Market whose published run to summarize (e.g. US, DE). "
-        "Omit for the newest published run of any market.",
+        description=f"Market whose published run to summarize (e.g. US, DE). {_DEFAULT_MARKET_RUN}",
     )
 
 
 # Accepted ticker shape: a letter or a digit first, because HK codes start with
-# one (0700.HK), then up to 19 further characters of the provider suffixes that
-# occur in stored symbols (7203.T, 2330.TW, BRK.B, RDS-A). Anchored, so a
-# partial match cannot slip through.
-_SYMBOL_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-]{0,19}$")
+# one (0700.HK), then up to 19 further characters of the provider suffixes and
+# NSE symbols that occur in stored rows (7203.T, 2330.TW, BRK.B, RDS-A, M&M.NS).
+# Anchored, so a partial match cannot slip through.
+_SYMBOL_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-&]{0,19}$")
+
+
+def _strip(value: object) -> object:
+    return value.strip() if isinstance(value, str) else value
+
+
+def _ticker(value: str) -> str:
+    normalized = value.upper()
+    if not _SYMBOL_RE.match(normalized):
+        raise ValueError("symbol must look like a ticker (A-Z, 0-9, '.', '-', '&')")
+    return normalized
+
+
+# A ticker, stripped before the length check (so "   " fails min_length), then
+# upper-cased and matched against _SYMBOL_RE.
+Symbol = Annotated[
+    str, BeforeValidator(_strip), Field(min_length=1, max_length=20), AfterValidator(_ticker)
+]
+OptionalSymbol = Symbol | None
 
 
 class MarketCalendarStatusArgs(BaseModel):
@@ -113,22 +138,7 @@ class MarketCalendarStatusArgs(BaseModel):
 class EarningsLookupArgs(BaseModel):
     """Arguments for earnings_lookup."""
 
-    symbol: str = Field(min_length=1, max_length=20)
-
-    @field_validator("symbol", mode="before")
-    @classmethod
-    def strip_symbol(cls, value: object) -> object:
-        # max_length runs before a plain validator, so "  AAPL  " would be
-        # rejected on width before it is ever normalized.
-        return value.strip() if isinstance(value, str) else value
-
-    @field_validator("symbol")
-    @classmethod
-    def normalize_symbol(cls, value: str) -> str:
-        normalized = value.upper()
-        if not _SYMBOL_RE.match(normalized):
-            raise ValueError("symbol must look like a ticker (A-Z, 0-9, '.', '-')")
-        return normalized
+    symbol: Symbol
 
 
 class RsLineSummaryArgs(EarningsLookupArgs):
@@ -140,26 +150,10 @@ class RsLineSummaryArgs(EarningsLookupArgs):
 class OptionsAnalyticsArgs(BaseModel):
     """Arguments for options_analytics."""
 
-    symbol: str | None = Field(
-        None, min_length=1, max_length=20, description="US ticker for one symbol's detail. Omit for the command center."
+    symbol: OptionalSymbol = Field(
+        None, description="US ticker for one symbol's detail. Omit for the command center."
     )
     limit: int = Field(20, ge=1, le=80, description="Most command-center rows to return.")
-
-    @field_validator("symbol", mode="before")
-    @classmethod
-    def strip_symbol(cls, value: object) -> object:
-        # Stripped before the length check, so "   " fails min_length.
-        return value.strip() if isinstance(value, str) else value
-
-    @field_validator("symbol")
-    @classmethod
-    def normalize_symbol(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        normalized = value.upper()
-        if not _SYMBOL_RE.match(normalized):
-            raise ValueError("symbol must look like a ticker (A-Z, 0-9, '.', '-')")
-        return normalized
 
 
 class CompareFeatureRunsArgs(BaseModel):
@@ -170,9 +164,15 @@ class CompareFeatureRunsArgs(BaseModel):
     market: MarketCode = Field(
         None,
         description="Compare this market's latest published run with its previous one. "
-        "Omitted, the newest published run is compared with the previous run of its own market.",
+        f"{_DEFAULT_MARKET_RUN}",
     )
     limit: int = Field(25, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def runs_differ(self) -> CompareFeatureRunsArgs:
+        if self.run_a is not None and self.run_a == self.run_b:
+            raise ValueError("run_a and run_b must be different runs")
+        return self
 
 
 CandidateSortField = Literal[
@@ -246,8 +246,8 @@ class FindCandidatesArgs(BaseModel):
     market: MarketCode = Field(
         None,
         description="Select the canonical published run for this market (e.g. US or DE). "
-        "Missing or invalid market publication fails closed; no global fallback. "
-        "Omit for the existing global latest-run behavior.",
+        "A missing or invalid market publication fails closed with market_run_unavailable. "
+        f"{_DEFAULT_MARKET_RUN}",
     )
     universe: str | None = Field(
         None,
@@ -284,7 +284,7 @@ class FindSetupsArgs(BaseModel):
     market: MarketCode = Field(
         None,
         description="Select this market's canonical published run (e.g. US or HK); a missing or invalid "
-        "publication fails closed. Omit for the newest published run of any market.",
+        f"publication fails closed with market_run_unavailable. {_DEFAULT_MARKET_RUN}",
     )
     ready_only: bool = Field(True, description="Only setups the Setup Engine marks ready.")
     pattern: Annotated[SetupPattern | None, BeforeValidator(_lowercase)] = Field(
@@ -312,13 +312,8 @@ class ListPresetsArgs(BaseModel):
 class ExplainSymbolArgs(BaseModel):
     """Arguments for explain_symbol."""
 
-    symbol: str = Field(..., min_length=1, max_length=20)
+    symbol: Symbol
     depth: Literal["brief", "full"] = "brief"
-
-    @field_validator("symbol")
-    @classmethod
-    def normalize_symbol(cls, value: str) -> str:
-        return value.strip().upper()
 
 
 class ListWatchlistsArgs(BaseModel):
@@ -393,22 +388,14 @@ class SearchStocksArgs(BaseModel):
 class StockLookupArgs(BaseModel):
     """Arguments for stock_lookup."""
 
-    symbol: str = Field(..., min_length=1, max_length=20)
+    symbol: Symbol
     include_technicals: bool = False
-
-    @field_validator("symbol")
-    @classmethod
-    def normalize_symbol(cls, value: str) -> str:
-        normalized = value.strip().upper()
-        if not normalized:
-            raise ValueError("symbol must contain at least one non-whitespace character")
-        return normalized
 
 
 class StockSnapshotArgs(BaseModel):
     """Arguments for stock_snapshot."""
 
-    symbol: str = Field(..., min_length=1, max_length=20)
+    symbol: Symbol
     include_earnings: bool = Field(
         False,
         description="Include the stored earnings-calendar observation using the same canonical freshness rules as earnings_lookup.",
@@ -417,14 +404,6 @@ class StockSnapshotArgs(BaseModel):
         False,
         description="Include brief screener scoring breakdowns from the symbol's resolved market run.",
     )
-
-    @field_validator("symbol")
-    @classmethod
-    def normalize_symbol(cls, value: str) -> str:
-        normalized = value.strip().upper()
-        if not normalized:
-            raise ValueError("symbol must contain at least one non-whitespace character")
-        return normalized
 
 
 class BreadthSnapshotArgs(BaseModel):

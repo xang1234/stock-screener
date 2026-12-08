@@ -107,8 +107,10 @@
   },
   "summary": "Compared published runs 1 (2026-03-28) and 2 (2026-03-29): 1 added, 1 removed, 4 movers.",
   "summary_stats": {
+    "added_count": 1,
     "avg_score_change": 1.5,
     "downgraded_count": 0,
+    "removed_count": 1,
     "total_common": 4,
     "upgraded_count": 1
   }

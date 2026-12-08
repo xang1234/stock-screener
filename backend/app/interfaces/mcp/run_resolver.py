@@ -47,6 +47,10 @@ class StoredFeatureRunInvalid(RuntimeError):
     """A stored run row cannot be read: broken enum values, not a bad request."""
 
 
+class MarketRunUnavailable(RuntimeError):
+    """An explicitly requested market has no trustworthy publication."""
+
+
 @dataclass(frozen=True)
 class ResolvedFeatureRun:
     run: FeatureRunDomain
@@ -126,6 +130,54 @@ def resolve_latest_published_run(
     """Return the newest published, released market-wide run of any market."""
     criteria = (FeatureRun.as_of_date == as_of_date,) if as_of_date is not None else ()
     return _scan_published(uow, lambda config: run_applies_to_market(config, ""), *criteria)
+
+
+def resolve_default_published_run(
+    uow: SqlUnitOfWork,
+    *,
+    as_of_date: date | None = None,
+) -> FeatureRunDomain | None:
+    """Return the run that answers when the caller names no market.
+
+    The US run comes first (a market-less legacy run counts as US), so another
+    market finishing later never displaces it. Only an install that has never
+    published a US run falls back to the newest run of any market.
+    """
+    resolved = resolve_published_run_for_market(uow, "US", as_of_date=as_of_date)
+    if resolved is not None:
+        return resolved.run
+    if as_of_date is not None and resolve_published_run_for_market(uow, "US") is not None:
+        # A US install with no US run that day: another market's run is no answer.
+        return None
+    return resolve_latest_published_run(uow, as_of_date=as_of_date)
+
+
+def resolve_strict_market_run(uow: SqlUnitOfWork, market: str) -> FeatureRunDomain:
+    """Return the run *market*'s canonical pointer names, verified; never a substitute.
+
+    Raises MarketRunUnavailable when the pointer is missing or its run is not a
+    published market-universe run of *market*.
+    """
+    key = f"{MARKET_POINTER_PREFIX}{market}"
+    run = _read(key, lambda: uow.feature_runs.get_latest_published(pointer_key=key))
+    if run is None or run.status != RunStatus.PUBLISHED:
+        raise MarketRunUnavailable("Requested market has no valid published pointer")
+    config = run.config
+    if not isinstance(config, dict) or config.get("universe_type") != "market":
+        raise MarketRunUnavailable("Market publication lacks a verified market universe")
+    universe = config.get("universe")
+    if universe is not None and not isinstance(universe, dict):
+        raise MarketRunUnavailable("Market publication has invalid universe metadata")
+    # ``universe.market`` is the evidence that identifies the run's market. A
+    # flat ``market`` key alone does not, so it can only contradict, never
+    # substitute.
+    flat_market = config.get("market")
+    normalized_flat = flat_market.strip().upper() if isinstance(flat_market, str) else flat_market
+    if feature_run_market(run) != market or (
+        normalized_flat is not None and normalized_flat != market
+    ):
+        raise MarketRunUnavailable("Stored publication market is missing or inconsistent")
+    return run
 
 
 def resolve_published_run_for_symbol(

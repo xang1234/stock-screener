@@ -30,7 +30,7 @@ from app.domain.common.query import (
     SortOrder,
     SortSpec,
 )
-from app.domain.feature_store.models import RunStatus
+from app.domain.feature_store.models import FeatureRunDomain
 from app.domain.feature_store.run_metadata import feature_run_market
 from app.domain.markets.symbol_suffixes import market_symbol_suffix_registry
 from app.domain.scanning.filter_capabilities import LEGACY_RANGE_FILTER_FIELDS, SORT_FIELDS
@@ -67,7 +67,11 @@ from app.services.economic_theme_read_service import (
 )
 from app.services.strategy_profile_service import StrategyProfileService
 from app.services.task_registry_service import SCHEDULED_TASKS
-from app.services.watchlist_capacity import check_watchlist_capacity, lock_watchlist
+from app.services.watchlist_capacity import (
+    WatchlistCapacityError,
+    check_watchlist_capacity,
+    lock_watchlist,
+)
 from app.tasks.market_queues import SUPPORTED_MARKETS
 from app.use_cases.feature_store.compare_runs import (
     CompareFeatureRunsUseCase,
@@ -113,12 +117,14 @@ from .models import (
     WatchlistSnapshotArgs,
 )
 from .run_resolver import (
+    MarketRunUnavailable,
     StoredFeatureRunInvalid,
     latest_published_run_for_same_universe,
     previous_published_run_for_market,
-    resolve_latest_published_run,
+    resolve_default_published_run,
     resolve_published_run_for_market,
     resolve_published_run_for_symbol,
+    resolve_strict_market_run,
     run_applies_to_market,
 )
 
@@ -348,6 +354,10 @@ _EARNINGS_SOURCE = "xang_yahoo_calendar"
 _CALENDAR_SOURCE = "xang_market_calendar_service"
 
 
+class InvalidToolArguments(ValueError):
+    """A handler rejected the caller's input after argument parsing."""
+
+
 class ToolSourceUnavailable(RuntimeError):
     """A canonical source could not answer; the tool must fail closed.
 
@@ -382,15 +392,6 @@ class ToolSpec:
     args_model: type
     handler: Callable[[Any], ToolEnvelope]
     annotations: Mapping[str, bool] = field(default_factory=lambda: READ_ONLY_ANNOTATIONS)
-
-
-def _status_value(status: Any) -> Any:
-    """An ORM row stores the status string, a domain run carries RunStatus."""
-    return getattr(status, "value", status)
-
-
-class CandidateMarketRunUnavailable(RuntimeError):
-    """An explicitly requested candidate market has no trustworthy publication."""
 
 
 class MarketCopilotService:
@@ -678,9 +679,8 @@ class MarketCopilotService:
         try:
             payload = spec.handler(parsed_args).model_dump(mode="json")
         except ValidationError as exc:
-            # ValidationError subclasses ValueError, so without this clause a
-            # stored row the schema rejects reads as invalid_arguments - the
-            # caller's request was fine, the persisted data is not.
+            # Arguments parsed above, so a schema rejection here is a stored
+            # row: the caller's request was fine, the persisted data is not.
             logger.warning("Stored data rejected by the schema in %s: %s", name, exc)
             return self._tool_error(
                 f"{name} could not read the stored row",
@@ -699,13 +699,16 @@ class MarketCopilotService:
                 code="invalid_stored_data",
                 details={"message": str(exc)},
             )
-        except CandidateMarketRunUnavailable as exc:
+        except MarketRunUnavailable as exc:
             return self._tool_error(
                 "Requested candidate market publication is unavailable",
                 code="market_run_unavailable",
                 details={"message": str(exc)},
             )
-        except ValueError as exc:
+        except (InvalidToolArguments, WatchlistCapacityError) as exc:
+            # Only errors raised for the caller's input. Any other ValueError
+            # (a stored date that will not parse, say) is internal and falls
+            # through to tool_execution_failed below.
             return self._tool_error(
                 f"Invalid arguments for {name}",
                 code="invalid_arguments",
@@ -719,10 +722,12 @@ class MarketCopilotService:
                 "%s unavailable (%s)", name, exc.code, exc_info=exc.__cause__ or exc
             )
             return self._tool_error(exc.message, code=exc.code)
-        except Exception as exc:  # pragma: no cover - defensive guard
+        except Exception:
+            # The cause can carry driver text or a connection string; it goes
+            # to the log, never to the MCP client.
             logger.exception("Unhandled MCP tool failure for %s", name)
             return self._tool_error(
-                f"{name} failed: {exc}",
+                f"{name} failed due to an internal error.",
                 code="tool_execution_failed",
             )
 
@@ -824,7 +829,7 @@ class MarketCopilotService:
         try:
             market = calendar.normalize_market(args.market)
         except ValueError as exc:
-            raise ValueError(f"Unsupported market: {args.market}") from exc
+            raise InvalidToolArguments(f"Unsupported market: {args.market}") from exc
         except Exception as exc:  # noqa: BLE001 - provider/catalog drift
             raise self._calendar_error(args.market, exc) from exc
 
@@ -1086,7 +1091,7 @@ class MarketCopilotService:
         with self._uow_scope() as uow:
             db = uow.session
             if args.market is None:
-                selected_run = resolve_latest_published_run(uow, as_of_date=selected_as_of)
+                selected_run = resolve_default_published_run(uow, as_of_date=selected_as_of)
             else:
                 resolved = resolve_published_run_for_market(
                     uow, args.market, as_of_date=selected_as_of
@@ -1118,6 +1123,7 @@ class MarketCopilotService:
                     QuerySpec(page=PageSpec(page=1, per_page=5)),
                     include_sparklines=False,
                     include_setup_payload=False,
+                    include_counts=False,
                 )
                 top_candidates = [self._candidate_record(item) for item in page.items]
 
@@ -1141,7 +1147,7 @@ class MarketCopilotService:
             facts.extend(
                 [
                     self._fact("latest_run_id", selected_run.id, "feature_runs", selected_run.as_of_date),
-                    self._fact("latest_run_status", _status_value(selected_run.status), "feature_runs", selected_run.as_of_date),
+                    self._fact("latest_run_status", selected_run.status.value, "feature_runs", selected_run.as_of_date),
                 ]
             )
             citations.append(
@@ -1155,7 +1161,7 @@ class MarketCopilotService:
             if comparison is not None:
                 diff_summary = comparison["summary"]
                 summary_parts.append(
-                    f"Versus run {comparison['run_a']['id']}, the latest run added {len(comparison['added'])} symbols, removed {len(comparison['removed'])}, and recorded {len(comparison['movers'])} movers."
+                    f"Versus run {comparison['run_a']['id']}, the latest run added {diff_summary['added_count']} symbols, removed {diff_summary['removed_count']}, and recorded {len(comparison['movers'])} movers."
                 )
                 facts.append(
                     self._fact(
@@ -1263,7 +1269,7 @@ class MarketCopilotService:
 
         comparison = self._compare_runs_payload(run_a.id, run_b.id, args.limit)
         return self._envelope(
-            f"Compared published runs {run_a.id} ({run_a.as_of_date.isoformat()}) and {run_b.id} ({run_b.as_of_date.isoformat()}): {len(comparison['added'])} added, {len(comparison['removed'])} removed, {len(comparison['movers'])} movers.",
+            f"Compared published runs {run_a.id} ({run_a.as_of_date.isoformat()}) and {run_b.id} ({run_b.as_of_date.isoformat()}): {comparison['summary']['added_count']} added, {comparison['summary']['removed_count']} removed, {len(comparison['movers'])} movers.",
             facts=[
                 self._fact("run_a_id", run_a.id, "feature_runs", run_a.as_of_date),
                 self._fact("run_b_id", run_b.id, "feature_runs", run_b.as_of_date),
@@ -1294,8 +1300,8 @@ class MarketCopilotService:
         with self._uow_scope() as uow:
             db = uow.session
             latest_run = (
-                self._published_candidate_market_run(db, market)
-                if market is not None else resolve_latest_published_run(uow)
+                resolve_strict_market_run(uow, market)
+                if market is not None else resolve_default_published_run(uow)
             )
             if latest_run is None:
                 return self._envelope(
@@ -1394,8 +1400,8 @@ class MarketCopilotService:
         market = args.market
         with self._uow_scope() as uow:
             run = (
-                self._published_candidate_market_run(uow.session, market)
-                if market is not None else resolve_latest_published_run(uow)
+                resolve_strict_market_run(uow, market)
+                if market is not None else resolve_default_published_run(uow)
             )
         if run is None:
             return self._envelope(
@@ -1425,9 +1431,13 @@ class MarketCopilotService:
         spec.add_range("se_setup_score", min_value=args.min_setup_score)
         spec.add_range("se_readiness_score", min_value=args.min_readiness_score)
         spec.add_range("se_distance_to_pivot_pct", max_value=args.max_distance_to_pivot_pct)
+        try:
+            expression = filter_spec_to_expression(spec)
+        except ValueError as exc:
+            raise InvalidToolArguments(str(exc)) from exc
         setups = self._find_candidates_for_run(
             run.id,
-            filter_spec_to_expression(spec),
+            expression,
             SortSpec(field=args.sort_field, order=SortOrder(args.sort_order)),
             args.limit,
             fields=SETUP_FIELDS,
@@ -1533,14 +1543,8 @@ class MarketCopilotService:
                     symbol=args.symbol,
                 )
 
-            row = uow.feature_store.get_row_by_symbol(latest_run.id, args.symbol)
-            scan_item = uow.feature_store.get_by_symbol_for_run(
-                latest_run.id,
-                args.symbol,
-                include_sparklines=False,
-                include_setup_payload=True,
-            )
-            if row is None:
+            detail = uow.feature_store.get_row_and_item_for_run(latest_run.id, args.symbol)
+            if detail is None:
                 return self._envelope(
                     f"{args.symbol} is not present in the latest published feature run.",
                     facts=[self._fact("symbol", args.symbol, "feature_runs", latest_run.as_of_date)],
@@ -1549,15 +1553,7 @@ class MarketCopilotService:
                     freshness=self._freshness(as_of_date=latest_run.as_of_date),
                     symbol=args.symbol,
                 )
-            if scan_item is None:
-                return self._envelope(
-                    f"{args.symbol} could not be mapped from the latest published feature run.",
-                    facts=[self._fact("symbol", args.symbol, "feature_runs", latest_run.as_of_date)],
-                    citations=[self._citation("feature_run", f"Feature run {latest_run.id}", f"feature_runs:{latest_run.id}", latest_run.as_of_date)],
-                    next_actions=["Inspect the stored feature row for missing detail fields."],
-                    freshness=self._freshness(as_of_date=latest_run.as_of_date),
-                    symbol=args.symbol,
-                )
+            row, scan_item = detail
 
             explanation_item = explain_use_case._build_item_from_feature_row(row)
             explanation = self._build_stock_explanation(explain_use_case, explanation_item)
@@ -1569,10 +1565,14 @@ class MarketCopilotService:
                 if group_name:
                     peers = [
                         self._candidate_record(peer)
-                        for peer in uow.feature_store.get_peers_by_industry_for_run(latest_run.id, group_name)
-                        if peer.symbol != args.symbol
-                    ][:5]
-                setup_payload = uow.feature_store.get_setup_payload_for_run(latest_run.id, args.symbol)
+                        for peer in uow.feature_store.get_peers_by_industry_for_run(
+                            latest_run.id, group_name, limit=5, exclude_symbol=args.symbol
+                        )
+                    ]
+                setup_payload = {
+                    "se_explain": scan_item.extended_fields.get("se_explain"),
+                    "se_candidates": scan_item.extended_fields.get("se_candidates"),
+                }
 
         composite_score = explanation.composite_score
         if composite_score is None:
@@ -1709,25 +1709,17 @@ class MarketCopilotService:
                 run_by_market.values(),
                 key=lambda run: (symbols_per_run[run.id], run.as_of_date, run.id),
             )
-            present = []
-            missing_symbols = []
-            for symbol in symbols:
+            symbols_by_run: dict[int, list[str]] = {}
+            for symbol, market in market_of.items():
                 # A symbol outside the active universe has no market; the leading run rates it.
-                run = run_by_market.get(market_of[symbol]) if market_of[symbol] else latest_run
-                candidate = (
-                    uow.feature_store.get_by_symbol_for_run(
-                        run.id,
-                        symbol,
-                        include_sparklines=False,
-                        include_setup_payload=False,
-                    )
-                    if run is not None
-                    else None
-                )
-                if candidate is None:
-                    missing_symbols.append(symbol)
-                else:
-                    present.append(candidate)
+                run = run_by_market.get(market) if market else latest_run
+                if run is not None:
+                    symbols_by_run.setdefault(run.id, []).append(symbol)
+            found: dict[str, Any] = {}
+            for run_id, run_symbols in symbols_by_run.items():
+                found.update(uow.feature_store.get_by_symbols_for_run(run_id, run_symbols))
+            present = [found[symbol] for symbol in symbols if symbol in found]
+            missing_symbols = [symbol for symbol in symbols if symbol not in found]
 
         other_runs = sorted(
             {run.id: run for run in run_by_market.values() if run.id != latest_run.id}.values(),
@@ -2046,7 +2038,7 @@ class MarketCopilotService:
                 for symbol in args.symbols
                 if symbol not in existing_symbols and symbol in name_map
             ]
-            # A WatchlistCapacityError is a ValueError, which call_tool reports.
+            # call_tool reports a WatchlistCapacityError as invalid_arguments.
             check_watchlist_capacity(len(existing_items), len(addable))
 
             added: list[dict[str, Any]] = []
@@ -2300,23 +2292,17 @@ class MarketCopilotService:
                 )
             resolved = resolve_published_run_for_symbol(uow, args.symbol, market=stock.market)
             run = resolved.run if resolved is not None else None
-            row = (
-                uow.feature_store.get_by_symbol_for_run(
-                    run.id,
-                    args.symbol,
-                    include_sparklines=False,
-                    include_setup_payload=False,
-                )
+            detail = (
+                uow.feature_store.get_row_and_item_for_run(run.id, args.symbol)
                 if run is not None
                 else None
             )
-            if args.include_explanation and run is not None:
-                feature_row = uow.feature_store.get_row_by_symbol(run.id, args.symbol)
-                if feature_row is not None:
-                    explain_use_case = ExplainStockUseCase()
-                    explanation_item = explain_use_case._build_item_from_feature_row(feature_row)
-                    explanation_obj = self._build_stock_explanation(explain_use_case, explanation_item)
-                    explanation_payload = ExplainResponse.from_domain(explanation_obj).model_dump(mode="json")
+            feature_row, row = detail if detail is not None else (None, None)
+            if args.include_explanation and feature_row is not None:
+                explain_use_case = ExplainStockUseCase()
+                explanation_item = explain_use_case._build_item_from_feature_row(feature_row)
+                explanation_obj = self._build_stock_explanation(explain_use_case, explanation_item)
+                explanation_payload = ExplainResponse.from_domain(explanation_obj).model_dump(mode="json")
             if args.include_earnings:
                 try:
                     fundamental_row = (
@@ -2782,7 +2768,10 @@ class MarketCopilotService:
             if profile is not None
             else ()
         )
-        explicit_conditions = filter_spec_to_expression(self._build_filter_spec(filters)).required_conditions
+        try:
+            explicit_conditions = filter_spec_to_expression(self._build_filter_spec(filters)).required_conditions
+        except ValueError as exc:
+            raise InvalidToolArguments(str(exc)) from exc
 
         conditions: tuple[FilterCondition, ...] = ()
         for layer in (preset_conditions, profile_conditions, explicit_conditions):
@@ -2791,11 +2780,14 @@ class MarketCopilotService:
                 *(c for c in conditions if _FIELD_OVERRIDE_ALIAS.get(c.field, c.field) not in owned),
                 *layer,
             )
-        return FilterExpression(
-            required_conditions=conditions,
-            group_join=preset_group_join,
-            groups=preset_groups,
-        )
+        try:
+            return FilterExpression(
+                required_conditions=conditions,
+                group_join=preset_group_join,
+                groups=preset_groups,
+            )
+        except ValueError as exc:
+            raise InvalidToolArguments(str(exc)) from exc
 
     @staticmethod
     def _preset_sort(preset: FilterPreset) -> SortSpec | None:
@@ -2820,6 +2812,7 @@ class MarketCopilotService:
                 QuerySpec(expression=expression, sort=sort, page=PageSpec(page=1, per_page=limit)),
                 include_sparklines=False,
                 include_setup_payload=False,
+                include_counts=False,
             )
             return [self._candidate_record(item, fields) for item in page.items]
 
@@ -2827,26 +2820,20 @@ class MarketCopilotService:
         self, run_id: int, watchlist_id: int, expression: FilterExpression, sort: SortSpec, limit: int
     ) -> list[dict[str, Any]]:
         """Filter and sort a watchlist's rows with the expression the run query compiles to SQL."""
-        with self._session_scope() as db:
+        with self._uow_scope() as uow:
             symbols = [
                 row.symbol
-                for row in db.query(WatchlistItem)
+                for row in uow.session.query(WatchlistItem)
                 .filter(WatchlistItem.watchlist_id == watchlist_id)
                 .order_by(WatchlistItem.position.asc())
                 .all()
             ]
-
-        with self._uow_scope() as uow:
-            items = []
-            for symbol in symbols:
-                item = uow.feature_store.get_by_symbol_for_run(
-                    run_id,
-                    symbol,
-                    include_sparklines=False,
-                    include_setup_payload=False,
-                )
-                if item is not None and evaluate_expression(scan_result_values(item), expression):
-                    items.append(item)
+            found = uow.feature_store.get_by_symbols_for_run(run_id, symbols)
+        items = [
+            found[symbol]
+            for symbol in symbols
+            if symbol in found and evaluate_expression(scan_result_values(found[symbol]), expression)
+        ]
 
         descending = sort.order == SortOrder.DESC
         tiered = descending and sort.field == "composite_score"
@@ -2902,9 +2889,12 @@ class MarketCopilotService:
                 "upgraded_count": result.summary.upgraded_count,
                 "downgraded_count": result.summary.downgraded_count,
                 "avg_score_change": result.summary.avg_score_change,
+                # The lists below stop at limit; these count every symbol.
+                "added_count": len(result.added),
+                "removed_count": len(result.removed),
             },
-            "added": [self._symbol_entry_record(entry) for entry in result.added],
-            "removed": [self._symbol_entry_record(entry) for entry in result.removed],
+            "added": [self._symbol_entry_record(entry) for entry in result.added[:limit]],
+            "removed": [self._symbol_entry_record(entry) for entry in result.removed[:limit]],
             "movers": [self._symbol_delta_record(entry) for entry in result.movers],
         }
 
@@ -2937,54 +2927,13 @@ class MarketCopilotService:
             return (explicit, other) if args.run_a is not None else (other, explicit)
 
         if args.market is None:
-            latest = resolve_latest_published_run(uow)
+            latest = resolve_default_published_run(uow)
         else:
             resolved = resolve_published_run_for_market(uow, args.market)
             latest = resolved.run if resolved is not None else None
         if latest is None:
             return None, None
         return previous_published_run_for_market(uow, latest), latest
-
-    def _published_candidate_market_run(self, db: Session, market: str) -> FeatureRun:
-        """Read only the canonical market publication; never substitute another run."""
-        with self._uow_scope() as uow:
-            try:
-                published = uow.feature_runs.get_latest_published(
-                    pointer_key=f"latest_published_market:{market}"
-                )
-            except ValueError as exc:
-                # RunStatus/RunType reject stored values outside the enum. The
-                # request was valid, the row is not: report stored-data damage
-                # instead of letting the generic ValueError branch call it an
-                # argument error.
-                raise StoredFeatureRunInvalid(
-                    f"Stored run for market {market} has an unknown status or run type"
-                ) from exc
-        if published is None or published.status != RunStatus.PUBLISHED:
-            raise CandidateMarketRunUnavailable("Requested market has no valid published pointer")
-        run = db.get(FeatureRun, published.id)
-        if run is None or run.status != "published":
-            raise CandidateMarketRunUnavailable("Requested market publication is unavailable")
-        config = run.config_json
-        if not isinstance(config, dict) or config.get("universe_type") != "market":
-            raise CandidateMarketRunUnavailable("Market publication lacks a verified market universe")
-        universe = config.get("universe")
-        if universe is not None and not isinstance(universe, dict):
-            raise CandidateMarketRunUnavailable("Market publication has invalid universe metadata")
-        # One definition of "which market a run belongs to": the run-metadata
-        # helper normalizes ``universe.market`` and is the evidence that makes
-        # the run verifiable. A flat ``market`` key alone does not identify the
-        # universe, so it can only contradict, never substitute.
-        run_market = feature_run_market(run)
-        flat_market = config.get("market")
-        normalized_flat = (
-            flat_market.strip().upper() if isinstance(flat_market, str) else flat_market
-        )
-        if run_market != market or (
-            normalized_flat is not None and normalized_flat != market
-        ):
-            raise CandidateMarketRunUnavailable("Stored publication market is missing or inconsistent")
-        return run
 
     def _breadth_run(self, uow: SqlUnitOfWork, run: Any, market: str | None) -> Any:
         """The run that dates breadth. Breadth is US-only, so another market's run date does not apply."""
@@ -3129,22 +3078,22 @@ class MarketCopilotService:
             "total_stocks_scanned": row.total_stocks_scanned,
         }
 
-    def _run_record(self, run: FeatureRun | None) -> dict[str, Any] | None:
+    def _run_record(self, run: FeatureRunDomain | None) -> dict[str, Any] | None:
         if run is None:
             return None
         return {
             "id": run.id,
             "as_of_date": run.as_of_date.isoformat(),
-            "status": _status_value(run.status),
+            "status": run.status.value,
             "published_at": run.published_at.isoformat() if run.published_at else None,
             "completed_at": run.completed_at.isoformat() if run.completed_at else None,
         }
 
-    def _market_run_record(self, run: FeatureRun, market: str | None) -> dict[str, Any]:
+    def _market_run_record(self, run: FeatureRunDomain, market: str | None) -> dict[str, Any]:
         """The run record, plus its market provenance when an explicit market selected it."""
         record = self._run_record(run)
         if market is not None:
-            # _published_candidate_market_run verified the stored metadata against this market.
+            # resolve_strict_market_run verified the stored metadata against this market.
             record.update(market=market, universe_type="market", pointer_key=f"latest_published_market:{market}")
         return record
 

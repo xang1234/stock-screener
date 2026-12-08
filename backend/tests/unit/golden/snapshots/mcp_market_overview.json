@@ -162,8 +162,10 @@
         "id": 2
       },
       "summary": {
+        "added_count": 1,
         "avg_score_change": 1.5,
         "downgraded_count": 0,
+        "removed_count": 1,
         "total_common": 4,
         "upgraded_count": 1
       }
