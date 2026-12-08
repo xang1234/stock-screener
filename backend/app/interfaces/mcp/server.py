@@ -11,6 +11,7 @@ from app.config import settings
 from app.database import SessionLocal
 from app.wiring.bootstrap import initialize_process_runtime_services
 
+from . import catalog
 from .market_copilot import MarketCopilotService
 
 logger = logging.getLogger(__name__)
@@ -35,10 +36,14 @@ SERVER_INSTRUCTIONS = (
     "and industry peers, earnings_lookup for standalone stored earnings freshness. "
     "Market: market_overview for the latest run, breadth, alerts and task health; "
     "daily_digest for the narrative digest; breadth_snapshot for US breadth history. "
+    "Screening: list_presets names the saved presets and strategy profiles that "
+    "find_candidates(preset=..., profile=...) applies under any explicit filters. "
     "Runs are published per market (US, HK, JP, DE and others): stock and watchlist "
     "tools rate each symbol in its own market's run, and market_overview and "
     "compare_feature_runs take a market argument. "
-    "Call market_calendar_status before judging whether a run is fresh."
+    "Call market_calendar_status before judging whether a run is fresh. "
+    "Read the resources stockscreen://copilot/guide for the full reading guide and "
+    "stockscreen://copilot/fields for the field glossary."
 )
 
 
@@ -190,9 +195,9 @@ class MarketCopilotMcpServer:
                 {
                     "protocolVersion": negotiated,
                     "capabilities": {
-                        "tools": {
-                            "listChanged": False,
-                        }
+                        "tools": {"listChanged": False},
+                        "resources": {"subscribe": False, "listChanged": False},
+                        "prompts": {"listChanged": False},
                     },
                     "serverInfo": {
                         "name": getattr(settings, "mcp_server_name", "stockscreen-market-copilot"),
@@ -217,6 +222,31 @@ class MarketCopilotMcpServer:
             if not isinstance(tool_name, str) or not tool_name:
                 return self._error_response(request_id, -32602, "tools/call requires a non-empty tool name")
             return self._result_response(request_id, self._service.call_tool(tool_name, arguments))
+
+        if method == "resources/list":
+            return self._result_response(request_id, {"resources": catalog.list_resources()})
+
+        if method == "resources/templates/list":
+            return self._result_response(request_id, {"resourceTemplates": []})
+
+        if method == "resources/read":
+            uri = params.get("uri")
+            if not isinstance(uri, str) or not uri:
+                return self._error_response(request_id, -32602, "Invalid params: resources/read requires a uri string")
+            contents = catalog.read_resource(uri)
+            if contents is None:
+                return self._error_response(request_id, -32002, f"Resource not found: {uri}")
+            return self._result_response(request_id, {"contents": [contents]})
+
+        if method == "prompts/list":
+            return self._result_response(request_id, {"prompts": catalog.list_prompts()})
+
+        if method == "prompts/get":
+            try:
+                prompt = catalog.get_prompt(params.get("name"), params.get("arguments"))
+            except catalog.PromptRequestError as exc:
+                return self._error_response(request_id, -32602, f"Invalid params: {exc}")
+            return self._result_response(request_id, prompt)
 
         if request_id is None:
             return None

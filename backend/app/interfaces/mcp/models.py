@@ -6,7 +6,14 @@ import re
 from datetime import date
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    field_validator,
+)
 
 from app.tasks.market_queues import SUPPORTED_MARKETS
 
@@ -42,11 +49,19 @@ class ToolEnvelope(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
-    summary: str
-    facts: list[ToolFact] = Field(default_factory=list)
-    citations: list[ToolCitation] = Field(default_factory=list)
-    freshness: ToolFreshness
-    next_actions: list[str] = Field(default_factory=list)
+    summary: str = Field(description="One-sentence answer.")
+    facts: list[ToolFact] = Field(
+        default_factory=list,
+        description="Key/value facts, each with its source table and as-of date.",
+    )
+    citations: list[ToolCitation] = Field(
+        default_factory=list,
+        description="Stable internal references behind the answer, such as feature_runs:2 or filter_presets:1.",
+    )
+    freshness: ToolFreshness = Field(
+        description="When the answer was generated, the run's as_of_date and each source's timestamp."
+    )
+    next_actions: list[str] = Field(default_factory=list, description="Suggested follow-up calls.")
 
 
 def _supported_market(value: str | None) -> str | None:
@@ -173,6 +188,14 @@ class CandidateFilters(BaseModel):
 StrategyProfileName = Literal["default", "growth", "momentum", "risk_off"]
 
 
+def _lowercase(value: object) -> object:
+    return value.strip().lower() if isinstance(value, str) else value
+
+
+# An optional strategy profile, trimmed and lower-cased before validation.
+ProfileCode = Annotated[StrategyProfileName | None, BeforeValidator(_lowercase)]
+
+
 class FindCandidatesArgs(BaseModel):
     """Arguments for find_candidates."""
 
@@ -184,7 +207,7 @@ class FindCandidatesArgs(BaseModel):
         description="Saved filter preset (id or name, see list_presets). Its filters are the base "
         "conditions and its sort applies unless filters sets sort_field or sort_order.",
     )
-    profile: StrategyProfileName | None = Field(
+    profile: ProfileCode = Field(
         None,
         description="Strategy profile whose minimum score, RS, EPS growth and sales growth replace "
         "the preset's conditions on those fields. Explicit filters replace both on any field they set.",
@@ -206,11 +229,6 @@ class FindCandidatesArgs(BaseModel):
     def strip_preset(cls, value: object) -> object:
         # Stripped before the length check, so "   " fails min_length.
         return value.strip() if isinstance(value, str) else value
-
-    @field_validator("profile", mode="before")
-    @classmethod
-    def normalize_profile(cls, value: object) -> object:
-        return value.strip().lower() if isinstance(value, str) else value
 
 
 class ListPresetsArgs(BaseModel):
