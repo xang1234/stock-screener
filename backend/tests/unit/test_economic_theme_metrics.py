@@ -1,15 +1,19 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
+from app.database import SessionLocal
 from app.infra.db.repositories.economic_taxonomy_repo import EconomicTaxonomyRepository
 from app.models.economic_taxonomy_runtime import (
     GenerationInputManifest,
     InterpretationSet,
+    MetricsRevision,
+    TaxonomyAuthority,
+    TaxonomySourceRevisionLog,
     ThemeMetric,
 )
 from app.services.economic_theme_metrics_service import (
@@ -18,6 +22,8 @@ from app.services.economic_theme_metrics_service import (
     MetricSignal,
     ThemeMetricInput,
 )
+from app.tasks.economic_taxonomy_tasks import EconomicTaxonomyTaskService
+from app.utils.datetime_utils import as_aware_utc
 
 NOW = datetime(2026, 9, 21, 12, 0, tzinfo=timezone.utc)
 
@@ -240,9 +246,7 @@ def test_broad_confirmation_counts_accepted_technical_signal_family():
     )
 
 
-def test_calculate_metrics_persists_sealed_formula_and_eligibility_provenance(
-    db_session,
-):
+def _sealed_taxonomy(db_session):
     repo = EconomicTaxonomyRepository(db_session)
     draft = repo.create_draft(actor="test:author", reason="metrics fixture")
     theme = repo.create_theme(
@@ -253,7 +257,10 @@ def test_calculate_metrics_persists_sealed_formula_and_eligibility_provenance(
         lifecycle="provisional",
         lifecycle_policy_version="lifecycle-v1",
     )
-    taxonomy = repo.seal_draft(draft.id)
+    return repo.seal_draft(draft.id), theme
+
+
+def _sealed_interpretation(db_session):
     manifest = GenerationInputManifest(
         status="unsealed",
         semantic_invalidation_revision=0,
@@ -275,11 +282,19 @@ def test_calculate_metrics_persists_sealed_formula_and_eligibility_provenance(
         semantic_hash="interpretation", artifact_integrity_hash="artifact"
     )
     db_session.commit()
+    return interpretation
+
+
+def test_calculate_metrics_persists_sealed_formula_and_eligibility_provenance(
+    db_session,
+):
+    taxonomy, theme = _sealed_taxonomy(db_session)
+    interpretation = _sealed_interpretation(db_session)
 
     result = EconomicThemeMetricsService(db_session).calculate_metrics(
         taxonomy_version_id=taxonomy.id,
         interpretation_set_id=interpretation.id,
-        generation_input_manifest_id=manifest.id,
+        generation_input_manifest_id=interpretation.generation_input_manifest_id,
         as_of=NOW,
         actor="test:publisher",
         themes=[
@@ -306,3 +321,85 @@ def test_calculate_metrics_persists_sealed_formula_and_eligibility_provenance(
         row.components["pinned_eligibility_revision_ids"] == ["eligibility:7"]
         for row in rows
     )
+
+
+def _metrics_refresh_rows(db_session):
+    return db_session.scalar(
+        select(func.count())
+        .select_from(TaxonomySourceRevisionLog)
+        .where(TaxonomySourceRevisionLog.revision_kind == "metrics_refresh")
+    )
+
+
+def _scheduled_inputs(db_session):
+    taxonomy, _theme = _sealed_taxonomy(db_session)
+    db_session.add(
+        TaxonomyAuthority(
+            id=1,
+            mode="shadow",
+            processing_head_revision=1,
+            authority_epoch=7,
+            writes_fenced=False,
+            semantic_invalidation_revision=0,
+            cutover_catch_up_cursor=[],
+            rollback_state="ready",
+        )
+    )
+    db_session.commit()
+    return taxonomy, _sealed_interpretation(db_session)
+
+
+def _scheduled_metrics(taxonomy, interpretation, *, at):
+    service = EconomicTaxonomyTaskService(SessionLocal, clock=lambda: at)
+    return service.calculate_metrics(
+        taxonomy_version_id=taxonomy.id,
+        interpretation_set_id=interpretation.id,
+        generation_input_manifest_id=interpretation.generation_input_manifest_id,
+    )
+
+
+def test_scheduled_metrics_reuse_the_revision_within_a_six_hour_bucket(db_session):
+    taxonomy, interpretation = _scheduled_inputs(db_session)
+
+    first = _scheduled_metrics(
+        taxonomy, interpretation, at=NOW + timedelta(hours=1, minutes=25)
+    )
+    repeat = _scheduled_metrics(
+        taxonomy, interpretation, at=NOW + timedelta(hours=1, minutes=55)
+    )
+
+    assert first["status"] == "ok"
+    assert repeat == {
+        "status": "unchanged",
+        "metrics_revision_id": first["metrics_revision_id"],
+    }
+    revision = db_session.get(MetricsRevision, UUID(first["metrics_revision_id"]))
+    assert as_aware_utc(revision.as_of) == NOW
+    assert db_session.scalar(select(func.count()).select_from(MetricsRevision)) == 1
+    assert _metrics_refresh_rows(db_session) == 1
+
+    next_bucket = _scheduled_metrics(
+        taxonomy, interpretation, at=NOW + timedelta(hours=6, minutes=25)
+    )
+
+    assert next_bucket["status"] == "ok"
+    assert next_bucket["metrics_revision_id"] != first["metrics_revision_id"]
+    assert _metrics_refresh_rows(db_session) == 2
+
+
+def test_scheduled_metrics_recompute_for_a_new_interpretation_in_the_same_bucket(
+    db_session,
+):
+    taxonomy, interpretation = _scheduled_inputs(db_session)
+    first = _scheduled_metrics(
+        taxonomy, interpretation, at=NOW + timedelta(hours=1, minutes=25)
+    )
+
+    republished = _sealed_interpretation(db_session)
+    fresh = _scheduled_metrics(
+        taxonomy, republished, at=NOW + timedelta(hours=1, minutes=55)
+    )
+
+    assert fresh["status"] == "ok"
+    assert fresh["metrics_revision_id"] != first["metrics_revision_id"]
+    assert _metrics_refresh_rows(db_session) == 2
