@@ -129,8 +129,9 @@ def _symbols(service, **arguments) -> list[str]:
 
 
 def _add_preset(factory, **columns) -> None:
+    defaults = {"sort_by": "composite_score", "sort_order": "desc", "position": 9}
     with factory() as db:
-        db.add(FilterPreset(sort_by="composite_score", sort_order="desc", position=9, **columns))
+        db.add(FilterPreset(**{**defaults, **columns}))
         db.commit()
 
 
@@ -413,3 +414,97 @@ def test_default_response_shape_is_unchanged_without_preset_or_profile(service):
     assert "preset" not in payload and "profile" not in payload
     assert [citation["reference"] for citation in payload["citations"]] == ["feature_runs:2"]
     assert [row["symbol"] for row in payload["symbols"]] == ["NVDA", "PANW", "AVGO"]
+
+
+# --- schema_version 2 grouped presets and edge cases ------------------------
+
+
+@pytest.mark.parametrize("universe", ["all", "Setups"])
+def test_v2_expression_preset_applies_required_and_grouped_conditions(factory_and_engine, service, universe):
+    factory, _engine = factory_and_engine
+    v2_required = {
+        "schema_version": 2,
+        "expression": {
+            "expression_version": 1,
+            "required": {
+                "id": "required",
+                "name": "Always require",
+                "match": "all",
+                "conditions": [{"kind": "range", "field": "rs_rating", "min": 95}],
+                "enabled": True,
+            },
+            "group_join": "any",
+            "groups": [],
+        },
+    }
+    v2_grouped = {
+        "schema_version": 2,
+        "expression": {
+            "expression_version": 1,
+            "required": {
+                "id": "required",
+                "name": "Always require",
+                "match": "all",
+                "conditions": [],
+                "enabled": True,
+            },
+            "group_join": "any",
+            "groups": [
+                {
+                    "id": "leaders",
+                    "name": "Elite RS",
+                    "match": "all",
+                    "conditions": [{"kind": "range", "field": "rs_rating", "min": 95}],
+                    "enabled": True,
+                },
+                {
+                    "id": "laggards",
+                    "name": "Low score",
+                    "match": "all",
+                    "conditions": [{"kind": "range", "field": "composite_score", "max": 70}],
+                    "enabled": True,
+                },
+            ],
+        },
+    }
+    _add_preset(factory, name="RS95 v2", filters=json.dumps(v2_required), sort_by="rs_rating", sort_order="DESC")
+    _add_preset(factory, name="Barbell v2", filters=json.dumps(v2_grouped), sort_by="composite_score", sort_order="DESC")
+
+    listed = {p["name"]: p for p in _payload(service.call_tool("list_presets", {}))["filter_presets"]}
+    assert listed["RS95 v2"]["filters_invalid"] is False
+    assert listed["RS95 v2"]["active_filters"]["schema_version"] == 2
+    assert listed["Barbell v2"]["active_filters"]["group_join"] == "any"
+
+    rs95 = _payload(service.call_tool("find_candidates", {"preset": "RS95 v2", "universe": universe}))
+    assert [row["symbol"] for row in rs95["symbols"]] == ["NVDA"]
+    assert rs95["preset"]["sort_applied"] is True
+
+    barbell = _symbols(service, preset="Barbell v2", universe=universe)
+    assert barbell == ["NVDA", "SNOW"]
+
+
+@pytest.mark.parametrize(
+    "bad_v2",
+    [
+        {"schema_version": 99, "expression": {}},
+        {"schema_version": 2, "expression": "not-an-object"},
+    ],
+)
+def test_bad_v2_preset_fails_closed_as_invalid_stored_data(factory_and_engine, service, bad_v2):
+    factory, _engine = factory_and_engine
+    _add_preset(factory, name="Broken v2", filters=json.dumps(bad_v2))
+
+    listed = {p["name"]: p for p in _payload(service.call_tool("list_presets", {}))["filter_presets"]}
+    assert listed["Broken v2"]["filters_invalid"] is True
+
+    result = service.call_tool("find_candidates", {"preset": "Broken v2"})
+    assert result["isError"] is True
+    assert result["structuredContent"]["error"]["code"] == "invalid_stored_data"
+
+
+def test_explicit_text_query_replaces_preset_symbol_search(factory_and_engine, service):
+    factory, _engine = factory_and_engine
+    _add_preset(factory, name="NVDA Search", filters=_ui_filters(symbolSearch="NV"))
+
+    assert _symbols(service, preset="NVDA Search") == ["NVDA"]
+    assert _symbols(service, preset="NVDA Search", filters={"text_query": "MS"}) == ["MSFT"]

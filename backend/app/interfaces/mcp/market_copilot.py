@@ -15,6 +15,10 @@ from sqlalchemy import desc, func
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import settings
+from app.contracts.filter_expression import (
+    FilterExpressionFieldPolicy,
+    FilterExpressionPayload,
+)
 from app.domain.common.query import (
     FilterSpec,
     PageSpec,
@@ -33,6 +37,8 @@ from app.domain.scanning.filter_expression_evaluator import (
 from app.domain.scanning.filter_expression_model import (
     FilterCondition,
     FilterExpression,
+    FilterGroup,
+    MatchOperator,
     QuerySpec,
     filter_spec_to_expression,
 )
@@ -176,19 +182,52 @@ def profile_summary(profile: StrategyProfileDetail) -> dict[str, Any]:
     }
 
 
+# Equivalent fields across legacy preset conditions and CandidateFilters so
+# explicit filters replace the preset's matching rule instead of ANDing both.
+_FIELD_OVERRIDE_ALIAS: Mapping[str, str] = MappingProxyType(
+    {
+        "listing_search": "symbol",
+        "listing_aware_volume": "volume",
+    }
+)
+
+
 def _read_preset(raw: Any, today: date | None = None) -> tuple[dict[str, Any], FilterExpression]:
     """A stored preset's filters and their canonical expression.
 
+    Supports both v2 grouped expression payloads (``schema_version: 2`` saved by
+    the scan page) and legacy flat filter dicts (seeded and pre-v2 presets).
     Raises ValueError or TypeError when the stored row cannot be read.
     """
     filters = json.loads(raw)
     if not isinstance(filters, dict):
         raise TypeError("stored preset filters are not a JSON object")
+    if "schema_version" in filters:
+        schema_version = filters.get("schema_version")
+        if schema_version != 2:
+            raise ValueError(f"unsupported preset schema_version: {schema_version!r}")
+        raw_expression = filters.get("expression")
+        if not isinstance(raw_expression, Mapping):
+            raise TypeError("v2 preset is missing an expression object")
+        payload = FilterExpressionPayload.model_validate(raw_expression)
+        return filters, payload.to_domain_expression(FilterExpressionFieldPolicy.API)
     return filters, legacy_filters_to_expression(filters, today=today)
 
 
 def _active_filters(filters: Mapping[str, Any]) -> dict[str, Any]:
-    """Drop the unset entries the scan page stores for every filter it knows."""
+    """Summarize active preset filters concisely for list_presets."""
+    if filters.get("schema_version") == 2 and isinstance(filters.get("expression"), Mapping):
+        expr = filters["expression"]
+        summary: dict[str, Any] = {"schema_version": 2}
+        required = expr.get("required")
+        if isinstance(required, Mapping) and required.get("conditions"):
+            summary["required_conditions"] = list(required["conditions"])
+        groups = [g for g in (expr.get("groups") or []) if isinstance(g, Mapping) and g.get("enabled", True)]
+        if groups:
+            summary["group_join"] = expr.get("group_join", "any")
+            summary["groups"] = groups
+        return summary
+
     active: dict[str, Any] = {}
     for key, value in filters.items():
         if isinstance(value, Mapping):
@@ -2282,6 +2321,8 @@ class MarketCopilotService:
         field, so an explicit max_price drops the preset's whole price range.
         """
         preset_conditions: tuple[FilterCondition, ...] = ()
+        preset_groups: tuple[FilterGroup, ...] = ()
+        preset_group_join = MatchOperator.ANY
         if preset is not None:
             try:
                 _filters, preset_expression = _read_preset(preset.filters, today=today)
@@ -2291,6 +2332,8 @@ class MarketCopilotService:
                     f"Filter preset {preset.name!r} has stored filters this server cannot read.",
                 ) from exc
             preset_conditions = preset_expression.required_conditions
+            preset_groups = preset_expression.groups
+            preset_group_join = preset_expression.group_join
         profile_conditions = (
             tuple(
                 RangeFilter(PROFILE_THRESHOLDS[name][1], minimum, None)
@@ -2304,15 +2347,23 @@ class MarketCopilotService:
 
         conditions: tuple[FilterCondition, ...] = ()
         for layer in (preset_conditions, profile_conditions, explicit_conditions):
-            owned = {condition.field for condition in layer}
-            conditions = (*(c for c in conditions if c.field not in owned), *layer)
-        return FilterExpression(required_conditions=conditions)
+            owned = {_FIELD_OVERRIDE_ALIAS.get(condition.field, condition.field) for condition in layer}
+            conditions = (
+                *(c for c in conditions if _FIELD_OVERRIDE_ALIAS.get(c.field, c.field) not in owned),
+                *layer,
+            )
+        return FilterExpression(
+            required_conditions=conditions,
+            group_join=preset_group_join,
+            groups=preset_groups,
+        )
 
     @staticmethod
     def _preset_sort(preset: FilterPreset) -> SortSpec | None:
         """The preset's stored sort, or None when it names no sortable field."""
-        if preset.sort_by in SORT_FIELDS and preset.sort_order in ("asc", "desc"):
-            return SortSpec(field=preset.sort_by, order=SortOrder(preset.sort_order))
+        order = str(preset.sort_order or "").strip().lower()
+        if preset.sort_by in SORT_FIELDS and order in ("asc", "desc"):
+            return SortSpec(field=preset.sort_by, order=SortOrder(order))
         return None
 
     def _find_candidates_for_run(

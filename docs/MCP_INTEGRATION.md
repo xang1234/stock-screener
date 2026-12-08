@@ -247,9 +247,10 @@ filters cannot be read is listed with `filters_invalid: true`. Each profile list
 The arguments build one filter expression in three layers, and each layer replaces every
 condition the earlier layers set on the same field:
 
-1. `preset`: the saved filters, translated by `legacy_filters_to_expression`, which also serves
-   the static site's preset screens. A relative `ipoAfter` such as `1y` counts back from the
-   run's `as_of_date`.
+1. `preset`: the saved filters, decoded from either a v2 grouped expression (`schema_version: 2`,
+   preserving its `groups` and `group_join`) or a legacy flat filter object
+   (`legacy_filters_to_expression`, which also serves the static site's preset screens). A relative
+   `ipoAfter` such as `1y` counts back from the run's `as_of_date`.
 2. `profile`: the profile's minimum `composite_score`, `rs_rating`, `eps_growth_qq` and
    `sales_growth_qq`. Its price, volume and market-cap defaults configure scans and do not apply.
 3. `filters`: the explicit filters. `min_rs_rating: 85` above replaces both the preset's and the

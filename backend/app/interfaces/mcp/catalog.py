@@ -220,11 +220,16 @@ _DISCLAIMER = "Facts come only from tool results; name anything missing. This is
 
 
 def _daily_market_brief(args: _DailyMarketBrief) -> str:
-    market = args.market
+    market = args.market or "US"
     breadth = (
         "4. Call breadth_snapshot and group_rankings for breadth and leading industry groups."
         if market == "US"
         else "4. Skip breadth_snapshot and group_rankings: they cover the US only. Say breadth is unavailable."
+    )
+    themes = (
+        "5. Call theme_state for the leading themes."
+        if market == "US"
+        else "5. Call theme_state for overall leading themes (note that theme_state is not scoped to one market)."
     )
     return f"""Write an after-close brief for the {market} market from StockScreenClaude.
 
@@ -232,7 +237,7 @@ def _daily_market_brief(args: _DailyMarketBrief) -> str:
 2. Call market_overview with market {market}: run, diff, top candidates, alerts and failed tasks.
 3. Call compare_feature_runs with market {market} for score movers and rating changes.
 {breadth}
-5. Call theme_state for the leading themes.
+{themes}
 
 Write the stance in one sentence, then leaders (symbol, score, RS, stage), movers, themes and risks such as failed tasks or stale data. Cite the run ids. {_DISCLAIMER}"""
 
@@ -339,11 +344,11 @@ def get_prompt(name: Any, arguments: Any) -> dict[str, Any]:
     unknown = sorted(set(arguments) - set(prompt.arguments.model_fields))
     if unknown:
         raise PromptRequestError(f"{name} takes no argument {', '.join(unknown)}")
-    # A blank value counts as missing, so a required argument fails and an optional one defaults.
+    # A null or blank value counts as missing, so a required argument fails and an optional one defaults.
     given = {
         key: value.strip() if isinstance(value, str) else value
         for key, value in arguments.items()
-        if not (isinstance(value, str) and not value.strip())
+        if value is not None and not (isinstance(value, str) and not value.strip())
     }
     try:
         parsed = prompt.arguments.model_validate(given)

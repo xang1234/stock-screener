@@ -237,6 +237,15 @@ def test_candidate_hunt_passes_its_arguments_to_find_candidates(rpc):
     )
 
 
+def test_daily_market_brief_null_market_defaults_to_us_and_non_us_notes_theme_scope(rpc):
+    defaulted = _prompt_text(rpc, "daily_market_brief", {"market": None})
+    hk = _prompt_text(rpc, "daily_market_brief", {"market": "hk"})
+
+    assert "after-close brief for the US market" in defaulted
+    assert "None" not in defaulted
+    assert "not scoped to one market" in hk
+
+
 @pytest.mark.parametrize(
     "params",
     [
