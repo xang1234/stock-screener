@@ -52,6 +52,7 @@ def test_lists_expected_tools(read_only_service):
         "market_overview",
         "compare_feature_runs",
         "find_candidates",
+        "list_presets",
         "explain_symbol",
         "list_watchlists",
         "watchlist_snapshot",

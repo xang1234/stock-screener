@@ -169,10 +169,26 @@ class CandidateFilters(BaseModel):
         return value
 
 
+# The profiles StrategyProfileService registers; a unit test keeps the two equal.
+StrategyProfileName = Literal["default", "growth", "momentum", "risk_off"]
+
+
 class FindCandidatesArgs(BaseModel):
     """Arguments for find_candidates."""
 
     filters: CandidateFilters = Field(default_factory=CandidateFilters)
+    preset: str | None = Field(
+        None,
+        min_length=1,
+        max_length=100,
+        description="Saved filter preset (id or name, see list_presets). Its filters are the base "
+        "conditions and its sort applies unless filters sets sort_field or sort_order.",
+    )
+    profile: StrategyProfileName | None = Field(
+        None,
+        description="Strategy profile whose minimum score, RS, EPS growth and sales growth replace "
+        "the preset's conditions on those fields. Explicit filters replace both on any field they set.",
+    )
     market: MarketCode = Field(
         None,
         description="Select the canonical published run for this market (e.g. US or DE). "
@@ -184,6 +200,21 @@ class FindCandidatesArgs(BaseModel):
         description="Optional scope. Omit or use 'all' for the latest published run, or pass a watchlist name to restrict the search.",
     )
     limit: int = Field(25, ge=1, le=100)
+
+    @field_validator("preset", mode="before")
+    @classmethod
+    def strip_preset(cls, value: object) -> object:
+        # Stripped before the length check, so "   " fails min_length.
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("profile", mode="before")
+    @classmethod
+    def normalize_profile(cls, value: object) -> object:
+        return value.strip().lower() if isinstance(value, str) else value
+
+
+class ListPresetsArgs(BaseModel):
+    """list_presets takes no arguments."""
 
 
 class ExplainSymbolArgs(BaseModel):

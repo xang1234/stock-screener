@@ -46,6 +46,7 @@ _TOOL_NAME_SUFFIXES = (
     "market_overview",
     "compare_feature_runs",
     "find_candidates",
+    "list_presets",
     "explain_symbol",
     "list_watchlists",
     "watchlist_snapshot",

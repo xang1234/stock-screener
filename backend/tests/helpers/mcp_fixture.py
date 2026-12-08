@@ -13,6 +13,7 @@ from app.infra.db.models.feature_store import (
     FeatureRunPointer,
     StockFeatureDaily,
 )
+from app.models.filter_preset import FilterPreset
 from app.models.industry import IBDGroupRank
 from app.models.market_breadth import MarketBreadth
 from app.models.stock import StockFundamental
@@ -36,6 +37,7 @@ _TABLES = (
     MarketBreadth,
     TaskExecutionHistory,
     IBDGroupRank,
+    FilterPreset,
 )
 
 
