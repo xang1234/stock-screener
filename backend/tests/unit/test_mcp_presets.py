@@ -488,6 +488,7 @@ def test_v2_expression_preset_applies_required_and_grouped_conditions(factory_an
     [
         {"schema_version": 99, "expression": {}},
         {"schema_version": 2, "expression": "not-an-object"},
+        {"compositeScore": "bad"},
     ],
 )
 def test_bad_v2_preset_fails_closed_as_invalid_stored_data(factory_and_engine, service, bad_v2):
@@ -500,6 +501,40 @@ def test_bad_v2_preset_fails_closed_as_invalid_stored_data(factory_and_engine, s
     result = service.call_tool("find_candidates", {"preset": "Broken v2"})
     assert result["isError"] is True
     assert result["structuredContent"]["error"]["code"] == "invalid_stored_data"
+
+
+@pytest.mark.parametrize("universe", ["all", "Setups"])
+def test_v2_preset_filters_on_setup_engine_rs_vs_spy_65d_in_both_scopes(factory_and_engine, service, universe):
+    factory, _engine = factory_and_engine
+    with factory() as db:
+        row = (
+            db.query(StockFeatureDaily)
+            .filter(StockFeatureDaily.run_id == 2, StockFeatureDaily.symbol == "NVDA")
+            .one()
+        )
+        details = dict(row.details_json)
+        details["setup_engine"] = {**(details.get("setup_engine") or {}), "rs_vs_spy_65d": 12.5}
+        row.details_json = details
+        db.commit()
+
+    v2_se = {
+        "schema_version": 2,
+        "expression": {
+            "expression_version": 1,
+            "required": {
+                "id": "required",
+                "name": "Always require",
+                "match": "all",
+                "conditions": [{"kind": "range", "field": "se_rs_vs_spy_65d", "min": 5}],
+                "enabled": True,
+            },
+            "group_join": "any",
+            "groups": [],
+        },
+    }
+    _add_preset(factory, name="SE RS65", filters=json.dumps(v2_se))
+
+    assert _symbols(service, preset="SE RS65", universe=universe) == ["NVDA"]
 
 
 def test_explicit_text_query_replaces_preset_symbol_search(factory_and_engine, service):

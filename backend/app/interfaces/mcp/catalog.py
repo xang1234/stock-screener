@@ -277,12 +277,17 @@ def _candidate_hunt(args: _CandidateHunt) -> str:
         if args.preset
         else "1. Call list_presets and pick a preset or profile that fits the request, or none."
     )
+    calendar_step = (
+        f"4. Call market_calendar_status with market {args.market} and say whether the run's as_of_date is last_completed_trading_day."
+        if args.market
+        else "4. Call market_calendar_status for the returned run's market and say whether its as_of_date is last_completed_trading_day."
+    )
     return f"""Find setups worth a closer look{where} with StockScreenClaude.
 
 {first}
 2. Call find_candidates with {json.dumps(call)}. Explicit filters replace the preset's and the profile's conditions on the fields they set.
 3. Call explain_symbol with depth full for the top five.
-4. Call market_calendar_status and say whether the run's as_of_date is last_completed_trading_day.
+{calendar_step}
 
 Report a ranked shortlist: symbol, score, RS, stage, setup, why it passed the screen and what to watch. {_DISCLAIMER}"""
 

@@ -244,8 +244,9 @@ filters cannot be read is listed with `filters_invalid: true`. Each profile list
 {"preset":"Minervini Leaders","profile":"growth","filters":{"min_rs_rating":85},"limit":25}
 ```
 
-The arguments build one filter expression in three layers, and each layer replaces every
-condition the earlier layers set on the same field:
+The arguments build one filter expression in three layers. Each later layer replaces every
+required condition the earlier layers set on the same field (for v2 presets, setup `groups` and
+`group_join` are kept intact so OR/AND group logic is preserved):
 
 1. `preset`: the saved filters, decoded from either a v2 grouped expression (`schema_version: 2`,
    preserving its `groups` and `group_join`) or a legacy flat filter object

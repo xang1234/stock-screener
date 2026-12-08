@@ -1104,6 +1104,11 @@ def _map_feature_to_scan_result(
     extended["se_pivot_date"] = _se.get("pivot_date")
     extended["se_timeframe"] = _se.get("timeframe")
     extended["se_atr14_pct"] = _se.get("atr14_pct")
+    extended["se_atr14_pct_trend"] = _se.get("atr14_pct_trend")
+    extended["se_bb_width_pct"] = _se.get("bb_width_pct")
+    extended["se_rs"] = _se.get("rs")
+    extended["se_rs_vs_spy_65d"] = _se.get("rs_vs_spy_65d")
+    extended["se_rs_vs_spy_trend_20d"] = _se.get("rs_vs_spy_trend_20d")
     if include_setup_payload:
         extended["se_explain"] = _se.get("explain")
         extended["se_candidates"] = _se.get("candidates")

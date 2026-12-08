@@ -29,7 +29,7 @@ from app.domain.common.query import (
 from app.domain.feature_store.models import RunStatus
 from app.domain.feature_store.run_metadata import feature_run_market
 from app.domain.markets.symbol_suffixes import market_symbol_suffix_registry
-from app.domain.scanning.filter_capabilities import SORT_FIELDS
+from app.domain.scanning.filter_capabilities import LEGACY_RANGE_FILTER_FIELDS, SORT_FIELDS
 from app.domain.scanning.filter_expression_evaluator import (
     evaluate_expression,
     scan_result_values,
@@ -211,6 +211,10 @@ def _read_preset(raw: Any, today: date | None = None) -> tuple[dict[str, Any], F
             raise TypeError("v2 preset is missing an expression object")
         payload = FilterExpressionPayload.model_validate(raw_expression)
         return filters, payload.to_domain_expression(FilterExpressionFieldPolicy.API)
+    for key in LEGACY_RANGE_FILTER_FIELDS:
+        value = filters.get(key)
+        if value is not None and not isinstance(value, Mapping):
+            raise TypeError(f"legacy range filter {key!r} must be a JSON object")
     return filters, legacy_filters_to_expression(filters, today=today)
 
 

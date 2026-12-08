@@ -231,10 +231,12 @@ def test_candidate_hunt_passes_its_arguments_to_find_candidates(rpc):
     )
 
     assert 'find_candidates with {"limit": 25}' in default
+    assert "market_calendar_status for the returned run's market" in default
     assert (
         'find_candidates with {"limit": 25, "market": "DE", "preset": "VCP Setups", "profile": "momentum"}'
         in explicit
     )
+    assert "market_calendar_status with market DE" in explicit
 
 
 def test_daily_market_brief_null_market_defaults_to_us_and_non_us_notes_theme_scope(rpc):
