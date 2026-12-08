@@ -185,9 +185,15 @@ export function AssistantChatProvider({ children }) {
     }
 
     sendingRef.current = true;
+    setIsStreaming(true);
     let targetConversationId;
     try {
       targetConversationId = await ensureConversation();
+    } catch (error) {
+      if (mountedRef.current) {
+        setIsStreaming(false);
+      }
+      throw error;
     } finally {
       // Everything below is synchronous; draftRef guards from updateDraft on.
       sendingRef.current = false;

@@ -50,10 +50,10 @@ if ! has_provider_credentials; then
 fi
 validate_provider_credentials "$HERMES_PROVIDER_VALUE"
 
-render_hermes_config "$HERMES_PROVIDER_VALUE" "$HERMES_DEFAULT_MODEL_VALUE" \
+write_hermes_config "$HERMES_HOME_DIR/config.yaml" \
+  "$HERMES_PROVIDER_VALUE" "$HERMES_DEFAULT_MODEL_VALUE" \
   "http://127.0.0.1:8000/mcp/" "$ROOT_DIR/integrations/hermes/skills" \
-  "${MCP_API_KEY:-}" "${HERMES_WEB_BACKEND:-}" > "$HERMES_HOME_DIR/config.yaml"
-chmod 600 "$HERMES_HOME_DIR/config.yaml"
+  "${MCP_API_KEY:-}" "${HERMES_WEB_BACKEND:-}"
 
 echo "Starting Hermes with HERMES_HOME=$HERMES_HOME_DIR on http://${API_SERVER_HOST}:${API_SERVER_PORT}/v1 using ${HERMES_PROVIDER_VALUE}/${HERMES_DEFAULT_MODEL_VALUE}"
 exec hermes gateway

@@ -207,7 +207,12 @@ def recent_alerts(db: Session, limit: int) -> list[dict[str, Any]] | None:
 
 
 def symbol_themes(db: Session, symbol: str, run: Any) -> tuple[list[dict[str, Any]], bool]:
-    """The symbol's active themes, and whether any carries metrics for the run's date."""
+    """The symbol's active themes and whether metrics are present.
+
+    Under economic authority the boolean reflects whether any theme in the
+    current generation has a ``momentum_score`` (not tied to ``run.as_of_date``);
+    under legacy authority it reflects metrics for ``run.as_of_date``.
+    """
     economic = EconomicThemeReader(db)
     if economic.source_name == "economic":
         themes = economic.theme_summaries_for_symbol(symbol)

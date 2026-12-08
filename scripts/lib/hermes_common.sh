@@ -134,3 +134,20 @@ EOF
     printf '\nweb:\n  backend: "%s"\n' "$(yaml_escape "$web_backend")"
   fi
 }
+
+# write_hermes_config TARGET_PATH PROVIDER MODEL MCP_URL SKILLS_DIR MCP_API_KEY WEB_BACKEND
+# Renders atomically via a mode-600 sibling temp file so a live Hermes process never sees a partial file.
+write_hermes_config() {
+  local target_path="$1"
+  shift
+  local tmp_file
+  tmp_file="$(mktemp "${target_path}.XXXXXX")"
+  if ! (
+    chmod 600 "$tmp_file"
+    render_hermes_config "$@" > "$tmp_file"
+  ); then
+    rm -f "$tmp_file"
+    return 1
+  fi
+  mv -f "$tmp_file" "$target_path"
+}

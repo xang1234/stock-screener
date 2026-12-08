@@ -135,11 +135,12 @@ if [[ "$DRY_RUN" == "true" ]]; then
 fi
 
 mkdir -p "$HERMES_DATA_DIR"
-render_hermes_config "$HERMES_PROVIDER_VALUE" "$HERMES_DEFAULT_MODEL_VALUE" \
+write_hermes_config "$HERMES_DATA_DIR/config.yaml" \
+  "$HERMES_PROVIDER_VALUE" "$HERMES_DEFAULT_MODEL_VALUE" \
   "http://backend:8000/mcp/" /opt/external-skills \
-  "$MCP_API_KEY" "${HERMES_WEB_BACKEND:-}" > "$HERMES_DATA_DIR/config.yaml"
+  "$MCP_API_KEY" "${HERMES_WEB_BACKEND:-}"
 render_hermes_env > "$HERMES_DATA_DIR/.env"
-chmod 600 "$HERMES_DATA_DIR/config.yaml" "$HERMES_DATA_DIR/.env"
+chmod 600 "$HERMES_DATA_DIR/.env"
 
 echo "Prepared ${HERMES_DATA_DIR}/config.yaml and ${HERMES_DATA_DIR}/.env"
 echo "Using env file: $ENV_FILE"
