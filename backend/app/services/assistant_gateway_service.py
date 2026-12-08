@@ -342,14 +342,6 @@ class AssistantGatewayService:
                         yield event
         except AssistantGatewayError:
             raise
-        except (httpx.ConnectError, httpx.NetworkError) as exc:
-            detail = self._unreachable_hermes_detail(exc)
-            logger.warning(
-                "Hermes request failed for %s during assistant stream: %s",
-                self._configured_hermes_api_base(),
-                detail,
-            )
-            raise AssistantUpstreamUnavailableError(detail) from exc
         except httpx.TimeoutException as exc:
             logger.warning(
                 "Hermes request timed out for %s after %s second(s).",
@@ -357,6 +349,14 @@ class AssistantGatewayService:
                 self._settings.hermes_request_timeout_seconds,
             )
             raise AssistantUpstreamUnavailableError("Hermes response timed out.") from exc
+        except httpx.TransportError as exc:
+            detail = self._unreachable_hermes_detail(exc)
+            logger.warning(
+                "Hermes request failed for %s during assistant stream: %s",
+                self._configured_hermes_api_base(),
+                detail,
+            )
+            raise AssistantUpstreamUnavailableError(detail) from exc
 
         final_content = "".join(content_parts)
         source_references = self._dedupe_references(self._extract_content_references(final_content))
@@ -388,9 +388,15 @@ class AssistantGatewayService:
                 raise AssistantConversationNotFoundError("Conversation not found")
 
             db.add(Message(conversation_id=conversation_id, role="user", content=content.strip()))
-            conversation.message_count = int(conversation.message_count or 0) + 1
+            updates: dict[Any, Any] = {
+                Conversation.message_count: func.coalesce(Conversation.message_count, 0) + 1
+            }
             if not conversation.title or conversation.title == "New Conversation":
-                conversation.title = self._summarize_title(content)
+                updates[Conversation.title] = self._summarize_title(content)
+            db.query(Conversation).filter(Conversation.conversation_id == conversation_id).update(
+                updates,
+                synchronize_session=False,
+            )
             db.commit()
             return self._conversation_history(db, conversation_id, limit=_HISTORY_LIMIT)
 
@@ -580,12 +586,23 @@ class AssistantGatewayService:
         if event_name == _TOOL_PROGRESS_EVENT or chunk.get("type") in {"tool_call", "tool_result"}:
             return self._record_tool_progress(chunk, tool_calls)
 
+        error_payload = chunk.get("error")
+        if error_payload:
+            if isinstance(error_payload, dict):
+                detail = str(error_payload.get("message") or error_payload.get("detail") or "").strip()
+            else:
+                detail = str(error_payload).strip()
+            raise AssistantGatewayError(detail or "Hermes returned a stream error.")
+
         choices = chunk.get("choices")
         if not isinstance(choices, list) or not choices:
             return None
-        content = ((choices[0] or {}).get("delta") or {}).get("content")
+        first_choice = choices[0] or {}
+        content = (first_choice.get("delta") or {}).get("content")
         if isinstance(content, str) and content:
             return {"type": "content", "content": content}
+        if first_choice.get("finish_reason") == "error":
+            raise AssistantGatewayError("Hermes failed while generating a response.")
         return None
 
     def _record_tool_progress(
@@ -601,7 +618,7 @@ class AssistantGatewayService:
         """
         tool = str(chunk.get("tool") or chunk.get("name") or "tool")
         status = str(chunk.get("status") or ("completed" if chunk.get("type") == "tool_result" else "running"))
-        # ponytail: a frame without an id is keyed by tool name, so repeat id-less calls of one
+        # A frame without an id is keyed by tool name, so repeat id-less calls of one
         # tool merge. Hermes always sends toolCallId.
         key = str(chunk.get("toolCallId") or chunk.get("id") or tool)
         if key in tool_calls:

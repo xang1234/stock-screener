@@ -9,7 +9,11 @@ import httpx
 import pytest
 
 from app.models.chatbot import Conversation, Message
-from app.services.assistant_gateway_service import AssistantGatewayService
+from app.services.assistant_gateway_service import (
+    AssistantGatewayError,
+    AssistantGatewayService,
+    AssistantUpstreamUnavailableError,
+)
 from tests.helpers.mcp_fixture import create_mcp_test_session_factory, seed_market_copilot_data
 
 
@@ -457,3 +461,63 @@ async def test_stream_message_uses_localhost_fallback_for_local_runs(session_fac
         ("GET", "127.0.0.1"),
         ("POST", "127.0.0.1"),
     ]
+
+
+@pytest.mark.parametrize(
+    "error_frame,expected_message",
+    [
+        pytest.param(
+            "data: " + json.dumps({"error": {"message": "Invalid provider key"}}),
+            "Invalid provider key",
+            id="error-object",
+        ),
+        pytest.param(
+            "data: " + json.dumps({"choices": [{"index": 0, "delta": {}, "finish_reason": "error"}]}),
+            "Hermes failed while generating a response.",
+            id="finish-reason-error",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_stream_message_surfaces_upstream_stream_error_frames(
+    session_factory, assistant_settings, error_frame, expected_message
+):
+    body = _sse(error_frame, "data: [DONE]")
+    service = AssistantGatewayService(
+        app_settings=assistant_settings,
+        session_factory=session_factory,
+        client_factory=_hermes_client(lambda request: httpx.Response(200, content=body)),
+    )
+    with session_factory() as db:
+        conversation_id = service.create_conversation(db, "Error frame").conversation_id
+
+    with pytest.raises(AssistantGatewayError, match=expected_message):
+        async for _ in service.stream_message(conversation_id=conversation_id, content="Hello"):
+            pass
+
+    persisted = _persisted_messages(session_factory, conversation_id)
+    assert [row.role for row in persisted] == ["user"]
+
+
+@pytest.mark.asyncio
+async def test_stream_message_maps_mid_stream_disconnect_to_upstream_unavailable(
+    session_factory, assistant_settings
+):
+    async def broken_body():
+        yield _sse(_content_frame("Partial "))
+        raise httpx.RemoteProtocolError("peer closed connection without sending complete message body")
+
+    service = AssistantGatewayService(
+        app_settings=assistant_settings,
+        session_factory=session_factory,
+        client_factory=_hermes_client(lambda request: httpx.Response(200, content=broken_body())),
+    )
+    with session_factory() as db:
+        conversation_id = service.create_conversation(db, "Disconnect").conversation_id
+
+    received: list[dict] = []
+    with pytest.raises(AssistantUpstreamUnavailableError):
+        async for chunk in service.stream_message(conversation_id=conversation_id, content="Hello"):
+            received.append(chunk)
+
+    assert received == [{"type": "content", "content": "Partial "}]
