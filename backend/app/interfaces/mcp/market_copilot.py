@@ -744,13 +744,6 @@ class MarketCopilotService:
     # ------------------------------------------------------------------
     # Canonical calendar and stored earnings facts (read-only)
     # ------------------------------------------------------------------
-    @staticmethod
-    def _calendar_unavailable(
-        message: str = "The canonical market calendar could not be loaded.",
-    ) -> ToolSourceUnavailable:
-        """Build the one error every calendar failure reports."""
-        return ToolSourceUnavailable("calendar_unavailable", message)
-
     def _calendar(self) -> Any:
         """Return the canonical calendar service.
 
@@ -774,8 +767,9 @@ class MarketCopilotService:
             type(exc).__name__,
             exc_info=True,
         )
-        return self._calendar_unavailable(
-            "The canonical market calendar could not answer for this market."
+        return ToolSourceUnavailable(
+            "calendar_unavailable",
+            "The canonical market calendar could not answer for this market.",
         )
 
     def _earnings_reference_date(self, symbol: str, now: datetime) -> tuple[date, str]:
@@ -1556,7 +1550,7 @@ class MarketCopilotService:
             row, scan_item = detail
 
             explanation_item = explain_use_case._build_item_from_feature_row(row)
-            explanation = self._build_stock_explanation(explain_use_case, explanation_item)
+            explanation = explain_use_case.build_explanation_from_item(explanation_item)
             explanation_payload = ExplainResponse.from_domain(explanation).model_dump(mode="json")
             peers = []
             setup_payload = None
@@ -2301,7 +2295,7 @@ class MarketCopilotService:
             if args.include_explanation and feature_row is not None:
                 explain_use_case = ExplainStockUseCase()
                 explanation_item = explain_use_case._build_item_from_feature_row(feature_row)
-                explanation_obj = self._build_stock_explanation(explain_use_case, explanation_item)
+                explanation_obj = explain_use_case.build_explanation_from_item(explanation_item)
                 explanation_payload = ExplainResponse.from_domain(explanation_obj).model_dump(mode="json")
             if args.include_earnings:
                 try:
@@ -2328,57 +2322,7 @@ class MarketCopilotService:
                 .order_by(UserWatchlist.position.asc())
                 .all()
             )
-            economic = EconomicThemeReader(db)
-            if economic.source_name == "economic":
-                themes = economic.theme_summaries_for_symbol(args.symbol)
-                has_theme_metrics = any(
-                    row.get("momentum_score") is not None for row in themes
-                )
-            else:
-                constituent_base_query = (
-                    db.query(ThemeConstituent, ThemeCluster)
-                    .join(
-                        ThemeCluster,
-                        ThemeCluster.id == ThemeConstituent.theme_cluster_id,
-                    )
-                    .filter(
-                        ThemeConstituent.symbol == args.symbol,
-                        ThemeConstituent.is_active.is_(True),
-                        ThemeCluster.is_active.is_(True),
-                    )
-                    .order_by(ThemeCluster.display_name.asc())
-                )
-                if run is not None:
-                    constituent_rows = (
-                        constituent_base_query.add_entity(ThemeMetrics)
-                        .outerjoin(
-                            ThemeMetrics,
-                            (ThemeMetrics.theme_cluster_id == ThemeCluster.id)
-                            & (ThemeMetrics.date == run.as_of_date),
-                        )
-                        .all()
-                    )
-                else:
-                    constituent_rows = [
-                        (constituent, cluster, None)
-                        for constituent, cluster in constituent_base_query.all()
-                    ]
-                themes = [
-                    {
-                        "display_name": cluster.display_name,
-                        "canonical_key": cluster.canonical_key,
-                        "category": cluster.category,
-                        "lifecycle_state": cluster.lifecycle_state,
-                        "confidence": constituent.confidence,
-                        "mention_count": constituent.mention_count,
-                        "momentum_score": getattr(metrics, "momentum_score", None),
-                        "status": getattr(metrics, "status", None),
-                    }
-                    for constituent, cluster, metrics in constituent_rows
-                ]
-                has_theme_metrics = any(
-                    metrics is not None for _, _, metrics in constituent_rows
-                )
+            themes, has_theme_metrics = self._symbol_themes(db, args.symbol, run)
 
         technicals = None
         if row is not None:
@@ -2873,9 +2817,6 @@ class MarketCopilotService:
         fields = item.extended_fields
         return is_core_scored(fields.get("minervini_score"), fields.get("canslim_score"))
 
-    def _build_stock_explanation(self, use_case: ExplainStockUseCase, item: Any) -> Any:
-        return use_case.build_explanation_from_item(item)
-
     def _compare_runs_payload(self, run_a_id: int, run_b_id: int, limit: int) -> dict[str, Any]:
         result = CompareFeatureRunsUseCase().execute(
             SqlUnitOfWork(self._session_factory),
@@ -2963,6 +2904,55 @@ class MarketCopilotService:
             .all()
         )
         return [self._alert_record(row) for row in rows]
+
+    def _symbol_themes(self, db: Session, symbol: str, run: Any) -> tuple[list[dict[str, Any]], bool]:
+        """The symbol's active themes, and whether any carries metrics for the run's date."""
+        economic = EconomicThemeReader(db)
+        if economic.source_name == "economic":
+            themes = economic.theme_summaries_for_symbol(symbol)
+            return themes, any(row.get("momentum_score") is not None for row in themes)
+        constituent_base_query = (
+            db.query(ThemeConstituent, ThemeCluster)
+            .join(
+                ThemeCluster,
+                ThemeCluster.id == ThemeConstituent.theme_cluster_id,
+            )
+            .filter(
+                ThemeConstituent.symbol == symbol,
+                ThemeConstituent.is_active.is_(True),
+                ThemeCluster.is_active.is_(True),
+            )
+            .order_by(ThemeCluster.display_name.asc())
+        )
+        if run is not None:
+            constituent_rows = (
+                constituent_base_query.add_entity(ThemeMetrics)
+                .outerjoin(
+                    ThemeMetrics,
+                    (ThemeMetrics.theme_cluster_id == ThemeCluster.id)
+                    & (ThemeMetrics.date == run.as_of_date),
+                )
+                .all()
+            )
+        else:
+            constituent_rows = [
+                (constituent, cluster, None)
+                for constituent, cluster in constituent_base_query.all()
+            ]
+        themes = [
+            {
+                "display_name": cluster.display_name,
+                "canonical_key": cluster.canonical_key,
+                "category": cluster.category,
+                "lifecycle_state": cluster.lifecycle_state,
+                "confidence": constituent.confidence,
+                "mention_count": constituent.mention_count,
+                "momentum_score": getattr(metrics, "momentum_score", None),
+                "status": getattr(metrics, "status", None),
+            }
+            for constituent, cluster, metrics in constituent_rows
+        ]
+        return themes, any(metrics is not None for _, _, metrics in constituent_rows)
 
     def _resolve_named(self, db: Session, model: type[Any], name_or_id: str) -> Any:
         """Find a watchlist or preset row by id, exact name (any case), then literal substring."""
