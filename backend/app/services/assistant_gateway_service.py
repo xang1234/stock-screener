@@ -397,8 +397,10 @@ class AssistantGatewayService:
                 updates,
                 synchronize_session=False,
             )
+            db.flush()
+            history = self._conversation_history(db, conversation_id, limit=_HISTORY_LIMIT)
             db.commit()
-            return self._conversation_history(db, conversation_id, limit=_HISTORY_LIMIT)
+            return history
 
     def _record_assistant_message(
         self,

@@ -16,6 +16,9 @@ load_env_file() {
     local key="${line%%=*}"
     local value="${line#*=}"
     key="${key%"${key##*[![:space:]]}"}"
+    if [[ "$value" =~ ^\"(.*)\"$ || "$value" =~ ^\'(.*)\'$ ]]; then
+      value="${BASH_REMATCH[1]}"
+    fi
     export "$key=$value"
   done < "$file_path"
 }
