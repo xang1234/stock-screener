@@ -38,6 +38,7 @@ chmod 0777 "$HERMES_DATA_DIR"
 
 cat > "$ENV_FILE" <<EOF
 SERVER_AUTH_PASSWORD=${SERVER_AUTH_PASSWORD}
+MCP_API_KEY=smoke-mcp-api-key
 SERVER_AUTH_SESSION_SECRET=smoke-session-secret
 SERVER_AUTH_SECURE_COOKIE=false
 SERVER_EXPOSE_API_DOCS=false
@@ -131,7 +132,11 @@ wait_for_assistant_available
 docker compose --env-file "$ENV_FILE" --profile assistant exec -T hermes \
   sh -lc 'test -f /opt/data/config.yaml && test -f /opt/data/.env \
     && grep -qx "FIRECRAWL_API_KEY=smoke-firecrawl-key" /opt/data/.env \
-    && grep -qx "  backend: \"firecrawl\"" /opt/data/config.yaml'
+    && grep -qx "  backend: \"firecrawl\"" /opt/data/config.yaml \
+    && grep -qx "      Authorization: \"Bearer smoke-mcp-api-key\"" /opt/data/config.yaml \
+    && grep -qx "platform_toolsets:" /opt/data/config.yaml \
+    && ! grep -q "x-server-auth" /opt/data/config.yaml \
+    && ! grep -q "smoke-password" /opt/data/config.yaml'
 
 HEALTH_PAYLOAD="$(curl -fsS \
   -H "x-server-auth: ${SERVER_AUTH_PASSWORD}" \

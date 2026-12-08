@@ -131,9 +131,20 @@ resolve_hermes_model() {
   esac
 }
 
-if [[ -z "${SERVER_AUTH_PASSWORD:-}" ]]; then
-  echo "SERVER_AUTH_PASSWORD must be set in .env or backend/.env before starting Hermes." >&2
-  exit 1
+# Hermes authenticates to /mcp with the scoped MCP_API_KEY, never SERVER_AUTH_PASSWORD.
+MCP_HEADERS_YAML=""
+if [[ -n "${MCP_API_KEY:-}" ]]; then
+  ESCAPED_MCP_API_KEY="$(yaml_escape "$MCP_API_KEY")"
+  MCP_HEADERS_YAML="$(printf '    headers:\n      Authorization: "Bearer %s"' "$ESCAPED_MCP_API_KEY")"
+else
+  case "$(printf '%s' "${SERVER_AUTH_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+    false|0|no|off)
+      ;;
+    *)
+      echo "Set MCP_API_KEY in .env or backend/.env so Hermes can call /mcp without sharing SERVER_AUTH_PASSWORD." >&2
+      exit 1
+      ;;
+  esac
 fi
 
 if [[ -n "${OPENAI_API_KEY:-}" && -z "${OPENAI_BASE_URL:-}" ]]; then
@@ -164,40 +175,22 @@ if ! has_provider_credentials; then
   exit 1
 fi
 validate_provider_credentials "$HERMES_PROVIDER_VALUE"
-ESCAPED_SERVER_AUTH_PASSWORD="$(yaml_escape "$SERVER_AUTH_PASSWORD")"
 
 cat > "$HERMES_HOME_DIR/config.yaml" <<EOF
 model:
   provider: ${HERMES_PROVIDER_VALUE}
   default: ${HERMES_DEFAULT_MODEL_VALUE}
 
+platform_toolsets:
+  api_server: [web, skills, mcp-stockscreen_market]
+
 mcp_servers:
   stockscreen_market:
     url: "http://127.0.0.1:8000/mcp/"
-    headers:
-      x-server-auth: "${ESCAPED_SERVER_AUTH_PASSWORD}"
+${MCP_HEADERS_YAML}
     tools:
-      include:
-        - market_overview
-        - compare_feature_runs
-        - find_candidates
-        - find_setups
-        - list_presets
-        - explain_symbol
-        - watchlist_snapshot
-        - watchlist_add
-        - theme_state
-        - task_status
-        - group_rankings
-        - search_stocks
-        - stock_lookup
-        - stock_snapshot
-        - breadth_snapshot
-        - daily_digest
-        - rs_line_summary
-        - options_analytics
       prompts: false
-      resources: false
+      resources: true
 
 skills:
   external_dirs:
