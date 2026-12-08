@@ -296,8 +296,9 @@ class MarketCopilotService:
                     description=(
                         "Read the stored earnings-calendar observation for one symbol: next_earnings_date, "
                         "event_calendar_as_of_date, freshness_status, date_confirmation and machine-readable "
-                        "reasons. Missing or stale facts are named, never filled in. The only tool "
-                        "that reports earnings dates."
+                        "reasons. Missing or stale facts are named, never filled in. "
+                        "stock_snapshot with include_earnings folds the same observation into its "
+                        "combined view."
                     ),
                     args_model=EarningsLookupArgs,
                     handler=self._earnings_lookup,
