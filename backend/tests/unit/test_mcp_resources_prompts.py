@@ -145,6 +145,7 @@ def test_fields_resource_is_generated_from_the_field_contract(rpc):
     assert fields["scan_fields"]["minervini_score"]["preset_key"] == "minerviniScore"
     assert fields["scan_fields"]["vcp_detected"]["filter_kinds"] == ["boolean"]
     assert "composite_score" in fields["find_candidates_sort_fields"]
+    assert fields["find_setups_sort_fields"][0] == "se_setup_score"
     assert fields["rating_scale"][:4] == ["Strong Buy", "Buy", "Watch", "Pass"]
     assert fields["stages"] == {"1": "Basing", "2": "Advancing", "3": "Topping", "4": "Declining"}
     assert set(fields["envelope"]) == {"summary", "facts", "citations", "freshness", "next_actions"}
@@ -205,6 +206,7 @@ def test_daily_market_brief_defaults_to_us_and_skips_us_only_tools_elsewhere(rpc
     assert "the US market" in us and "Call breadth_snapshot" in us
     assert "the HK market" in hk and "Skip breadth_snapshot" in hk
     assert "market_calendar_status with market HK" in hk
+    assert "group_rankings with market HK" in hk
 
 
 def test_watchlist_audit_checks_earnings_only_when_asked(rpc):

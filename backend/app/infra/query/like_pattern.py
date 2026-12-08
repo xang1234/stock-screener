@@ -1,15 +1,16 @@
 """Literal SQL LIKE patterns shared by query adapters."""
 
 
+def escape_like(value: str) -> str:
+    """Escape LIKE metacharacters so ``value`` matches literally with ``ESCAPE '\\'``."""
+
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def literal_contains_pattern(value: str) -> str:
     """Wrap text for a contains search while escaping LIKE metacharacters."""
 
-    escaped = (
-        value.replace("\\", "\\\\")
-        .replace("%", "\\%")
-        .replace("_", "\\_")
-    )
-    return f"%{escaped}%"
+    return f"%{escape_like(value)}%"
 
 
-__all__ = ["literal_contains_pattern"]
+__all__ = ["escape_like", "literal_contains_pattern"]

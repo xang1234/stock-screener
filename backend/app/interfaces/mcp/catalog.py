@@ -22,6 +22,7 @@ from .models import (
     EarningsLookupArgs,
     MarketCode,
     ProfileCode,
+    SetupSortField,
     ToolEnvelope,
 )
 
@@ -36,8 +37,11 @@ breadth and task history. Every tool answers with the same envelope (`summary`, 
 
 - Market: `market_overview`, `compare_feature_runs`, `daily_digest`, `breadth_snapshot`,
   `group_rankings`, `theme_state`, `task_status`.
-- Screening: `list_presets`, then `find_candidates`.
-- One stock: `stock_lookup`, `stock_snapshot`, `explain_symbol`, `earnings_lookup`.
+- Screening: `list_presets`, then `find_candidates`; `find_setups` for Setup Engine pivots,
+  patterns and readiness.
+- One stock: `search_stocks` to find a ticker, then `stock_lookup`, `stock_snapshot`,
+  `explain_symbol`, `earnings_lookup`, `rs_line_summary`.
+- Options: `options_analytics`.
 - Watchlists: `list_watchlists`, `watchlist_snapshot`, `watchlist_add`.
 - Freshness: `market_calendar_status`.
 
@@ -45,8 +49,10 @@ breadth and task history. Every tool answers with the same envelope (`summary`, 
 
 Each market (US, HK, JP, DE and others) publishes its own feature run. Stock and watchlist tools
 rate each symbol in its own market's run. `market_overview`, `compare_feature_runs` and
-`find_candidates` take a `market` argument, and `find_candidates` with `market` fails closed
-(`market_run_unavailable`) instead of reading another market's run.
+`find_candidates` and `find_setups` take a `market` argument, and both fail closed with it
+(`market_run_unavailable`) instead of reading another market's run. `group_rankings` takes a
+`market` (default US) and ranks that market's industry groups only. `search_stocks` searches every
+market unless given one.
 
 RS ratings are percentiles within one market's universe: an RS of 90 in HK and an RS of 90 in the
 US rank against different stocks. Compare RS, scores and ranks only within one market.
@@ -54,8 +60,12 @@ US rank against different stocks. Compare RS, scores and ranks only within one m
 ## US-only data
 
 `breadth_snapshot`, the breadth inside `market_overview` and `stock_snapshot`, and
-`group_rankings` (IBD industry groups) cover the US market only. They say nothing about another
-market.
+`options_analytics` cover the US market only. They say nothing about another market.
+
+## Cached prices
+
+`rs_line_summary` reads only cached prices, never a live provider. `available: false` means the
+cache lacks the symbol's or its benchmark's history for the period; say so instead of guessing.
 
 ## Freshness
 
@@ -112,6 +122,7 @@ def _fields_document() -> dict[str, Any]:
     return {
         "candidate_fields": {name: _capability(name) for name in sorted(CANDIDATE_FIELDS)},
         "find_candidates_sort_fields": list(get_args(CandidateSortField)),
+        "find_setups_sort_fields": list(get_args(SetupSortField)),
         "scan_fields": {
             capability.field: _capability(capability.field)
             for capability in SCAN_FIELD_CAPABILITIES
@@ -224,7 +235,8 @@ def _daily_market_brief(args: _DailyMarketBrief) -> str:
     breadth = (
         "4. Call breadth_snapshot and group_rankings for breadth and leading industry groups."
         if market == "US"
-        else "4. Skip breadth_snapshot and group_rankings: they cover the US only. Say breadth is unavailable."
+        else f"4. Call group_rankings with market {market} for leading industry groups. Skip "
+        "breadth_snapshot: it covers the US only. Say breadth is unavailable."
     )
     themes = (
         "5. Call theme_state for the leading themes."

@@ -6,13 +6,14 @@ StockScreenClaude exposes a [Model Context Protocol](https://modelcontextprotoco
 
 ## Available Tools
 
-The MCP server exposes 17 tools, 3 [resources](#resources) and 4 [prompts](#prompts):
+The MCP server exposes 21 tools, 3 [resources](#resources) and 4 [prompts](#prompts):
 
 | Tool | Description |
 |------|-------------|
 | `market_overview` | One market's latest run, its diff against that market's previous run, top candidates, US breadth, alerts and failed tasks; optional `market` |
 | `compare_feature_runs` | Diff two published runs of one market (optional `market`), or two explicit runs |
 | `find_candidates` | Query stocks with opinionated filters, optionally starting from a saved `preset` and a strategy `profile` (see [Screening with presets and profiles](#screening-with-presets-and-profiles)); a `market` argument pins that market's published run (see [Selecting a candidate market](#selecting-a-candidate-market)) |
+| `find_setups` | Setup Engine setups in a published run: ready setups by default, filtered by pattern, early zone, extension, scores, distance to pivot, RS-line flags and squeeze; `market` fails closed as in `find_candidates` (see [`find_setups`](#find_setups)) |
 | `list_presets` | The saved filter presets with the filters each one sets, and the strategy profiles with their minimums |
 | `explain_symbol` | Why a stock is rated as it is (brief or full depth) |
 | `list_watchlists` | Every watchlist with its id, item count and daily-scan flag |
@@ -20,17 +21,20 @@ The MCP server exposes 17 tools, 3 [resources](#resources) and 4 [prompts](#prom
 | `theme_state` | Inspect theme rankings, momentum, and lifecycle |
 | `task_status` | Check background job health and last execution times |
 | `watchlist_add` | Add symbols to a watchlist (requires opt-in) |
-| `group_rankings` | IBD industry group rankings and rank movers |
+| `group_rankings` | IBD industry group rankings and rank movers for one market (`market`, default `US`) |
+| `search_stocks` | Active stocks matching a ticker or company-name fragment, in one market or all, ranked by match quality only |
 | `stock_lookup` | Universe facts for one symbol, optionally with score, rating, RS and stage |
 | `stock_snapshot` | Combined view of one symbol: candidate record, themes, US breadth, watchlists, plus optional `include_earnings` and `include_explanation` |
 | `breadth_snapshot` | US breadth for the last N trading days |
-| `daily_digest` | The narrative daily digest: stance, leaders, themes and risks |
+| `daily_digest` | The narrative daily digest: stance, leaders, themes and risks; optional strategy `profile` |
 | `market_calendar_status` | Canonical market-calendar facts for one market |
 | `earnings_lookup` | Stored earnings-calendar observation with canonical freshness |
+| `rs_line_summary` | One symbol's RS line against its market's benchmark over a period, from cached prices only |
+| `options_analytics` | US-only published options analytics: the command center, or one symbol's detail |
 
 Every tool returns a structured envelope with `summary`, `facts`, `citations`, `freshness`, and `next_actions`.
 
-Every tool also publishes MCP `annotations`. The 16 read-only tools carry `readOnlyHint: true`,
+Every tool also publishes MCP `annotations`. The 20 read-only tools carry `readOnlyHint: true`,
 `destructiveHint: false`, `idempotentHint: true` and `openWorldHint: false`. `watchlist_add` is the
 one write: `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true` (a symbol already
 in the watchlist is skipped) and `openWorldHint: false`. Clients can use these hints to decide which
@@ -48,7 +52,7 @@ the Celery worker do, so `group_rankings` and the calendar tools work over stdio
 
 | URI | Type | Content |
 |-----|------|---------|
-| `stockscreen://copilot/guide` | `text/markdown` | How to read this server: tool groups, per-market runs and why RS compares only within a market, US-only breadth and group rankings, calendar and earnings freshness, presets and profiles, the `watchlist_add` write gate |
+| `stockscreen://copilot/guide` | `text/markdown` | How to read this server: tool groups, per-market runs and why RS compares only within a market, US-only breadth and options analytics, cached-price RS lines, calendar and earnings freshness, presets and profiles, the `watchlist_add` write gate |
 | `stockscreen://copilot/fields` | `application/json` | Candidate fields, which fields sort and filter, each field's preset key, the rating scale, stages 1-4 and the envelope sections |
 | `stockscreen://copilot/strategy-profiles` | `application/json` | Each strategy profile: the minimums `find_candidates` applies, its scan defaults, and its digest, stewardship and stock-action settings |
 
@@ -64,7 +68,7 @@ that walks an agent through the tool calls. MCP prompt arguments are strings.
 
 | Prompt | Arguments | Workflow |
 |--------|-----------|----------|
-| `daily_market_brief` | `market` (optional, default `US`) | Calendar freshness, `market_overview`, `compare_feature_runs`, US breadth and group rankings (skipped outside the US), themes |
+| `daily_market_brief` | `market` (optional, default `US`) | Calendar freshness, `market_overview`, `compare_feature_runs`, group rankings for the market, US breadth (skipped outside the US), themes |
 | `watchlist_audit` | `watchlist` (required), `include_earnings` (`"true"`/`"false"`, default `"false"`) | `watchlist_snapshot`, `explain_symbol` for strong and weak symbols, per-market freshness, optional `earnings_lookup`; never writes |
 | `stock_deep_dive` | `symbol` (required) | `stock_snapshot` with earnings and explanation, `explain_symbol` at full depth, calendar freshness |
 | `candidate_hunt` | `market`, `preset`, `profile` (all optional) | `list_presets`, `find_candidates` with the given arguments, `explain_symbol` for the top five, calendar freshness |
@@ -121,7 +125,7 @@ released by that market's or the global public pointer).
 | `market_overview` | With `market`, that market's run, compared with that market's previous run. Without it, the newest published run, still compared only with a run of the same market. |
 | `compare_feature_runs` | With `market`, that market's latest two runs. Without it, the newest run and the previous run of its market. Explicit `run_a`/`run_b` are diffed as given. |
 | `explain_symbol` | The symbol's market, through pointers only (steps 1 and 2). |
-| `find_candidates` | Strict: see [Selecting a candidate market](#selecting-a-candidate-market). |
+| `find_candidates`, `find_setups` | Strict: see [Selecting a candidate market](#selecting-a-candidate-market). |
 
 `market` accepts the supported codes (`AU`, `CA`, `CN`, `DE`, `HK`, `IN`, `JP`, `KR`, `MY`, `SG`,
 `TW`, `US`) in any case; anything else is `invalid_arguments`.
@@ -212,6 +216,64 @@ Deviations from the gateway, on purpose: a malformed symbol and a failing databa
 (`invalid_arguments`, `database_unavailable`) rather than a success payload, because a consumer
 must not read an envelope off a failed lookup. Neither message carries connection strings or
 driver text.
+
+## Setup, RS Line and Options Facts
+
+All three tools read stored data only: published feature runs, the price cache and published
+options runs. None of them fetches a provider.
+
+### `find_setups`
+
+Input: `{"pattern": "vcp", "exclude_extended": true, "min_readiness_score": 70, "market": "US"}`.
+Every argument maps to one canonical scan field, and the conditions run through the same
+feature-store query as `find_candidates`:
+
+| Argument | Condition |
+|----------|-----------|
+| `ready_only` (default `true`) | `se_setup_ready` is true |
+| `pattern` | `se_pattern_primary` equals the lower-cased value (`vcp`, `cup_with_handle`, `double_bottom`, `three_weeks_tight`, `high_tight_flag`, `first_pullback`, `nr7_inside_day`) |
+| `in_early_zone`, `rs_line_new_high`, `rs_line_blue_dot`, `bb_squeeze` | the matching `se_*` flag equals the given value |
+| `exclude_extended` | `se_extended_from_pivot` is false |
+| `min_setup_score`, `min_readiness_score` | lower bound on `se_setup_score`, `se_readiness_score` |
+| `max_distance_to_pivot_pct` | upper bound on `se_distance_to_pivot_pct` |
+
+A boolean condition needs a stored value, as in the scan filters (`app/infra/query/sql_filter_compiler.py`):
+`exclude_extended` drops a row that records no extension fact. `sort_field` is `se_setup_score`
+(default, descending), `se_distance_to_pivot_pct`, `rs_rating` or `composite_score`;
+`se_readiness_score` filters (via `min_readiness_score`) but does not sort. Each record is the
+`find_candidates` projection plus `se_rs_line_new_high`, `se_rs_line_blue_dot` and `se_bb_squeeze`.
+`market` selects the run exactly as in [Selecting a candidate market](#selecting-a-candidate-market).
+
+### `rs_line_summary`
+
+Input: `{"symbol": "NVDA", "period": "6mo"}` (`3mo`, `6mo`, `1y` or `2y`). The series is the
+one `GET /api/v1/stocks/{symbol}/rs-line` draws: close divided by the benchmark close, scaled to 1.0
+at the first cached session, with a blue dot where the RS line makes a new 252-session high while
+price does not. Both are computed over the whole cached history, then trimmed to the period. The
+answer is a summary, not the bars: `price` (latest close, period return, high, low, distance from
+the high), `rs_line` (latest, period change, high, low, `at_period_high`, distance from the high),
+`blue_dots` (count, latest date, up to 10 recent dates) and the last 10 sessions in `recent_points`.
+
+The market comes from the symbol's `stock_universe` row (including retained inactive rows); if the
+symbol has no universe market, the tool returns `available: false` instead of assuming `US`. The
+benchmark is the first of that market's benchmark candidates (primary, then fallback) with cached
+bars. Prices come from `PriceCacheService.get_cached_only` and the benchmark from
+`BenchmarkCacheService`'s Redis and database readers for the `2y` cache window. The tool never calls
+`get_benchmark_data`, which fetches from Yahoo when the cache is cold or stale. Missing history is
+`available: false` with `price`, `rs_line` and `recent_points` empty, never a guess. A stale
+benchmark ends the window at its last bar, and `as_of_date` names that session; `start_date` and the
+summary name the actual first aligned session when history is shorter than `period`. During a
+session the cache can hold a partial bar for today; `as_of_date` then shows today.
+
+### `options_analytics`
+
+US only, like `/api/v1/options-analytics`. Without `symbol` it returns the published command
+center: `command_center.items` cut to `limit` (default 20, at most 80), with `total_items` and
+`truncated`. With `symbol` it returns that symbol's `detail` (item, strike points and history).
+Both use the API's response schemas. `stale: true` means the latest published US feature run is not
+the run the options run was computed from. No published run, or an untracked symbol, is
+`available: false`. A database error is `isError` with `code: "options_analytics_unavailable"`
+and no driver text.
 
 ## Example Workflows
 

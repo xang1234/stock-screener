@@ -10,10 +10,14 @@ from datetime import UTC, date, datetime
 from types import MappingProxyType
 from typing import Any, Callable, Mapping
 
+import pandas as pd
 from pydantic import ValidationError
 from sqlalchemy import desc, func
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.analysis.patterns.rs_line import blue_dot_series, compute_rs_line
+from app.api.v1._price_history import PERIOD_DAYS, window_cutoff
 from app.config import settings
 from app.contracts.filter_expression import (
     FilterExpressionFieldPolicy,
@@ -52,6 +56,7 @@ from app.models.stock import StockFundamental
 from app.models.stock_universe import StockUniverse
 from app.models.theme import ThemeAlert, ThemeCluster, ThemeConstituent, ThemeMetrics
 from app.models.user_watchlist import UserWatchlist, WatchlistItem
+from app.schemas.options_analytics import OptionsCommandCenterResponse, OptionsSymbolDetailResponse
 from app.schemas.scanning import ExplainResponse, ScanResultItem
 from app.schemas.strategy_profile import StrategyProfileDetail
 from app.services import yahoo_earnings_calendar
@@ -71,8 +76,11 @@ from app.use_cases.feature_store.compare_runs import (
 from app.use_cases.scanning.explain_stock import ExplainStockUseCase
 from app.utils.market_hours import to_eastern_date
 from app.wiring.bootstrap import (
+    get_benchmark_cache,
     get_group_rank_service,
     get_market_calendar_service,
+    get_options_analytics_queries,
+    get_price_cache,
     get_task_registry_service,
 )
 
@@ -84,11 +92,15 @@ from .models import (
     EarningsLookupArgs,
     ExplainSymbolArgs,
     FindCandidatesArgs,
+    FindSetupsArgs,
     GroupRankingsArgs,
     ListPresetsArgs,
     ListWatchlistsArgs,
     MarketCalendarStatusArgs,
     MarketOverviewArgs,
+    OptionsAnalyticsArgs,
+    RsLineSummaryArgs,
+    SearchStocksArgs,
     StockLookupArgs,
     StockSnapshotArgs,
     TaskStatusArgs,
@@ -153,6 +165,8 @@ CANDIDATE_FIELDS = frozenset(
         "se_volume_vs_50d",
     }
 )
+# find_setups filters on these leadership flags, so its records carry them too.
+SETUP_FIELDS = CANDIDATE_FIELDS | {"se_rs_line_new_high", "se_rs_line_blue_dot", "se_bb_squeeze"}
 
 logger = logging.getLogger(__name__)
 
@@ -245,6 +259,86 @@ def _active_filters(filters: Mapping[str, Any]) -> dict[str, Any]:
     return active
 
 
+def _pct_change(value: float, base: float) -> float | None:
+    if base <= 0:
+        return None
+    return round((float(value) / float(base) - 1) * 100, 2)
+
+
+def _session_date_series(series: pd.Series) -> pd.Series:
+    """Normalize positive close bars onto timezone-naive local session dates.
+
+    Redis benchmark frames keep the exchange timezone while database price bars
+    are timezone-naive. Stripping tz without converting to UTC preserves local
+    session dates (including UTC+ markets such as HK and JP) so reindex aligns.
+    """
+    values = series.astype(float)
+    values = values[values > 0]
+    if values.empty:
+        return values
+    if isinstance(values.index, pd.DatetimeIndex):
+        index = values.index.tz_localize(None) if values.index.tz is not None else values.index
+    else:
+        index = pd.DatetimeIndex([pd.Timestamp(ts).replace(tzinfo=None) for ts in values.index])
+    normalized = values.copy()
+    normalized.index = index.normalize()
+    return normalized[~normalized.index.duplicated(keep="last")]
+
+
+def _summarize_rs_line(stock_close: pd.Series, benchmark_close: pd.Series, days: int) -> dict[str, Any] | None:
+    """Compact RS-line facts for the last ``days``, or None when no session aligns.
+
+    Same series as the /stocks/{symbol}/rs-line chart: the RS line is normalized
+    and blue dots are detected over the whole cached history (a 252-session
+    lookback needs more than the period), then both are trimmed to the period.
+    Non-positive cached closes are excluded and indexes are normalized to local
+    session dates so mixed Redis/DB cache frames align cleanly.
+    """
+    positive_close = _session_date_series(stock_close)
+    positive_benchmark = _session_date_series(benchmark_close)
+    if positive_close.empty or positive_benchmark.empty:
+        return None
+    rs_full = compute_rs_line(positive_close, positive_benchmark, normalize=True)
+    blue_full = blue_dot_series(positive_close, positive_benchmark)
+    cutoff = window_cutoff(rs_full.index, days)
+    window = pd.DataFrame({"close": positive_close, "rs": rs_full})
+    window = window[window.index >= cutoff].dropna()
+    if window.empty:
+        return None
+
+    close, rs = window["close"], window["rs"]
+    blue_dates = [ts.strftime("%Y-%m-%d") for ts in blue_full[(blue_full.index >= cutoff) & blue_full].index]
+    return {
+        "as_of_date": window.index[-1].strftime("%Y-%m-%d"),
+        "start_date": window.index[0].strftime("%Y-%m-%d"),
+        "bars": len(window),
+        "price": {
+            "latest_close": round(float(close.iloc[-1]), 2),
+            "period_return_pct": _pct_change(close.iloc[-1], close.iloc[0]),
+            "period_high": round(float(close.max()), 2),
+            "period_low": round(float(close.min()), 2),
+            "distance_from_period_high_pct": _pct_change(close.iloc[-1], close.max()),
+        },
+        "rs_line": {
+            "latest": round(float(rs.iloc[-1]), 4),
+            "period_change_pct": _pct_change(rs.iloc[-1], rs.iloc[0]),
+            "period_high": round(float(rs.max()), 4),
+            "period_low": round(float(rs.min()), 4),
+            "at_period_high": bool(rs.iloc[-1] >= rs.max()),
+            "distance_from_high_pct": _pct_change(rs.iloc[-1], rs.max()),
+        },
+        "blue_dots": {
+            "count": len(blue_dates),
+            "latest_date": blue_dates[-1] if blue_dates else None,
+            "recent_dates": blue_dates[-10:],
+        },
+        "recent_points": [
+            {"date": ts.strftime("%Y-%m-%d"), "close": round(float(c), 2), "rs_line": round(float(r), 4)}
+            for ts, c, r in window.tail(10).itertuples()
+        ],
+    }
+
+
 _MARKET_OVERVIEW_TASK_LIMIT = max(5, len(SUPPORTED_MARKETS))
 
 # Names reported next to the stored observation. They identify the canonical
@@ -308,13 +402,19 @@ class MarketCopilotService:
         app_settings: Any = settings,
         calendar_service: Any = None,
         now_provider: Callable[[], datetime] | None = None,
+        price_cache: Any = None,
+        benchmark_cache: Any = None,
+        options_queries_factory: Callable[[Session], Any] = get_options_analytics_queries,
     ) -> None:
         self._session_factory = session_factory
         self._settings = app_settings
-        # The canonical calendar is resolved lazily: importing the service must
-        # not require a calendar data tree, and tests inject their own.
+        # The canonical calendar and caches are resolved lazily: importing the
+        # service must not require runtime services, and tests inject their own.
         self._calendar_service = calendar_service
         self._now_provider = now_provider or (lambda: datetime.now(UTC))
+        self._price_cache = price_cache
+        self._benchmark_cache = benchmark_cache
+        self._options_queries = options_queries_factory
         self._tool_specs: dict[str, ToolSpec] = {
             spec.name: spec
             for spec in (
@@ -351,6 +451,17 @@ class MarketCopilotService:
                     ),
                     args_model=FindCandidatesArgs,
                     handler=self._find_candidates,
+                ),
+                ToolSpec(
+                    name="find_setups",
+                    description=(
+                        "Find Setup Engine setups in a published run: ready setups by default, "
+                        "filtered by pattern, early zone, extension, setup and readiness scores, "
+                        "distance to pivot, RS-line new high or blue dot and Bollinger squeeze. Pass "
+                        "market to read that market's run; it fails closed rather than read another."
+                    ),
+                    args_model=FindSetupsArgs,
+                    handler=self._find_setups,
                 ),
                 ToolSpec(
                     name="list_presets",
@@ -416,9 +527,23 @@ class MarketCopilotService:
                 ),
                 ToolSpec(
                     name="group_rankings",
-                    description="Get current IBD industry group rankings and biggest rank movers over a configurable period (1w, 1m, 3m, 6m).",
+                    description=(
+                        "Current IBD industry group rankings for one market (default US) and the "
+                        "biggest rank movers over 1w, 1m, 3m or 6m. Ranks compare groups within that "
+                        "market only."
+                    ),
                     args_model=GroupRankingsArgs,
                     handler=self._group_rankings,
+                ),
+                ToolSpec(
+                    name="search_stocks",
+                    description=(
+                        "Find active stocks by ticker or company-name fragment, in one market or all. "
+                        "Ranked by match quality only (exact ticker, ticker prefix, then name), never "
+                        "by score or RS. Use stock_snapshot on a result for the full view."
+                    ),
+                    args_model=SearchStocksArgs,
+                    handler=self._search_stocks,
                 ),
                 ToolSpec(
                     name="stock_lookup",
@@ -472,6 +597,27 @@ class MarketCopilotService:
                     ),
                     args_model=EarningsLookupArgs,
                     handler=self._earnings_lookup,
+                ),
+                ToolSpec(
+                    name="rs_line_summary",
+                    description=(
+                        "Summarize one symbol's RS line against its market's benchmark over a period: "
+                        "price return and range, RS-line change and high, blue-dot dates and the last "
+                        "10 sessions. Reads cached prices only and reports available=false when the "
+                        "cache lacks them."
+                    ),
+                    args_model=RsLineSummaryArgs,
+                    handler=self._rs_line_summary,
+                ),
+                ToolSpec(
+                    name="options_analytics",
+                    description=(
+                        "US-only published options analytics: the command center (max pain, GEX, IV, "
+                        "activity per tracked symbol) or, with symbol, one symbol's detail with strike "
+                        "points and history. stale=true means a newer equity run exists."
+                    ),
+                    args_model=OptionsAnalyticsArgs,
+                    handler=self._options_analytics,
                 ),
                 ToolSpec(
                     name="daily_digest",
@@ -1205,13 +1351,9 @@ class MarketCopilotService:
             else f"published {market} market run" if market is not None
             else "latest published run"
         )
-        run_record = self._run_record(latest_run)
+        run_record = self._market_run_record(latest_run, market)
         scope = {"type": "watchlist" if watchlist_scope is not None else "published_run", "value": scope_label}
         if market is not None:
-            # The selector verified the stored run metadata against this market.
-            run_record["market"] = market
-            run_record["universe_type"] = "market"
-            run_record["pointer_key"] = f"latest_published_market:{market}"
             scope["market"] = market
         next_actions: list[str] = []
         if not symbols:
@@ -1246,6 +1388,76 @@ class MarketCopilotService:
             scope=scope,
             symbols=symbols,
             **requested,
+        )
+
+    def _find_setups(self, args: FindSetupsArgs) -> ToolEnvelope:
+        market = args.market
+        with self._uow_scope() as uow:
+            run = (
+                self._published_candidate_market_run(uow.session, market)
+                if market is not None else resolve_latest_published_run(uow)
+            )
+        if run is None:
+            return self._envelope(
+                "No published feature run is available for setup search.",
+                facts=[],
+                citations=[],
+                next_actions=["Publish a feature run before using find_setups."],
+                freshness=self._freshness(),
+                setups=[],
+            )
+
+        spec = FilterSpec()
+        if args.ready_only:
+            spec.add_boolean("se_setup_ready", True)
+        if args.pattern is not None:
+            spec.add_categorical("se_pattern_primary", (args.pattern,))
+        if args.exclude_extended:
+            spec.add_boolean("se_extended_from_pivot", False)
+        for field_name, value in (
+            ("se_in_early_zone", args.in_early_zone),
+            ("se_rs_line_new_high", args.rs_line_new_high),
+            ("se_rs_line_blue_dot", args.rs_line_blue_dot),
+            ("se_bb_squeeze", args.bb_squeeze),
+        ):
+            if value is not None:
+                spec.add_boolean(field_name, value)
+        spec.add_range("se_setup_score", min_value=args.min_setup_score)
+        spec.add_range("se_readiness_score", min_value=args.min_readiness_score)
+        spec.add_range("se_distance_to_pivot_pct", max_value=args.max_distance_to_pivot_pct)
+        setups = self._find_candidates_for_run(
+            run.id,
+            filter_spec_to_expression(spec),
+            SortSpec(field=args.sort_field, order=SortOrder(args.sort_order)),
+            args.limit,
+            fields=SETUP_FIELDS,
+        )
+
+        scope_label = f"published {market} market run" if market is not None else "latest published run"
+        scope = {"type": "published_run", "value": scope_label}
+        if market is not None:
+            scope["market"] = market
+        return self._envelope(
+            f"Found {len(setups)} setups in {scope_label}.",
+            facts=[
+                self._fact("setup_count", len(setups), "feature_runs", run.as_of_date),
+                self._fact("run_id", run.id, "feature_runs", run.as_of_date),
+            ],
+            citations=[
+                self._citation("feature_run", f"Feature run {run.id}", f"feature_runs:{run.id}", run.as_of_date),
+            ],
+            next_actions=(
+                ["Use explain_symbol with depth='full' for a setup's pivot and pattern evidence."]
+                if setups
+                else ["Relax ready_only, the pattern or the score and pivot bounds."]
+            ),
+            freshness=self._freshness(
+                as_of_date=run.as_of_date,
+                feature_run=run.published_at.isoformat() if run.published_at else None,
+            ),
+            run=self._market_run_record(run, market),
+            scope=scope,
+            setups=setups,
         )
 
     def _list_presets(self, args: ListPresetsArgs) -> ToolEnvelope:
@@ -1877,18 +2089,22 @@ class MarketCopilotService:
         )
 
     def _group_rankings(self, args: GroupRankingsArgs) -> ToolEnvelope:
+        market = args.market or "US"
         with self._session_scope() as db:
             service = get_group_rank_service()
-            rankings = service.get_current_rankings(db, limit=args.limit)
-            movers = service.get_rank_movers(db, period=args.period, limit=min(args.limit, 10))
+            rankings = service.get_current_rankings(db, limit=args.limit, market=market)
+            movers = service.get_rank_movers(
+                db, period=args.period, limit=min(args.limit, 10), market=market
+            )
 
         if not rankings:
             return self._envelope(
-                "No IBD group ranking data is available.",
+                f"No {market} IBD group ranking data is available.",
                 facts=[],
                 citations=[],
-                next_actions=["Run a group ranking calculation before using group_rankings."],
+                next_actions=[f"Run a {market} group ranking calculation before using group_rankings."],
                 freshness=self._freshness(),
+                market=market,
                 rankings=[],
                 movers={"gainers": [], "losers": []},
             )
@@ -1909,25 +2125,70 @@ class MarketCopilotService:
         ]
 
         return self._envelope(
-            f"Top {len(top_rankings)} IBD group rankings as of {ranking_date}. "
+            f"Top {len(top_rankings)} {market} IBD group rankings as of {ranking_date}. "
             f"Showing {args.period} movers ({len(movers.get('gainers', []))} gainers, {len(movers.get('losers', []))} losers).",
             facts=[
+                self._fact("market", market, "ibd_group_ranks", ranking_date),
                 self._fact("ranking_date", str(ranking_date), "ibd_group_ranks"),
                 self._fact("returned_groups", len(rankings), "ibd_group_ranks"),
                 self._fact("top_group", rankings[0]["industry_group"], "ibd_group_ranks", ranking_date),
             ],
-            citations=[self._citation("ibd_group_ranks", "Group Rankings", f"ibd_group_ranks:{ranking_date}", ranking_date)],
+            citations=[
+                self._citation(
+                    "ibd_group_ranks",
+                    f"{market} Group Rankings",
+                    f"ibd_group_ranks:{market}:{ranking_date}",
+                    ranking_date,
+                )
+            ],
             next_actions=[
                 "Use find_candidates with industry_group filter to drill into a top-ranked group.",
                 "Use explain_symbol for the top_symbol in a leading group.",
             ],
             freshness=self._freshness(as_of_date=ranking_date, ibd_group_ranks=ranking_date_str or ""),
+            market=market,
             rankings=top_rankings,
             movers={
                 "period": movers.get("period", args.period),
                 "gainers": movers.get("gainers", []),
                 "losers": movers.get("losers", []),
             },
+        )
+
+    def _search_stocks(self, args: SearchStocksArgs) -> ToolEnvelope:
+        with self._session_scope() as db:
+            rows = StockUniverse.search(db, args.query, market=args.market).limit(args.limit).all()
+
+        matches = [
+            {
+                "symbol": row.symbol,
+                "name": row.name,
+                "market": row.market,
+                "exchange": row.exchange,
+                "sector": row.sector,
+                "industry": row.industry,
+                "market_cap": row.market_cap,
+                "currency": row.currency,
+            }
+            for row in rows
+        ]
+        where = f" in {args.market}" if args.market else ""
+        return self._envelope(
+            f"Found {len(matches)} active stocks matching {args.query!r}{where}.",
+            facts=[self._fact("match_count", len(matches), "stock_universe")],
+            citations=[
+                self._citation("stock_universe", match["symbol"], f"stock_universe:{match['symbol']}")
+                for match in matches[:5]
+            ],
+            next_actions=(
+                ["Use stock_snapshot or explain_symbol with a returned symbol."]
+                if matches
+                else ["Try a shorter ticker or company-name fragment, or omit market."]
+            ),
+            freshness=self._freshness(stock_universe="current"),
+            query=args.query,
+            market=args.market,
+            matches=matches,
         )
 
     def _stock_lookup(self, args: StockLookupArgs) -> ToolEnvelope:
@@ -2280,7 +2541,7 @@ class MarketCopilotService:
 
         with self._session_scope() as db:
             service = DigestService()
-            digest = service.get_daily_digest(db, as_of_date=args.as_of_date)
+            digest = service.get_daily_digest(db, as_of_date=args.as_of_date, profile=args.profile)
 
         digest_date = date.fromisoformat(digest.as_of_date) if digest.as_of_date else None
 
@@ -2308,6 +2569,180 @@ class MarketCopilotService:
                 }.items() if v is not None},
             ),
             digest=digest.model_dump(mode="json"),
+            # Only when requested, so the default response keeps its shape.
+            **({"profile": args.profile} if args.profile is not None else {}),
+        )
+
+    def _rs_line_summary(self, args: RsLineSummaryArgs) -> ToolEnvelope:
+        with self._session_scope() as db:
+            # Read retained market metadata regardless of active status so an inactive
+            # non-US symbol (e.g. 0700.HK) never falls back to US/SPY.
+            raw_market = (
+                db.query(StockUniverse.market)
+                .filter(StockUniverse.symbol == args.symbol)
+                .scalar()
+            )
+        market = str(raw_market or "").strip().upper() or None
+        if market is None:
+            return self._envelope(
+                f"The {args.period} RS line for {args.symbol} is unavailable: the symbol's market "
+                f"could not be established from stock_universe.",
+                facts=[self._fact("available", False, "stock_universe")],
+                citations=[],
+                next_actions=["Use search_stocks to confirm the symbol exists in stock_universe."],
+                freshness=self._freshness(stock_prices=None),
+                available=False,
+                symbol=args.symbol,
+                market=None,
+                benchmark_symbol=None,
+                period=args.period,
+                price=None,
+                rs_line=None,
+                blue_dots={"count": 0, "latest_date": None, "recent_dates": []},
+                recent_points=[],
+            )
+        # Every supported period (3mo..2y) reads the 2y cache, which both Redis and DB serve.
+        cache_period = "2y"
+        stock_df = (self._price_cache or get_price_cache()).get_cached_only(args.symbol, period=cache_period)
+        benchmark_symbol, benchmark_df = self._cached_benchmark(market, cache_period)
+        summary = None
+        if stock_df is not None and not stock_df.empty and benchmark_df is not None:
+            summary = _summarize_rs_line(stock_df["Close"], benchmark_df["Close"], PERIOD_DAYS[args.period])
+
+        identity = {"symbol": args.symbol, "market": market, "benchmark_symbol": benchmark_symbol, "period": args.period}
+        if summary is None:
+            return self._envelope(
+                f"The {args.period} RS line for {args.symbol} is unavailable: the price cache holds no "
+                f"aligned history for it and {benchmark_symbol}.",
+                facts=[self._fact("available", False, "stock_prices")],
+                citations=[],
+                next_actions=[
+                    "Refresh the price cache for this market after the close, then retry.",
+                    "Use stock_snapshot for the stored RS rating.",
+                ],
+                freshness=self._freshness(stock_prices=None),
+                available=False,
+                **identity,
+                price=None,
+                rs_line=None,
+                blue_dots={"count": 0, "latest_date": None, "recent_dates": []},
+                recent_points=[],
+            )
+
+        rs, price, blue = summary["rs_line"], summary["price"], summary["blue_dots"]
+        as_of = date.fromisoformat(summary["as_of_date"])
+        position = "at its period high" if rs["at_period_high"] else f"{-rs['distance_from_high_pct']}% below its period high"
+        return self._envelope(
+            f"{args.symbol} RS line vs {benchmark_symbol} ({args.period}, since {summary['start_date']}): "
+            f"{rs['period_change_pct']:+}%, {position}; price {price['period_return_pct']:+}%; {blue['count']} blue dots.",
+            facts=[
+                self._fact("available", True, "stock_prices", as_of),
+                self._fact("rs_line_period_change_pct", rs["period_change_pct"], "stock_prices", as_of),
+                self._fact("rs_line_at_period_high", rs["at_period_high"], "stock_prices", as_of),
+                self._fact("price_period_return_pct", price["period_return_pct"], "stock_prices", as_of),
+                self._fact("blue_dot_count", blue["count"], "stock_prices", as_of),
+            ],
+            citations=[
+                self._citation("stock_prices", symbol, f"stock_prices:{symbol}", as_of)
+                for symbol in (args.symbol, benchmark_symbol)
+            ],
+            next_actions=["Use explain_symbol with depth='full' to see whether the setup confirms the RS lead."],
+            freshness=self._freshness(as_of_date=as_of, stock_prices=summary["as_of_date"]),
+            available=True,
+            **identity,
+            **summary,
+        )
+
+    def _cached_benchmark(self, market: str, period: str) -> tuple[str, pd.DataFrame | None]:
+        """The first benchmark candidate with cached bars, read from Redis, then the database.
+
+        BenchmarkCacheService.get_benchmark_data fetches from Yahoo when the cache is
+        cold or stale, so only its cache readers run here: an MCP read never fetches.
+        """
+        benchmark = self._benchmark_cache or get_benchmark_cache()
+        candidates = benchmark.get_benchmark_candidates(market)
+        for symbol in candidates:
+            for load in (benchmark.load_benchmark_from_redis, benchmark.load_benchmark_from_database):
+                frame = load(symbol, period, market)
+                if frame is not None and not frame.empty:
+                    return symbol, frame
+        return candidates[0], None
+
+    def _options_analytics(self, args: OptionsAnalyticsArgs) -> ToolEnvelope:
+        """Read the published US options run, as the /options-analytics API does."""
+        mode = "command_center" if args.symbol is None else "symbol"
+        try:
+            with self._session_scope() as db:
+                queries = self._options_queries(db)
+                if args.symbol is None:
+                    run = queries.get_published_command_center("US")
+                    body = (
+                        None if run is None
+                        else OptionsCommandCenterResponse.from_run(run, stale=queries.is_stale(run, "US")).model_dump(mode="json")
+                    )
+                else:
+                    result = queries.get_published_symbol_detail(args.symbol, "US")
+                    body = (
+                        None if result is None
+                        else OptionsSymbolDetailResponse.from_result(
+                            result, stale=queries.is_stale(result.run, "US")
+                        ).model_dump(mode="json")
+                    )
+        except SQLAlchemyError as exc:
+            raise ToolSourceUnavailable(
+                "options_analytics_unavailable", "The options analytics store could not be read."
+            ) from exc
+
+        subject = "the US options command center" if args.symbol is None else f"US options analytics for {args.symbol}"
+        identity = {"mode": mode, "market": "US", **({} if args.symbol is None else {"symbol": args.symbol})}
+        if body is None:
+            return self._envelope(
+                f"No published run holds {subject}.",
+                facts=[self._fact("available", False, "options_analytics_runs")],
+                citations=[],
+                next_actions=[
+                    "Check task_status for daily-us-options-analytics; options analytics cover tracked US symbols only."
+                ],
+                freshness=self._freshness(options_analytics=None),
+                available=False,
+                **identity,
+                **({"command_center": None} if args.symbol is None else {"detail": None}),
+            )
+
+        as_of = date.fromisoformat(body["source_as_of_date"])
+        extra: dict[str, Any]
+        if args.symbol is None:
+            total = len(body["items"])
+            body["items"] = body["items"][: args.limit]
+            extra = {"command_center": body, "total_items": total, "truncated": total > args.limit}
+            count = f"{len(body['items'])} of {total} symbols"
+        else:
+            extra = {"detail": body}
+            count = f"{len(body['strike_points'])} strike points"
+        stale = " It is stale: a newer equity run exists." if body["stale"] else ""
+        return self._envelope(
+            f"Published options run {body['run_id']} ({as_of.isoformat()}) holds {subject}: {count}.{stale}",
+            facts=[
+                self._fact("available", True, "options_analytics_runs", as_of),
+                self._fact("run_id", body["run_id"], "options_analytics_runs", as_of),
+                self._fact("stale", body["stale"], "options_analytics_runs", as_of),
+                self._fact("coverage", body["coverage"], "options_analytics_runs", as_of),
+            ],
+            citations=[
+                self._citation(
+                    "options_analytics_runs", f"Options run {body['run_id']}",
+                    f"options_analytics_runs:{body['run_id']}", as_of,
+                )
+            ],
+            next_actions=(
+                ["Call options_analytics with a symbol for its strike points and history."]
+                if args.symbol is None
+                else ["Use stock_snapshot for the symbol's equity rating."]
+            ),
+            freshness=self._freshness(as_of_date=as_of, options_analytics=body["published_at"]),
+            available=True,
+            **identity,
+            **extra,
         )
 
     def _candidate_expression(
@@ -2371,7 +2806,13 @@ class MarketCopilotService:
         return None
 
     def _find_candidates_for_run(
-        self, run_id: int, expression: FilterExpression, sort: SortSpec, limit: int
+        self,
+        run_id: int,
+        expression: FilterExpression,
+        sort: SortSpec,
+        limit: int,
+        *,
+        fields: frozenset[str] = CANDIDATE_FIELDS,
     ) -> list[dict[str, Any]]:
         with self._uow_scope() as uow:
             page = uow.feature_store.query_run_as_scan_results(
@@ -2380,7 +2821,7 @@ class MarketCopilotService:
                 include_sparklines=False,
                 include_setup_payload=False,
             )
-            return [self._candidate_record(item) for item in page.items]
+            return [self._candidate_record(item, fields) for item in page.items]
 
     def _find_candidates_for_watchlist(
         self, run_id: int, watchlist_id: int, expression: FilterExpression, sort: SortSpec, limit: int
@@ -2616,7 +3057,7 @@ class MarketCopilotService:
     def _last_run(self, task: dict[str, Any]) -> dict[str, Any]:
         return task.get("last_run") or {}
 
-    def _candidate_record(self, item: Any) -> dict[str, Any]:
+    def _candidate_record(self, item: Any, fields: frozenset[str] = CANDIDATE_FIELDS) -> dict[str, Any]:
         """Project one scan result into the flat MCP candidate record.
 
         The record is a projection of ``ScanResultItem`` - the same model the
@@ -2627,7 +3068,7 @@ class MarketCopilotService:
         record = ScanResultItem.from_domain(
             item,
             include_setup_payload=False,
-        ).model_dump(mode="json", include=CANDIDATE_FIELDS)
+        ).model_dump(mode="json", include=fields)
         if record["composite_score"] is not None:
             record["composite_score"] = round(record["composite_score"], 2)
         return record
@@ -2698,6 +3139,14 @@ class MarketCopilotService:
             "published_at": run.published_at.isoformat() if run.published_at else None,
             "completed_at": run.completed_at.isoformat() if run.completed_at else None,
         }
+
+    def _market_run_record(self, run: FeatureRun, market: str | None) -> dict[str, Any]:
+        """The run record, plus its market provenance when an explicit market selected it."""
+        record = self._run_record(run)
+        if market is not None:
+            # _published_candidate_market_run verified the stored metadata against this market.
+            record.update(market=market, universe_type="market", pointer_key=f"latest_published_market:{market}")
+        return record
 
     def _symbol_entry_record(self, entry: Any) -> dict[str, Any]:
         return {

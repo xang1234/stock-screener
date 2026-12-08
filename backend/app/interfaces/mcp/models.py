@@ -131,6 +131,37 @@ class EarningsLookupArgs(BaseModel):
         return normalized
 
 
+class RsLineSummaryArgs(EarningsLookupArgs):
+    """Arguments for rs_line_summary."""
+
+    period: Literal["3mo", "6mo", "1y", "2y"] = "6mo"
+
+
+class OptionsAnalyticsArgs(BaseModel):
+    """Arguments for options_analytics."""
+
+    symbol: str | None = Field(
+        None, min_length=1, max_length=20, description="US ticker for one symbol's detail. Omit for the command center."
+    )
+    limit: int = Field(20, ge=1, le=80, description="Most command-center rows to return.")
+
+    @field_validator("symbol", mode="before")
+    @classmethod
+    def strip_symbol(cls, value: object) -> object:
+        # Stripped before the length check, so "   " fails min_length.
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("symbol")
+    @classmethod
+    def normalize_symbol(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.upper()
+        if not _SYMBOL_RE.match(normalized):
+            raise ValueError("symbol must look like a ticker (A-Z, 0-9, '.', '-')")
+        return normalized
+
+
 class CompareFeatureRunsArgs(BaseModel):
     """Arguments for compare_feature_runs."""
 
@@ -231,6 +262,49 @@ class FindCandidatesArgs(BaseModel):
         return value.strip() if isinstance(value, str) else value
 
 
+# Setup Engine primary patterns; a unit test keeps this equal to default_pattern_detectors().
+SetupPattern = Literal[
+    "vcp",
+    "cup_with_handle",
+    "double_bottom",
+    "three_weeks_tight",
+    "high_tight_flag",
+    "first_pullback",
+    "nr7_inside_day",
+]
+
+# Setup fields the feature-store query sorts in SQL; a unit test keeps each in
+# SORT_FIELDS. se_readiness_score and se_quality_score filter but do not sort.
+SetupSortField = Literal["se_setup_score", "se_distance_to_pivot_pct", "rs_rating", "composite_score"]
+
+
+class FindSetupsArgs(BaseModel):
+    """Arguments for find_setups."""
+
+    market: MarketCode = Field(
+        None,
+        description="Select this market's canonical published run (e.g. US or HK); a missing or invalid "
+        "publication fails closed. Omit for the newest published run of any market.",
+    )
+    ready_only: bool = Field(True, description="Only setups the Setup Engine marks ready.")
+    pattern: Annotated[SetupPattern | None, BeforeValidator(_lowercase)] = Field(
+        None,
+        description="Primary pattern: vcp, cup_with_handle, double_bottom, three_weeks_tight, "
+        "high_tight_flag, first_pullback or nr7_inside_day.",
+    )
+    in_early_zone: bool | None = Field(None, description="Price inside (true) or outside (false) the early entry zone.")
+    exclude_extended: bool = Field(False, description="Drop setups already extended from the pivot.")
+    min_setup_score: float | None = Field(None, ge=0, le=100)
+    min_readiness_score: float | None = Field(None, ge=0, le=100)
+    max_distance_to_pivot_pct: float | None = Field(None, description="Largest distance to the pivot, in percent.")
+    rs_line_new_high: bool | None = None
+    rs_line_blue_dot: bool | None = None
+    bb_squeeze: bool | None = None
+    sort_field: SetupSortField = "se_setup_score"
+    sort_order: Literal["asc", "desc"] = "desc"
+    limit: int = Field(25, ge=1, le=100)
+
+
 class ListPresetsArgs(BaseModel):
     """list_presets takes no arguments."""
 
@@ -297,6 +371,23 @@ class GroupRankingsArgs(BaseModel):
 
     limit: int = Field(20, ge=1, le=197)
     period: Literal["1w", "1m", "3m", "6m"] = "1w"
+    market: MarketCode = Field("US", description="Market whose IBD industry group rankings to return (default US).")
+
+
+class SearchStocksArgs(BaseModel):
+    """Arguments for search_stocks."""
+
+    query: str = Field(..., min_length=1, max_length=50, description="Ticker or company-name fragment.")
+    market: MarketCode = Field(
+        None, description="Optional market filter (e.g. US, HK, JP, DE). Omit to search all markets."
+    )
+    limit: int = Field(10, ge=1, le=50)
+
+    @field_validator("query", mode="before")
+    @classmethod
+    def strip_query(cls, value: object) -> object:
+        # Stripped before the length check, so "   " fails min_length.
+        return value.strip() if isinstance(value, str) else value
 
 
 class StockLookupArgs(BaseModel):
@@ -346,3 +437,6 @@ class DailyDigestArgs(BaseModel):
     """Arguments for daily_digest."""
 
     as_of_date: date | None = None
+    profile: ProfileCode = Field(
+        None, description="Optional strategy profile overlay (default, growth, momentum, risk_off)."
+    )

@@ -264,6 +264,29 @@ def test_hermes_list_presets_call_runs_the_copilot_tool(session_factory, assista
     assert tool_messages[0]["tool_call_id"] == "call_2"
 
 
+@pytest.mark.parametrize(
+    "tool,arguments,check",
+    [
+        ("search_stocks", {"query": "nvidia"}, lambda result: [row["symbol"] for row in result["matches"]] == ["NVDA"]),
+        ("find_setups", {"limit": 2}, lambda result: [row["symbol"] for row in result["setups"]] == ["NVDA", "PANW"]),
+        # The fixture caches no prices, so the summary is unavailable rather than fetched.
+        ("rs_line_summary", {"symbol": "NVDA"}, lambda result: result["available"] is False),
+        # The fixture has no options tables, so the read fails closed.
+        ("options_analytics", {}, lambda result: result["error"]["code"] == "options_analytics_unavailable"),
+    ],
+)
+def test_hermes_routes_each_db_tool_to_the_copilot(session_factory, assistant_settings, tool, arguments, check):
+    service = AssistantGatewayService(app_settings=assistant_settings, session_factory=session_factory)
+
+    _, _, tool_messages, results, _ = service._execute_tool_calls(
+        [{"id": "call_db", "name": f"mcp_stockscreen_market_{tool}", "arguments": arguments}]
+    )
+
+    assert results[0]["tool"] == tool
+    assert check(results[0]["result"])
+    assert tool_messages[0]["tool_call_id"] == "call_db"
+
+
 def test_preview_watchlist_add_classifies_symbols(session_factory, assistant_settings):
     service = AssistantGatewayService(
         app_settings=assistant_settings,

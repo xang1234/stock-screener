@@ -222,6 +222,7 @@ mcp_servers:
         - market_overview
         - compare_feature_runs
         - find_candidates
+        - find_setups
         - list_presets
         - explain_symbol
         - watchlist_snapshot
@@ -229,10 +230,13 @@ mcp_servers:
         - theme_state
         - task_status
         - group_rankings
+        - search_stocks
         - stock_lookup
         - stock_snapshot
         - breadth_snapshot
         - daily_digest
+        - rs_line_summary
+        - options_analytics
       prompts: false
       resources: false
 
