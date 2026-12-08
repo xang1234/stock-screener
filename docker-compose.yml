@@ -133,7 +133,7 @@ services:
     restart: unless-stopped
 
   hermes:
-    image: ${HERMES_IMAGE:-nousresearch/hermes-agent:latest}
+    image: ${HERMES_IMAGE:-nousresearch/hermes-agent:v1.0.0}
     platform: ${HERMES_PLATFORM:-linux/amd64}
     user: "${HERMES_UID:-1000}:${HERMES_GID:-1000}"
     profiles: ["assistant"]
