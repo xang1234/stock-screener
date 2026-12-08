@@ -33,7 +33,8 @@ async def test_review_snapshot_is_generation_scoped(db_session):
     assert payload["generation_id"] == str(seeded["generation"].id)
     assert payload["relationships"][0]["direction"] == "narrower"
     assert payload["mappings"][0]["legacy_theme_cluster_id"] == 42
-    assert payload["pinned_revisions"][0]["development_revision"] == 7
+    assert payload["generation_input_manifest_id"] == str(seeded["manifest"].id)
+    assert "pinned_revisions" not in payload
 
 
 @pytest.mark.asyncio

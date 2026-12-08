@@ -59,6 +59,27 @@ def test_build_snapshot_bundle_seals_immutable_payload_rows(db_session):
         db_session.flush()
 
 
+def test_snapshot_entries_cite_the_manifest_without_copying_it(db_session):
+    seeded = seed_generation(db_session)
+    entries = db_session.scalars(
+        select(ReaderSnapshotEntry).where(
+            ReaderSnapshotEntry.reader_snapshot_bundle_id == seeded["bundle"].id
+        )
+    ).all()
+
+    assert len(entries) == 2
+    for entry in entries:
+        assert entry.payload["generation_input_manifest_id"] == str(
+            seeded["manifest"].id
+        )
+        assert (
+            entry.payload["generation_input_manifest_hash"]
+            == seeded["manifest"].semantic_hash
+        )
+        assert "pinned_revisions" not in entry.payload
+        assert "committed_revision_tuples" not in entry.payload
+
+
 def test_snapshot_rejects_metric_theme_outside_taxonomy(db_session):
     seeded = seed_generation(db_session)
     rogue = EconomicTheme(created_by="test:reader")

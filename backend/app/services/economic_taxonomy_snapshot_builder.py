@@ -582,10 +582,6 @@ def _build_economic_snapshot_payloads(
         "metrics_revision_id": str(metrics.id),
         "metrics_formula_version": metrics.formula_version,
         "metrics_as_of": metrics.as_of.isoformat(),
-        "pinned_revisions": list(manifest.selections or []),
-        "committed_revision_tuples": list(
-            manifest.committed_revision_tuples or []
-        ),
         "relationships": relationship_payloads,
         "mappings": mapping_payloads,
         "redirects": [

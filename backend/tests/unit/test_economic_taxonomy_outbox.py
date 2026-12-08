@@ -19,6 +19,10 @@ from app.models.economic_taxonomy_runtime import (
     TaxonomyProjectionEvent,
 )
 from app.models.theme import ThemeCluster, ThemeConstituent
+from app.services.economic_taxonomy_publication_compatibility import (
+    build_default_compatibility_projections,
+)
+from app.services.economic_taxonomy_publication_contracts import PreparationContext
 from app.services.economic_taxonomy_runtime import (
     EconomicTaxonomyRuntimeService,
     ProjectionPayloadConflict,
@@ -199,6 +203,43 @@ def test_empty_replacement_retracts_only_its_lineage(db_session):
     assert service.supporting_lineages(
         target="legacy", projection_kind="legacy_theme", theme="memory"
     ) == {"b"}
+
+
+def test_deselected_lineage_is_retracted_though_the_parent_never_restaged_it(
+    db_session,
+):
+    service = EconomicTaxonomyRuntimeService(db_session)
+    _old_taxonomy, delivered = _generation(db_session, events=["prepared", "published"])
+    service.apply_projection_event(
+        _stage(service, generation_id=delivered.id), authority_epoch=10, now=NOW
+    )
+    service.apply_replacement(
+        target="legacy",
+        source_lineage="post:already-retracted",
+        projection_kind="legacy_theme",
+        projection_revision=1,
+        payload={"themes": []},
+        origin_representation="economic",
+    )
+    taxonomy, parent = _generation(db_session, events=["prepared", "published"])
+
+    projections = build_default_compatibility_projections(
+        db_session,
+        PreparationContext(
+            manifest_id=parent.generation_input_manifest_id,
+            taxonomy_version_id=taxonomy.id,
+            interpretation_set_id=parent.interpretation_set_id,
+            metrics_revision_id=parent.metrics_revision_id,
+            reader_snapshot_bundle_id=parent.reader_snapshot_bundle_id,
+            expected_parent_generation_id=parent.id,
+            staged_epoch=10,
+            target_mode="economic",
+        ),
+    )
+
+    assert [(row.source_lineage, dict(row.payload)) for row in projections] == [
+        ("post:1", {"themes": [], "theme_details": []})
+    ]
 
 
 def test_legacy_theme_delivery_materializes_and_retracts_legacy_reader_rows(
