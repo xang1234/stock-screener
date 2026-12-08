@@ -11,7 +11,8 @@ class StockPrice(Base):
     __tablename__ = "stock_prices"
 
     id = Column(Integer, primary_key=True, index=True)
-    symbol = Column(String(20), nullable=False, index=True)
+    # uix_symbol_date leads with symbol, so it serves symbol lookups.
+    symbol = Column(String(20), nullable=False)
     date = Column(Date, nullable=False, index=True)
     open = Column(Float)
     high = Column(Float)

@@ -119,6 +119,9 @@ services:
 
   postgres:
     image: postgres:16-alpine
+    # lz4 compresses new TOAST values (large JSON documents) faster and with
+    # less CPU than the default pglz. Values already stored keep their method.
+    command: ["postgres", "-c", "default_toast_compression=lz4"]
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-stockscanner}
       POSTGRES_USER: ${POSTGRES_USER:-stockscanner}

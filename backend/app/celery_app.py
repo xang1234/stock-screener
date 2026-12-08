@@ -100,6 +100,7 @@ celery_app = Celery(
         'app.tasks.task_history_tasks',  # Closes runs no task signal reported
         'app.tasks.factor_returns_tasks',  # Weekly Ken French factor download
         'app.tasks.feature_run_retention_tasks',  # Weekly failed feature run cleanup
+        'app.tasks.social_run_retention_tasks',  # Weekly failed social run cleanup
         'app.interfaces.tasks.feature_store_tasks',  # Daily feature snapshot
         'app.interfaces.tasks.options_analytics_tasks',  # US options follow-on
         'app.interfaces.tasks.cot_tasks',  # Global CFTC positioning refresh
@@ -711,6 +712,14 @@ def _build_cache_warmup_beat_schedule(enabled_markets: list[str]) -> dict:
         'weekly-failed-feature-run-cleanup': {
             'task': 'app.tasks.feature_run_retention_tasks.prune_failed_feature_runs',
             'schedule': crontab(hour=1, minute=50, day_of_week=0),
+        },
+
+        # Weekly deletion of failed social runs, with their snapshots and work
+        # links, a week after they fail. Sunday 1:55 AM ET, after the feature
+        # run cleanup. Published runs stay (scripts/prune_social_runs.py).
+        'weekly-social-run-retention': {
+            'task': 'app.tasks.social_run_retention_tasks.prune_failed_social_runs',
+            'schedule': crontab(hour=1, minute=55, day_of_week=0),
         },
 
         # Weekly refresh of per-market universe weights for RateBudgetPolicy.

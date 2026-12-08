@@ -44,3 +44,18 @@ def test_failed_feature_run_cleanup_runs_sundays_after_the_scan_cleanup():
     assert "app.tasks.feature_run_retention_tasks" in celery_app.conf.include
     celery_app.loader.import_default_modules()
     assert entry["task"] in celery_app.tasks
+
+
+def test_social_run_retention_runs_sundays_after_the_feature_run_cleanup():
+    entry = celery_app.conf.beat_schedule["weekly-social-run-retention"]
+    features = celery_app.conf.beat_schedule["weekly-failed-feature-run-cleanup"]["schedule"]
+
+    assert entry["task"] == "app.tasks.social_run_retention_tasks.prune_failed_social_runs"
+    assert entry["schedule"]._orig_day_of_week == features._orig_day_of_week == 0
+    assert (entry["schedule"]._orig_hour, entry["schedule"]._orig_minute) > (
+        features._orig_hour,
+        features._orig_minute,
+    )
+    assert "app.tasks.social_run_retention_tasks" in celery_app.conf.include
+    celery_app.loader.import_default_modules()
+    assert entry["task"] in celery_app.tasks

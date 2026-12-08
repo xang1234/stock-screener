@@ -72,6 +72,42 @@ def _restore_record(kind, value):
     return value
 
 
+def _collection_reads(db, source_id, provider):
+    """Every successful non-replay read of a source, whatever its run's status."""
+    source_id = str(source_id)
+    progress = SocialSignalRun.application_progress_json
+    outcome = SocialSignalRun.source_outcomes_json
+    observed_at = progress[("observations", source_id, "observed_at")].as_string()
+    reads = db.execute(select(
+        observed_at.label("observed_at"), SocialSignalRun.created_at, SocialSignalRun.id,
+        progress[("observations", source_id, "intent")].as_string().label("intent"),
+        # The observation holds the same cursor next to every post it read.
+        outcome[(source_id, "committed_progress")].as_string().label("cursor"),
+        outcome[(source_id, "history_status")].as_string().label("history_status"),
+    ).where(
+        SocialSignalRun.provider == provider,
+        outcome[(source_id, "read_status")].as_string() == "success",
+        progress[("replay",)].as_string().is_(None),
+    )).all()
+    return [read for read in reads if read.observed_at is not None]
+
+
+def _latest_initial_read(reads):
+    initial = [read for read in reads if read.intent == "initial"]
+    return max(initial, key=lambda read: (read.observed_at, utc(read.created_at), read.id), default=None)
+
+
+def _read_at(read):
+    return utc(datetime.fromisoformat(read.observed_at))
+
+
+def collection_progress_run_ids(db, source_id, provider):
+    """The runs whose reads ``latest_collection_progress`` reports for a source."""
+    reads = _collection_reads(db, source_id, provider)
+    latest = _latest_initial_read(reads)
+    return set() if latest is None else {latest.id, max(reads, key=_read_at).id}
+
+
 class SocialSignalWriter:
     def __init__(self, session_factory, *, clock=None, confirmation_reader_factory=None):
         self.session_factory = session_factory
@@ -550,31 +586,15 @@ class SocialSignalWriter:
                     resolution_policy_version="social-resolution-v1", explanation_json=serialized(resolution)))
 
     def latest_collection_progress(self, source_id, provider):
-        source_id = str(source_id)
-        progress = SocialSignalRun.application_progress_json
-        outcome = SocialSignalRun.source_outcomes_json
-        observed_at = progress[("observations", source_id, "observed_at")].as_string()
         with self.session_factory() as db:
-            reads = db.execute(select(
-                observed_at.label("observed_at"), SocialSignalRun.created_at, SocialSignalRun.id,
-                progress[("observations", source_id, "intent")].as_string().label("intent"),
-                # The observation holds the same cursor next to every post it read.
-                outcome[(source_id, "committed_progress")].as_string().label("cursor"),
-                outcome[(source_id, "history_status")].as_string().label("history_status"),
-            ).where(
-                SocialSignalRun.provider == provider,
-                outcome[(source_id, "read_status")].as_string() == "success",
-                progress[("replay",)].as_string().is_(None),
-            )).all()
-        reads = [read for read in reads if read.observed_at is not None]
-        initial = [read for read in reads if read.intent == "initial"]
-        if not initial:
+            reads = _collection_reads(db, source_id, provider)
+        latest = _latest_initial_read(reads)
+        if latest is None:
             return None
-        latest = max(initial, key=lambda read: (read.observed_at, utc(read.created_at), read.id))
         return SocialCollectionProgress(
             initial_complete=(latest.history_status == "observed_window" or latest.cursor is None),
             cursor=latest.cursor,
-            last_read_at=max(utc(datetime.fromisoformat(read.observed_at)) for read in reads),
+            last_read_at=max(map(_read_at, reads)),
         )
 
     def latest_committed_progress(self, source_id, provider):
