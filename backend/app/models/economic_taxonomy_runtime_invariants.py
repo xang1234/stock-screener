@@ -325,6 +325,16 @@ _CREATE_RUNTIME_TRIGGER_FUNCTIONS = DDL(
       IF TG_OP = 'DELETE' AND current_setting('stockscanner.economic_gc', true) = 'on' THEN
         RETURN OLD;
       END IF;
+      -- to_jsonb, not NEW.<column>: other guarded tables lack the column, and
+      -- PL/pgSQL resolves every field in the condition before evaluating it.
+      IF TG_OP = 'UPDATE'
+         AND TG_TABLE_NAME = 'economic_serving_generations'
+         AND current_setting('stockscanner.economic_gc', true) = 'on'
+         AND to_jsonb(NEW) ->> 'expected_parent_generation_id' IS NULL
+         AND (to_jsonb(NEW) - 'expected_parent_generation_id')
+             = (to_jsonb(OLD) - 'expected_parent_generation_id') THEN
+        RETURN NEW;
+      END IF;
       RAISE EXCEPTION 'runtime_payload_immutable';
     END;
     $$ LANGUAGE plpgsql;
