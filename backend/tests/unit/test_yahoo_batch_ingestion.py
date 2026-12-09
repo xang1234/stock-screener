@@ -1186,6 +1186,43 @@ def test_cleanup_old_price_data_skips_inactive_symbols(monkeypatch):
     db.close()
 
 
+def test_cleanup_old_price_data_deletes_across_batches_by_symbol_and_date(monkeypatch):
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    TestingSessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+
+    import app.tasks.cache_tasks as module
+
+    _patch_cache_tasks_session_factory(monkeypatch, module, TestingSessionLocal)
+
+    cutoff = date.today() - timedelta(days=365)
+    recent = date.today() - timedelta(days=10)
+    db = TestingSessionLocal()
+    db.add(StockUniverse(symbol="AAPL", exchange="NASDAQ", is_active=True,
+                         status=UNIVERSE_STATUS_ACTIVE, status_reason="active"))
+    # One more old row than a 10,000-row batch, plus a recent AAPL bar and an old
+    # MSFT bar on a shared date: only the old AAPL rows may go.
+    old_aapl = [{"symbol": "AAPL", "date": cutoff - timedelta(days=offset), "close": 1.0}
+                for offset in range(1, 10_002)]
+    db.bulk_insert_mappings(StockPrice, old_aapl + [
+        {"symbol": "AAPL", "date": recent, "close": 2.0},
+        {"symbol": "MSFT", "date": cutoff - timedelta(days=1), "close": 3.0},
+    ])
+    db.commit()
+    db.close()
+
+    monkeypatch.setattr(cleanup_old_price_data, "update_state", lambda *args, **kwargs: None)
+    result = cleanup_old_price_data.run(keep_years=1)
+
+    assert result["deleted_rows"] == 10_001
+    db = TestingSessionLocal()
+    assert sorted(db.query(StockPrice.symbol, StockPrice.date).all()) == [
+        ("AAPL", recent),
+        ("MSFT", cutoff - timedelta(days=1)),
+    ]
+    db.close()
+
+
 def test_get_many_reloads_after_close_if_redis_meta_marks_intraday_stale(monkeypatch):
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)

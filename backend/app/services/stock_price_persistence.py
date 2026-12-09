@@ -46,13 +46,12 @@ def persist_stock_price_mappings(
     max_date = max(all_dates)
     existing_pairs: dict[
         tuple[str, date],
-        tuple[int, object, object, object, object, object, object],
+        tuple[object, object, object, object, object, object],
     ] = {}
     for chunk_start in range(0, len(symbols), chunk_size):
         chunk_symbols = symbols[chunk_start:chunk_start + chunk_size]
         rows = (
             db.query(
-                StockPrice.id,
                 StockPrice.symbol,
                 StockPrice.date,
                 StockPrice.adj_close,
@@ -70,7 +69,6 @@ def persist_stock_price_mappings(
             .all()
         )
         for (
-            record_id,
             record_symbol,
             record_date,
             adj_close,
@@ -83,7 +81,6 @@ def persist_stock_price_mappings(
             target_dates = symbol_dates.get(record_symbol)
             if target_dates and record_date in target_dates:
                 existing_pairs[(record_symbol, record_date)] = (
-                    record_id,
                     adj_close,
                     open_,
                     high,
@@ -102,17 +99,16 @@ def persist_stock_price_mappings(
                 rows_to_insert.append(price_row)
                 continue
 
-            existing_id, existing_adj_close, open_, high, low, close, volume = existing
+            existing_adj_close, open_, high, low, close, volume = existing
             if (
                 row_date == latest_dates.get(symbol)
                 or not is_usable_adjusted_close(existing_adj_close)
                 or finite_ohlc_values(open_, high, low, close) is None
             ):
-                price_row["id"] = existing_id
                 rows_to_update.append(price_row)
             elif _heals_same_basis_bar(price_row, open_, high, low, close, volume):
                 rows_to_update.append(
-                    {"id": existing_id, **{key: price_row[key] for key in _HEALED_FIELDS}}
+                    {"symbol": symbol, "date": row_date, **{key: price_row[key] for key in _HEALED_FIELDS}}
                 )
 
     for chunk_start in range(0, len(rows_to_insert), chunk_size):

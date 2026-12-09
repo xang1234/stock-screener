@@ -91,8 +91,22 @@ def test_identical_older_bar_is_not_rewritten():
     assert result == {"inserted": 1, "updated": 0}
 
 
-def test_stock_price_declares_no_index_duplicating_the_unique_constraint():
-    # #426: uix_symbol_date already indexes (symbol, date); no migration
+def test_latest_bar_update_rewrites_only_that_symbol_and_date():
+    db = _session()
+    spy = _row(LATEST_DAY, open_=1.0, high=2.0, low=0.5, close=1.5, adj_close=1.5, volume=1)
+    qqq = _row(LATEST_DAY, open_=9.0, high=9.0, low=9.0, close=9.0, adj_close=9.0, volume=9, symbol="QQQ")
+    persist_stock_price_mappings(db, {"SPY": [spy], "QQQ": [qqq]})
+    db.commit()
+
+    result = _persist(db, [{**spy, "close": 1.7, "adj_close": 1.7}])
+
+    assert result == {"inserted": 0, "updated": 1}
+    assert (_stored(db, LATEST_DAY).close, _stored(db, LATEST_DAY).adj_close) == (1.7, 1.7)
+    assert db.query(StockPrice.close).filter(StockPrice.symbol == "QQQ").scalar() == 9.0
+
+
+def test_stock_price_declares_no_index_duplicating_the_primary_key():
+    # #426: the (symbol, date) primary key already indexes the pair; no migration
     # creates idx_symbol_date, so create_all/autogenerate must not add it.
     assert [index.name for index in StockPrice.__table__.indexes
             if [c.name for c in index.columns] == ["symbol", "date"]] == []

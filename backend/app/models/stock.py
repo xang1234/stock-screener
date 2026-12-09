@@ -1,5 +1,5 @@
 """Stock-related database models"""
-from sqlalchemy import Column, Integer, String, Float, BigInteger, Date, DateTime, Index, UniqueConstraint
+from sqlalchemy import Column, Integer, String, Float, BigInteger, Date, DateTime, Index
 from sqlalchemy.sql import func
 from ..database import Base
 from .types import JsonColumn
@@ -10,10 +10,9 @@ class StockPrice(Base):
 
     __tablename__ = "stock_prices"
 
-    id = Column(Integer, primary_key=True, index=True)
-    # uix_symbol_date leads with symbol, so it serves symbol lookups.
-    symbol = Column(String(20), nullable=False)
-    date = Column(Date, nullable=False, index=True)
+    # The (symbol, date) primary key leads with symbol, so it serves symbol lookups.
+    symbol = Column(String(20), primary_key=True)
+    date = Column(Date, primary_key=True, index=True)
     open = Column(Float)
     high = Column(Float)
     low = Column(Float)
@@ -21,10 +20,6 @@ class StockPrice(Base):
     volume = Column(BigInteger)
     adj_close = Column(Float)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
-
-    __table_args__ = (
-        UniqueConstraint("symbol", "date", name="uix_symbol_date"),
-    )
 
 
 class StockFundamental(Base):

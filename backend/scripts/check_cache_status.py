@@ -45,7 +45,7 @@ try:
 
     for symbol in symbols:
         # Check database
-        count = db.query(func.count(StockPrice.id)).filter(
+        count = db.query(func.count()).select_from(StockPrice).filter(
             StockPrice.symbol == symbol
         ).scalar()
 

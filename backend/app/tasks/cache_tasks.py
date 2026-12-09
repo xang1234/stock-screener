@@ -1580,7 +1580,7 @@ def cleanup_old_price_data(self, keep_years: int = 5):
     """
     from datetime import date, timedelta
 
-    from sqlalchemy import func
+    from sqlalchemy import func, select, tuple_
 
     from ..models.stock import StockPrice
     from ..models.stock_universe import UNIVERSE_STATUS_ACTIVE, StockUniverse
@@ -1602,9 +1602,12 @@ def cleanup_old_price_data(self, keep_years: int = 5):
         active_symbol_subquery = db.query(StockUniverse.symbol).filter(
             StockUniverse.active_filter()
         )
-        delete_count = db.query(func.count(StockPrice.id)).filter(
+        old_active_rows = (
             StockPrice.date < cutoff_date,
             StockPrice.symbol.in_(active_symbol_subquery),
+        )
+        delete_count = db.query(func.count()).select_from(StockPrice).filter(
+            *old_active_rows
         ).scalar() or 0
 
         if delete_count == 0:
@@ -1623,19 +1626,11 @@ def cleanup_old_price_data(self, keep_years: int = 5):
         total_deleted = 0
 
         while True:
-            ids_to_delete = [
-                row[0]
-                for row in db.query(StockPrice.id).filter(
-                    StockPrice.date < cutoff_date,
-                    StockPrice.symbol.in_(active_symbol_subquery),
-                ).limit(batch_size).all()
-            ]
-
-            if not ids_to_delete:
-                break
-
+            batch_keys = select(StockPrice.symbol, StockPrice.date).where(
+                *old_active_rows
+            ).limit(batch_size)
             deleted = db.query(StockPrice).filter(
-                StockPrice.id.in_(ids_to_delete)
+                tuple_(StockPrice.symbol, StockPrice.date).in_(batch_keys)
             ).delete(synchronize_session=False)
 
             if deleted == 0:

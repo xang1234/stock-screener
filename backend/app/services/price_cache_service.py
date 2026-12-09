@@ -1782,9 +1782,9 @@ class PriceCacheService:
                 normalized_dates.append(row_date)
 
             latest_row_date = max(normalized_dates)
-            existing_rows = {
-                record.date: record.id
-                for record in db.query(StockPrice.id, StockPrice.date).filter(
+            existing_dates = {
+                record.date
+                for record in db.query(StockPrice.date).filter(
                     StockPrice.symbol == symbol,
                     StockPrice.date.in_(normalized_dates),
                 ).all()
@@ -1811,11 +1811,9 @@ class PriceCacheService:
                     )
                     if price_dict is None:
                         continue
-                    existing_id = existing_rows.get(row_date)
-                    if existing_id is None:
+                    if row_date not in existing_dates:
                         rows_to_insert.append(price_dict)
                     elif row_date == latest_row_date:
-                        price_dict["id"] = existing_id
                         rows_to_update.append(price_dict)
 
                 except Exception as e:
