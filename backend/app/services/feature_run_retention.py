@@ -3,8 +3,10 @@
 ``stock_feature_daily`` keeps every row of every run (~10k rows of 30-60 kB
 for a US run), so it only grows. ``prune_feature_runs`` deletes runs nothing
 references; ``backfill_compact_table_details`` rewrites rows whose derived
-columns predate ``table_details()`` stripping the screener copy of the setup
-payload, or predate the typed hot columns (20261013_0066).
+columns predate ``table_details()`` stripping the setup payload and screener
+breakdowns, or predate the typed hot columns (20261013_0066);
+``dedupe_setup_details`` drops the screener copy of the setup payload that
+older ``details_json`` rows still carry.
 """
 
 from __future__ import annotations
@@ -18,14 +20,13 @@ from sqlalchemy.orm import Session
 from app.domain.feature_store.models import RunStatus
 from app.infra.db.models.feature_store import (
     SETUP_PAYLOAD_KEYS,
-    SETUP_PAYLOAD_PATHS,
     FeatureRun,
     FeatureRunPointer,
     StockFeatureDaily,
     derived_details_columns,
 )
 from app.infra.db.models.options_analytics import OptionsAnalyticsRun
-from app.infra.db.portability import json_text
+from app.infra.db.portability import json_has, json_text
 from app.models.scan_result import Scan
 
 # A run's publish lane: its pointer key, or its market for runs whose config
@@ -136,36 +137,82 @@ def prune_feature_runs(
 
 
 # Rows written before 20261013_0066, or before table_details() stripped the
-# screener copy of the setup payload.
+# setup payload or the screener breakdowns.
 _STALE_DERIVED_COLUMNS = or_(
     StockFeatureDaily.hot_fields_stored.is_(None),
+    json_has(StockFeatureDaily.table_details_json, ("details",)),
     *(
-        json_text(StockFeatureDaily.table_details_json, (*path, key)).isnot(None)
-        for path in SETUP_PAYLOAD_PATHS
+        json_has(StockFeatureDaily.table_details_json, ("setup_engine", key))
         for key in SETUP_PAYLOAD_KEYS
     ),
 )
+
+# Before ScanResultAssembler kept the setup payload once, at ``setup_engine``,
+# it also left it in the setup_engine screener's own details.
+_SCREENER_SETUP_COPY = ("details", "screeners", "setup_engine", "details", "setup_engine")
+_HAS_SCREENER_SETUP_COPY = json_has(StockFeatureDaily.details_json, _SCREENER_SETUP_COPY)
 
 
 def backfill_compact_table_details(
     session: Session, *, batch_size: int = 500, dry_run: bool = True
 ) -> int:
     """Recompute the derived columns of every row ``_STALE_DERIVED_COLUMNS``
-    flags; return how many rows it rewrote, or would rewrite when ``dry_run``.
+    flags; return how many rows it rewrote, or would rewrite when ``dry_run``."""
+    return _rewrite_in_batches(
+        session,
+        _STALE_DERIVED_COLUMNS,
+        derived_details_columns,
+        batch_size=batch_size,
+        dry_run=dry_run,
+    )
+
+
+def dedupe_setup_details(
+    session: Session, *, batch_size: int = 500, dry_run: bool = True
+) -> int:
+    """Drop the screener copy of the setup payload from every ``details_json``
+    that still has one, promoting it to ``setup_engine`` where that is missing;
+    return how many rows it rewrote, or would rewrite when ``dry_run``."""
+    return _rewrite_in_batches(
+        session,
+        _HAS_SCREENER_SETUP_COPY,
+        _deduped_columns,
+        batch_size=batch_size,
+        dry_run=dry_run,
+    )
+
+
+def _deduped_columns(details: dict) -> dict:
+    screeners = details["details"]["screeners"]
+    screener = screeners["setup_engine"]
+    screener_details = dict(screener["details"])
+    payload = screener_details.pop("setup_engine")
+    deduped = {
+        **details,
+        "details": {
+            **details["details"],
+            "screeners": {**screeners, "setup_engine": {**screener, "details": screener_details}},
+        },
+    }
+    if not isinstance(deduped.get("setup_engine"), dict):
+        deduped["setup_engine"] = payload
+    return {"details_json": deduped, **derived_details_columns(deduped)}
+
+
+def _rewrite_in_batches(session: Session, where, columns, *, batch_size: int, dry_run: bool) -> int:
+    """Set ``columns(details_json)`` on every row ``where`` matches.
 
     Commits after each batch of ``batch_size`` rows, so the rewrite holds no
     long transaction and a rerun resumes where an interrupted one stopped.
     """
     if dry_run:
-        return session.scalar(
-            select(func.count()).select_from(StockFeatureDaily).where(_STALE_DERIVED_COLUMNS)
-        )
+        return session.scalar(select(func.count()).select_from(StockFeatureDaily).where(where))
     key = tuple_(StockFeatureDaily.run_id, StockFeatureDaily.symbol)
     rewritten, after = 0, None
     while True:
         query = select(
             StockFeatureDaily.run_id, StockFeatureDaily.symbol, StockFeatureDaily.details_json
-        ).where(_STALE_DERIVED_COLUMNS)
+        ).where(where)
         if after is not None:
             query = query.where(key > tuple_(*after))
         # Locked until the batch commits: a details_json rewrite in between
@@ -181,7 +228,7 @@ def backfill_compact_table_details(
         session.execute(
             update(StockFeatureDaily),
             [
-                {"run_id": run_id, "symbol": symbol, **derived_details_columns(details)}
+                {"run_id": run_id, "symbol": symbol, **columns(details)}
                 for run_id, symbol, details in rows
             ],
         )

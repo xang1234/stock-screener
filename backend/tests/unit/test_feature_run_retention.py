@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -19,12 +20,14 @@ from app.infra.db.models.feature_store import (
     FeatureRunUniverseSymbol,
     StockFeatureDaily,
     derived_details_columns,
+    table_details,
 )
 from app.infra.db.models.options_analytics import OptionsAnalyticsRun
 from app.models.scan_result import Scan
 from app.services.feature_run_retention import (
     FeatureRunPruneReport,
     backfill_compact_table_details,
+    dedupe_setup_details,
     prune_feature_runs,
 )
 
@@ -288,6 +291,111 @@ def test_backfill_rewrites_rows_written_before_the_strip_or_the_typed_columns(
         assert fresh.scalar(select(func.count()).select_from(StockFeatureDaily)) == 3
 
 
+def test_backfill_compacts_rows_whose_copy_still_has_the_screener_breakdowns(
+    session_factory, session
+):
+    """Rows written before table_details() dropped ``details``, payload or not."""
+    details = _nested_details()
+    session.add(FeatureRun(id=1, as_of_date=date(2026, 1, 1), run_type="daily_snapshot", status="published"))
+    session.flush()
+    session.add(
+        StockFeatureDaily(run_id=1, symbol="AAA", as_of_date=date(2026, 1, 1), details_json=details)
+    )
+    session.flush()
+    session.execute(
+        update(StockFeatureDaily).values(
+            table_details_json={**table_details(details), "details": {"screeners": {}}}
+        )
+    )
+    session.commit()
+
+    assert backfill_compact_table_details(session, dry_run=False) == 1
+
+    with session_factory() as fresh:
+        assert _stored(fresh)["AAA"] == derived_details_columns(details)
+        assert "details" not in _stored(fresh)["AAA"]["table_details_json"]
+
+
+def _details_rows(session) -> dict[str, dict]:
+    return dict(
+        session.execute(
+            select(StockFeatureDaily.symbol, StockFeatureDaily.details_json).order_by(
+                StockFeatureDaily.symbol
+            )
+        ).all()
+    )
+
+
+def test_dedupe_keeps_the_setup_payload_once_and_converges(session_factory, session):
+    legacy = _nested_details()
+    legacy["details"]["screeners"]["setup_engine"]["details"]["reason"] = "kept"
+    deduped = copy.deepcopy(legacy)
+    del deduped["details"]["screeners"]["setup_engine"]["details"]["setup_engine"]
+    session.add(FeatureRun(id=1, as_of_date=date(2026, 1, 1), run_type="daily_snapshot", status="published"))
+    session.flush()
+    for symbol, details in (
+        ("AAA", legacy),
+        # Written without the promoted copy: the screener's is promoted.
+        ("BBB", {key: value for key, value in legacy.items() if key != "setup_engine"}),
+        ("CCC", deduped),
+    ):
+        session.add(
+            StockFeatureDaily(
+                run_id=1, symbol=symbol, as_of_date=date(2026, 1, 1), details_json=details
+            )
+        )
+    session.commit()
+    original = copy.deepcopy(legacy)
+    untouched = session.execute(
+        select(StockFeatureDaily.table_details_json).where(StockFeatureDaily.symbol == "CCC")
+    ).scalar_one()
+
+    assert dedupe_setup_details(session) == 2
+    assert _details_rows(session)["AAA"] == original
+
+    assert dedupe_setup_details(session, batch_size=1, dry_run=False) == 2
+
+    with session_factory() as fresh:
+        assert _details_rows(fresh) == {"AAA": deduped, "BBB": deduped, "CCC": deduped}
+        assert _stored(fresh)["BBB"] == derived_details_columns(deduped)
+        assert _stored(fresh)["CCC"]["table_details_json"] == untouched
+        assert dedupe_setup_details(fresh, dry_run=False) == 0
+
+
+def test_rewrite_statements_compile_for_postgresql(monkeypatch):
+    """Both rewrites run on PostgreSQL in production; SQLite hides dialect errors."""
+    from sqlalchemy.dialects import postgresql
+
+    from app.services import feature_run_retention
+
+    compiled = []
+
+    class Recorder:
+        def execute(self, statement, *_params):
+            compiled.append(str(statement.compile(dialect=postgresql.dialect())))
+            return SimpleNamespace(all=list)
+
+        def scalar(self, statement):
+            compiled.append(str(statement.compile(dialect=postgresql.dialect())))
+            return 0
+
+    for rewrite in (
+        feature_run_retention.backfill_compact_table_details,
+        feature_run_retention.dedupe_setup_details,
+    ):
+        rewrite(Recorder())
+        rewrite(Recorder(), dry_run=False)
+
+    assert len(compiled) == 4
+    assert all("->>" not in statement for statement in compiled)
+    assert all("FOR UPDATE" in statement for statement in compiled[1::2])
+    assert "(stock_feature_daily.table_details_json -> 'details') IS NOT NULL" in compiled[0]
+    assert (
+        "(((((stock_feature_daily.details_json -> 'details') -> 'screeners') -> 'setup_engine')"
+        " -> 'details') -> 'setup_engine') IS NOT NULL"
+    ) in compiled[2]
+
+
 # ── scripts/prune_feature_runs.py ────────────────────────────────────────
 
 
@@ -343,9 +451,14 @@ def test_script_applies_prunes_backfills_and_vacuums(monkeypatch):
         calls.append(("backfill", kwargs))
         return 0
 
+    def dedupe(_session, **kwargs):
+        calls.append(("dedupe", kwargs))
+        return 0
+
     monkeypatch.setattr(script, "SessionLocal", FakeSession)
     monkeypatch.setattr(script, "prune_feature_runs", prune)
     monkeypatch.setattr(script, "backfill_compact_table_details", backfill)
+    monkeypatch.setattr(script, "dedupe_setup_details", dedupe)
     monkeypatch.setattr(
         script,
         "engine",
@@ -353,11 +466,17 @@ def test_script_applies_prunes_backfills_and_vacuums(monkeypatch):
     )
 
     argv = ["--apply", "--keep-published", "30", "--keep-failed-days", "0"]
-    assert script.main([*argv, "--backfill-table-details", "--vacuum-full"]) == 0
+    assert (
+        script.main(
+            [*argv, "--backfill-table-details", "--dedupe-setup-details", "--vacuum-full"]
+        )
+        == 0
+    )
 
     assert calls == [
         ("prune", {"keep_published_per_universe": 30, "keep_failed_days": 0, "dry_run": False}),
         "commit",
+        ("dedupe", {"dry_run": False}),
         ("backfill", {"dry_run": False}),
         "VACUUM FULL ANALYZE stock_feature_daily",
     ]

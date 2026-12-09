@@ -133,7 +133,6 @@ class StockRsSnapshot(Base):
             "AND rs_9m BETWEEN 1 AND 99 AND rs_12m BETWEEN 1 AND 99",
             name="ck_stock_rs_rating_range",
         ),
-        Index("ix_stock_rs_symbol_run", "symbol", "run_id"),
     )
 
 

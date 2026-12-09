@@ -157,13 +157,18 @@ def vcp_num_bases_from_details(d: dict[str, Any]) -> int | None:
     """Read the persisted Minervini VCP base count, or ``None`` when absent.
 
     The scan result assembler stores the detector output under
-    ``details.screeners.minervini.details.full_analysis.vcp.num_bases``. This
-    helper only walks that stored path — it never infers a count from
+    ``details.screeners.minervini.details.full_analysis.vcp.num_bases``;
+    ``table_details()`` drops ``details`` and keeps the count as a top-level
+    ``vcp_num_bases``, read first. This helper only reads those stored
+    values — it never infers a count from
     ``vcp_detected`` nor from the length of any candidate list, and it never
     recomputes the pattern. A missing intermediate object, a non-mapping node,
     or a non-integral ``num_bases`` yields ``None``. A base count is a count, so
     a negative value is rejected as well; zero stays valid.
     """
+    count = _base_count(d.get("vcp_num_bases"))
+    if count is not None:
+        return count
     node: Any = d
     for key in (
         "details",
@@ -177,13 +182,16 @@ def vcp_num_bases_from_details(d: dict[str, Any]) -> int | None:
         if not isinstance(node, dict):
             return None
         node = node.get(key)
+    return _base_count(node)
 
-    if isinstance(node, bool):
+
+def _base_count(value: Any) -> int | None:
+    if isinstance(value, bool):
         return None
-    if isinstance(node, int):
-        count = node
-    elif isinstance(node, float) and node.is_integer():
-        count = int(node)
+    if isinstance(value, int):
+        count = value
+    elif isinstance(value, float) and value.is_integer():
+        count = int(value)
     else:
         return None
     return count if count >= 0 else None

@@ -139,6 +139,18 @@ def json_text(
     return expr.op("->>")(_json_key_literal(path_segments[-1]))
 
 
+def json_has(column: ColumnElement, path_segments: tuple[str, ...]) -> ColumnElement:
+    """True where ``column`` holds a value at the path, JSON null included.
+
+    ``->`` returns SQL NULL only for a missing key, on PostgreSQL JSON/JSONB and
+    SQLite alike, and never serializes the value the way ``->>`` does.
+    """
+    expr = column
+    for segment in path_segments:
+        expr = expr.op("->")(_json_key_literal(segment))
+    return expr.isnot(None)
+
+
 def json_number(
     column: ColumnElement,
     path_segments: tuple[str, ...],

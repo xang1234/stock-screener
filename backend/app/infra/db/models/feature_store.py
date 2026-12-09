@@ -24,7 +24,7 @@ from sqlalchemy.orm import deferred, relationship
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.database import Base
-from app.infra.serialization import convert_numpy_types
+from app.infra.serialization import convert_numpy_types, vcp_num_bases_from_details
 
 
 class FeatureRun(Base):
@@ -116,9 +116,9 @@ class StockFeatureDaily(Base):
     )
     rs_line_new_high_date = Column(Text, nullable=True, index=True)
     details_json = Column(JSON, nullable=True)
-    # details_json minus the setup payload (~6 kB vs ~64 kB a row): what JSON
-    # filters, sorts and table pages read. _store_table_details derives it on
-    # unit-of-work flushes; Core statements and ORM bulk operations skip mapper
+    # details_json minus the setup payload and screener breakdowns
+    # (table_details()): what JSON filters, sorts and table pages read.
+    # _store_table_details derives it on unit-of-work flushes; Core statements and ORM bulk operations skip mapper
     # events, so they must set it via derived_details_columns().
     # NULL on rows written before 20261011_0064; such runs read details_json.
     table_details_json = deferred(
@@ -161,32 +161,22 @@ class StockFeatureDaily(Base):
 
 
 SETUP_PAYLOAD_KEYS = ("explain", "candidates")
-# The scan result assembler stores the setup payload twice: promoted to
-# ``setup_engine``, and in the setup_engine screener's own details.
-SETUP_PAYLOAD_PATHS = (
-    ("setup_engine",),
-    ("details", "screeners", "setup_engine", "details", "setup_engine"),
-)
-
-
-def _without_setup_payload(node, path):
-    """``node`` with the payload keys dropped from the dict at ``path``,
-    copying only the dicts along it."""
-    if not isinstance(node, dict):
-        return node
-    if not path:
-        return {key: value for key, value in node.items() if key not in SETUP_PAYLOAD_KEYS}
-    head, *rest = path
-    if not isinstance(node.get(head), dict):
-        return node
-    return {**node, head: _without_setup_payload(node[head], rest)}
 
 
 def table_details(details):
-    """``details`` without either copy of the setup engine's explain/candidates."""
-    for path in SETUP_PAYLOAD_PATHS:
-        details = _without_setup_payload(details, path)
-    return details
+    """``details`` without the setup engine's explain/candidates or the
+    per-screener ``details`` breakdowns, keeping the one value read from those,
+    the VCP base count, as a top-level ``vcp_num_bases``."""
+    if not isinstance(details, dict):
+        return details
+    compact = {key: value for key, value in details.items() if key != "details"}
+    if isinstance(setup := compact.get("setup_engine"), dict):
+        compact["setup_engine"] = {
+            key: value for key, value in setup.items() if key not in SETUP_PAYLOAD_KEYS
+        }
+    if (num_bases := vcp_num_bases_from_details(details)) is not None:
+        compact["vcp_num_bases"] = num_bases
+    return compact
 
 
 # Hot details keys stored as typed columns of the same name.
@@ -288,8 +278,8 @@ def _store_table_details(_mapper, _connection, target) -> None:
         target.details_json = castable_details(convert_numpy_types(target.details_json))
         for column, value in derived_details_columns(target.details_json).items():
             setattr(target, column, value)
-        # Without a setup payload the copy is the details object itself, so
-        # an in-place edit leaves no history on it; always write it.
+        # The copy shares nested values with the details object, so an
+        # in-place edit of one leaves no history on the copy; always write it.
         flag_modified(target, "table_details_json")
 
 

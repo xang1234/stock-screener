@@ -68,6 +68,26 @@ HOT_FIELD_JSON_SQL = tuple(
 )
 
 
+def _screener_details(setup: dict, vcp_num_bases) -> dict:
+    """``details`` as the scan result assembler nests each screener's output."""
+    return {
+        "screeners": {
+            "setup_engine": {
+                "score": 7.5,
+                "passes": True,
+                "rating": "Buy",
+                "breakdown": {"setup_score": 7.5},
+                "details": {"setup_engine": dict(setup)},
+            },
+            "minervini": {
+                "score": 80.0,
+                "details": {"stage": 2, "full_analysis": {"vcp": {"num_bases": vcp_num_bases}}},
+            },
+        },
+        "data_errors": None,
+    }
+
+
 def _details(symbol: str) -> dict:
     _score, rs, adr, group, sector, beta = ROWS[symbol]
     details = {
@@ -78,6 +98,7 @@ def _details(symbol: str) -> dict:
         "gics_sector": sector,
         "avg_dollar_volume": rs * 1e6,
         "setup_engine": {"setup_score": rs / 10, **SETUP_PAYLOAD},
+        "details": _screener_details({"setup_score": rs / 10, **SETUP_PAYLOAD}, len(symbol)),
     }
     if beta is not None:
         details["beta"] = beta
@@ -178,49 +199,36 @@ def test_inserting_a_row_stores_its_details_without_the_setup_payload(session):
     assert stored == {"rs_rating": 91, "setup_engine": {"setup_score": 7.5}}
 
 
-def _screener_details(setup: dict) -> dict:
-    """``details`` as the scan result assembler nests each screener's output."""
-    return {
-        "screeners": {
-            "setup_engine": {
-                "score": 7.5,
-                "passes": True,
-                "rating": "Buy",
-                "breakdown": {"setup_score": 7.5},
-                "details": {"setup_engine": dict(setup)},
-            },
-            "minervini": {"score": 80.0, "details": {"stage": 2}},
-        },
-        "data_errors": None,
-    }
-
-
-def test_the_screener_copy_of_the_setup_payload_is_stripped_too():
-    """The assembler stores the setup payload twice: promoted to
-    ``setup_engine`` and inside the setup_engine screener's own details."""
+def test_the_stored_copy_drops_the_screener_breakdowns_and_keeps_the_vcp_base_count():
     setup = {"setup_score": 7.5, "pattern_primary": "vcp", **SETUP_PAYLOAD}
     details = {
         "rs_rating": 91,
         "setup_engine": dict(setup),
-        "details": _screener_details(setup),
+        "details": _screener_details(setup, 3),
     }
     original = copy.deepcopy(details)
 
     stored = table_details(details)
 
     assert details == original
-    summary = {"setup_score": 7.5, "pattern_primary": "vcp"}
     assert stored == {
         "rs_rating": 91,
-        "setup_engine": summary,
-        "details": _screener_details(summary),
+        "setup_engine": {"setup_score": 7.5, "pattern_primary": "vcp"},
+        "vcp_num_bases": 3,
     }
+    assert table_details(stored) == stored
+
+
+def test_the_stored_copy_has_no_vcp_base_count_when_none_was_stored():
+    stored = table_details({"rs_rating": 91, "details": _screener_details({}, None)})
+
+    assert stored == {"rs_rating": 91}
 
 
 def test_every_filter_and_sort_field_survives_the_strip():
     details = {
         "setup_engine": dict(SETUP_PAYLOAD),
-        "details": _screener_details(SETUP_PAYLOAD),
+        "details": _screener_details(SETUP_PAYLOAD, 3),
     }
     paths = [b.json_path for b in _FIELD_BINDINGS.values() if b.json_path]
     for value, path in enumerate(paths):
@@ -327,6 +335,7 @@ def test_filtered_sorted_page(session, run_id, sql):
     assert page.total == 3
     assert page.items[0].extended_fields["se_setup_score"] == 8.5
     assert "se_candidates" not in page.items[0].extended_fields
+    assert [item.extended_fields["vcp_num_bases"] for item in page.items] == [3, 4]
     _assert_reads_expected_column(session, sql)
 
 
