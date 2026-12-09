@@ -16,7 +16,7 @@ import math
 
 from sqlalchemy import (
     Boolean, Column, Integer, Float, Text, Date, DateTime, JSON,
-    ForeignKey, Index, event, false, inspect,
+    ForeignKey, Index, cast, event, false, inspect,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.sql import func
@@ -177,6 +177,19 @@ def table_details(details):
     if (num_bases := vcp_num_bases_from_details(details)) is not None:
         compact["vcp_num_bases"] = num_bases
     return compact
+
+
+def table_details_or_legacy(table_details_column, details_column, *, postgres: bool):
+    """Each row's ``table_details_json``, or its ``details_json`` on rows written
+    before 20261011_0064, as one ``json`` value.
+
+    COALESCE reads ``details_column`` only where the copy is NULL. PostgreSQL
+    casts the ``jsonb`` copy to ``json``, a cast that cannot fail; the reverse
+    rejects the ``\\u0000`` escapes ``json`` accepts.
+    """
+    if postgres:
+        table_details_column = cast(table_details_column, JSON)
+    return func.coalesce(table_details_column, details_column)
 
 
 # Hot details keys stored as typed columns of the same name.

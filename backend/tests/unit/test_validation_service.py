@@ -4,12 +4,13 @@ from datetime import UTC, date, datetime, timedelta
 
 import pandas as pd
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, null, update
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import app.services.validation_service as validation_service_module
 from app.database import Base
+from app.domain.feature_store.models import INT_TO_RATING
 from app.infra.db.models.backtest_replay import DEFINITION_VERSION, BacktestReplayPick
 from app.infra.db.models.feature_store import FeatureRun, StockFeatureDaily
 from app.models.market_exposure import MarketExposure
@@ -1035,6 +1036,43 @@ def test_scan_picks_carry_the_action_state_and_setup_pattern_of_their_row(sessio
         (event.symbol, event.attributes["action_state"], event.attributes["setup_pattern"])
         for event in events
     ] == [("NVDA", "extended", "cup_with_handle"), ("AMD", None, None), ("TSLA", None, None)]
+
+
+def test_scan_picks_read_rows_written_before_the_table_copy_the_same_way(session):
+    run = _add_run(session, FIXED_TODAY)
+    full = {
+        "action_state": "extended",
+        "setup_engine": {"pattern_primary": "vcp", "explain": {"why": "x"}, "candidates": [{}]},
+        "details": {"screeners": {"minervini": {"score": 80}}},
+    }
+    for symbol in ("NVDA", "AMD"):
+        _add_universe(session, symbol)
+        _add_pick(session, run, symbol, 90.0, details=full)
+    session.flush()
+    # AMD: written before 20261011_0064, with no table copy.
+    session.execute(
+        update(StockFeatureDaily)
+        .where(StockFeatureDaily.symbol == "AMD")
+        .values(table_details_json=null())
+    )
+    session.commit()
+
+    events, _ = ScanPickValidationSource().collect(
+        session, cutoff_date=FIXED_TODAY, market="US"
+    )
+
+    keys = ("rating", "stage", "ibd_industry_group", "action_state", "setup_pattern")
+    expected = {
+        "rating": INT_TO_RATING[5],
+        "stage": 2,
+        "ibd_industry_group": "Semis",
+        "action_state": "extended",
+        "setup_pattern": "vcp",
+    }
+    assert {event.symbol: {key: event.attributes[key] for key in keys} for event in events} == {
+        "AMD": expected,
+        "NVDA": expected,
+    }
 
 
 def test_each_stage_group_summarizes_its_own_picks_with_the_overlap_rule(session):

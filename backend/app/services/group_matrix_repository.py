@@ -8,6 +8,7 @@ from app.infra.db.models.feature_store import (
     FeatureRunPointer,
     FeatureRunUniverseSymbol,
     StockFeatureDaily,
+    table_details_or_legacy,
 )
 from app.infra.db.portability import is_postgres
 from app.models.industry import IBDIndustryGroup
@@ -31,10 +32,12 @@ def _matrix_detail_columns(*, postgres):
 
     Each column is typed ``JSON`` so it decodes to exactly the value the old
     ``details_json.get(key)`` produced (int stays int, a string stays a
-    string); the payload builder's normalization is unchanged.
+    string); the payload builder's normalization is unchanged. The keys are
+    read from the compact ``table_details_json`` copy, or ``details_json`` on
+    rows written before it.
 
-    ``details_json`` is ``json``, not ``jsonb``, so on PostgreSQL every
-    ``->`` re-parses the whole stored document. ``json_to_record`` parses it
+    That value is ``json``, not ``jsonb``, so on PostgreSQL every ``->``
+    would re-parse the whole document. ``json_to_record`` parses it
     once per row instead. It raises on a non-object, and SQLAlchemy stores a
     Python ``None`` as the JSON scalar ``null``, so anything but an object is
     mapped to SQL NULL first (``json_typeof`` only lexes the first token).
@@ -43,8 +46,10 @@ def _matrix_detail_columns(*, postgres):
     the old ``isinstance(details, dict)`` fallback did. Other dialects (the
     SQLite unit tests) use per-key extraction.
     """
+    details = table_details_or_legacy(
+        StockFeatureDaily.table_details_json, StockFeatureDaily.details_json, postgres=postgres
+    )
     if postgres:
-        details = StockFeatureDaily.details_json
         object_details = case(
             (func.json_typeof(details) == "object", details),
             else_=null(),
@@ -55,7 +60,7 @@ def _matrix_detail_columns(*, postgres):
             .render_derived(name="matrix_details", with_types=True)
         )
         return record, [record.c[key] for key in MATRIX_DETAIL_KEYS]
-    return None, [StockFeatureDaily.details_json[key] for key in MATRIX_DETAIL_KEYS]
+    return None, [details[key] for key in MATRIX_DETAIL_KEYS]
 
 
 def matrix_rows_statement(*, run_id, market, postgres):

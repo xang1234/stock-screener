@@ -22,8 +22,12 @@ from app.domain.markets.market_cycle import CycleState
 from app.domain.markets.symbol_suffixes import market_symbol_suffix_registry
 from app.domain.scanning.opportunity_state.model import ACTION_STATES
 from app.infra.db.models.backtest_replay import DEFINITION_VERSION, BacktestReplayPick
-from app.infra.db.models.feature_store import FeatureRun, StockFeatureDaily
-from app.infra.db.portability import json_text
+from app.infra.db.models.feature_store import (
+    FeatureRun,
+    StockFeatureDaily,
+    table_details_or_legacy,
+)
+from app.infra.db.portability import is_postgres, json_text
 from app.models.market_exposure import MarketExposure
 from app.models.stock_universe import StockUniverse
 from app.models.theme import ThemeAlert, ThemeCluster
@@ -407,6 +411,7 @@ class ScanPickValidationSource:
                 StockFeatureDaily.symbol.label("symbol"),
                 StockFeatureDaily.composite_score.label("composite_score"),
                 StockFeatureDaily.overall_rating.label("overall_rating"),
+                StockFeatureDaily.table_details_json.label("table_details_json"),
                 StockFeatureDaily.details_json.label("details_json"),
                 rank_expr,
             )
@@ -417,8 +422,20 @@ class ScanPickValidationSource:
             .subquery()
         )
 
+        # Coalesced above the rank filter, so only the picks' documents are read.
         query = (
-            db.query(ranked_rows)
+            db.query(
+                ranked_rows.c.run_id,
+                ranked_rows.c.as_of_date,
+                ranked_rows.c.symbol,
+                ranked_rows.c.composite_score,
+                ranked_rows.c.overall_rating,
+                table_details_or_legacy(
+                    ranked_rows.c.table_details_json,
+                    ranked_rows.c.details_json,
+                    postgres=is_postgres(db),
+                ).label("details"),
+            )
             .filter(ranked_rows.c.run_rank <= SCAN_PICK_TOP_N)
             .order_by(
                 ranked_rows.c.as_of_date.desc(),
@@ -431,7 +448,7 @@ class ScanPickValidationSource:
 
         events: list[RawValidationEvent] = []
         for row in query.all():
-            details = row.details_json or {}
+            details = row.details or {}
             setup = details.get("setup_engine")
             events.append(
                 RawValidationEvent(
