@@ -219,7 +219,9 @@ def extract_screener_outputs(details: dict[str, Any]) -> dict[str, "ScreenerOutp
     """Reconstruct screener outputs from a feature store details blob.
 
     The details blob stores the full orchestrator result dict.
-    Screener breakdowns live at details["details"]["screeners"].
+    Screener breakdowns live at details["details"]["screeners"]; the setup
+    engine's payload lives once, at details["setup_engine"], and is put back
+    into that screener's details as the screener returned it.
     Returns empty dict if path is missing (defensive).
     """
     from app.domain.scanning.models import ScreenerOutputDomain
@@ -228,10 +230,19 @@ def extract_screener_outputs(details: dict[str, Any]) -> dict[str, "ScreenerOutp
     if not isinstance(screeners_raw, dict):
         return {}
 
+    setup = details.get("setup_engine")
     outputs: dict[str, ScreenerOutputDomain] = {}
     for name, data in screeners_raw.items():
         if not isinstance(data, dict):
             continue
+        screener_details = data.get("details", {})
+        if (
+            name == "setup_engine"
+            and isinstance(screener_details, dict)
+            and "setup_engine" not in screener_details
+            and isinstance(setup, dict)
+        ):
+            screener_details = {**screener_details, "setup_engine": setup}
         try:
             outputs[name] = ScreenerOutputDomain(
                 screener_name=name,
@@ -239,7 +250,7 @@ def extract_screener_outputs(details: dict[str, Any]) -> dict[str, "ScreenerOutp
                 passes=bool(data.get("passes", False)),
                 rating=data.get("rating", "Pass"),
                 breakdown=data.get("breakdown", {}),
-                details=data.get("details", {}),
+                details=screener_details,
             )
         except (ValueError, TypeError):
             continue

@@ -2,8 +2,11 @@
 
 Dry run by default. Published runs feed validation (up to a year of them) and
 historical lookups, so choose --keep-published against how far back those
-should reach. --backfill-table-details rewrites rows written before the
-setup-payload strip or the typed hot columns. VACUUM FULL holds an exclusive
+should reach. --dedupe-setup-details drops the screener copy of the setup
+payload from details_json rows written before the scan result assembler
+stopped storing it; it runs before --backfill-table-details, which rewrites
+the derived columns of rows written before the setup-payload and screener
+breakdown strip or the typed hot columns. VACUUM FULL holds an exclusive
 lock on stock_feature_daily while it rewrites it, blocking every scan page,
 and needs free disk about the size of the rows that stay.
 """
@@ -24,6 +27,7 @@ from sqlalchemy import text
 from app.database import SessionLocal, engine
 from app.services.feature_run_retention import (
     backfill_compact_table_details,
+    dedupe_setup_details,
     prune_feature_runs,
 )
 
@@ -55,6 +59,11 @@ def main(argv: list[str] | None = None) -> int:
         help="keep failed runs younger than N days (default 7)",
     )
     parser.add_argument(
+        "--dedupe-setup-details",
+        action="store_true",
+        help="drop the screener copy of the setup payload from details_json in batches",
+    )
+    parser.add_argument(
         "--backfill-table-details",
         action="store_true",
         help="rewrite stale table_details_json and typed columns in batches",
@@ -78,6 +87,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.apply:
             session.commit()
         print(json.dumps(asdict(report), indent=2), flush=True)
+        if args.dedupe_setup_details:
+            rows = dedupe_setup_details(session, dry_run=not args.apply)
+            print(f"setup details rows {'rewritten' if args.apply else 'duplicated'}: {rows}", flush=True)
         if args.backfill_table_details:
             rows = backfill_compact_table_details(session, dry_run=not args.apply)
             print(f"table details rows {'rewritten' if args.apply else 'stale'}: {rows}", flush=True)

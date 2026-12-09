@@ -10,6 +10,7 @@ Verifies:
 
 from __future__ import annotations
 
+import copy
 import json
 from typing import Any
 
@@ -29,6 +30,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Session
 
+from app.domain.feature_store.models import extract_screener_outputs
 from app.domain.relative_strength import BALANCED_RS_FORMULA_VERSION
 from app.domain.scanning.ports import CanonicalStockRsSource
 from app.infra.db.repositories.scan_result_repo import _map_orchestrator_result
@@ -193,13 +195,58 @@ class TestOrchestratorPromotion:
         assert result["setup_engine"]["pattern_primary"] == "VCP"
         assert result["setup_engine"]["setup_ready"] is True
 
-    def test_promoted_dict_is_shallow_copy(self):
-        """Promoted dict must not share identity with nested details."""
-        result = _assemble_result({"setup_engine": _make_se_screener_result()})
-        nested = result["details"]["screeners"]["setup_engine"]["details"]["setup_engine"]
-        promoted = result["setup_engine"]
-        assert promoted is not nested, "Promoted dict should be a shallow copy"
-        assert promoted == nested, "Values should be equal"
+    def test_setup_payload_is_stored_once(self):
+        """The screener's details keep everything but the promoted payload."""
+        sr = _make_se_screener_result()
+        sr.details["reason"] = "kept"
+        result = _assemble_result({"setup_engine": sr})
+
+        assert result["setup_engine"] == _SE_PAYLOAD
+        assert result["details"]["screeners"]["setup_engine"] == {
+            "score": sr.score,
+            "passes": sr.passes,
+            "rating": sr.rating,
+            "breakdown": sr.breakdown,
+            "details": {"reason": "kept"},
+        }
+
+    def test_promotion_leaves_the_screener_result_unchanged(self):
+        sr = _make_se_screener_result()
+        before = copy.deepcopy(sr.details)
+
+        result = _assemble_result({"setup_engine": sr})
+        result["setup_engine"]["setup_score"] = -1.0
+
+        assert sr.details == before
+
+    def test_feature_rows_reconstruct_the_screener_output(self):
+        """Explain reads screener outputs back as the screener returned them."""
+        sr = _make_se_screener_result()
+        result = _assemble_result({"setup_engine": sr})
+
+        [output] = extract_screener_outputs(result).values()
+
+        assert output.details == sr.details
+        assert (output.score, output.passes, output.rating, output.breakdown) == (
+            sr.score,
+            sr.passes,
+            sr.rating,
+            sr.breakdown,
+        )
+
+    def test_legacy_rows_with_the_screener_copy_reconstruct_unchanged(self):
+        sr = _make_se_screener_result()
+        legacy = {
+            "setup_engine": dict(_SE_PAYLOAD),
+            "details": {"screeners": {"setup_engine": {"score": 1.0, "details": dict(sr.details)}}},
+        }
+
+        assert extract_screener_outputs(legacy)["setup_engine"].details == sr.details
+
+    def test_no_payload_is_reattached_without_a_promoted_one(self):
+        details = {"details": {"screeners": {"setup_engine": {"details": {"reason": "short"}}}}}
+
+        assert extract_screener_outputs(details)["setup_engine"].details == {"reason": "short"}
 
     def test_promotion_skipped_when_scanner_absent(self):
         result = _assemble_result({"minervini": _make_minervini_screener_result()})

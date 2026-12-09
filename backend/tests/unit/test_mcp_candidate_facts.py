@@ -267,3 +267,37 @@ def test_vcp_num_bases_rejects_a_negative_count(value):
     scan mappers and be handed to MCP clients as a base count.
     """
     assert vcp_num_bases_from_details(_vcp_details(value)) is None
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        pytest.param(3, 3, id="plain-int"),
+        pytest.param(0, 0, id="zero-is-a-value"),
+        pytest.param(5.0, 5, id="integral-float"),
+        pytest.param(True, None, id="bool"),
+        pytest.param(-1, None, id="negative"),
+        pytest.param(2.5, None, id="fractional"),
+        pytest.param("3", None, id="string"),
+    ],
+)
+def test_vcp_num_bases_reads_the_promoted_top_level_count(value, expected):
+    """``table_details()`` keeps the count at the top level; same validation."""
+    assert vcp_num_bases_from_details({"vcp_num_bases": value}) == expected
+
+
+@pytest.mark.parametrize(
+    "top_level,expected",
+    [
+        pytest.param(2, 2, id="valid-top-level-wins"),
+        pytest.param(True, 4, id="bool-falls-back"),
+        pytest.param(-1, 4, id="negative-falls-back"),
+        pytest.param(2.5, 4, id="fractional-falls-back"),
+    ],
+)
+def test_vcp_num_bases_falls_back_to_the_stored_path(top_level, expected):
+    assert vcp_num_bases_from_details({"vcp_num_bases": top_level, **_vcp_details(4)}) == expected
+
+
+def test_vcp_num_bases_reads_the_stored_path_without_a_top_level_count():
+    assert vcp_num_bases_from_details(_vcp_details(4)) == 4

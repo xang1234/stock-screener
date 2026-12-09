@@ -249,7 +249,10 @@ class ScanResultAssembler:
         if output is None or not isinstance(output.details, dict):
             return
         if "setup_engine" in output.details:
-            result["setup_engine"] = dict(output.details["setup_engine"])
+            # Moved, not copied: the payload is the largest part of a result.
+            details = dict(output.details)
+            result["setup_engine"] = dict(details.pop("setup_engine"))
+            result["details"]["screeners"]["setup_engine"]["details"] = details
 
     @staticmethod
     def _promote_canslim_growth(

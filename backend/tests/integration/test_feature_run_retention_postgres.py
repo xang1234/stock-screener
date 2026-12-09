@@ -19,6 +19,7 @@ from app.infra.db.models.feature_store import (
 )
 from app.services.feature_run_retention import (
     backfill_compact_table_details,
+    dedupe_setup_details,
     prune_feature_runs,
 )
 
@@ -35,7 +36,8 @@ def _details() -> dict:
         "setup_engine": {"setup_score": 7.0, **PAYLOAD},
         "details": {
             "screeners": {
-                "setup_engine": {"details": {"setup_engine": {"setup_score": 7.0, **PAYLOAD}}}
+                "setup_engine": {"details": {"setup_engine": {"setup_score": 7.0, **PAYLOAD}}},
+                "minervini": {"details": {"full_analysis": {"vcp": {"num_bases": 2}}}},
             }
         },
     }
@@ -92,10 +94,17 @@ def test_backfill_strips_the_stored_setup_payload_in_batches(db_session):
         .where(StockFeatureDaily.symbol == "AAA")
         .values({column: null() for column in derived_details_columns(None)})
     )
+    # BBB: the copy table_details() wrote before it dropped ``details``.
     db_session.execute(
         update(StockFeatureDaily)
         .where(StockFeatureDaily.symbol == "BBB")
-        .values(table_details_json={**_details(), "setup_engine": {"setup_score": 7.0}})
+        .values(
+            table_details_json={
+                "rs_rating": 90,
+                "setup_engine": {"setup_score": 7.0},
+                "details": {"screeners": {"setup_engine": {"details": {"setup_engine": {}}}}},
+            }
+        )
     )
     db_session.commit()
 
@@ -104,5 +113,31 @@ def test_backfill_strips_the_stored_setup_payload_in_batches(db_session):
     assert backfill_compact_table_details(db_session) == 0
 
     expected = derived_details_columns(_details())
+    assert expected["table_details_json"] == {
+        "rs_rating": 90,
+        "setup_engine": {"setup_score": 7.0},
+        "vcp_num_bases": 2,
+    }
     for row in db_session.scalars(select(StockFeatureDaily)):
         assert {column: getattr(row, column) for column in expected} == expected
+
+
+def test_dedupe_drops_the_screener_setup_copy_in_batches(db_session):
+    _run(db_session, 1, "published", key="latest_published_market:US", as_of_day=1)
+    # BBB: no promoted copy; the screener's is promoted.
+    db_session.execute(
+        update(StockFeatureDaily)
+        .where(StockFeatureDaily.symbol == "BBB")
+        .values(details_json={**_details(), "setup_engine": None})
+    )
+    db_session.commit()
+
+    assert dedupe_setup_details(db_session) == 2
+    assert dedupe_setup_details(db_session, batch_size=1, dry_run=False) == 2
+    assert dedupe_setup_details(db_session) == 0
+
+    expected = _details()
+    del expected["details"]["screeners"]["setup_engine"]["details"]["setup_engine"]
+    for row in db_session.scalars(select(StockFeatureDaily)):
+        assert row.details_json == expected
+        assert row.table_details_json == derived_details_columns(expected)["table_details_json"]
