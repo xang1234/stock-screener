@@ -1,7 +1,7 @@
 from datetime import UTC, date, datetime
 
 import pytest
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, null, update
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -243,6 +243,39 @@ def test_detail_values_keep_json_types_and_documentless_rows_are_listed(db):
     assert loaded["C"]["price_change_1w"] == 1
 
 
+def test_rows_written_before_the_table_copy_read_their_details(db):
+    from app.services.group_matrix_repository import GroupMatrixRepository
+
+    add_run(db, 1, "US", ["A", "B"])
+    # B: written before 20261011_0064, with no table copy.
+    db.execute(
+        update(StockFeatureDaily)
+        .where(StockFeatureDaily.symbol == "B")
+        .values(table_details_json=null())
+    )
+    db.commit()
+
+    loaded = {
+        row["symbol"]: row
+        for row in GroupMatrixRepository().load_rows(db, run_id=1, market="US")
+    }
+
+    keys = ("sector", "price_change_1d", "price_change_1w", "price_change_1m", "rs_rating")
+    expected = {
+        "sector": "Tech",
+        "price_change_1d": 2,
+        "price_change_1w": -1.25,
+        "price_change_1m": 9.5,
+        "rs_rating": 81,
+    }
+    for symbol in ("A", "B"):
+        values = {key: loaded[symbol][key] for key in keys}
+        assert values == expected
+        assert {key: type(value) for key, value in values.items()} == {
+            key: type(value) for key, value in expected.items()
+        }
+
+
 @pytest.mark.parametrize("postgres", [True, False])
 def test_matrix_query_never_selects_whole_details_documents(postgres):
     from sqlalchemy.dialects import postgresql, sqlite
@@ -265,3 +298,8 @@ def test_matrix_query_never_selects_whole_details_documents(postgres):
         assert sql.count("json_to_record(") == 1
         assert "->" not in sql
         assert "LEFT OUTER JOIN json_to_record(CASE WHEN" in sql
+        # The full document only where the row has no compact copy.
+        assert (
+            "coalesce(CAST(stock_feature_daily.table_details_json AS JSON), "
+            "stock_feature_daily.details_json)"
+        ) in sql

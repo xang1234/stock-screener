@@ -27,6 +27,7 @@ from app.models.scan_result import Scan
 from app.services.feature_run_retention import (
     FeatureRunPruneReport,
     backfill_compact_table_details,
+    compact_historical_feature_details,
     dedupe_setup_details,
     prune_feature_runs,
 )
@@ -56,7 +57,7 @@ def session(session_factory):
         yield sess
 
 
-def _run(session, run_id, status, *, key=US, as_of=None, age_days=30, config=None):
+def _run(session, run_id, status, *, key=US, as_of=None, age_days=30, config=None, details=None):
     session.add(
         FeatureRun(
             id=run_id,
@@ -75,7 +76,7 @@ def _run(session, run_id, status, *, key=US, as_of=None, age_days=30, config=Non
                 run_id=run_id,
                 symbol=symbol,
                 as_of_date=date(2026, 1, 1),
-                details_json={"rs_rating": 90},
+                details_json={"rs_rating": 90} if details is None else details,
             )
         )
     session.flush()
@@ -396,6 +397,122 @@ def test_rewrite_statements_compile_for_postgresql(monkeypatch):
     ) in compiled[2]
 
 
+# ── compact_historical_feature_details ───────────────────────────────────
+
+
+def _full_details() -> dict:
+    details = _nested_details()
+    details["details"]["screeners"]["minervini"] = {
+        "details": {"full_analysis": {"vcp": {"num_bases": 2}}}
+    }
+    return details
+
+
+COMPACT = {"rs_rating": 90, "setup_engine": {"setup_score": 7.0}, "vcp_num_bases": 2}
+
+
+def _details_by_run(session, symbol="AAPL") -> dict[int, object]:
+    return dict(
+        session.execute(
+            select(StockFeatureDaily.run_id, StockFeatureDaily.details_json).where(
+                StockFeatureDaily.symbol == symbol
+            )
+        ).all()
+    )
+
+
+def test_compaction_keeps_full_details_where_they_are_still_read(session_factory, session):
+    today = datetime.now(timezone.utc).date()
+    old = today - timedelta(days=60)
+    full = _full_details()
+    statuses = ["published"] * 4 + ["failed", "running", "completed", "quarantined"]
+    for run_id, status in enumerate(statuses, start=1):
+        _run(session, run_id, status, as_of=old + timedelta(days=run_id), details=full)
+    _run(session, 9, "published", as_of=today - timedelta(days=15), details=full)
+    _run(session, 10, "published", as_of=today - timedelta(days=14), details=full)
+    # The HK lane's newest run, however old.
+    _run(session, 11, "published", key=HK, as_of=old, details=full)
+    _run(session, 12, "published", as_of=today, details=full)
+    _reference(session, "pointer", 2)
+    _reference(session, "scan", 3)
+    # Options runs read only top-level keys, which compaction keeps.
+    _reference(session, "options", 4)
+    session.commit()
+
+    assert compact_historical_feature_details(session) == 6
+    assert _details_by_run(session)[1] == full
+
+    assert compact_historical_feature_details(session, batch_size=1, dry_run=False) == 6
+
+    with session_factory() as fresh:
+        compacted = {1, 4, 9}
+        for symbol in ("AAPL", "MSFT"):
+            assert _details_by_run(fresh, symbol) == {
+                run_id: COMPACT if run_id in compacted else full for run_id in range(1, 13)
+            }
+        # The derived columns still describe the same row.
+        assert {
+            column: getattr(row, column)
+            for row in fresh.scalars(select(StockFeatureDaily).where(StockFeatureDaily.run_id == 1))
+            for column in derived_details_columns(None)
+        } == derived_details_columns(full)
+        assert compact_historical_feature_details(fresh, dry_run=False) == 0
+
+
+@pytest.mark.parametrize(
+    ("stored", "compacted"),
+    [
+        (None, None),
+        ([1, 2], [1, 2]),
+        ("text", "text"),
+        ({"details": None}, {}),
+        ({"details": "flat", "rs_rating": 1}, {"rs_rating": 1}),
+        ({"setup_engine": "vcp"}, {"setup_engine": "vcp"}),
+        ({"setup_engine": {"explain": None, "setup_ready": True}}, {"setup_engine": {"setup_ready": True}}),
+        (
+            {"vcp_num_bases": 3, "details": _full_details()["details"]},
+            {"vcp_num_bases": 3, "setup_engine": {"setup_score": 7.0}},
+        ),
+    ],
+)
+def test_compaction_converges_on_any_stored_shape(session_factory, session, stored, compacted):
+    _run(session, 1, "published")
+    _run(session, 2, "published")
+    session.execute(
+        update(StockFeatureDaily).where(StockFeatureDaily.run_id == 1).values(details_json=stored)
+    )
+    session.commit()
+
+    compact_historical_feature_details(session, dry_run=False)
+
+    with session_factory() as fresh:
+        assert _details_by_run(fresh)[1] == compacted
+        assert compact_historical_feature_details(fresh) == 0
+
+
+def test_compaction_keeps_a_setup_payload_stored_only_in_its_screener(session_factory, session):
+    """Rows written before the assembler promoted the payload to ``setup_engine``."""
+    legacy = _full_details()
+    del legacy["setup_engine"]
+    legacy["details"]["screeners"]["setup_engine"]["details"]["setup_engine"]["pattern_primary"] = "vcp"
+    _run(session, 1, "published", details=legacy)
+    _run(session, 2, "published")
+    session.commit()
+
+    assert compact_historical_feature_details(session, dry_run=False) == 2
+
+    with session_factory() as fresh:
+        assert _details_by_run(fresh)[1] == {
+            **COMPACT,
+            "setup_engine": {"setup_score": 7.0, "pattern_primary": "vcp"},
+        }
+
+
+def test_negative_full_details_window_is_refused(session):
+    with pytest.raises(ValueError, match=">= 0"):
+        compact_historical_feature_details(session, keep_full_days=-1)
+
+
 # ── scripts/prune_feature_runs.py ────────────────────────────────────────
 
 
@@ -413,6 +530,8 @@ def _script():
         ["--keep-published", "-1"],
         ["--keep-failed-days", "-3"],
         ["--keep-published", "many"],
+        ["--keep-full-days", "-1"],
+        ["--keep-full-days", "2.5"],
         ["--vacuum-full"],
         ["--dry-run", "--apply"],
     ],
@@ -455,10 +574,15 @@ def test_script_applies_prunes_backfills_and_vacuums(monkeypatch):
         calls.append(("dedupe", kwargs))
         return 0
 
+    def compact(_session, **kwargs):
+        calls.append(("compact", kwargs))
+        return 0
+
     monkeypatch.setattr(script, "SessionLocal", FakeSession)
     monkeypatch.setattr(script, "prune_feature_runs", prune)
     monkeypatch.setattr(script, "backfill_compact_table_details", backfill)
     monkeypatch.setattr(script, "dedupe_setup_details", dedupe)
+    monkeypatch.setattr(script, "compact_historical_feature_details", compact)
     monkeypatch.setattr(
         script,
         "engine",
@@ -468,7 +592,15 @@ def test_script_applies_prunes_backfills_and_vacuums(monkeypatch):
     argv = ["--apply", "--keep-published", "30", "--keep-failed-days", "0"]
     assert (
         script.main(
-            [*argv, "--backfill-table-details", "--dedupe-setup-details", "--vacuum-full"]
+            [
+                *argv,
+                "--backfill-table-details",
+                "--dedupe-setup-details",
+                "--compact-historical-details",
+                "--keep-full-days",
+                "30",
+                "--vacuum-full",
+            ]
         )
         == 0
     )
@@ -478,8 +610,13 @@ def test_script_applies_prunes_backfills_and_vacuums(monkeypatch):
         "commit",
         ("dedupe", {"dry_run": False}),
         ("backfill", {"dry_run": False}),
+        ("compact", {"keep_full_days": 30, "dry_run": False}),
         "VACUUM FULL ANALYZE stock_feature_daily",
     ]
+    calls.clear()
+
+    assert script.main(["--compact-historical-details"]) == 0
+    assert calls[1:] == [("compact", {"keep_full_days": 14, "dry_run": True})]
 
 
 def test_the_weekly_task_deletes_failed_runs_and_keeps_every_published_run(
@@ -498,3 +635,18 @@ def test_the_weekly_task_deletes_failed_runs_and_keeps_every_published_run(
 
     assert (result["failed_run_ids"], result["published_run_ids"]) == ((17,), ())
     assert _run_ids(session) == set(range(1, 17)) | {18}
+
+
+def test_the_weekly_task_compacts_cold_published_runs(monkeypatch, session_factory, session):
+    from app.tasks import feature_run_retention_tasks
+
+    _run(session, 1, "published", details=_full_details())
+    _run(session, 2, "published", details=_full_details())
+    session.commit()
+    monkeypatch.setattr(feature_run_retention_tasks, "SessionLocal", session_factory)
+
+    result = feature_run_retention_tasks.prune_failed_feature_runs()
+
+    assert result["compacted_rows"] == 2
+    # Run 2 is its universe's newest.
+    assert _details_by_run(session) == {1: COMPACT, 2: _full_details()}

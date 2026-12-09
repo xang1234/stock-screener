@@ -99,7 +99,7 @@ celery_app = Celery(
         'app.tasks.static_export_tasks',  # Scheduled static-data bundle export
         'app.tasks.task_history_tasks',  # Closes runs no task signal reported
         'app.tasks.factor_returns_tasks',  # Weekly Ken French factor download
-        'app.tasks.feature_run_retention_tasks',  # Weekly failed feature run cleanup
+        'app.tasks.feature_run_retention_tasks',  # Weekly feature run cleanup and compaction
         'app.tasks.social_run_retention_tasks',  # Weekly failed social run cleanup
         'app.interfaces.tasks.feature_store_tasks',  # Daily feature snapshot
         'app.interfaces.tasks.options_analytics_tasks',  # US options follow-on
@@ -707,8 +707,9 @@ def _build_cache_warmup_beat_schedule(enabled_markets: list[str]) -> dict:
         },
 
         # Weekly deletion of failed feature runs, with their rows, a week after
-        # they fail. Sunday 1:50 AM ET, after the scan cleanup that may release
-        # their last scan references.
+        # they fail, then compaction of cold published runs' details. Sunday
+        # 1:50 AM ET, after the scan cleanup that may release their last scan
+        # references.
         'weekly-failed-feature-run-cleanup': {
             'task': 'app.tasks.feature_run_retention_tasks.prune_failed_feature_runs',
             'schedule': crontab(hour=1, minute=50, day_of_week=0),
