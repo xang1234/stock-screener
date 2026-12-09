@@ -6,7 +6,10 @@ should reach. --dedupe-setup-details drops the screener copy of the setup
 payload from details_json rows written before the scan result assembler
 stopped storing it; it runs before --backfill-table-details, which rewrites
 the derived columns of rows written before the setup-payload and screener
-breakdown strip or the typed hot columns. VACUUM FULL holds an exclusive
+breakdown strip or the typed hot columns. --compact-historical-details then
+cuts details_json down to those table details on published runs older than
+--keep-full-days that are neither their universe's newest nor referenced by a
+pointer or scan; the weekly task does the same. VACUUM FULL holds an exclusive
 lock on stock_feature_daily while it rewrites it, blocking every scan page,
 and needs free disk about the size of the rows that stay.
 """
@@ -27,6 +30,7 @@ from sqlalchemy import text
 from app.database import SessionLocal, engine
 from app.services.feature_run_retention import (
     backfill_compact_table_details,
+    compact_historical_feature_details,
     dedupe_setup_details,
     prune_feature_runs,
 )
@@ -69,6 +73,18 @@ def main(argv: list[str] | None = None) -> int:
         help="rewrite stale table_details_json and typed columns in batches",
     )
     parser.add_argument(
+        "--compact-historical-details",
+        action="store_true",
+        help="cut details_json of cold published runs down to their table details in batches",
+    )
+    parser.add_argument(
+        "--keep-full-days",
+        type=_non_negative_int,
+        default=14,
+        metavar="N",
+        help="keep full details on runs as of the last N days (default 14)",
+    )
+    parser.add_argument(
         "--vacuum-full",
         action="store_true",
         help="run VACUUM FULL ANALYZE stock_feature_daily after --apply",
@@ -93,6 +109,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.backfill_table_details:
             rows = backfill_compact_table_details(session, dry_run=not args.apply)
             print(f"table details rows {'rewritten' if args.apply else 'stale'}: {rows}", flush=True)
+        if args.compact_historical_details:
+            rows = compact_historical_feature_details(
+                session, keep_full_days=args.keep_full_days, dry_run=not args.apply
+            )
+            print(f"historical details rows {'compacted' if args.apply else 'to compact'}: {rows}", flush=True)
 
     if args.vacuum_full:
         with engine.execution_options(isolation_level="AUTOCOMMIT").connect() as connection:
