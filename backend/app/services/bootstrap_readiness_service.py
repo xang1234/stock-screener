@@ -98,7 +98,7 @@ class BootstrapReadinessService:
     def is_pristine_installation(self, db: Session) -> bool:
         persisted_queries = (
             db.query(StockUniverse.id),
-            db.query(StockPrice.id),
+            db.query(StockPrice.symbol),
             db.query(StockFundamental.id),
             db.query(MarketBreadth.id),
             db.query(MarketExposure.id),
@@ -457,7 +457,7 @@ class BootstrapReadinessService:
         market: str | None = None,
     ) -> bool:
         query = (
-            db.query(StockPrice.id)
+            db.query(StockPrice.symbol)
             .join(StockUniverse, StockUniverse.symbol == StockPrice.symbol)
             .filter(StockUniverse.is_active.is_(True))
         )

@@ -28,7 +28,7 @@ print("-" * 80)
 db = SessionLocal()
 try:
     for symbol in test_symbols:
-        count = db.query(func.count(StockPrice.id)).filter(
+        count = db.query(func.count()).select_from(StockPrice).filter(
             StockPrice.symbol == symbol
         ).scalar()
 
@@ -67,7 +67,7 @@ print("-" * 80)
 db = SessionLocal()
 try:
     for symbol in test_symbols:
-        count = db.query(func.count(StockPrice.id)).filter(
+        count = db.query(func.count()).select_from(StockPrice).filter(
             StockPrice.symbol == symbol
         ).scalar()
 
