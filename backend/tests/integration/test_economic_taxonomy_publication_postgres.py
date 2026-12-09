@@ -510,3 +510,65 @@ def test_storage_gc_deletes_only_inside_its_own_transaction(seeded):
                     TaxonomyBenchmarkResult.id == benchmark.id
                 )
             )
+
+
+def test_storage_gc_detaches_kept_generations_from_pruned_parents(seeded):
+    _taxonomy_id, capability_id = seeded
+    coordinator = _coordinator()
+    published = []
+    for _ in range(3):
+        _cutoff, prepared = _prepare(coordinator, capability_id)
+        coordinator.publish_generation(prepared.id, principal=ADMIN)
+        published.append(prepared.id)
+    first, second, third = published
+
+    def rewrite(**values):
+        return (
+            update(ServingGeneration)
+            .where(ServingGeneration.id == third)
+            .values(**values)
+        )
+
+    detach = rewrite(expected_parent_generation_id=None)
+    rejected = (
+        (False, detach),
+        (True, rewrite(expected_parent_generation_id=first)),
+        (True, rewrite(created_by="admin:rewrite")),
+        (True, rewrite(expected_parent_generation_id=None, created_by="admin:rewrite")),
+        (
+            True,
+            update(ServingGenerationEvent)
+            .where(ServingGenerationEvent.serving_generation_id == third)
+            .values(actor="admin:rewrite"),
+        ),
+    )
+    with SessionLocal() as session:
+        for gc_on, statement in rejected:
+            if gc_on:
+                session.execute(text("SET LOCAL stockscanner.economic_gc = 'on'"))
+            with pytest.raises(DBAPIError, match="runtime_payload_immutable"):
+                session.execute(statement)
+            session.rollback()
+        session.execute(text("SET LOCAL stockscanner.economic_gc = 'on'"))
+        assert session.execute(detach).rowcount == 1
+        session.rollback()
+
+    with SessionLocal() as session:
+        report = prune_economic_storage(
+            session, keep_published_generations=2, dry_run=False
+        )
+        session.commit()
+    assert report.deleted["economic_serving_generations"] == 1
+    assert report.detached_parent_links == 1
+
+    rolled_back = coordinator.rollback(principal=ADMIN, reason="after gc")
+    with SessionLocal() as session:
+        parents = dict(
+            session.execute(
+                select(
+                    ServingGeneration.id, ServingGeneration.expected_parent_generation_id
+                )
+            ).all()
+        )
+        assert session.get(TaxonomyAuthority, 1).serving_generation_id == rolled_back.id
+    assert parents == {second: None, third: second, rolled_back.id: third}

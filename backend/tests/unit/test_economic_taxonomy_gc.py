@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -50,25 +51,29 @@ from app.models.economic_taxonomy_runtime import (
 )
 from app.models.stock_universe import StockUniverse
 from app.services.economic_taxonomy_gc import EconomicGcReport, prune_economic_storage
+from app.services.economic_taxonomy_publication_compatibility import (
+    live_ancestor_generation_id,
+)
 
 NOW = datetime(2026, 12, 9, tzinfo=timezone.utc)
 ACTOR = "test:gc"
 
-# The oldest superseded generation (outside keep=2), abandoned a1 and its
-# abandoned child, and one never-referenced interpretation set with its manifest.
+# The oldest superseded generation and serving g3's grandparent g1 (outside
+# keep=2), abandoned a1 and its abandoned child, and one never-referenced
+# interpretation set with its manifest.
 EXPECTED_DELETES = {
     "economic_taxonomy_projection_delivery_events": 1,
     "economic_taxonomy_projection_delivery_attempts": 1,
     "economic_taxonomy_projection_events": 1,
-    "economic_serving_generation_events": 7,
-    "economic_serving_generations": 3,
-    "economic_reader_snapshot_entries": 3,
-    "economic_reader_snapshot_bundles": 3,
-    "economic_theme_metrics": 3,
-    "economic_metrics_revisions": 3,
-    "economic_interpretation_selections": 4,
-    "economic_interpretation_sets": 4,
-    "economic_generation_input_manifests": 4,
+    "economic_serving_generation_events": 10,
+    "economic_serving_generations": 4,
+    "economic_reader_snapshot_entries": 4,
+    "economic_reader_snapshot_bundles": 4,
+    "economic_theme_metrics": 4,
+    "economic_metrics_revisions": 4,
+    "economic_interpretation_selections": 5,
+    "economic_interpretation_sets": 5,
+    "economic_generation_input_manifests": 5,
 }
 GC_MODELS = (
     TaxonomyProjectionDeliveryEvent,
@@ -266,7 +271,7 @@ def _metrics(w, manifest, interpretation):
     return metrics
 
 
-def _generation(w, *events, parent=None, at=NOW):
+def _generation(w, *events, parent=None, at=NOW, mode=None):
     manifest, interpretation = _interpretation(w)
     metrics = _metrics(w, manifest, interpretation)
     bundle = ReaderSnapshotBundle(
@@ -309,7 +314,7 @@ def _generation(w, *events, parent=None, at=NOW):
             sequence_number=number,
             event_type=kind,
             actor=ACTOR,
-            details={},
+            details={"target_mode": mode} if kind == "prepared" and mode else {},
             created_at=at,
         )
         for number, kind in enumerate(events, start=1)
@@ -416,7 +421,7 @@ def history(world):
     w.db.commit()
     return SimpleNamespace(
         db=w.db,
-        kept={g1.id, g2.id, s2.id, g3.id, pending.id, checkpointed.id, social.id},
+        kept={g2.id, s2.id, g3.id, pending.id, checkpointed.id, social.id},
         referenced_projection_generations={checkpointed.id, social.id},
         orphan_set=orphan_set.id,
         loose_set=loose_set.id,
@@ -436,7 +441,9 @@ def test_dry_run_counts_rows_without_deleting(history):
 
     report = prune_economic_storage(history.db, keep_published_generations=2)
 
-    assert report == EconomicGcReport(dry_run=True, deleted=EXPECTED_DELETES)
+    assert report == EconomicGcReport(
+        dry_run=True, deleted=EXPECTED_DELETES, detached_parent_links=1
+    )
     assert _row_counts(history.db) == before
 
 
@@ -513,7 +520,9 @@ def test_prune_script_vacuums_only_pruned_tables(monkeypatch, orphans_only):
     monkeypatch.setattr(
         script,
         "prune_economic_storage",
-        lambda *_a, **_k: EconomicGcReport(dry_run=False, deleted={}),
+        lambda *_a, **_k: EconomicGcReport(
+            dry_run=False, deleted={}, detached_parent_links=0
+        ),
     )
     monkeypatch.setattr(
         script,
@@ -537,3 +546,119 @@ def test_orm_deletes_stay_rejected_after_gc(history):
     db.delete(history.serving)
     with pytest.raises(ImmutableRuntimePayload, match="runtime_payload_immutable"):
         db.flush()
+
+
+def _chain(w, modes=(None,) * 8):
+    """Publish one generation per mode, each the parent of the next; the last serves."""
+    chain = []
+    for hour, mode in enumerate(modes):
+        retired = ("superseded",) if hour < len(modes) - 1 else ()
+        chain.append(
+            _generation(
+                w,
+                "prepared",
+                "published",
+                *retired,
+                parent=chain[-1] if chain else None,
+                at=NOW + timedelta(hours=hour),
+                mode=mode,
+            )
+        )
+    w.db.add(
+        TaxonomyAuthority(
+            id=1,
+            mode="economic",
+            processing_taxonomy_version_id=w.taxonomy.id,
+            serving_generation_id=chain[-1].id,
+            authority_epoch=len(modes),
+            cutover_catch_up_cursor=[],
+        )
+    )
+    w.db.flush()
+    return [generation.id for generation in chain]
+
+
+def _parents(db):
+    return dict(
+        db.execute(
+            select(ServingGeneration.id, ServingGeneration.expected_parent_generation_id)
+        ).all()
+    )
+
+
+def _prune(db, *, dry_run=False):
+    report = prune_economic_storage(db, keep_published_generations=3, dry_run=dry_run)
+    db.commit()
+    return report
+
+
+def test_kept_generations_detach_only_from_pruned_parents(world):
+    g = _chain(world)
+
+    report = _prune(world.db)
+
+    assert report.deleted["economic_serving_generations"] == 5
+    assert report.detached_parent_links == 1
+    assert _parents(world.db) == {g[5]: None, g[6]: g[5], g[7]: g[6]}
+
+
+def test_dry_run_reports_what_apply_does_and_rerun_is_noop(world):
+    g = _chain(world)
+    world.db.commit()
+    before = _parents(world.db)
+
+    planned = _prune(world.db, dry_run=True)
+    assert _parents(world.db) == before
+    applied = _prune(world.db)
+    again = _prune(world.db)
+
+    assert planned == dataclasses.replace(applied, dry_run=True)
+    assert applied.detached_parent_links == 1
+    assert again.detached_parent_links == 0
+    assert set(again.deleted.values()) == {0}
+    assert set(_parents(world.db)) == {g[5], g[6], g[7]}
+
+
+def test_in_flight_generation_keeps_its_parent(world):
+    g = _chain(world)
+    in_flight = _generation(world, "prepared", parent=SimpleNamespace(id=g[1])).id
+
+    _prune(world.db)
+
+    assert _parents(world.db) == {
+        g[1]: None,
+        in_flight: g[1],
+        g[5]: None,
+        g[6]: g[5],
+        g[7]: g[6],
+    }
+
+
+def test_checkpointed_generation_stays_but_its_parent_goes(world):
+    g = _chain(world)
+    world.db.add(
+        ProjectionCheckpoint(
+            target_representation="legacy",
+            source_lineage="post:checkpointed",
+            projection_kind="legacy_theme",
+            last_applied_revision=1,
+            projection_event_id=_projection(world, SimpleNamespace(id=g[2])).id,
+            origin_representation="economic",
+            payload={},
+        )
+    )
+
+    _prune(world.db)
+
+    assert _parents(world.db) == {g[2]: None, g[5]: None, g[6]: g[5], g[7]: g[6]}
+
+
+def test_shadow_generations_keep_their_live_ancestor(world):
+    g = _chain(world, modes=("economic",) * 5 + ("shadow",) * 3)
+    world.db.commit()
+    assert live_ancestor_generation_id(world.db, g[7]) == g[4]
+
+    _prune(world.db)
+
+    assert _parents(world.db) == {g[4]: None, g[5]: g[4], g[6]: g[5], g[7]: g[6]}
+    assert live_ancestor_generation_id(world.db, g[7]) == g[4]

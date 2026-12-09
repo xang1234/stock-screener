@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from sqlalchemy import delete, func, select, text, union
+from sqlalchemy import delete, func, select, text, union, update
 from sqlalchemy.orm import Session
 
 from app.infra.db.models.social_analysis import EconomicSocialAssociationRevision
@@ -31,6 +31,7 @@ from app.models.economic_taxonomy_runtime import (
 class EconomicGcReport:
     dry_run: bool
     deleted: dict[str, int]
+    detached_parent_links: int
 
 
 def prune_economic_storage(
@@ -43,7 +44,8 @@ def prune_economic_storage(
     """Delete, or only count when ``dry_run``, unreachable economic artifacts.
 
     Generations are pruned only when retired (abandoned or superseded) and
-    outside the protected set. Interpretation sets and manifests are pruned
+    outside the protected set. A kept generation whose parent is pruned has
+    its parent link set to NULL. Interpretation sets and manifests are pruned
     whenever nothing kept references them. Parent ids are fixed before the
     first delete, so a writer that references one mid-run fails the
     transaction on its foreign key instead of losing child rows. The caller
@@ -73,6 +75,9 @@ def prune_economic_storage(
     )
     kept = [row for gid, row in generations.items() if gid not in doomed_generations]
     doomed = [generations[gid] for gid in doomed_generations]
+    detached = [
+        row.id for row in kept if row.expected_parent_generation_id in doomed_generations
+    ]
 
     pointer_bundles = set(
         session.scalars(select(ReaderSnapshotPointer.reader_snapshot_bundle_id))
@@ -170,6 +175,13 @@ def prune_economic_storage(
 
     if not dry_run and session.get_bind().dialect.name == "postgresql":
         session.execute(text("SET LOCAL stockscanner.economic_gc = 'on'"))
+    if not dry_run and detached:
+        session.execute(
+            update(ServingGeneration)
+            .where(ServingGeneration.id.in_(detached))
+            .values(expected_parent_generation_id=None)
+            .execution_options(synchronize_session=False)
+        )
     # ponytail: every delete shares one transaction; commit per batch of
     # interpretation sets if WAL growth or lock time hurts on large runs.
     deleted = {}
@@ -185,7 +197,9 @@ def prune_economic_storage(
                 .execution_options(synchronize_session=False)
             ).rowcount
         deleted[model.__tablename__] = int(count)
-    return EconomicGcReport(dry_run=dry_run, deleted=deleted)
+    return EconomicGcReport(
+        dry_run=dry_run, deleted=deleted, detached_parent_links=len(detached)
+    )
 
 
 def _unprotected_generations(
@@ -214,8 +228,19 @@ def _unprotected_generations(
             TaxonomyProjectionEvent.id.in_(referenced_projection_events)
         )
     )
+    # live_ancestor_generation_id walks from a shadow generation to its parent.
+    shadow = set(
+        session.scalars(
+            select(ServingGenerationEvent.serving_generation_id).where(
+                ServingGenerationEvent.event_type == "prepared",
+                ServingGenerationEvent.details["target_mode"].as_string() == "shadow",
+            )
+        )
+    )
+    unretired = generations.keys() - retired
     pending = [
-        *(generations.keys() - retired),
+        *unretired,
+        *(generations[gid].expected_parent_generation_id for gid in unretired),
         *newest_published,
         *projected,
         *session.scalars(select(ReaderSnapshotPointer.serving_generation_id)),
@@ -226,5 +251,6 @@ def _unprotected_generations(
         generation_id = pending.pop()
         if generation_id in generations and generation_id not in protected:
             protected.add(generation_id)
-            pending.append(generations[generation_id].expected_parent_generation_id)
+            if generation_id in shadow:
+                pending.append(generations[generation_id].expected_parent_generation_id)
     return generations.keys() - protected
