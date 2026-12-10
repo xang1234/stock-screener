@@ -86,10 +86,27 @@ services:
       resources:
         limits:
           cpus: '0.5'
-          # No maxmemory: the DB2 price cache grows with the enabled markets
-          # (1.05 GiB measured on a live install). Hitting this limit kills the
-          # broker and stalls every worker; 2G leaves room for the AOF rewrite.
+          # The broker has no maxmemory: hitting this limit kills it and stalls
+          # every worker. The cache moved to redis-cache, but the AOF keeps the
+          # DB2 keys written before the split until their 7-day TTL ends, and
+          # the AOF rewrite forks on top of them.
           memory: 2G
+        reservations:
+          memory: 64M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  redis-cache:
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          # Above REDIS_CACHE_MAXMEMORY (1gb) so Redis evicts before the kernel
+          # kills it: reply buffers and allocator overhead sit on top.
+          memory: 1536M
         reservations:
           memory: 64M
     logging:

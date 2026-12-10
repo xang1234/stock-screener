@@ -4,6 +4,11 @@ Shared Redis Connection Pool for all cache services.
 Provides a singleton connection pool that all cache services share,
 reducing connection overhead and preventing connection exhaustion.
 
+Both pools serve CACHE_REDIS_DB on REDIS_CACHE_HOST/REDIS_CACHE_PORT, which
+default to the broker's REDIS_HOST/REDIS_PORT. Locks, leases, heartbeats and
+rate budgets live beside the cache, so read them through this module, never
+through REDIS_HOST.
+
 Benefits:
 - Single pool with max_connections limit (default: 10)
 - Automatic connection reuse across services
@@ -32,6 +37,13 @@ _pool: Optional[ConnectionPool] = None
 _bulk_pool: Optional[ConnectionPool] = None
 _shared_pool_disabled_logged = False
 _bulk_pool_disabled_logged = False
+
+
+def _cache_address() -> tuple[str, int]:
+    return (
+        settings.redis_cache_host or settings.redis_host,
+        settings.redis_cache_port or settings.redis_port,
+    )
 
 
 def is_redis_enabled() -> bool:
@@ -83,10 +95,11 @@ def get_redis_pool() -> Optional[ConnectionPool]:
         _log_disabled_once(bulk=False)
         return None
 
+    host, port = _cache_address()
     try:
         _pool = ConnectionPool(
-            host=settings.redis_host,
-            port=settings.redis_port,
+            host=host,
+            port=port,
             db=settings.cache_redis_db,  # DB 2 for cache
             max_connections=10,
             socket_connect_timeout=2,
@@ -100,7 +113,7 @@ def get_redis_pool() -> Optional[ConnectionPool]:
 
         logger.info(
             f"Redis connection pool initialized: "
-            f"{settings.redis_host}:{settings.redis_port}/db{settings.cache_redis_db} "
+            f"{host}:{port}/db{settings.cache_redis_db} "
             f"(max_connections=10)"
         )
         return _pool
@@ -132,9 +145,10 @@ def get_bulk_redis_pool() -> Optional[ConnectionPool]:
 
     try:
         bulk_timeout = getattr(settings, 'redis_bulk_socket_timeout', 30)
+        host, port = _cache_address()
         _bulk_pool = ConnectionPool(
-            host=settings.redis_host,
-            port=settings.redis_port,
+            host=host,
+            port=port,
             db=settings.cache_redis_db,
             max_connections=5,
             socket_connect_timeout=5,
@@ -147,7 +161,7 @@ def get_bulk_redis_pool() -> Optional[ConnectionPool]:
 
         logger.info(
             f"Redis bulk connection pool initialized: "
-            f"{settings.redis_host}:{settings.redis_port}/db{settings.cache_redis_db} "
+            f"{host}:{port}/db{settings.cache_redis_db} "
             f"(max_connections=5, socket_timeout={bulk_timeout}s)"
         )
         return _bulk_pool

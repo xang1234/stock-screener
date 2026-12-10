@@ -13,6 +13,7 @@ x-app-env: &app-env
   MARKET_DATA_SOURCE_MODE: ${MARKET_DATA_SOURCE_MODE:-github_first}
   REDIS_HOST: redis
   REDIS_PORT: "6379"
+  REDIS_CACHE_HOST: ${REDIS_CACHE_HOST:-redis-cache}
   CELERY_BROKER_URL: redis://redis:6379/0
   CELERY_RESULT_BACKEND: redis://redis:6379/1
   API_HOST: 0.0.0.0
@@ -100,6 +101,8 @@ x-worker-common: &worker-common
       condition: service_healthy
     redis:
       condition: service_healthy
+    redis-cache:
+      condition: service_healthy
   stop_grace_period: 30s
   restart: unless-stopped
 
@@ -115,6 +118,32 @@ services:
       timeout: 5s
       retries: 24
       start_period: 120s
+    restart: unless-stopped
+
+  # Rebuildable cache (CACHE_REDIS_DB): price frames, fundamentals, and the
+  # short-lived locks, leases and heartbeats kept beside them. It persists
+  # nothing and evicts at maxmemory, so cache growth never reaches the AOF
+  # broker above. A cold start refills from PostgreSQL.
+  redis-cache:
+    image: redis:7-alpine
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      # Four markets' SSCF2 frames plus fundamentals: ~0.46 GiB, estimated by
+      # re-encoding live frames (2026-12-10). A bulk read's reply buffer also
+      # counts toward the cap.
+      - ${REDIS_CACHE_MAXMEMORY:-1gb}
+      - --maxmemory-policy
+      - allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
     restart: unless-stopped
 
   postgres:
@@ -203,6 +232,8 @@ services:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/readyz"]

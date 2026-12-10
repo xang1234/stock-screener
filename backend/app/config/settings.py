@@ -425,6 +425,9 @@ class Settings(BaseSettings):
 
     # Cache Configuration
     cache_redis_db: int = 2  # Separate DB for cache data
+    # Redis serving cache_redis_db; unset falls back to redis_host/redis_port.
+    redis_cache_host: str | None = None
+    redis_cache_port: int | None = None
     cache_ttl_seconds: int = 604800  # 7 days (fundamentals change slowly)
     cache_warmup_enabled: bool = True  # Enable automatic cache warming
     refresh_skip_hours: float = 4.0  # Skip symbols refreshed within this many hours (auto mode)

@@ -127,6 +127,31 @@ def test_probe_reads_the_heartbeat_the_worker_writes(monkeypatch, capsys):
     assert "connection refused" in capsys.readouterr().err
 
 
+def test_probe_reads_the_cache_redis_the_heartbeat_goes_to(monkeypatch):
+    spec = importlib.util.spec_from_file_location("worker_healthcheck", PROBE)
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    connected = []
+
+    def redis(**kwargs):
+        connected.append((kwargs["host"], kwargs["port"], kwargs["db"]))
+        return _Redis()
+
+    monkeypatch.setattr(probe, "Redis", redis)
+    monkeypatch.setenv("WORKER_NODE_NAME", "general")
+    monkeypatch.setenv("REDIS_HOST", "redis")
+    monkeypatch.setenv("REDIS_PORT", "6379")
+    monkeypatch.delenv("CACHE_REDIS_DB", raising=False)
+    monkeypatch.delenv("REDIS_CACHE_HOST", raising=False)
+    monkeypatch.delenv("REDIS_CACHE_PORT", raising=False)
+    probe.main()
+    monkeypatch.setenv("REDIS_CACHE_HOST", "redis-cache")
+    monkeypatch.setenv("REDIS_CACHE_PORT", "6380")
+    probe.main()
+
+    assert connected == [("redis", 6379, 2), ("redis-cache", 6380, 2)]
+
+
 def test_probe_imports_no_application_code():
     code = (
         "import runpy, sys; runpy.run_path(sys.argv[1]); "
@@ -136,13 +161,49 @@ def test_probe_imports_no_application_code():
     assert result.stdout.strip() == "[]"
 
 
+def _mebibytes(size: str) -> float:
+    """Compose (``1536M``, ``2G``) or redis (``1gb``, ``512mb``) sizes."""
+    number, unit = re.fullmatch(r"(\d+(?:\.\d+)?)([mg])b?", size.strip().lower()).groups()
+    return float(number) * {"m": 1, "g": 1024}[unit]
+
+
 def test_prod_redis_limit_holds_the_price_cache():
-    # Redis runs without maxmemory, so a limit below its data set gets the
-    # broker OOM-killed and every worker loses its queues. A live install held
-    # 1.05 GiB (DB2 price cache) on 2026-12-05; the AOF rewrite forks on top.
+    # The broker runs without maxmemory, so a limit below its data set gets it
+    # OOM-killed and every worker loses its queues. An install upgraded to the
+    # split still loads ~1 GiB of pre-split DB2 keys from its AOF until their
+    # 7-day TTL ends; the AOF rewrite forks on top.
     limit = PROD["services"]["redis"]["deploy"]["resources"]["limits"]["memory"]
-    mebibytes = float(limit[:-1]) * {"M": 1, "G": 1024}[limit[-1].upper()]
-    assert mebibytes >= 2048, f"redis memory limit {limit} is below the measured cache"
+    assert _mebibytes(limit) >= 2048, f"redis memory limit {limit} is below the pre-split cache"
+
+
+def _app_services() -> dict[str, dict]:
+    """Every service that runs application code, so reads redis_pool's cache Redis."""
+    exposure = yaml.safe_load((ROOT / "docker-compose.exposure.yml").read_text(encoding="utf-8"))
+    # The overlay's backend/celery-beat entries are partial; the base defines them.
+    services = {**exposure["services"], **BASE["services"]}
+    return {name: service for name, service in services.items() if "REDIS_HOST" in (service.get("environment") or {})}
+
+
+def test_every_app_process_shares_one_cache_redis():
+    """Locks, heartbeats and RateBudgetPolicy keys live in the cache Redis, so a
+    process pointed elsewhere would neither see nor honour them."""
+    services = _app_services()
+    assert {"backend", "celery-general", "celery-exposure-research"} <= set(services)
+    for name, service in services.items():
+        assert service["environment"]["REDIS_CACHE_HOST"] == "${REDIS_CACHE_HOST:-redis-cache}", name
+    for name in ("backend", "celery-general", "celery-datafetch", "celery-exposure-research"):
+        assert "redis-cache" in services[name]["depends_on"], name
+
+
+def test_cache_redis_persists_nothing_and_evicts_before_its_prod_limit():
+    command = BASE["services"]["redis-cache"]["command"]
+    flags = dict(zip(command[1::2], command[2::2]))
+    assert flags["--save"] == "" and flags["--appendonly"] == "no"
+    assert flags["--maxmemory-policy"] == "allkeys-lru"
+    maxmemory = re.fullmatch(r"\$\{REDIS_CACHE_MAXMEMORY:-(\w+)\}", flags["--maxmemory"]).group(1)
+    limit = PROD["services"]["redis-cache"]["deploy"]["resources"]["limits"]["memory"]
+    # Reply buffers and allocator overhead sit above maxmemory.
+    assert _mebibytes(limit) >= 1.25 * _mebibytes(maxmemory), (limit, maxmemory)
 
 
 def test_pipeline_workers_get_at_least_one_cpu():

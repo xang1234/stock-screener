@@ -21,9 +21,10 @@ MAX_AGE_SECONDS = 180  # three missed beats
 def main() -> int:
     try:
         node = f"{os.environ['WORKER_NODE_NAME']}@{socket.gethostname()}"
+        # The same address app.services.redis_pool writes the heartbeat to.
         client = Redis(
-            host=os.environ.get("REDIS_HOST", "localhost"),
-            port=int(os.environ.get("REDIS_PORT", "6379")),
+            host=os.environ.get("REDIS_CACHE_HOST") or os.environ.get("REDIS_HOST", "localhost"),
+            port=int(os.environ.get("REDIS_CACHE_PORT") or os.environ.get("REDIS_PORT", "6379")),
             db=int(os.environ.get("CACHE_REDIS_DB", "2")),
             socket_timeout=5,
         )
