@@ -221,3 +221,22 @@ def test_true_range_takes_high_minus_low_on_the_first_bar():
     tr = technicals.true_range_from_ohlc(frame)
     assert tr.iloc[0] == frame["High"].iloc[0] - frame["Low"].iloc[0]
     assert tr.index.equals(frame.index)
+
+
+def test_true_range_skips_missing_previous_close_for_nullable_columns():
+    index = pd.bdate_range("2025-01-02", periods=3)
+    frame = pd.DataFrame(
+        {
+            "High": pd.Series([11.0, 12.0, 13.0], index=index, dtype="Float64"),
+            "Low": pd.Series([9.0, 10.0, 11.0], index=index, dtype="Float64"),
+            "Close": pd.Series([10.0, 11.0, 12.0], index=index, dtype="Float64"),
+        }
+    )
+
+    tr = technicals.true_range_from_ohlc(frame)
+    assert tr.index.equals(index)
+    np.testing.assert_allclose(tr.to_numpy(), [2.0, 2.0, 2.0])
+
+    atr = technicals.average_true_range(frame, period=2, method="sma")
+    assert pd.isna(atr.iloc[0])
+    np.testing.assert_allclose(atr.iloc[1:].to_numpy(), [2.0, 2.0])

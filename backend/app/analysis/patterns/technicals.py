@@ -198,12 +198,30 @@ def true_range(
     """Compute True Range from high/low and previous close.
 
     ``fmax`` skips NaN like a row-wise ``max``, so the first bar (no previous
-    close) takes ``high - low``.
+    close) takes ``high - low``. Converting aligned operands to float arrays
+    ensures nullable ``Float64`` inputs map ``pd.NA`` to ``np.nan`` rather than
+    propagating the missing mask.
     """
-    return np.fmax(
-        np.fmax(high - low, (high - previous_close).abs()),
-        (low - previous_close).abs(),
+    if high.index.equals(low.index) and high.index.equals(previous_close.index):
+        h = high.to_numpy(dtype=float, na_value=np.nan)
+        l = low.to_numpy(dtype=float, na_value=np.nan)
+        pc = previous_close.to_numpy(dtype=float, na_value=np.nan)
+        out = np.fmax(np.fmax(h - l, np.abs(h - pc)), np.abs(l - pc))
+        return pd.Series(out, index=high.index)
+    high_low = high - low
+    high_prev = (high - previous_close).abs()
+    low_prev = (low - previous_close).abs()
+    high_low, high_prev = high_low.align(high_prev)
+    high_low, low_prev = high_low.align(low_prev)
+    high_prev = high_prev.reindex(high_low.index)
+    out = np.fmax(
+        np.fmax(
+            high_low.to_numpy(dtype=float, na_value=np.nan),
+            high_prev.to_numpy(dtype=float, na_value=np.nan),
+        ),
+        low_prev.to_numpy(dtype=float, na_value=np.nan),
     )
+    return pd.Series(out, index=high_low.index)
 
 
 def true_range_from_ohlc(

@@ -175,7 +175,7 @@ def prepare_feature_frame(
     frame = prices.loc[:, _REQUIRED_PRICE_COLUMNS].copy()
     frame.index = _normalized_session_index(frame.index)
     frame = frame.sort_index()
-    frame = frame.apply(pd.to_numeric, errors="coerce")
+    frame = frame.apply(pd.to_numeric, errors="coerce").astype(float)
 
     raw_close = frame["Close"].where(frame["Close"] > 0)
     adjusted_close = frame["Adj Close"].where(frame["Adj Close"] > 0)

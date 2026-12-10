@@ -2849,3 +2849,79 @@ def test_conditional_invalidation_sends_digests_and_spares_changed_keys(session_
     assert cleared == 1
     assert real_redis.get("price:AAPL:recent") is None
     assert real_redis.get("price:MSFT:recent") is not None
+
+
+def test_stale_db_warm_cannot_clobber_concurrent_refresh_or_certify_partial_frame(
+    session_factory, monkeypatch
+):
+    _pin_service_clock(monkeypatch, 2026, 7, 3, 21, 0)
+    last_day = date(2026, 7, 3)
+    partial_df = _session_bars(last_day, 260, close_base=100.0)
+    partial_df.iloc[-1, partial_df.columns.get_loc("Close")] = 105.0
+    partial_df.iloc[-1, partial_df.columns.get_loc("Adj Close")] = 105.0
+    final_df = _session_bars(last_day, 260, close_base=100.0)
+    final_df.iloc[-1, final_df.columns.get_loc("Close")] = 95.0
+    final_df.iloc[-1, final_df.columns.get_loc("Adj Close")] = 95.0
+
+    with session_factory() as db:
+        db.add(StockUniverse(symbol="RACE1", market="US", exchange="NASDAQ", is_active=True, status="active"))
+        db.commit()
+
+    redis = _DictRedis()
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 21, 0)), redis)
+    service._store_batch_in_database({"RACE1": partial_df})
+
+    real_db_read = service._get_from_database
+
+    def _interleaved_db_read(symbol, period):
+        # Reader observes the partial DB frame, then a concurrent refresh commits
+        # final rows + closing fetch_meta before the reader finishes warming Redis.
+        result = real_db_read(symbol, period)
+        service.store_batch_in_cache({"RACE1": final_df}, also_store_db=True, market="US", period="2y")
+        return result
+
+    monkeypatch.setattr(service, "_get_from_database", _interleaved_db_read)
+    service.get_historical_data("RACE1", period="2y")
+
+    # 1. Conditional DB warm spared the newer Redis frame from the concurrent refresh.
+    assert float(decode_frame(redis.values["price:RACE1:recent"])["Close"].iloc[-1]) == 95.0
+    fresh = service.get_many_cached_only_fresh(["RACE1"], period="2y", required_as_of_date=last_day)
+    assert float(fresh["RACE1"]["Close"].iloc[-1]) == 95.0
+
+    # 2. Even if an unguarded DB warm overwrites `recent` without updating `fetch_meta`,
+    # frame_sha1 detects the mismatched pair and falls back to the final DB rows.
+    service._store_recent_in_redis(
+        "RACE1", partial_df, market="US", stamp_fetch_metadata=False, period="2y", from_database=True
+    )
+    assert float(decode_frame(redis.values["price:RACE1:recent"])["Close"].iloc[-1]) == 105.0
+    healed = service.get_many_cached_only_fresh(["RACE1"], period="2y", required_as_of_date=last_day)
+    assert float(healed["RACE1"]["Close"].iloc[-1]) == 95.0
+
+
+def test_conditional_db_warm_lua_cas_spares_concurrent_refresh_on_real_redis(
+    session_factory, real_redis, monkeypatch
+):
+    import app.services.price_cache_service as price_cache_module
+
+    monkeypatch.setattr(price_cache_module, "get_bulk_redis_client", lambda: real_redis)
+    service = _service(session_factory, _FrozenCalendar(datetime.now(timezone.utc)), real_redis)
+
+    stale_aapl = _merged_frame(10.0)
+    stale_msft = _merged_frame(20.0)
+    final_msft = _merged_frame(99.0)
+
+    # Pre-DB state: neither symbol was cached yet.
+    expected = {"AAPL": (None, None), "MSFT": (None, None)}
+    # Concurrent refresh publishes MSFT (frame + fetch_meta) before the DB warm runs.
+    service.store_batch_in_cache({"MSFT": final_msft}, also_store_db=False, market="US", period="2y")
+
+    written = service._warm_frames_if_unchanged(
+        {"AAPL": stale_aapl, "MSFT": stale_msft},
+        period="2y",
+        expected_redis_state=expected,
+    )
+
+    assert written == 1
+    assert decode_frame(real_redis.get("price:AAPL:recent"))["Close"].iloc[-1] == stale_aapl["Close"].iloc[-1]
+    assert decode_frame(real_redis.get("price:MSFT:recent"))["Close"].iloc[-1] == final_msft["Close"].iloc[-1]
+    assert "frame_sha1" in json.loads(real_redis.get("price:MSFT:fetch_meta"))
