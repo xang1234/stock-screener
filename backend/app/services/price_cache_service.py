@@ -1156,6 +1156,7 @@ class PriceCacheService:
             if self._store_in_database(symbol, data) and not self._unreplaced_rejected_rows(
                 {symbol: raw}, {symbol: data}
             ):
+                self._record_partial_bars([symbol], market=market)
                 self._store_recent_in_redis(symbol, data, market=market, period=period)
 
             return data
@@ -1338,6 +1339,7 @@ class PriceCacheService:
             if self._store_in_database(symbol, new_data_filtered) and not self._unreplaced_rejected_rows(
                 {symbol: raw_new_data}, {symbol: new_data}
             ):
+                self._record_partial_bars([symbol], market=market)
                 # `cached_data` came from DB without a pre/post bundle revision check,
                 # so do not certify a bundle revision on the merged frame.
                 self._store_recent_in_redis(
@@ -1813,7 +1815,6 @@ class PriceCacheService:
                 bundle_revision=resolved_revision,
                 frame_sha1=frame_sha1,
             )
-            self._record_partial_bars({symbol: fetch_meta})
 
             meta_key = self._redis_fetch_meta_key(symbol)
             self._redis_client.setex(
@@ -1840,22 +1841,35 @@ class PriceCacheService:
 
         return get_coordination_redis_client()
 
-    def _record_partial_bars(self, meta_by_symbol: Mapping[str, Mapping[str, Any]]) -> None:
-        """Copy each mid-session fetch onto the persistent coordination Redis.
+    def _record_partial_bars(
+        self,
+        symbols: Iterable[str],
+        *,
+        market: str | None = None,
+        market_by_symbol: Mapping[str, str | None] | None = None,
+    ) -> None:
+        """Mark rows just committed mid-session on the persistent coordination Redis.
 
-        Readers use the copy when ``fetch_meta`` is gone. A fetch after the
-        session settles deletes it, so a cache restart marks nothing else stale.
+        Writers call this after the PostgreSQL write, whether or not the cache
+        client is up: the marker describes the rows, not the cache. Readers use
+        it when ``fetch_meta`` is gone. A write after the session settles
+        deletes it, so a cache restart marks nothing else stale.
         """
-        client = self._coordination_redis() if meta_by_symbol else None
+        symbols = list(symbols)
+        client = self._coordination_redis() if symbols else None
         if client is None:
             return
+        now_et = get_eastern_now()
+        markets = self._calendar_markets(symbols, market=market, market_by_symbol=market_by_symbol)
+        meta_by_market = {m: self._fetch_metadata_payload(m, now_et) for m in set(markets.values())}
         try:
             pipeline = client.pipeline()
-            for symbol, meta in meta_by_symbol.items():
+            for symbol in symbols:
+                meta = meta_by_market[markets[symbol]]
                 key = self._partial_bar_key(symbol)
-                if meta.get("needs_refresh_after_close"):
+                if meta["needs_refresh_after_close"]:
                     marker = {
-                        field: meta.get(field)
+                        field: meta[field]
                         for field in ("fetch_timestamp", "market", "needs_refresh_after_close")
                     }
                     pipeline.setex(key, self._cache_policy.ttl_seconds("price"), json.dumps(marker))
@@ -1864,7 +1878,7 @@ class PriceCacheService:
             pipeline.execute()
         except Exception as exc:
             logger.warning(
-                "Could not record partial-bar markers for %d symbols: %s", len(meta_by_symbol), exc
+                "Could not record partial-bar markers for %d symbols: %s", len(symbols), exc
             )
 
     def _partial_bar_markers(self, symbols: Iterable[str]) -> Dict[str, Dict]:
@@ -2594,6 +2608,7 @@ class PriceCacheService:
 
             if self._unreplaced_rejected_rows({symbol: raw}, {symbol: data}):
                 return
+            self._record_partial_bars([symbol], market=market)
             self._store_recent_in_redis(symbol, data, market=market)
             logger.debug(f"Stored {symbol} in Redis cache ({len(data)} rows)")
 
@@ -2670,12 +2685,13 @@ class PriceCacheService:
             if not batch_data:
                 return 0
 
-        if not self._redis_client:
-            return 0
         now_et = get_eastern_now()
         calendar_markets = self._calendar_markets(
             list(batch_data), market=market, market_by_symbol=market_by_symbol
         )
+        self._record_partial_bars(batch_data, market_by_symbol=calendar_markets)
+        if not self._redis_client:
+            return 0
         bundle_revisions = (
             dict(bundle_revisions_by_market)
             if bundle_revisions_by_market is not None
@@ -2695,7 +2711,6 @@ class PriceCacheService:
             meta_payload_by_symbol = {
                 s: meta_payload_by_market[calendar_markets[s]] for s in batch_data
             }
-            self._record_partial_bars(meta_payload_by_symbol)
             return self._pipeline_frames(
                 batch_data,
                 period=period,
@@ -2816,9 +2831,11 @@ class PriceCacheService:
         if not batch_data:
             return 0
         self._store_batch_in_database(batch_data)
-        if not self._redis_client:
-            return 0
-        if period is None or PERIOD_DAYS.get(period, 0) >= DEFAULT_PERIOD_DAYS:
+        if (
+            not self._redis_client
+            or period is None
+            or PERIOD_DAYS.get(period, 0) >= DEFAULT_PERIOD_DAYS
+        ):
             return self.store_batch_in_cache(
                 batch_data, also_store_db=False, period=period, market_by_symbol=market_by_symbol
             )
@@ -2830,6 +2847,8 @@ class PriceCacheService:
         fetched = {s: frame for s, frame in normalized.items() if s not in unreplaced}
         if not fetched:
             return 0
+        # Before the cache writes: a symbol they drop still has committed rows.
+        self._record_partial_bars(fetched, market_by_symbol=market_by_symbol)
         try:
             merged, expected_raw, expected_lineage, validated_revisions = (
                 self._extend_cached_frames(fetched, market_by_symbol=market_by_symbol)
@@ -3004,7 +3023,6 @@ class PriceCacheService:
         written = 0
         conflicted: list[str] = []
         queued: list[tuple[str, list[str], list[Any]]] = []
-        payloads: Dict[str, Dict[str, Any]] = {}
         for symbol, frame in frames.items():
             try:
                 calendar_market = calendar_markets[symbol]
@@ -3037,7 +3055,6 @@ class PriceCacheService:
                     bundle_revision=stamped_rev,
                     frame_sha1=_redis_value_digest(encoded),
                 )
-                payloads[symbol] = meta_payload
                 lineage = expected_lineage.get(symbol)
                 if lineage:
                     meta_payload["delta_lineage"] = lineage
@@ -3067,7 +3084,6 @@ class PriceCacheService:
             except Exception as exc:
                 logger.warning("Delta-merge CAS write failed for %s: %s", symbol, exc)
                 conflicted.append(symbol)
-        self._record_partial_bars(payloads)
         # Each pipeline carries up to _DELTA_CAS_CHUNK whole frames: use the
         # long-timeout bulk client, as the bulk reads do.
         client = (get_bulk_redis_client() or self._redis_client) if queued else None

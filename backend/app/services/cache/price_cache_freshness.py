@@ -189,15 +189,16 @@ class PriceCacheFreshnessPolicy:
         return now_et.time() >= time(16, 30)
 
     def get_stale_intraday_symbols(self, *, now: Optional[datetime] = None) -> list[str]:
-        """Return all symbols whose cached bar was fetched mid-session in a now-closed session."""
-        if not self._redis_client:
-            return []
+        """Return all symbols whose cached bar was fetched mid-session in a now-closed session.
+
+        Without a cache client only the partial-bar markers are read.
+        """
         try:
             canonical_keys: Dict[str, object] = {}
             legacy_keys: Dict[str, list[tuple[str, object]]] = {}
             pattern = self._fetch_meta_key_template.replace("{symbol}", "*")
             cursor = 0
-            while True:
+            while self._redis_client:
                 cursor, keys = self._redis_client.scan(cursor, match=pattern, count=500)
                 for key in keys:
                     parts = (key.decode("utf-8") if isinstance(key, bytes) else key).split(":")
@@ -224,11 +225,13 @@ class PriceCacheFreshnessPolicy:
                 ):
                     entries.append((symbol, key, legacy_market, False))
 
-            pipeline = self._redis_client.pipeline()
-            for _symbol, key, _legacy_market, _is_canonical in entries:
-                pipeline.get(key)
-            # One corrupted key must not blank the whole scan.
-            meta_values = pipeline.execute(raise_on_error=False) if entries else []
+            meta_values = []
+            if entries:
+                pipeline = self._redis_client.pipeline()
+                for _symbol, key, _legacy_market, _is_canonical in entries:
+                    pipeline.get(key)
+                # One corrupted key must not blank the whole scan.
+                meta_values = pipeline.execute(raise_on_error=False)
 
             canonical_meta_by_symbol: Dict[str, Dict] = {}
             legacy_metas_by_symbol: Dict[str, list[Dict]] = {}
