@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from ...config import settings
 from ...database import get_db
+from ...deployment.enabled_markets import markets_outside_deployment_message
 from ...domain.markets.catalog import get_market_catalog
 from ...models.market_breadth import MarketBreadth
 from ...schemas.breadth import (
@@ -315,14 +316,24 @@ def trigger_calculation(
                 detail=f"Invalid date format '{calculation_date}'. Use YYYY-MM-DD"
             )
 
+    # Only enabled markets have a market-jobs worker; any other queue would
+    # hold the task forever.
+    outside = markets_outside_deployment_message([normalized_market], settings.enabled_markets_list)
+    if outside is not None:
+        raise HTTPException(status_code=422, detail=outside)
+
     from ...tasks.breadth_tasks import calculate_daily_breadth
     from ...tasks.market_queues import market_jobs_queue_for_market
 
-    task = calculate_daily_breadth.apply_async(
-        args=[calculation_date],
-        kwargs={"market": normalized_market},
-        queue=market_jobs_queue_for_market(normalized_market),
-    )
+    try:
+        task = calculate_daily_breadth.apply_async(
+            args=[calculation_date],
+            kwargs={"market": normalized_market},
+            queue=market_jobs_queue_for_market(normalized_market),
+        )
+    except Exception as exc:
+        logger.error("Failed to queue breadth calculation for %s", normalized_market, exc_info=True)
+        raise HTTPException(status_code=503, detail="Failed to queue breadth calculation") from exc
 
     date_str = calculation_date or "today"
     return CalculationResponse(
