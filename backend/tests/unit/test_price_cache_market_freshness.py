@@ -3173,6 +3173,30 @@ def test_a_mid_session_write_without_a_cache_client_still_marks_the_bar_partial(
     assert fetched == ["AAPL"]
 
 
+def test_a_refresh_whose_history_reread_fails_still_marks_the_bar_partial(
+    session_factory, monkeypatch
+):
+    # The 7d top-up is committed; only the cache rebuild from PostgreSQL fails.
+    from sqlalchemy.exc import OperationalError
+
+    cache, frame = _session_with_broker(session_factory, monkeypatch)
+
+    def refresh_with_failed_reread(service, frame):
+        def fail(*args, **kwargs):
+            raise OperationalError("SELECT", {}, Exception("statement timeout"))
+
+        service._get_many_from_database = fail
+        service.store_refreshed_batch({"AAPL": frame}, period="7d")
+
+    _write_at(monkeypatch, session_factory, cache, _MID_SESSION, refresh_with_failed_reread, frame)
+    assert "price:AAPL:fetch_meta" not in cache.values
+
+    reader = _reader_at(monkeypatch, session_factory, cache, _AFTER_CLOSE)
+
+    assert reader.get_cached_only_fresh("AAPL", period="2y") is None
+    assert reader.get_stale_intraday_symbols() == ["AAPL"]
+
+
 def test_a_cache_restart_after_a_completed_warmup_keeps_same_day_breadth_ready(
     session_factory, monkeypatch
 ):
