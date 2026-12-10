@@ -274,6 +274,42 @@ def test_a_writer_without_the_cache_still_retires_the_cached_read(database, writ
     )
 
 
+class _PublishFails(_Redis):
+    def pipeline(self, transaction=True):
+        raise ConnectionError("broker down")
+
+
+@pytest.mark.parametrize("outage", [lambda: None, _PublishFails], ids=["unreachable", "publish_fails"])
+@pytest.mark.parametrize(
+    "write",
+    [
+        _backfill_with_store_batch,
+        _backfill_with_store,
+        _backfill_then(lambda service: service.invalidate_symbols(["AAPL"])),
+    ],
+    ids=["store_batch_in_cache", "store_in_cache", "invalidate_symbols"],
+)
+def test_a_write_during_a_broker_outage_still_retires_the_cached_read(
+    database, broker, monkeypatch, write, outage
+):
+    from app.services import redis_pool
+
+    factory, _, _ = database
+    _store(factory, "AAPL", [(_day(-1), 10)])
+    service = PriceCacheService(redis_client=_Redis(), session_factory=factory)
+    service.get_volume_before({"AAPL": BOUND})
+
+    down = outage()
+    monkeypatch.setattr(redis_pool, "get_coordination_redis_client", lambda: down)
+    write(service, factory)
+    monkeypatch.setattr(redis_pool, "get_coordination_redis_client", lambda: broker)
+
+    pd.testing.assert_series_equal(
+        service.get_volume_before({"AAPL": BOUND})["AAPL"],
+        _volume([_day(-5), _day(-1)], [99, 10], "int64"),
+    )
+
+
 @pytest.mark.parametrize(
     "invalidate",
     [lambda service: service.invalidate_cache("aapl"), lambda service: service.invalidate_symbols([" aapl "])],

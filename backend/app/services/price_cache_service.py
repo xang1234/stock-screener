@@ -670,25 +670,46 @@ class PriceCacheService:
         however late its write-back lands. Each symbol's canonical spelling
         (stripped, upper case) is retired too, so a caller naming ``" aapl "``
         still retires the ``AAPL`` entry scans read.
+
+        Symbols whose new version cannot be published have their cached
+        entries deleted instead, so the old entry cannot outlive the outage.
+        A read-through already past its database read can still write its
+        rows back under the old version after that delete; closing that needs
+        a durable record of the missed retirement.
         """
-        keys = list(dict.fromkeys(
-            self._prior_volume_version_key(spelling)
+        spellings = list(dict.fromkeys(
+            spelling
             for symbol in symbols
             for spelling in (symbol, str(symbol).strip().upper())
         ))
-        client = self._coordination_redis() if keys else None
-        if client is None:
+        if not spellings:
             return
-        version = uuid.uuid4().hex  # never repeats, even if a version key is lost
-        for chunk in self._pipeline_chunks(keys):
+        client = self._coordination_redis()
+        unpublished = list(spellings) if client is None else []
+        if client is not None:
+            version = uuid.uuid4().hex  # never repeats, even if a version key is lost
+            for chunk in self._pipeline_chunks(spellings):
+                try:
+                    pipeline = client.pipeline(transaction=False)
+                    for spelling in chunk:
+                        pipeline.set(self._prior_volume_version_key(spelling), version)
+                    pipeline.execute()
+                except Exception as exc:
+                    logger.error(
+                        "Could not publish a prior-volume version for %d symbols: %s",
+                        len(chunk),
+                        exc,
+                        exc_info=True,
+                    )
+                    unpublished.extend(chunk)
+        if not unpublished or not self._redis_client:
+            return
+        for chunk in self._pipeline_chunks(unpublished):
             try:
-                pipeline = client.pipeline(transaction=False)
-                for key in chunk:
-                    pipeline.set(key, version)
-                pipeline.execute()
+                self._redis_client.delete(*(self._redis_prior_volume_key(s) for s in chunk))
             except Exception as exc:
                 logger.error(
-                    "Could not retire cached prior volume for %d keys: %s",
+                    "Could not delete cached prior volume for %d symbols: %s",
                     len(chunk),
                     exc,
                     exc_info=True,
