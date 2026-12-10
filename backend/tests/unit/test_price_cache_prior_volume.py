@@ -1,7 +1,6 @@
 """PriceCacheService.get_volume_before serves repeat reads from Redis."""
 from __future__ import annotations
 
-import hashlib
 import json
 from datetime import date, timedelta
 
@@ -25,7 +24,7 @@ def _day(offset: int) -> date:
 
 
 class _Redis:
-    """Dict-backed Redis with pipelines and the prior-volume compare-and-set."""
+    """Dict-backed Redis with pipelines; other writers' scripts do nothing."""
 
     def __init__(self):
         self.values: dict[str, bytes] = {}
@@ -50,19 +49,7 @@ class _Redis:
         return _Pipeline(self)
 
     def register_script(self, script):
-        if script != PriceCacheService._LUA_SET_PRIOR_VOLUME_IF_UNCHANGED:
-            return lambda keys, args: 0
-
-        def compare_and_set(keys, args):
-            ttl, pairs = args[0], args[1:]
-            for key, expected, value in zip(keys, pairs[::2], pairs[1::2]):
-                current = self.values.get(key)
-                if (current is None and expected == "") or (
-                    current is not None and hashlib.sha1(current).hexdigest() == expected
-                ):
-                    self.setex(key, ttl, value)
-
-        return compare_and_set
+        return lambda keys, args: 0
 
 
 class _Pipeline:
@@ -462,33 +449,39 @@ def test_without_the_coordination_redis_every_read_goes_to_the_database(database
         pd.testing.assert_series_equal(result["AAPL"], _volume([_day(-1)], [10], "int64"))
 
 
-def test_a_large_read_uses_bounded_redis_calls(database):
+class _Bounded(_Redis):
+    """Fails any pipeline or MGET over 500 keys; counts MGET round trips."""
+
+    def __init__(self):
+        super().__init__()
+        self.mgets = 0
+
+    def mget(self, keys):
+        assert len(keys) <= 500
+        self.mgets += 1
+        return super().mget(keys)
+
+    def pipeline(self, transaction=True):
+        pipeline = _Pipeline(self)
+        execute = pipeline.execute
+
+        def bounded_execute(raise_on_error=True):
+            assert len(pipeline._ops) <= 500
+            return execute(raise_on_error)
+
+        pipeline.execute = bounded_execute
+        return pipeline
+
+
+def test_a_large_read_uses_bounded_redis_calls(database, monkeypatch):
+    from app.services import redis_pool
+
+    broker = _Bounded()
+    monkeypatch.setattr(redis_pool, "get_coordination_redis_client", lambda: broker)
     factory, _, statements = database
     symbols = [f"S{index:04d}" for index in range(1201)]
     _store(factory, "S0000", [(_day(-1), 10)])
     _store(factory, "S1200", [(_day(-2), 20)])
-
-    class _Bounded(_Redis):
-        def pipeline(self, transaction=True):
-            pipeline = _Pipeline(self)
-            execute = pipeline.execute
-
-            def bounded_execute(raise_on_error=True):
-                assert len(pipeline._ops) <= 500
-                return execute(raise_on_error)
-
-            pipeline.execute = bounded_execute
-            return pipeline
-
-        def register_script(self, script):
-            compare_and_set = super().register_script(script)
-
-            def bounded(keys, args):
-                assert len(keys) <= 200
-                return compare_and_set(keys, args)
-
-            return bounded
-
     service = PriceCacheService(redis_client=_Bounded(), session_factory=factory)
     bounds = dict.fromkeys(symbols, BOUND)
     expected = {
@@ -497,8 +490,10 @@ def test_a_large_read_uses_bounded_redis_calls(database):
     }
 
     for expected_queries in (5, 0):  # 250 symbols per database query
+        broker.mgets = 0
         result, queries = _reads(statements, lambda: service.get_volume_before(bounds))
         assert queries == expected_queries
+        assert broker.mgets == 3  # one version read per 500 symbols
         assert result.keys() == expected.keys()
         for symbol, series in expected.items():
             pd.testing.assert_series_equal(result[symbol], series)
@@ -582,32 +577,3 @@ def test_a_warm_scan_attaches_the_prior_volume_a_cold_one_does(database):
                 assert result[symbol] is None
             else:
                 pd.testing.assert_series_equal(result[symbol], expected(symbol))
-
-
-def test_prior_volume_compare_and_set_against_real_redis(database):
-    # Runs the Lua on a real Redis. CI has none, so it skips there.
-    import redis as redis_lib
-
-    client = redis_lib.Redis(port=6379, db=15, socket_connect_timeout=1, socket_timeout=1)
-    try:
-        client.ping()
-    except (redis_lib.exceptions.ConnectionError, redis_lib.exceptions.TimeoutError):
-        pytest.skip("no local Redis")
-    factory, engine, statements = database
-    _store(factory, "W4APRIOR", [(_day(-1), 10)])
-    service = PriceCacheService(redis_client=client, session_factory=factory)
-    key = service._redis_prior_volume_key("W4APRIOR")
-    client.delete(key)
-    try:
-        service.get_volume_before({"W4APRIOR": BOUND})
-        _, queries = _reads(statements, lambda: service.get_volume_before({"W4APRIOR": BOUND}))
-        assert queries == 0
-
-        service.invalidate_symbols(["W4APRIOR"])
-        fired = _retire_during_the_database_read(engine, service, "W4APRIOR")
-        service.get_volume_before({"W4APRIOR": BOUND})
-        assert fired
-        _, queries = _reads(statements, lambda: service.get_volume_before({"W4APRIOR": BOUND}))
-        assert queries == 1
-    finally:
-        client.delete(key)

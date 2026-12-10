@@ -749,7 +749,7 @@ class DailyPriceBundleService:
             raise
 
         if price_cache is not None:
-            # Unlike the frames, prior volume needs no snapshot: a tombstone
+            # Unlike the frames, prior volume needs no snapshot: a new version
             # only costs the next scan a database read.
             try:
                 price_cache.retire_prior_volume(max_imported_date_by_symbol)
