@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 
 import { renderWithProviders } from '../test/renderWithProviders';
@@ -113,6 +113,16 @@ const rankingRowFor = (market) => ({
 });
 
 describe('GroupRankingsPage', () => {
+  // The page lazy-loads its charts and the matrix. Importing them once here
+  // lets React.lazy resolve from the module cache instead of racing findBy's
+  // timeout on a cold import.
+  beforeAll(() => Promise.all([
+    import('../components/Charts/RRGChart'),
+    import('../components/Charts/GroupChartsGrid'),
+    import('../features/groups/GroupRankHistoryChart'),
+    import('../features/groups/matrix/GroupMatrixPanel'),
+  ]));
+
   beforeEach(() => {
     window.localStorage.clear();
     runtimeState.features = { tasks: false };
