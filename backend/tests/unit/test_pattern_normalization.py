@@ -37,6 +37,27 @@ def test_normalize_ohlcv_frame_sorts_and_drops_nan_rows():
     assert "ohlcv_sorted_chronologically" in result.warnings
 
 
+def test_normalize_ohlcv_frame_counts_missing_values_as_dropna_does():
+    # 0/0 in a nullable Float64 column is an unmasked NaN: pandas isna() and
+    # dropna() treat it as present, so no row is dropped or reported.
+    ones = pd.Series([0.0, 1.0], dtype="Float64")
+    frame = pd.DataFrame(
+        {
+            "Open": (ones / ones).array,
+            "High": [2.0, 2.0],
+            "Low": [1.0, 1.0],
+            "Close": [1.5, 1.5],
+            "Volume": [100, 100],
+        },
+        index=pd.to_datetime(["2026-02-03", "2026-02-04"]),
+    )
+
+    result = normalize_ohlcv_frame(frame, timeframe="daily", min_bars=2)
+
+    assert len(result.frame) == 2
+    assert not any(w.startswith("nan_rows_dropped") for w in result.warnings)
+
+
 def test_normalize_ohlcv_frame_missing_column_fails():
     frame = pd.DataFrame(
         {
@@ -185,6 +206,12 @@ def test_normalize_ohlcv_frame_revalidates_after_in_place_mutation():
     assert after_nan.frame is not None
     assert len(after_nan.frame) == len(frame) - 1
     assert "nan_rows_dropped:1" in after_nan.warnings
+
+    # Retype a required column in place: must coerce it back to numbers.
+    after_nan.frame["Open"] = after_nan.frame["Open"].astype(str)
+    after_retype = normalize_ohlcv_frame(after_nan.frame, timeframe="daily", min_bars=30)
+    assert after_retype.frame is not after_nan.frame
+    assert after_retype.frame["Open"].dtype == np.float64
 
     # Drop a required column in place: must fail validation instead of returning stale ok.
     del after_nan.frame["Volume"]
