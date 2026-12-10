@@ -8,7 +8,7 @@ import logging
 from datetime import date, datetime, timedelta
 from typing import List
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -286,7 +286,6 @@ def get_indicator_trend(
 @router.post("/calculate", response_model=CalculationResponse)
 def trigger_calculation(
     request: CalculationRequest,
-    background_tasks: BackgroundTasks,
     market: str | None = Query(None, description=OPTIONAL_MARKET_QUERY_DESCRIPTION),
     db: Session = Depends(get_db)
 ):
@@ -294,7 +293,7 @@ def trigger_calculation(
     Manually trigger a breadth calculation.
 
     Can be used to calculate breadth for a specific date or today.
-    Runs as a background task.
+    Queued on the market's market-jobs worker.
 
     Args:
         request: Calculation request with optional date
@@ -316,16 +315,20 @@ def trigger_calculation(
                 detail=f"Invalid date format '{calculation_date}'. Use YYYY-MM-DD"
             )
 
-    # Trigger background task
     from ...tasks.breadth_tasks import calculate_daily_breadth
+    from ...tasks.market_queues import market_jobs_queue_for_market
 
-    background_tasks.add_task(calculate_daily_breadth, calculation_date, market=normalized_market)
+    task = calculate_daily_breadth.apply_async(
+        args=[calculation_date],
+        kwargs={"market": normalized_market},
+        queue=market_jobs_queue_for_market(normalized_market),
+    )
 
     date_str = calculation_date or "today"
     return CalculationResponse(
         status="started",
         message=f"Breadth calculation triggered for {normalized_market} {date_str}",
-        task_id=None  # Background tasks don't return task IDs
+        task_id=task.id,
     )
 
 
