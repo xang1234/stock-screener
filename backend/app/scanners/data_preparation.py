@@ -283,15 +283,30 @@ class DataPreparationLayer:
         items = [item for item in items if not item.price_data.empty]
         if not items:
             return None
-        # One range scan for every symbol, bounded by the window rather than by
+        # One range scan for mature frames, bounded by the window rather than by
         # any one frame, so an early provider frame or a young listing cannot
-        # move it. Each symbol keeps only the bars before its own first bar.
+        # move it. Late-start frames (e.g. a suspended or truncated-provider
+        # stock whose first bar falls past the bound) get one scoped query up to
+        # their own first bar so stored gap bars are not dropped.
         window_start = date.today() - timedelta(days=PERIOD_DAYS.get(period, DEFAULT_PERIOD_DAYS))
         before = window_start + _FIRST_BAR_SLACK
+        mature_items = [item for item in items if item.price_data.index[0].date() <= before]
+        late_items = [item for item in items if item.price_data.index[0].date() > before]
+        volumes: dict[str, pd.Series] = {}
         try:
-            volumes = self.price_cache.get_volume_before(
-                [item.symbol for item in items], before, period="5y"
-            )
+            if mature_items:
+                volumes.update(
+                    self.price_cache.get_volume_before(
+                        [item.symbol for item in mature_items], before, period="5y"
+                    )
+                )
+            if late_items:
+                late_before = max(item.price_data.index[0].date() for item in late_items)
+                volumes.update(
+                    self.price_cache.get_volume_before(
+                        [item.symbol for item in late_items], late_before, period="5y"
+                    )
+                )
         except Exception as exc:
             logger.warning("Could not read prior volume for %d symbols: %s", len(items), exc)
             for item in items:

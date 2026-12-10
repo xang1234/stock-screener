@@ -7,7 +7,7 @@ handling, missing-data detection, bulk operations, and adapter delegation.
 from __future__ import annotations
 
 from datetime import date, timedelta
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pandas as pd
 import pytest
@@ -768,19 +768,24 @@ class TestBulkDataPreparation:
     def test_bulk_attaches_older_volume_when_a_screener_needs_it(
         self, data_layer, mock_price_cache
     ):
-        aapl, young = _make_price_df(days=504), _make_price_df(days=100)
+        aapl, young = _make_price_df(days=522), _make_price_df(days=100)
         older = pd.Series([5.0, 6.0], index=pd.to_datetime(["2022-01-03", "2022-01-04"]), name="Volume")
         mock_price_cache.get_many.return_value = {"AAPL": aapl, "MSFT": young}
-        mock_price_cache.get_volume_before.return_value = {"AAPL": older}
+        mock_price_cache.get_volume_before.side_effect = lambda syms, *_, **__: (
+            {"AAPL": older} if "AAPL" in syms else {}
+        )
 
         results = data_layer.prepare_data_bulk(
             ["AAPL", "MSFT"], DataRequirements(needs_prior_5y_volume=True)
         )
 
-        # A week past the 2y window start bounds every frame's first bar.
-        mock_price_cache.get_volume_before.assert_called_once_with(
-            ["AAPL", "MSFT"], date.today() - timedelta(days=730 - 7), period="5y"
-        )
+        # Mature frames stay bounded by the 2y window + slack; late-start frames
+        # (like a young listing or truncated provider frame) get their own query
+        # up to their first bar so stored gap bars are not dropped.
+        assert mock_price_cache.get_volume_before.call_args_list == [
+            call(["AAPL"], date.today() - timedelta(days=730 - 7), period="5y"),
+            call(["MSFT"], young.index[0].date(), period="5y"),
+        ]
         pd.testing.assert_series_equal(results["AAPL"].prior_volume, older)
         assert results["MSFT"].prior_volume is None
 
@@ -807,6 +812,53 @@ class TestBulkDataPreparation:
 
         pd.testing.assert_series_equal(results["EARLY"].prior_volume, stored[stored.index < early])
         pd.testing.assert_series_equal(results["ONTIME"].prior_volume, stored[stored.index < on_time])
+
+    def test_bulk_reads_gap_bars_for_late_start_frames_without_widening_mature_bound(
+        self, data_layer, mock_price_cache
+    ):
+        window_start = pd.Timestamp(date.today() - timedelta(days=730))
+        mature_start = window_start + pd.Timedelta(days=1)
+        late_start = window_start + pd.Timedelta(days=90)
+        mature_frame = _make_price_df(days=10)
+        mature_frame.index = pd.bdate_range(mature_start, periods=10)
+        late_frame = _make_price_df(days=10)
+        late_frame.index = pd.bdate_range(late_start, periods=10)
+        mock_price_cache.get_many.return_value = {"MATURE": mature_frame, "LATE": late_frame}
+
+        stored_mature = pd.Series(
+            [10.0, 20.0],
+            index=pd.to_datetime([window_start - pd.Timedelta(days=5), window_start]),
+            name="Volume",
+        )
+        stored_late = pd.Series(
+            [30.0, 999.0],
+            index=pd.to_datetime([window_start - pd.Timedelta(days=5), window_start + pd.Timedelta(days=45)]),
+            name="Volume",
+        )
+
+        def fake_get_volume_before(symbols, before, period="5y"):
+            bound = pd.Timestamp(before)
+            out = {}
+            for sym in symbols:
+                series = stored_mature if sym == "MATURE" else stored_late
+                sliced = series[series.index < bound]
+                if not sliced.empty:
+                    out[sym] = sliced
+            return out
+
+        mock_price_cache.get_volume_before.side_effect = fake_get_volume_before
+
+        results = data_layer.prepare_data_bulk(
+            ["MATURE", "LATE"], DataRequirements(needs_prior_5y_volume=True)
+        )
+
+        expected_mature_before = date.today() - timedelta(days=730 - 7)
+        assert mock_price_cache.get_volume_before.call_args_list == [
+            call(["MATURE"], expected_mature_before, period="5y"),
+            call(["LATE"], late_start.date(), period="5y"),
+        ]
+        pd.testing.assert_series_equal(results["MATURE"].prior_volume, stored_mature)
+        pd.testing.assert_series_equal(results["LATE"].prior_volume, stored_late)
 
     def test_bulk_records_a_failed_older_volume_read(self, data_layer, mock_price_cache):
         mock_price_cache.get_many.return_value = {"AAPL": _make_price_df(days=504)}
