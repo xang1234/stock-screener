@@ -68,11 +68,13 @@ class MarketRsRun(Base):
         "StockRsSnapshot",
         back_populates="run",
         cascade="all, delete-orphan",
+        passive_deletes=True,
     )
     placements = relationship(
         "StockRsPlacementSnapshot",
         back_populates="run",
         cascade="all, delete-orphan",
+        passive_deletes=True,
     )
 
     __table_args__ = (

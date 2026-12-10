@@ -53,11 +53,13 @@ class FeatureRun(Base):
         "FeatureRunUniverseSymbol",
         back_populates="run",
         cascade="all, delete-orphan",
+        passive_deletes=True,
     )
     features = relationship(
         "StockFeatureDaily",
         back_populates="run",
         cascade="all, delete-orphan",
+        passive_deletes=True,
     )
 
     __table_args__ = (

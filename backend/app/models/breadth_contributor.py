@@ -37,6 +37,7 @@ class MarketBreadthContributorSnapshot(Base):
         "MarketBreadthContributor",
         back_populates="snapshot",
         cascade="all, delete-orphan",
+        passive_deletes=True,
         order_by="MarketBreadthContributor.symbol",
     )
 

@@ -3,7 +3,7 @@ from datetime import date, timedelta
 from types import MappingProxyType
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
@@ -25,6 +25,8 @@ from app.services.breadth.types import (
 
 def _database():
     engine = create_engine("sqlite:///:memory:")
+    # Enforce foreign keys as PostgreSQL does: snapshot deletes cascade there.
+    event.listen(engine, "connect", lambda conn, _record: conn.execute("PRAGMA foreign_keys=ON"))
     Base.metadata.create_all(
         engine,
         tables=[
