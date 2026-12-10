@@ -837,8 +837,16 @@ function ResultsTable({
     setPopup({ kind, row, anchorEl, open: true });
   }, []);
   const closePopup = useCallback(() => {
-    setPopup((current) => current && { ...current, open: false });
+    setPopup((current) => current && { ...current, open: false, anchorEl: null });
   }, []);
+  // Open only while the clicked trigger is still in the page. A new page, a
+  // loading cycle, a layout switch or a hidden action column unmounts it; a
+  // refetch that keeps the row keeps the popup. The layout effect catches the
+  // commit that removes the trigger, since that render still saw it attached.
+  const popupOpen = Boolean(popup?.open && popup.anchorEl?.isConnected);
+  useLayoutEffect(() => {
+    if (popup?.open && !popup.anchorEl?.isConnected) closePopup();
+  });
 
   // Virtualize rows - only render visible rows plus overscan
   const rowVirtualizer = useVirtualizer({
@@ -895,14 +903,14 @@ function ResultsTable({
       opportunityTelemetrySurface={opportunityTelemetrySurface}
     />
   );
-  const popupAnchor = popup?.open ? popup.anchorEl : null;
+  const popupAnchor = popupOpen ? popup.anchorEl : null;
   const rowPopup = popup?.kind === 'watchlist' ? (
     <AddToWatchlistMenu symbols={popup.row.symbol} anchorEl={popupAnchor} onClose={closePopup} />
   ) : popup?.kind === 'themes' ? (
     <MarketThemesPopover themes={popup.row.market_themes} anchorEl={popupAnchor} onClose={closePopup} />
   ) : popup?.kind === 'availability' ? (
     <FieldAvailabilityDialog
-      open={popup.open}
+      open={popupOpen}
       onClose={closePopup}
       fieldAvailability={popup.row.field_availability}
       growthMetricBasis={popup.row.growth_metric_basis}

@@ -73,6 +73,7 @@ export function AssistantChatProvider({ children }) {
       mountedRef.current = false;
       abortRef.current?.();
       cancelAnimationFrame(draftFrameRef.current);
+      draftFrameRef.current = 0;
     };
   }, []);
 
@@ -103,7 +104,7 @@ export function AssistantChatProvider({ children }) {
     if (draftFrameRef.current) return;
     draftFrameRef.current = requestAnimationFrame(() => {
       draftFrameRef.current = 0;
-      setDraftMessage(draftRef.current);
+      if (mountedRef.current) setDraftMessage(draftRef.current);
     });
   }, []);
 

@@ -50,20 +50,20 @@ function FieldAvailabilityChip({ fieldAvailability, growthMetricBasis, onOpen })
   const count = entries.length;
   if (count === 0 && !cadenceNote) return null;
 
-  const tooltipText = count > 0
-    ? `${count} field${count === 1 ? '' : 's'} unavailable or computed — click for details`
-    : 'Growth metrics unavailable — click for details';
+  const summary = count > 0
+    ? `${count} field${count === 1 ? '' : 's'} unavailable or computed`
+    : 'Growth metrics unavailable';
 
   return (
-    <Tooltip title={tooltipText} arrow>
+    <Tooltip title={onOpen ? `${summary} — click for details` : summary} arrow>
       <Chip
         size="small"
         icon={<InfoOutlinedIcon sx={{ fontSize: 12 }} />}
         label={count > 0 ? String(count) : '!'}
-        onClick={(event) => {
+        onClick={onOpen ? (event) => {
           event.stopPropagation();
-          onOpen?.(event);
-        }}
+          onOpen(event);
+        } : undefined}
         sx={{
           height: 16,
           fontSize: 10,

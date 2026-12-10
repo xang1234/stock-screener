@@ -105,6 +105,15 @@ describe('FieldAvailabilityChip', () => {
     expect(parentClicks).toBe(0);
   });
 
+  it('is a plain label, not a button, when nothing handles a click', () => {
+    const fa = { short_interest: { status: 'unsupported', reason_code: 'x' } };
+    renderWithProviders(<FieldAvailabilityChip fieldAvailability={fa} growthMetricBasis={null} />);
+
+    expect(screen.getByTestId('field-availability-chip'))
+      .toHaveAttribute('aria-label', '1 field unavailable or computed');
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
   it('closes the dialog from its Close button without bubbling', () => {
     let parentClicks = 0;
     const onClose = vi.fn();

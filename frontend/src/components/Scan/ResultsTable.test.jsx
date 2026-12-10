@@ -564,19 +564,46 @@ describe('ResultsTable', () => {
       );
       expect(screen.queryAllByTestId('watchlist-menu')).toHaveLength(0);
 
-      const buttons = screen.getAllByRole('button', { name: 'Add to watchlist' });
+      const buttons = screen.getAllByLabelText('Add to watchlist');
       fireEvent.click(buttons[1]);
       expect(screen.getAllByTestId('watchlist-menu')).toHaveLength(1);
       expect(screen.getByTestId('watchlist-menu')).toHaveAttribute('data-symbol', 'SECOND');
       expect(screen.getByTestId('watchlist-menu')).toHaveAttribute('data-open', 'true');
 
-      fireEvent.click(screen.getByRole('button', { name: 'Close watchlist menu' }));
+      fireEvent.click(screen.getByText('Close watchlist menu'));
       expect(screen.getByTestId('watchlist-menu')).toHaveAttribute('data-open', 'false');
 
       fireEvent.click(buttons[2]);
       expect(screen.getAllByTestId('watchlist-menu')).toHaveLength(1);
       expect(screen.getByTestId('watchlist-menu')).toHaveAttribute('data-symbol', 'THIRD');
       expect(onOpenChart).not.toHaveBeenCalled();
+    });
+
+    it('closes the shared popup once its row trigger leaves the page', () => {
+      const rows = ['FULL', 'SECOND'].map((symbol) => ({ ...fullSeRow, symbol }));
+      const props = { ...defaultProps, results: rows, total: 2 };
+      const { rerender } = renderWithProviders(<ResultsTable {...props} />);
+      const openMenu = (index) => fireEvent.click(
+        screen.getAllByLabelText('Add to watchlist')[index],
+      );
+      const menuOpen = () => screen.getByTestId('watchlist-menu').getAttribute('data-open');
+
+      openMenu(1);
+      rerender(<ResultsTable {...props} results={rows.map((row) => ({ ...row }))} />);
+      expect(menuOpen()).toBe('true');
+
+      rerender(<ResultsTable {...props} results={[{ ...fullSeRow, symbol: 'OTHER' }]} total={1} />);
+      expect(menuOpen()).toBe('false');
+
+      rerender(<ResultsTable {...props} />);
+      openMenu(0);
+      rerender(<ResultsTable {...props} loading />);
+      rerender(<ResultsTable {...props} />);
+      expect(menuOpen()).toBe('false');
+
+      openMenu(0);
+      rerender(<ResultsTable {...props} showWatchlistMenu={false} />);
+      expect(menuOpen()).toBe('false');
     });
 
     it('opens the clicked row\'s availability dialog and theme list without opening its chart', async () => {

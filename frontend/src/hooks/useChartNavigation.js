@@ -13,52 +13,38 @@ import { useState, useEffect, useRef, useCallback } from 'react';
  * @returns {Object} Navigation state and functions
  */
 export const useChartNavigation = (symbols, initialSymbol, isOpen) => {
-  // null until the open symbol is found in the list. The symbol is derived
-  // from it, so the first open render shows initialSymbol, never symbols[0]
-  // (which used to fetch the first row's chart data on every open).
-  const [index, setIndex] = useState(null);
-
-  // Keep a ref to the latest symbols array so callbacks never use stale data
-  const symbolsRef = useRef(symbols);
-  symbolsRef.current = symbols;
-
-  // Locate the open symbol once the list loads or changes; forget it on close.
-  useEffect(() => {
-    if (!isOpen) {
-      setIndex(null);
-      return;
-    }
-    const found = symbols?.length && initialSymbol ? symbols.indexOf(initialSymbol) : -1;
-    if (found >= 0) {
-      setIndex(found);
-    }
-  }, [symbols, initialSymbol, isOpen]);
+  // The symbol the user stepped to, tagged with the symbol the modal opened
+  // on. Holding a symbol rather than an index keeps the view on it when the
+  // list is swapped (page rows for the full filtered list, a re-sort) or
+  // shrinks; the index is always derived from the list in hand. Until the
+  // user steps, the modal shows initialSymbol, never symbols[0].
+  const [stepped, setStepped] = useState(null);
 
   const currentSymbol = isOpen
-    ? (index != null && symbols?.[index]) || initialSymbol || null
+    ? (stepped?.from === initialSymbol ? stepped.symbol : initialSymbol) || null
     : null;
-  const currentIndex = index ?? Math.max(0, symbols?.indexOf(currentSymbol) ?? 0);
+  const currentIndex = Math.max(0, symbols ? symbols.indexOf(currentSymbol) : -1);
 
-  // Stable callbacks that always read from the ref
-  const goNext = useCallback(() => {
-    const syms = symbolsRef.current;
-    if (!syms || syms.length === 0) return;
-    setIndex((prev) => ((prev ?? 0) < syms.length - 1 ? (prev ?? 0) + 1 : 0));
+  // Callbacks read the latest values through refs, so they stay stable.
+  const latestRef = useRef(null);
+  latestRef.current = { symbols, currentSymbol, initialSymbol };
+
+  // A new open starts from its own symbol.
+  useEffect(() => {
+    if (!isOpen) setStepped(null);
+  }, [isOpen]);
+
+  // pick(index of the current symbol or -1, list length) -> target index.
+  const stepTo = useCallback((pick) => {
+    const { symbols: syms, currentSymbol: current, initialSymbol: from } = latestRef.current;
+    if (!syms?.length) return;
+    const symbol = syms[pick(syms.indexOf(current), syms.length)];
+    if (symbol) setStepped({ from, symbol });
   }, []);
 
-  const goPrevious = useCallback(() => {
-    const syms = symbolsRef.current;
-    if (!syms || syms.length === 0) return;
-    setIndex((prev) => ((prev ?? 0) > 0 ? prev - 1 : syms.length - 1));
-  }, []);
-
-  const goToIndex = useCallback((target) => {
-    const syms = symbolsRef.current;
-    if (!syms || syms.length === 0) return;
-    if (target >= 0 && target < syms.length) {
-      setIndex(target);
-    }
-  }, []);
+  const goNext = useCallback(() => stepTo((i, n) => (i + 1) % n), [stepTo]);
+  const goPrevious = useCallback(() => stepTo((i, n) => (i <= 0 ? n - 1 : i - 1)), [stepTo]);
+  const goToIndex = useCallback((target) => stepTo(() => target), [stepTo]);
 
   return {
     currentIndex,

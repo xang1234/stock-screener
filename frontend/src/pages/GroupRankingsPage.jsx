@@ -255,7 +255,7 @@ const GroupDetailModal = ({ group, market, open, onClose }) => {
                   Rank History (1 Year)
                 </Typography>
                 <Box sx={{ width: '100%', height: 220, bgcolor: 'background.paper', borderRadius: 1, p: 1 }}>
-                  <Suspense fallback={null}>
+                  <Suspense fallback={CHART_FALLBACK}>
                     <GroupRankHistoryChart data={chartData} />
                   </Suspense>
                 </Box>

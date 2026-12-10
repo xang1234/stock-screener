@@ -12,7 +12,7 @@
  * - anchorEl, onClose: pass both to drive the menu from outside (no trigger is
  *   rendered), e.g. one menu per table opened by each row's AddToWatchlistButton
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   IconButton,
@@ -153,6 +153,22 @@ function AddToWatchlistMenu({
     },
   });
 
+  // However the menu closes (its own backdrop, or a parent dropping the
+  // anchor), the next open starts clean: a table-wide menu reopened for
+  // another row must not show this row's error or half-typed name. Idle
+  // mutations are skipped, since a reset re-renders even when nothing changed.
+  const { reset: resetCreate, isIdle: createIdle } = createMutation;
+  const { reset: resetAddItem, isIdle: addItemIdle } = addItemMutation;
+  const { reset: resetBulkAdd, isIdle: bulkAddIdle } = bulkAddMutation;
+  useEffect(() => {
+    if (open) return;
+    setShowNewInput(false);
+    setNewWatchlistName('');
+    if (!createIdle) resetCreate();
+    if (!addItemIdle) resetAddItem();
+    if (!bulkAddIdle) resetBulkAdd();
+  }, [open, createIdle, addItemIdle, bulkAddIdle, resetCreate, resetAddItem, resetBulkAdd]);
+
   const handleClick = (event) => {
     event.stopPropagation();
     setAnchorEl(event.currentTarget);
@@ -160,8 +176,6 @@ function AddToWatchlistMenu({
 
   const handleClose = () => {
     setAnchorEl(null);
-    setShowNewInput(false);
-    setNewWatchlistName('');
     onClose?.();
   };
 
