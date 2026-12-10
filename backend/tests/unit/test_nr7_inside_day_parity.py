@@ -17,11 +17,37 @@ import pytest
 from app.analysis.patterns.nr7_inside_day import (
     _MAX_TRIGGER_CANDIDATES,
     _NR7_LOOKBACK_BARS,
-    _signal_score,
+    _RECENT_TRIGGER_BARS,
+    _TRIGGER_RANGE_REFERENCE_PCT,
     _top_trigger_signals,
     _trigger_subtype,
     _TriggerSignal,
 )
+
+
+def _signal_score(
+    *,
+    trigger_subtype: str,
+    trigger_range_pct: float,
+    volume_ratio_20d: float,
+    close_above_ema21: bool,
+    recency_bars: int,
+) -> float:
+    """The detector's original scalar score, kept as part of the oracle."""
+    subtype_bonus = {"nr7_inside_day": 0.18, "nr7": 0.10, "inside_day": 0.08}.get(
+        trigger_subtype, 0.05
+    )
+    range_tight_component = max(0.0, 1.0 - (trigger_range_pct / _TRIGGER_RANGE_REFERENCE_PCT))
+    volume_dry_component = max(0.0, 1.0 - min(max(volume_ratio_20d, 0.0), 2.0))
+    recency_component = max(0.0, 1.0 - (recency_bars / _RECENT_TRIGGER_BARS))
+    return (
+        0.20
+        + subtype_bonus
+        + (range_tight_component * 0.28)
+        + (volume_dry_component * 0.12)
+        + (0.08 if close_above_ema21 else 0.0)
+        + (recency_component * 0.14)
+    )
 
 
 def _make_price_data(num_days: int) -> pd.DataFrame:
