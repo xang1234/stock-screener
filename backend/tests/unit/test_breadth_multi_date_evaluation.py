@@ -480,6 +480,8 @@ def test_engine_totals_equal_the_sum_of_scalar_evaluations(market, seed):
         (13, 280, 0.0, "shuffled"),
         (21, 280, 0.02, "new_york_tz"),
         (34, 280, 0.0, "bad_ohlc"),
+        (55, 300, 0.0, "nullable"),
+        (89, 300, 0.0, "infinite"),
     ],
 )
 def test_single_date_feature_row_matches_the_full_feature_frame(seed, periods, gaps, variant):
@@ -488,6 +490,15 @@ def test_single_date_feature_row_matches_the_full_feature_frame(seed, periods, g
         prices = prices.sample(frac=1.0, random_state=seed)
     if variant == "new_york_tz":
         prices.index = prices.index.tz_localize("America/New_York")
+    if variant == "nullable":
+        prices = prices.astype("Float64")
+        prices.iloc[::31, prices.columns.get_loc("Adj Close")] = pd.NA
+        prices.iloc[::37, prices.columns.get_loc("High")] = pd.NA
+    if variant == "infinite":
+        # pandas rolling reads ±inf as missing; the single-date windows must too.
+        prices.iloc[-30, prices.columns.get_loc("Adj Close")] = np.inf
+        prices.iloc[-60, prices.columns.get_loc("High")] = np.inf
+        prices.iloc[-90, prices.columns.get_loc("Low")] = -np.inf
     if variant == "bad_ohlc":
         prices.iloc[::17, prices.columns.get_loc("Volume")] = -1.0
         prices.iloc[::23, prices.columns.get_loc("Close")] = 0.0

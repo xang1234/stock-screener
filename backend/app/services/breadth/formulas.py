@@ -88,6 +88,13 @@ def _numeric(values: pd.Series) -> np.ndarray:
     return pd.to_numeric(values, errors="coerce").to_numpy(dtype=float, na_value=np.nan)
 
 
+def _float_array(values: object) -> np.ndarray:
+    # Nullable (Float64) columns hold pd.NA, which needs an explicit NaN.
+    if isinstance(values, pd.Series):
+        return values.to_numpy(dtype=float, na_value=np.nan)
+    return np.asarray(values, dtype=float)
+
+
 def usable_target_sessions(history: pd.DataFrame) -> frozenset[date]:
     """Sessions whose adjusted close is a finite, positive price."""
     adjusted_close = _numeric(history["Adj Close"])
@@ -141,7 +148,7 @@ def trend_template(features: Mapping[str, object]) -> np.ndarray:
     arrays). The RS-rank criterion is left out: breadth sees one symbol at a
     time, with no cross-section to rank it against.
     """
-    inputs = {name: np.asarray(features[name], dtype=float) for name in _TEMPLATE_INPUTS}
+    inputs = {name: _float_array(features[name]) for name in _TEMPLATE_INPUTS}
     close = inputs["adjusted_close"]
     # close > 50-day > 150-day > 200-day covers every moving-average ordering.
     passed = (
@@ -255,18 +262,25 @@ def _shifted(values: np.ndarray, position: int, periods: int) -> float:
 
 
 def _full_window(values: np.ndarray, end: int, window: int, reduce) -> float:
-    """``rolling(window, min_periods=window)`` reduced at ``end``."""
+    """``rolling(window, min_periods=window)`` reduced at ``end``.
+
+    pandas rolling reads ±inf as missing, so any non-finite value voids the window.
+    """
     start = end - window + 1
     if start < 0:
         return np.nan
     part = values[start : end + 1]
-    return np.nan if np.isnan(part).any() else float(reduce(part))
+    return float(reduce(part)) if np.isfinite(part).all() else np.nan
 
 
 def _gap_free_year(values: np.ndarray, end: int, reduce) -> float:
-    """high_252/low_252 at ``end``: up to 252 sessions, unknown across a gap."""
+    """high_252/low_252 at ``end``: up to 252 sessions, unknown across a gap.
+
+    A NaN is a gap; ±inf is skipped, as pandas rolling reads it as missing.
+    """
     part = values[max(0, end - 251) : end + 1]
-    return np.nan if np.isnan(part).any() else float(reduce(part))
+    finite = part[np.isfinite(part)]
+    return np.nan if np.isnan(part).any() or not finite.size else float(reduce(finite))
 
 
 def feature_row_at(
@@ -328,16 +342,19 @@ def feature_row_at(
     close_t = adjusted_close[t]
     prior_close = _shifted(adjusted_close, t, 1)
     close_20 = _shifted(adjusted_close, t, 20)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        daily_return = close_t / prior_close - 1.0
+        month_return = close_t / close_20 - 1.0
     values = {
         "adjusted_close": close_t,
         "prior_adjusted_close": prior_close,
-        "daily_return": close_t / prior_close - 1.0,
+        "daily_return": daily_return,
         "volume": volume[t],
         "prior_volume": _shifted(volume, t, 1),
         "adtv20_local": _rolling_mean(raw_close * volume, 20)[t],
         "adjusted_close_20": close_20,
         "raw_close_local_20": _shifted(raw_close, t, 20),
-        "month_return": close_t / close_20 - 1.0,
+        "month_return": month_return,
         "low_34": _full_window(adjusted_close, t, 34, np.min),
         "high_34": _full_window(adjusted_close, t, 34, np.max),
         "low_65": _full_window(adjusted_close, t, 65, np.min),
