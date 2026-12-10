@@ -1,15 +1,18 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from app.analysis.patterns.legacy_vcp_detection import VCPDetector
 from app.analysis.patterns.rs_line import RsLineLeadershipSnapshot
+from app.domain.relative_strength import BALANCED_RS_FORMULA_VERSION
+from app.domain.scanning.ports import CanonicalStockRsSource
 from app.scanners.base_screener import (
     BaseStockScreener,
     DataRequirements,
+    PrecomputedScanContext,
     ScreenerResult,
     StockData,
     fifty_two_week_range,
@@ -53,7 +56,7 @@ def _make_stock_data(symbol: str = "TEST", num_days: int = 320) -> StockData:
     )
 
 
-def _manual_precomputed_context(data: StockData) -> SimpleNamespace:
+def _manual_precomputed_context(data: StockData) -> PrecomputedScanContext:
     close_chrono = data.price_data["Close"].reset_index(drop=True)
     volume_chrono = data.price_data["Volume"].reset_index(drop=True)
     benchmark_close_chrono = data.benchmark_data["Close"].reset_index(drop=True)
@@ -67,7 +70,7 @@ def _manual_precomputed_context(data: StockData) -> SimpleNamespace:
         "rs_rating_3m": 91,
         "rs_rating_12m": 98,
     }
-    return SimpleNamespace(
+    return PrecomputedScanContext(
         close_chrono=close_chrono,
         close_rev=close_rev,
         volume_chrono=volume_chrono,
@@ -241,3 +244,47 @@ def test_minervini_pairs_beta_and_rs_sparkline_inputs_by_trading_date():
 
     assert result.details["beta"] == pytest.approx(1.0)
     assert result.details["rs_sparkline_data"] == [1.0] * 30
+
+
+def _scan_counting_vcp(monkeypatch, stock_data: StockData) -> tuple[dict, list[int]]:
+    calls: list[int] = []
+    original = VCPDetector.detect_vcp
+
+    def counting(self, prices, volumes=None):
+        calls.append(len(prices))
+        return original(self, prices, volumes)
+
+    monkeypatch.setattr(VCPDetector, "detect_vcp", counting)
+    stock_data.rs_source = CanonicalStockRsSource(
+        formula_version=BALANCED_RS_FORMULA_VERSION,
+        run_id=1,
+        universe_size=5000,
+        ratings={"rs_rating": 85, "rs_rating_1m": 80, "rs_rating_3m": 82, "rs_rating_12m": 88},
+    )
+    registry = ScreenerRegistry()
+    registry.register(MinerviniScanner)
+    registry.register(SetupEngineScanner)
+    orchestrator = ScanOrchestrator(data_provider=_FakeDataProvider(stock_data), registry=registry)
+    return orchestrator.scan_stock_multi(stock_data.symbol, ["minervini", "setup_engine"]), calls
+
+
+def test_minervini_and_setup_engine_share_one_vcp_detection(monkeypatch):
+    stock_data = _make_stock_data()
+    expected = VCPDetector().detect_vcp(
+        stock_data.price_data["Close"].iloc[::-1].reset_index(drop=True),
+        stock_data.price_data["Volume"].iloc[::-1].reset_index(drop=True),
+    )
+
+    result, calls = _scan_counting_vcp(monkeypatch, stock_data)
+
+    assert calls == [len(stock_data.price_data)]
+    assert result["details"]["screeners"]["minervini"]["details"]["full_analysis"]["vcp"] == expected
+
+
+def test_setup_engine_runs_its_own_vcp_when_normalization_drops_a_bar(monkeypatch):
+    stock_data = _make_stock_data()
+    stock_data.price_data.iloc[-30, stock_data.price_data.columns.get_loc("High")] = np.nan
+
+    _, calls = _scan_counting_vcp(monkeypatch, stock_data)
+
+    assert sorted(calls) == [len(stock_data.price_data) - 1, len(stock_data.price_data)]

@@ -49,11 +49,16 @@ class VCPWrapperDetector(PatternDetector):
             )
 
         frame = normalized.frame
-        prices = frame["Close"].iloc[::-1].reset_index(drop=True)
-        volumes = frame["Volume"].iloc[::-1].reset_index(drop=True)
-
-        detector = VCPDetector()
-        legacy = detector.detect_vcp(prices, volumes)
+        # The scan context runs the same detection for Minervini; reuse it
+        # when this frame carries the same close and volume.
+        scan_context = detector_input.features.get("scan_context")
+        if scan_context is not None and scan_context.holds(frame["Close"], frame["Volume"]):
+            legacy = scan_context.vcp()
+        else:
+            legacy = VCPDetector().detect_vcp(
+                frame["Close"].iloc[::-1].reset_index(drop=True),
+                frame["Volume"].iloc[::-1].reset_index(drop=True),
+            )
 
         if not bool(legacy.get("vcp_detected", False)):
             return PatternDetectorResult.no_detection(

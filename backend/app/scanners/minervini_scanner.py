@@ -363,7 +363,11 @@ class MinerviniScanner(BaseStockScreener):
             vcp_result = None
             if include_vcp:
                 try:
-                    vcp_result = self.vcp_detector.detect_vcp(prices, volumes)
+                    vcp_result = (
+                        precomputed.vcp()
+                        if precomputed is not None
+                        else self.vcp_detector.detect_vcp(prices, volumes)
+                    )
                 except Exception as e:
                     logger.warning(f"VCP detection failed for {symbol}: {e}")
 

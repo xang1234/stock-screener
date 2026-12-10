@@ -185,6 +185,8 @@ class SetupEngineScanner(BaseStockScreener):
         }
         if data.market:
             features["market"] = data.market
+        if data.precomputed_scan_context is not None:
+            features["scan_context"] = data.precomputed_scan_context
         detector_input = PatternDetectorInput(
             symbol=symbol,
             timeframe="daily",

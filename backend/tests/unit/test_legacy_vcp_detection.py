@@ -99,3 +99,21 @@ def test_rising_peaks_include_newest_peak_in_pivot_and_recent_high():
 def test_readiness_band_measures_distance_against_pivot():
     assert _detect(_closes(97.0), _volumes(DRYING_UP))["pivot_info"]["ready_for_breakout"]
     assert not _detect(_closes(105.1), _volumes(DRYING_UP))["pivot_info"]["ready_for_breakout"]
+
+
+def _reference_peaks(values: np.ndarray, order: int = 4) -> list[int]:
+    return [
+        i
+        for i in range(order, len(values) - order)
+        if values[i] > np.max(values[i - order:i]) and values[i] > np.max(values[i + 1:i + order + 1])
+    ]
+
+
+@pytest.mark.parametrize("length", [0, 8, 9, 150, 400])
+@pytest.mark.parametrize("gap_rate", [0.0, 0.05])
+def test_find_peaks_matches_the_neighbour_loop(length, gap_rate):
+    rng = np.random.default_rng(length)
+    values = 100.0 + np.cumsum(rng.normal(0.0, 1.0, length))
+    values[rng.random(length) < gap_rate] = np.nan
+
+    assert VCPDetector()._find_peaks(pd.Series(values)) == _reference_peaks(values)
