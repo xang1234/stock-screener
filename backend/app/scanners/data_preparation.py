@@ -21,6 +21,7 @@ from ..services.benchmark_cache_service import (
     BenchmarkDataBundle,
 )
 from ..services.fundamentals_cache_service import FundamentalsCacheService
+from ..services.market_calendar_service import MarketCalendarService
 from ..services.price_cache_service import DEFAULT_PERIOD_DAYS, PERIOD_DAYS, PriceCacheService
 from ..services.rate_limiter import RateLimitTimeoutError
 from ..services.security_master_service import (
@@ -29,7 +30,7 @@ from ..services.security_master_service import (
 )
 from ..services.stock_event_context_service import StockEventContextService
 from ..services.yahoo_earnings_calendar import persisted_next_earnings_date
-from ..wiring.bootstrap import get_rate_limiter, get_yfinance_service
+from ..wiring.bootstrap import get_market_calendar_service, get_rate_limiter, get_yfinance_service
 from .base_screener import DataRequirements, StockData
 
 logger = logging.getLogger(__name__)
@@ -100,6 +101,9 @@ class DataPreparationLayer:
         self._yfinance_service = get_yfinance_service()
         self._rate_limiter = get_rate_limiter()
         self._security_master = security_master_resolver
+        self._market_calendar: MarketCalendarService | None = None
+        # (market, period) -> (monotonic time, completed session, bundle)
+        self._benchmark_memo: dict[tuple[str, str], tuple[float, date, BenchmarkDataBundle]] = {}
 
     @staticmethod
     def _as_of_date(price_data: pd.DataFrame | None) -> date | None:
@@ -222,25 +226,51 @@ class DataPreparationLayer:
             data=benchmark_data,
         )
 
+    def _completed_session(self, market: str) -> date | None:
+        """The market's last completed session; None when the calendar cannot tell."""
+        calendar = self.__dict__.get("_market_calendar")
+        if calendar is None:
+            try:
+                calendar = get_market_calendar_service()
+            except RuntimeError:  # scripts that never initialized runtime services
+                calendar = MarketCalendarService()
+            self._market_calendar = calendar
+        try:
+            return calendar.last_completed_trading_day(market)
+        except Exception:
+            # Only reuse is lost: the benchmark is then read for every chunk.
+            logger.debug("No completed session for %s; not reusing its benchmark", market, exc_info=True)
+            return None
+
     def _scan_benchmark_bundle(
         self,
         *,
         market: str,
         period: str,
     ) -> BenchmarkDataBundle | None:
-        """The benchmark cut to Close, the only column screeners read, reused for a minute."""
-        # Tests build the layer without __init__, so the memo is created on first use.
+        """The benchmark cut to Close, the only column screeners read.
+
+        Reused for up to a minute within one completed session, so a scan's
+        chunks read it once and a session close starts a fresh read.
+        """
+        # Tests build the layer without __init__; the memo then starts here.
         memo = self.__dict__.setdefault("_benchmark_memo", {})
+        session = self._completed_session(market)
         now = time.monotonic()
         cached = memo.get((market, period))
-        if cached is not None and now - cached[0] < _BENCHMARK_MEMO_SECONDS:
-            return cached[1]
+        if (
+            cached is not None
+            and session is not None
+            and cached[1] == session
+            and now - cached[0] < _BENCHMARK_MEMO_SECONDS
+        ):
+            return cached[2]
         bundle = self._fetch_benchmark_bundle(market=market, period=period)
         if bundle is None or bundle.data is None or "Close" not in bundle.data.columns:
             return bundle
         bundle = dataclasses.replace(bundle, data=bundle.data[["Close"]])
-        if not bundle.data.empty:
-            memo[(market, period)] = (now, bundle)
+        if not bundle.data.empty and session is not None:
+            memo[(market, period)] = (now, session, bundle)
         return bundle
 
     def _attach_prior_volume(self, items: Iterable[StockData], period: str) -> str | None:

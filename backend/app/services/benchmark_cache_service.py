@@ -780,11 +780,12 @@ class BenchmarkCacheService:
                     for symbol in self._benchmark_registry.get_candidate_symbols(market)
                 ]
             else:
-                keys = []
-                for market in self._benchmark_registry.supported_markets():
-                    for symbol in self._benchmark_registry.get_candidate_symbols(market):
-                        keys.append(self._redis_data_key(symbol, "1y", market=market))
-                        keys.append(self._redis_data_key(symbol, "2y", market=market))
+                keys = [
+                    self._redis_data_key(symbol, cached_period, market=market)
+                    for market in self._benchmark_registry.supported_markets()
+                    for symbol in self._benchmark_registry.get_candidate_symbols(market)
+                    for cached_period in ("1y", "2y", "5y")
+                ]
 
             if keys:
                 self._redis_client.delete(*keys)

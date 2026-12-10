@@ -121,6 +121,7 @@ def data_layer(
     layer.benchmark_cache = mock_benchmark_cache
     layer.fundamentals_cache = mock_fundamentals_cache
     layer.event_context_service = mock_event_context
+    layer._market_calendar = MagicMock(**{"last_completed_trading_day.return_value": date(2026, 12, 9)})
     return layer
 
 
@@ -749,6 +750,17 @@ class TestBulkDataPreparation:
         now = [0.0]
         with patch("app.scanners.data_preparation.time.monotonic", lambda: now[0]):
             for now[0] in (0.0, 30.0, 59.0, 61.0):
+                data_layer.prepare_data_bulk(["AAPL"], REQUIREMENTS)
+
+        assert mock_benchmark_cache.get_benchmark_data.call_count == 2
+
+    def test_bulk_reads_the_benchmark_again_once_a_session_completes(
+        self, data_layer, mock_price_cache, mock_benchmark_cache
+    ):
+        mock_price_cache.get_many.return_value = {"AAPL": _make_price_df()}
+        sessions = data_layer._market_calendar.last_completed_trading_day
+        with patch("app.scanners.data_preparation.time.monotonic", lambda: 0.0):
+            for sessions.return_value in (date(2026, 12, 8), date(2026, 12, 8), date(2026, 12, 9)):
                 data_layer.prepare_data_bulk(["AAPL"], REQUIREMENTS)
 
         assert mock_benchmark_cache.get_benchmark_data.call_count == 2
