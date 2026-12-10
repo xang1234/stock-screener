@@ -119,8 +119,6 @@ class PrecomputedScanContext:
     close_rev: pd.Series
     volume_chrono: Optional[pd.Series]
     volume_rev: Optional[pd.Series]
-    benchmark_close_chrono: Optional[pd.Series]
-    benchmark_close_rev: Optional[pd.Series]
     current_price: Optional[float]
     ma_50: Optional[float]
     ma_150: Optional[float]

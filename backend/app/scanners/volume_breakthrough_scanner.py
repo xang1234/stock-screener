@@ -124,12 +124,16 @@ class VolumeBreakthroughScanner(BaseStockScreener):
             # Search through recent days for breakthroughs
             best_result = None
             best_score = 0
+            today = None
+            ipo_skip = self._ipo_skip(price_data, data.fundamentals)
 
             for day_offset in range(min(self.LOOKBACK_RECENT_DAYS, len(price_data) - 252)):
                 # Run detection methods for this day
                 all_time_result = self._check_all_time_high_volume(price_data, day_offset)
                 one_year_result = self._check_one_year_high_volume(price_data, day_offset)
-                since_ipo_result = self._check_since_ipo_high_volume(price_data, data.fundamentals, day_offset)
+                since_ipo_result = self._check_since_ipo_high_volume(price_data, ipo_skip, day_offset)
+                if day_offset == 0:
+                    today = (all_time_result, one_year_result, since_ipo_result)
 
                 # Check if any breakthrough found for this day
                 has_breakthrough = any([
@@ -165,9 +169,11 @@ class VolumeBreakthroughScanner(BaseStockScreener):
 
             # If no breakthrough found in any of the recent days, use today's data for "no breakthrough" result
             if best_result is None:
-                all_time_result = self._check_all_time_high_volume(price_data, 0)
-                one_year_result = self._check_one_year_high_volume(price_data, 0)
-                since_ipo_result = self._check_since_ipo_high_volume(price_data, data.fundamentals, 0)
+                all_time_result, one_year_result, since_ipo_result = today or (
+                    self._check_all_time_high_volume(price_data, 0),
+                    self._check_one_year_high_volume(price_data, 0),
+                    self._check_since_ipo_high_volume(price_data, ipo_skip, 0),
+                )
                 score_result = self._calculate_score(all_time_result, one_year_result, since_ipo_result)
 
                 return self._build_result(
@@ -337,14 +343,12 @@ class VolumeBreakthroughScanner(BaseStockScreener):
                 "reason": "Historical volume data unavailable"
             }
 
-        all_time_high_date = historical_volumes.idxmax()
-
-        # Log diagnostic info
-        logger.debug(
-            f"Volume breakthrough check (5-year) - Check: {check_volume:,.0f} on {check_date} | "
-            f"5-year high: {all_time_high:,.0f} on {all_time_high_date} | "
-            f"Lookback: {len(historical_volumes)} days | Day offset: {day_offset}"
-        )
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(
+                f"Volume breakthrough check (5-year) - Check: {check_volume:,.0f} on {check_date} | "
+                f"5-year high: {all_time_high:,.0f} on {historical_volumes.idxmax()} | "
+                f"Lookback: {len(historical_volumes)} days | Day offset: {day_offset}"
+            )
 
         # Calculate magnitude (percentage above previous high)
         if all_time_high > 0:
@@ -444,13 +448,11 @@ class VolumeBreakthroughScanner(BaseStockScreener):
                 "reason": "Historical volume data unavailable"
             }
 
-        one_year_high_date = year_volumes.idxmax()
-
-        # Log diagnostic info
-        logger.debug(
-            f"1-year volume check - Check: {check_volume:,.0f} on {check_date} | "
-            f"1-year high: {one_year_high:,.0f} on {one_year_high_date} | Day offset: {day_offset}"
-        )
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(
+                f"1-year volume check - Check: {check_volume:,.0f} on {check_date} | "
+                f"1-year high: {one_year_high:,.0f} on {year_volumes.idxmax()} | Day offset: {day_offset}"
+            )
 
         if one_year_high > 0:
             magnitude_pct = ((check_volume - one_year_high) / one_year_high) * 100
@@ -474,43 +476,13 @@ class VolumeBreakthroughScanner(BaseStockScreener):
             "reason": f"Volume {check_volume:,.0f} on {check_date.strftime('%Y-%m-%d')} vs 1-year high {one_year_high:,.0f}"
         }
 
-    def _check_since_ipo_high_volume(self, price_data: pd.DataFrame, fundamentals: Optional[Dict] = None, day_offset: int = 0) -> Dict:
-        """
-        Check if a specific day's volume is highest since IPO using real IPO date.
+    def _ipo_skip(self, price_data: pd.DataFrame, fundamentals: Optional[Dict]) -> tuple[int, bool]:
+        """Bars before since-IPO highs count, and whether a real IPO date set them.
 
-        Uses real IPO date from fundamentals if available, otherwise falls back
-        to heuristic (skip first 10% of data).
-
-        Args:
-            price_data: DataFrame with Volume column
-            fundamentals: Optional fundamentals dict with ipo_date or first_trade_date
-            day_offset: Days back from most recent (0=today, 1=yesterday, etc.)
-
-        Returns:
-            Dict with points, is_breakthrough, current_volume, since_ipo_high, magnitude_pct
+        Uses the IPO date (plus 90 stabilization days) from fundamentals when
+        available, otherwise skips the first 10% of the history.
         """
         volumes = price_data["Volume"]
-
-        # Get the day we're checking (offset from end)
-        check_index = -(day_offset + 1)
-        check_volume = float(volumes.iloc[check_index])
-        check_date = price_data.index[check_index]
-
-        # Handle NaN volume data
-        if pd.isna(check_volume):
-            return {
-                "points": 0,
-                "max_points": self.CRITERION_MAX_POINTS["since_ipo_high"],
-                "is_breakthrough": False,
-                "current_volume": 0,
-                "since_ipo_high": 0,
-                "magnitude_pct": 0,
-                "used_real_ipo_date": False,
-                "breakthrough_date": check_date,
-                "days_ago": day_offset,
-                "reason": "Volume data unavailable (NaN)"
-            }
-
         # Try to use real IPO date from fundamentals
         ipo_skip_idx = 0
         used_real_ipo = False
@@ -546,6 +518,44 @@ class VolumeBreakthroughScanner(BaseStockScreener):
         if not used_real_ipo:
             ipo_skip_idx = max(1, len(volumes) // 10)
             logger.debug(f"No IPO date, using 10% heuristic: skipping {ipo_skip_idx} days")
+
+        return ipo_skip_idx, used_real_ipo
+
+    def _check_since_ipo_high_volume(self, price_data: pd.DataFrame, ipo_skip: tuple[int, bool], day_offset: int = 0) -> Dict:
+        """
+        Check if a specific day's volume is the highest since the IPO skip.
+
+        Args:
+            price_data: DataFrame with Volume column
+            ipo_skip: (bars to skip, whether a real IPO date set it), from _ipo_skip
+            day_offset: Days back from most recent (0=today, 1=yesterday, etc.)
+
+        Returns:
+            Dict with points, is_breakthrough, current_volume, since_ipo_high, magnitude_pct
+        """
+        volumes = price_data["Volume"]
+
+        # Get the day we're checking (offset from end)
+        check_index = -(day_offset + 1)
+        check_volume = float(volumes.iloc[check_index])
+        check_date = price_data.index[check_index]
+
+        # Handle NaN volume data
+        if pd.isna(check_volume):
+            return {
+                "points": 0,
+                "max_points": self.CRITERION_MAX_POINTS["since_ipo_high"],
+                "is_breakthrough": False,
+                "current_volume": 0,
+                "since_ipo_high": 0,
+                "magnitude_pct": 0,
+                "used_real_ipo_date": False,
+                "breakthrough_date": check_date,
+                "days_ago": day_offset,
+                "reason": "Volume data unavailable (NaN)"
+            }
+
+        ipo_skip_idx, used_real_ipo = ipo_skip
 
         # Get post-IPO volumes BEFORE the day we're checking
         if day_offset == 0:

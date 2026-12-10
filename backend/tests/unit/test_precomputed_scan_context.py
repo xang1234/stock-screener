@@ -59,10 +59,8 @@ def _make_stock_data(symbol: str = "TEST", num_days: int = 320) -> StockData:
 def _manual_precomputed_context(data: StockData) -> PrecomputedScanContext:
     close_chrono = data.price_data["Close"].reset_index(drop=True)
     volume_chrono = data.price_data["Volume"].reset_index(drop=True)
-    benchmark_close_chrono = data.benchmark_data["Close"].reset_index(drop=True)
     close_rev = close_chrono[::-1].reset_index(drop=True)
     volume_rev = volume_chrono[::-1].reset_index(drop=True)
-    benchmark_close_rev = benchmark_close_chrono[::-1].reset_index(drop=True)
     ma_200_series = close_chrono.rolling(window=200, min_periods=200).mean()
     rs_ratings = {
         "rs_rating": 87,
@@ -75,8 +73,6 @@ def _manual_precomputed_context(data: StockData) -> PrecomputedScanContext:
         close_rev=close_rev,
         volume_chrono=volume_chrono,
         volume_rev=volume_rev,
-        benchmark_close_chrono=benchmark_close_chrono,
-        benchmark_close_rev=benchmark_close_rev,
         current_price=float(close_chrono.iloc[-1]),
         ma_50=float(close_chrono.rolling(window=50, min_periods=50).mean().iloc[-1]),
         ma_150=float(close_chrono.rolling(window=150, min_periods=150).mean().iloc[-1]),

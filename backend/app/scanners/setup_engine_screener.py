@@ -337,7 +337,14 @@ class SetupEngineScanner(BaseStockScreener):
             else price_data["Close"].reset_index(drop=True)
         )
 
-        ma_200_series = prices_chrono.rolling(200, min_periods=200).mean()
+        # The context's MAs make the 200-day series unnecessary.
+        ma_200_series = (
+            None
+            if precomputed_context is not None
+            and precomputed_context.ma_200 is not None
+            and precomputed_context.ma_200_month_ago is not None
+            else prices_chrono.rolling(200, min_periods=200).mean()
+        )
         ma_50 = (
             float(precomputed_context.ma_50)
             if precomputed_context is not None and precomputed_context.ma_50 is not None
