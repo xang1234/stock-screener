@@ -32,6 +32,8 @@ class DataRequirements:
     needs_benchmark: bool = False  # Market benchmark data for RS calculation
     needs_earnings_history: bool = False  # Historical earnings data
     needs_event_calendar: bool = False  # Upcoming earnings/event date context
+    # Volume of the stored bars older than price_data, back to 5y (StockData.prior_volume)
+    needs_prior_5y_volume: bool = False
 
     def merge(self, other: 'DataRequirements') -> 'DataRequirements':
         """
@@ -56,6 +58,7 @@ class DataRequirements:
             needs_benchmark=self.needs_benchmark or other.needs_benchmark,
             needs_earnings_history=self.needs_earnings_history or other.needs_earnings_history,
             needs_event_calendar=self.needs_event_calendar or other.needs_event_calendar,
+            needs_prior_5y_volume=self.needs_prior_5y_volume or other.needs_prior_5y_volume,
         )
 
     @classmethod
@@ -148,6 +151,10 @@ class StockData:
     earnings_history: Optional[pd.DataFrame] = None  # Historical earnings data
     next_earnings_date: date | None = None
     event_calendar_available: bool = False
+    # Volume of the stored bars before price_data's first bar, back to 5y, when a
+    # screener asked for them (DataRequirements.needs_prior_5y_volume). None when
+    # there are none: price_data then holds the whole history.
+    prior_volume: Optional[pd.Series] = None
 
     # Additional metadata
     benchmark_symbol: Optional[str] = None

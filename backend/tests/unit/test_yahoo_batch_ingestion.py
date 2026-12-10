@@ -1617,7 +1617,7 @@ def test_bulk_fallback_warms_fresh_db_hits_without_fetch_metadata(monkeypatch):
     )
 
     assert result["0700.HK"] is fresh_df
-    assert set(stored) == {"price:0700.HK:recent", "price:0700.HK:last_update"}
+    assert set(stored) == {"price:0700.HK:recent"}
 
 
 def test_get_cached_only_fresh_requires_requested_session(monkeypatch):

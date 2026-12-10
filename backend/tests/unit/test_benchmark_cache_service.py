@@ -1,4 +1,5 @@
 import pandas as pd
+import pytest
 from datetime import date, datetime
 from pathlib import Path
 
@@ -611,3 +612,51 @@ def test_is_data_fresh_us_fallback_after_close_requires_same_day(monkeypatch):
     )
 
     assert service._is_data_fresh(stale_data, market="US") is False
+
+
+@pytest.mark.parametrize("period, days", [("1y", 365), ("2y", 730), ("5y", 1825)])
+def test_database_read_returns_the_whole_requested_period(period, days):
+    # A 5y read used to come back as one year: every period but 2y read 365 days.
+    from datetime import timedelta
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.database import Base
+    from app.models.stock import StockPrice
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    session_factory = sessionmaker(bind=engine)
+    service = BenchmarkCacheService(redis_client=None, session_factory=session_factory)
+    end = service._market_calendar.market_now("US").date()
+    sessions = pd.bdate_range(end=end, periods=1600)  # ~6 years
+    with session_factory() as db:
+        db.add_all(
+            StockPrice(symbol="SPY", date=day.date(), open=1.0, high=2.0, low=0.5, close=1.5, volume=10)
+            for day in sessions
+        )
+        db.commit()
+
+    frame = service._get_from_database("SPY", period, market="US")
+
+    expected = sessions[sessions.date >= end - timedelta(days=days)]
+    assert list(frame.index) == list(expected)
+    assert list(frame.columns) == ["Open", "High", "Low", "Close", "Volume"]
+
+
+def test_invalidating_every_period_drops_the_five_year_benchmark_too():
+    class _Redis:
+        def __init__(self):
+            self.deleted = set()
+
+        def delete(self, *keys):
+            self.deleted.update(keys)
+
+    redis = _Redis()
+    service = BenchmarkCacheService(redis_client=redis, session_factory=lambda: None)
+
+    service.invalidate_cache()
+
+    for period in ("1y", "2y", "5y"):
+        assert service._redis_data_key("SPY", period, market="US") in redis.deleted

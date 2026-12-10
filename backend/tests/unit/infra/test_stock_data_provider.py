@@ -6,8 +6,8 @@ handling, missing-data detection, bulk operations, and adapter delegation.
 
 from __future__ import annotations
 
-from datetime import date
-from unittest.mock import MagicMock, patch
+from datetime import date, timedelta
+from unittest.mock import MagicMock, call, patch
 
 import pandas as pd
 import pytest
@@ -121,6 +121,7 @@ def data_layer(
     layer.benchmark_cache = mock_benchmark_cache
     layer.fundamentals_cache = mock_fundamentals_cache
     layer.event_context_service = mock_event_context
+    layer._market_calendar = MagicMock(**{"last_completed_trading_day.return_value": date(2026, 12, 9)})
     return layer
 
 
@@ -397,7 +398,7 @@ class TestRetryWithBackoff:
 
         result = data_layer.prepare_data("700.HK", REQUIREMENTS)
 
-        assert result.benchmark_data is benchmark_df
+        pd.testing.assert_frame_equal(result.benchmark_data, benchmark_df[["Close"]])
         assert result.benchmark_symbol == "2800.HK"
         assert result.benchmark_role == "fallback"
         assert result.benchmark_kind == "etf"
@@ -726,8 +727,171 @@ class TestBulkDataPreparation:
         results = data_layer.prepare_data_bulk(["AAPL", "0700.HK"], REQUIREMENTS)
 
         assert mock_benchmark_cache.get_benchmark_data.call_count == 2
-        assert results["AAPL"].benchmark_data is us_df
-        assert results["0700.HK"].benchmark_data is hk_df
+        pd.testing.assert_frame_equal(results["AAPL"].benchmark_data, us_df[["Close"]])
+        pd.testing.assert_frame_equal(results["0700.HK"].benchmark_data, hk_df[["Close"]])
+
+    def test_bulk_ships_a_close_only_benchmark_and_no_adj_close(
+        self, data_layer, mock_price_cache
+    ):
+        priced = _make_price_df().assign(**{"Adj Close": 99.0})
+        mock_price_cache.get_many.return_value = {"AAPL": priced, "MSFT": priced.copy()}
+
+        results = data_layer.prepare_data_bulk(["AAPL", "MSFT"], REQUIREMENTS)
+
+        assert list(results["AAPL"].benchmark_data.columns) == ["Close"]
+        # One frame per market, so a compute batch pickles it once.
+        assert results["AAPL"].benchmark_data is results["MSFT"].benchmark_data
+        pd.testing.assert_frame_equal(results["AAPL"].price_data, priced.drop(columns="Adj Close"))
+
+    def test_bulk_chunks_reuse_the_benchmark_for_a_minute(
+        self, data_layer, mock_price_cache, mock_benchmark_cache
+    ):
+        mock_price_cache.get_many.return_value = {"AAPL": _make_price_df()}
+        now = [0.0]
+        with patch("app.scanners.data_preparation.time.monotonic", lambda: now[0]):
+            for now[0] in (0.0, 30.0, 59.0, 61.0):
+                data_layer.prepare_data_bulk(["AAPL"], REQUIREMENTS)
+
+        assert mock_benchmark_cache.get_benchmark_data.call_count == 2
+
+    def test_bulk_reads_the_benchmark_again_once_a_session_completes(
+        self, data_layer, mock_price_cache, mock_benchmark_cache
+    ):
+        mock_price_cache.get_many.return_value = {"AAPL": _make_price_df()}
+        sessions = data_layer._market_calendar.last_completed_trading_day
+        with patch("app.scanners.data_preparation.time.monotonic", lambda: 0.0):
+            for sessions.return_value in (date(2026, 12, 8), date(2026, 12, 8), date(2026, 12, 9)):
+                data_layer.prepare_data_bulk(["AAPL"], REQUIREMENTS)
+
+        assert mock_benchmark_cache.get_benchmark_data.call_count == 2
+
+    def test_bulk_attaches_older_volume_when_a_screener_needs_it(
+        self, data_layer, mock_price_cache
+    ):
+        aapl, young = _make_price_df(days=522), _make_price_df(days=100)
+        older = pd.Series([5.0, 6.0], index=pd.to_datetime(["2022-01-03", "2022-01-04"]), name="Volume")
+        mock_price_cache.get_many.return_value = {"AAPL": aapl, "MSFT": young}
+        mock_price_cache.get_volume_before.side_effect = lambda syms, *_, **__: (
+            {"AAPL": older} if "AAPL" in syms else {}
+        )
+
+        results = data_layer.prepare_data_bulk(
+            ["AAPL", "MSFT"], DataRequirements(needs_prior_5y_volume=True)
+        )
+
+        # Mature frames stay bounded by the 2y window + slack; late-start frames
+        # (like a young listing or truncated provider frame) get their own query
+        # up to their first bar so stored gap bars are not dropped.
+        assert mock_price_cache.get_volume_before.call_args_list == [
+            call(["AAPL"], date.today() - timedelta(days=730 - 7), period="5y"),
+            call(["MSFT"], young.index[0].date(), period="5y"),
+        ]
+        pd.testing.assert_series_equal(results["AAPL"].prior_volume, older)
+        assert results["MSFT"].prior_volume is None
+
+    def test_bulk_cuts_older_volume_at_each_symbols_own_first_bar(
+        self, data_layer, mock_price_cache
+    ):
+        # Frames in one chunk start on different days (a provider frame two
+        # sessions early, a cache frame on time); each gets exactly the bars
+        # before its own first one, with no gap and no overlap.
+        window_start = pd.Timestamp(date.today() - timedelta(days=730))
+        days = pd.bdate_range(end=window_start + pd.Timedelta(days=6), periods=40)
+        stored = pd.Series(range(40), index=days, name="Volume", dtype="int64")
+        early = days[-6]
+        on_time = days[days >= window_start][0]
+        mock_price_cache.get_many.return_value = {
+            "EARLY": _make_price_df(days=504).set_axis(pd.bdate_range(start=early, periods=504)),
+            "ONTIME": _make_price_df(days=504).set_axis(pd.bdate_range(start=on_time, periods=504)),
+        }
+        mock_price_cache.get_volume_before.return_value = {"EARLY": stored, "ONTIME": stored}
+
+        results = data_layer.prepare_data_bulk(
+            ["EARLY", "ONTIME"], DataRequirements(needs_prior_5y_volume=True)
+        )
+
+        pd.testing.assert_series_equal(results["EARLY"].prior_volume, stored[stored.index < early])
+        pd.testing.assert_series_equal(results["ONTIME"].prior_volume, stored[stored.index < on_time])
+
+    def test_bulk_reads_gap_bars_for_late_start_frames_without_widening_mature_bound(
+        self, data_layer, mock_price_cache
+    ):
+        window_start = pd.Timestamp(date.today() - timedelta(days=730))
+        mature_start = window_start + pd.Timedelta(days=1)
+        late_start = window_start + pd.Timedelta(days=90)
+        mature_frame = _make_price_df(days=10)
+        mature_frame.index = pd.bdate_range(mature_start, periods=10)
+        late_frame = _make_price_df(days=10)
+        late_frame.index = pd.bdate_range(late_start, periods=10)
+        mock_price_cache.get_many.return_value = {"MATURE": mature_frame, "LATE": late_frame}
+
+        stored_mature = pd.Series(
+            [10.0, 20.0],
+            index=pd.to_datetime([window_start - pd.Timedelta(days=5), window_start]),
+            name="Volume",
+        )
+        stored_late = pd.Series(
+            [30.0, 999.0],
+            index=pd.to_datetime([window_start - pd.Timedelta(days=5), window_start + pd.Timedelta(days=45)]),
+            name="Volume",
+        )
+
+        def fake_get_volume_before(symbols, before, period="5y"):
+            bound = pd.Timestamp(before)
+            out = {}
+            for sym in symbols:
+                series = stored_mature if sym == "MATURE" else stored_late
+                sliced = series[series.index < bound]
+                if not sliced.empty:
+                    out[sym] = sliced
+            return out
+
+        mock_price_cache.get_volume_before.side_effect = fake_get_volume_before
+
+        results = data_layer.prepare_data_bulk(
+            ["MATURE", "LATE"], DataRequirements(needs_prior_5y_volume=True)
+        )
+
+        expected_mature_before = date.today() - timedelta(days=730 - 7)
+        assert mock_price_cache.get_volume_before.call_args_list == [
+            call(["MATURE"], expected_mature_before, period="5y"),
+            call(["LATE"], late_start.date(), period="5y"),
+        ]
+        pd.testing.assert_series_equal(results["MATURE"].prior_volume, stored_mature)
+        pd.testing.assert_series_equal(results["LATE"].prior_volume, stored_late)
+
+    def test_bulk_records_a_failed_older_volume_read(self, data_layer, mock_price_cache):
+        mock_price_cache.get_many.return_value = {"AAPL": _make_price_df(days=504)}
+        mock_price_cache.get_volume_before.side_effect = RuntimeError("database unavailable")
+        requirements = DataRequirements(needs_prior_5y_volume=True)
+
+        result = data_layer.prepare_data_bulk(["AAPL"], requirements)["AAPL"]
+
+        assert result.prior_volume is None
+        assert result.fetch_errors["prior_volume"] == "database unavailable"
+        with pytest.raises(DataFetchError):
+            data_layer.prepare_data_bulk(["AAPL"], requirements, allow_partial=False)
+
+    def test_prepare_data_attaches_older_volume(self, data_layer, mock_price_cache):
+        mock_price_cache.get_historical_data.return_value = _make_price_df(days=504)
+        older = pd.Series([5.0], index=pd.to_datetime(["2022-01-03"]), name="Volume")
+        mock_price_cache.get_volume_before.return_value = {"AAPL": older}
+
+        result = data_layer.prepare_data("AAPL", DataRequirements(needs_prior_5y_volume=True))
+
+        pd.testing.assert_series_equal(result.prior_volume, older)
+
+    def test_bulk_does_not_reuse_a_missing_benchmark(
+        self, data_layer, mock_price_cache, mock_benchmark_cache
+    ):
+        mock_price_cache.get_many.return_value = {"AAPL": _make_price_df()}
+        mock_benchmark_cache.get_benchmark_data.side_effect = [pd.DataFrame(), _make_price_df()]
+
+        first = data_layer.prepare_data_bulk(["AAPL"], REQUIREMENTS)["AAPL"]
+        second = data_layer.prepare_data_bulk(["AAPL"], REQUIREMENTS)["AAPL"]
+
+        assert "benchmark_data" in first.fetch_errors
+        assert list(second.benchmark_data.columns) == ["Close"]
 
     def test_bulk_propagates_resolved_benchmark_metadata_per_market(
         self, data_layer, mock_price_cache, mock_benchmark_cache

@@ -42,7 +42,7 @@ logger = logging.getLogger(__name__)
 # Batches submitted per worker for each submit_batch() call. Several small
 # batches per worker let fast workers pick up slack when some symbols (long
 # histories, many pattern candidates) take much longer than others.
-_BATCHES_PER_PROCESS = 4
+_BATCHES_PER_PROCESS = 2
 
 # Scanners registered by the parent before forking, keyed by runner token.
 _scanners_by_token: dict[int, StockScanner] = {}

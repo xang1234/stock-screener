@@ -64,7 +64,8 @@ class VolumeBreakthroughScanner(BaseStockScreener):
             DataRequirements with maximum price history needed
         """
         return DataRequirements(
-            price_period="5y",            # Need 5 years for 5-year high volume check
+            price_period="2y",
+            needs_prior_5y_volume=True,   # 5-year high volume without 5y of OHLCV
             needs_fundamentals=True,      # Need IPO date for since-IPO check
             needs_quarterly_growth=False,
             needs_benchmark=False,
@@ -100,17 +101,17 @@ class VolumeBreakthroughScanner(BaseStockScreener):
             ScreenerResult with score, passes flag, rating, and details
         """
         try:
-            # Validate data availability
-            if not data.has_sufficient_data(min_days=252):  # Need at least 1 year
+            if "prior_volume" in data.fetch_errors:
+                # Its 2y frame alone would pass a 2y high off as a 5y high.
+                return self._insufficient_data_result(
+                    symbol, "Volume history before the price window is unavailable"
+                )
+            price_data = self._volume_history(data)
+            if price_data is None or len(price_data) < 252:  # Need at least 1 year
                 return self._insufficient_data_result(
                     symbol,
                     "Insufficient volume history (need at least 1 year of data)"
                 )
-
-            price_data = data.price_data
-
-            if price_data is None or price_data.empty:
-                return self._insufficient_data_result(symbol, "No price data available")
 
             if 'Volume' not in price_data.columns:
                 return self._insufficient_data_result(symbol, "Volume data not available")
@@ -187,6 +188,15 @@ class VolumeBreakthroughScanner(BaseStockScreener):
         except Exception as e:
             logger.error(f"Error scanning {symbol} for volume breakthroughs: {e}", exc_info=True)
             return self._error_result(symbol, str(e))
+
+    @staticmethod
+    def _volume_history(data: StockData) -> Optional[pd.DataFrame]:
+        """price_data, or its Volume preceded by the older bars in ``data.prior_volume``."""
+        price_data = data.price_data
+        prior = data.prior_volume
+        if prior is None or prior.empty or price_data is None or 'Volume' not in price_data.columns:
+            return price_data
+        return pd.concat([prior.to_frame('Volume'), price_data[['Volume']]])
 
     MAX_RAW_SCORE = float(sum(CRITERION_MAX_POINTS.values()))
 

@@ -35,6 +35,7 @@ from .benchmark_resolution import (
 )
 from .cache.market_cache_policy import MarketAwareCachePolicy, market_cache_policy
 from .cache.redis_codec import decode_frame, encode_frame
+from .price_cache_service import DEFAULT_PERIOD_DAYS, PERIOD_DAYS
 from .price_row_normalization import (
     normalize_price_frame,
     stock_price_frame,
@@ -319,13 +320,17 @@ class BenchmarkCacheService:
             except Exception:
                 end_date = datetime.utcnow().date()
 
-            if period == "2y":
-                start_date = end_date - timedelta(days=730)  # ~2 years
-            else:  # "1y"
-                start_date = end_date - timedelta(days=365)
+            start_date = end_date - timedelta(days=PERIOD_DAYS.get(period, DEFAULT_PERIOD_DAYS))
 
-            # Query StockPrice table
-            prices = db.query(StockPrice).filter(
+            # Column select: several times cheaper than loading ORM entities (#418).
+            prices = db.query(
+                StockPrice.date,
+                StockPrice.open,
+                StockPrice.high,
+                StockPrice.low,
+                StockPrice.close,
+                StockPrice.volume,
+            ).filter(
                 StockPrice.symbol == benchmark_symbol,
                 StockPrice.date >= start_date,
                 StockPrice.date <= end_date
@@ -775,11 +780,12 @@ class BenchmarkCacheService:
                     for symbol in self._benchmark_registry.get_candidate_symbols(market)
                 ]
             else:
-                keys = []
-                for market in self._benchmark_registry.supported_markets():
-                    for symbol in self._benchmark_registry.get_candidate_symbols(market):
-                        keys.append(self._redis_data_key(symbol, "1y", market=market))
-                        keys.append(self._redis_data_key(symbol, "2y", market=market))
+                keys = [
+                    self._redis_data_key(symbol, cached_period, market=market)
+                    for market in self._benchmark_registry.supported_markets()
+                    for symbol in self._benchmark_registry.get_candidate_symbols(market)
+                    for cached_period in ("1y", "2y", "5y")
+                ]
 
             if keys:
                 self._redis_client.delete(*keys)

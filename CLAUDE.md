@@ -207,7 +207,7 @@ The Celery task `app.tasks.cache_tasks.cleanup_orphaned_scans` remains the sched
 - DB 0: Celery broker
 - DB 1: Celery results (24h TTL, auto-cleanup)
 - DB 2: Application cache via shared connection pool (`services/redis_pool.py`)
-  - Price cache: 7d TTL, stores 5 years of OHLCV (required for Volume Breakthrough Scanner)
+  - Price cache: 7d TTL, stores the last 760 days of OHLCV as zlib-compressed SSCF2 frames (`PriceCacheService.RECENT_DAYS`); longer reads fall back to PostgreSQL. Volume Breakthrough reads 2y frames plus the older 5y volume (`StockData.prior_volume`)
   - Fundamentals cache: 7d TTL with DB fallback on Redis miss
   - Benchmark (SPY): 24h TTL with distributed locking to prevent thundering herd
 

@@ -5,11 +5,12 @@ Centralizes data fetching so that data is fetched once and shared
 across all screeners. This eliminates redundant API calls and improves
 performance when running multiple screeners on the same stock.
 """
+import dataclasses
 import logging
 import random
 import time
-from datetime import date
-from typing import Dict, List, Optional
+from datetime import date, timedelta
+from typing import Dict, Iterable, List, Optional
 
 import pandas as pd
 
@@ -20,7 +21,8 @@ from ..services.benchmark_cache_service import (
     BenchmarkDataBundle,
 )
 from ..services.fundamentals_cache_service import FundamentalsCacheService
-from ..services.price_cache_service import PriceCacheService
+from ..services.market_calendar_service import MarketCalendarService
+from ..services.price_cache_service import DEFAULT_PERIOD_DAYS, PERIOD_DAYS, PriceCacheService
 from ..services.rate_limiter import RateLimitTimeoutError
 from ..services.security_master_service import (
     SecurityMasterResolver,
@@ -28,12 +30,29 @@ from ..services.security_master_service import (
 )
 from ..services.stock_event_context_service import StockEventContextService
 from ..services.yahoo_earnings_calendar import persisted_next_earnings_date
-from ..wiring.bootstrap import get_rate_limiter, get_yfinance_service
+from ..wiring.bootstrap import get_market_calendar_service, get_rate_limiter, get_yfinance_service
 from .base_screener import DataRequirements, StockData
 
 logger = logging.getLogger(__name__)
 
 _TRANSIENT_TYPES = (ConnectionError, TimeoutError, RateLimitTimeoutError)
+# A scan prepares its chunks seconds apart; they share one benchmark read.
+_BENCHMARK_MEMO_SECONDS = 60.0
+# Frames start at their window's first session; a week past the window start
+# covers holidays and a provider frame's time-zone skew.
+_FIRST_BAR_SLACK = timedelta(days=7)
+
+
+def _scan_price_frame(price_data: pd.DataFrame | None) -> pd.DataFrame:
+    """Price history without Adj Close, which no screener reads.
+
+    Scans copy every frame to their compute workers, so the unread column costs.
+    """
+    if price_data is None:
+        return pd.DataFrame()
+    if "Adj Close" in price_data.columns:
+        return price_data.drop(columns="Adj Close")
+    return price_data
 
 
 def _quarterly_growth(fundamentals: dict) -> dict:
@@ -82,6 +101,9 @@ class DataPreparationLayer:
         self._yfinance_service = get_yfinance_service()
         self._rate_limiter = get_rate_limiter()
         self._security_master = security_master_resolver
+        self._market_calendar: MarketCalendarService | None = None
+        # (market, period) -> (monotonic time, completed session, bundle)
+        self._benchmark_memo: dict[tuple[str, str], tuple[float, date, BenchmarkDataBundle]] = {}
 
     @staticmethod
     def _as_of_date(price_data: pd.DataFrame | None) -> date | None:
@@ -203,6 +225,102 @@ class DataPreparationLayer:
             candidate_symbols=benchmark_candidates,
             data=benchmark_data,
         )
+
+    def _completed_session(self, market: str) -> date | None:
+        """The market's last completed session; None when the calendar cannot tell."""
+        calendar = self.__dict__.get("_market_calendar")
+        if calendar is None:
+            try:
+                calendar = get_market_calendar_service()
+            except RuntimeError:  # scripts that never initialized runtime services
+                calendar = MarketCalendarService()
+            self._market_calendar = calendar
+        try:
+            return calendar.last_completed_trading_day(market)
+        except Exception:
+            # Only reuse is lost: the benchmark is then read for every chunk.
+            logger.debug("No completed session for %s; not reusing its benchmark", market, exc_info=True)
+            return None
+
+    def _scan_benchmark_bundle(
+        self,
+        *,
+        market: str,
+        period: str,
+    ) -> BenchmarkDataBundle | None:
+        """The benchmark cut to Close, the only column screeners read.
+
+        Reused for up to a minute within one completed session, so a scan's
+        chunks read it once and a session close starts a fresh read.
+        """
+        # Tests build the layer without __init__; the memo then starts here.
+        memo = self.__dict__.setdefault("_benchmark_memo", {})
+        session = self._completed_session(market)
+        now = time.monotonic()
+        cached = memo.get((market, period))
+        if (
+            cached is not None
+            and session is not None
+            and cached[1] == session
+            and now - cached[0] < _BENCHMARK_MEMO_SECONDS
+        ):
+            return cached[2]
+        bundle = self._fetch_benchmark_bundle(market=market, period=period)
+        if bundle is None or bundle.data is None or "Close" not in bundle.data.columns:
+            return bundle
+        bundle = dataclasses.replace(bundle, data=bundle.data[["Close"]])
+        if not bundle.data.empty and session is not None:
+            memo[(market, period)] = (now, session, bundle)
+        return bundle
+
+    def _attach_prior_volume(self, items: Iterable[StockData], period: str) -> str | None:
+        """Give each item the stored volume older than its price_data, back to 5y.
+
+        ``period`` is the window price_data was read with. Returns the error
+        when the read fails; each item records it and keeps only its
+        price_data history.
+        """
+        items = [item for item in items if not item.price_data.empty]
+        if not items:
+            return None
+        # One range scan for mature frames, bounded by the window rather than by
+        # any one frame, so an early provider frame or a young listing cannot
+        # move it. Late-start frames (e.g. a suspended or truncated-provider
+        # stock whose first bar falls past the bound) get one scoped query up to
+        # their own first bar so stored gap bars are not dropped.
+        window_start = date.today() - timedelta(days=PERIOD_DAYS.get(period, DEFAULT_PERIOD_DAYS))
+        before = window_start + _FIRST_BAR_SLACK
+        mature_items = [item for item in items if item.price_data.index[0].date() <= before]
+        late_items = [item for item in items if item.price_data.index[0].date() > before]
+        volumes: dict[str, pd.Series] = {}
+        try:
+            if mature_items:
+                volumes.update(
+                    self.price_cache.get_volume_before(
+                        [item.symbol for item in mature_items], before, period="5y"
+                    )
+                )
+            if late_items:
+                late_before = max(item.price_data.index[0].date() for item in late_items)
+                volumes.update(
+                    self.price_cache.get_volume_before(
+                        [item.symbol for item in late_items], late_before, period="5y"
+                    )
+                )
+        except Exception as exc:
+            logger.warning("Could not read prior volume for %d symbols: %s", len(items), exc)
+            for item in items:
+                item.fetch_errors["prior_volume"] = str(exc)
+            return str(exc)
+        for item in items:
+            prior = volumes.get(item.symbol)
+            if prior is not None:
+                first_bar = item.price_data.index[0]
+                if first_bar.tz is not None:
+                    prior = prior.tz_localize(first_bar.tz)
+                prior = prior[prior.index < first_bar]
+            item.prior_volume = prior if prior is not None and len(prior) else None
+        return None
 
     def _detect_and_set_mixed_market_flag(
         self,
@@ -353,7 +471,7 @@ class DataPreparationLayer:
         benchmark_data = None
         if requirements.needs_benchmark:
             try:
-                benchmark_bundle = self._fetch_benchmark_bundle(
+                benchmark_bundle = self._scan_benchmark_bundle(
                     market=normalized_market,
                     period=requirements.price_period,
                 )
@@ -401,7 +519,7 @@ class DataPreparationLayer:
         # Create StockData container
         stock_data = StockData(
             symbol=canonical_symbol,
-            price_data=price_data if price_data is not None else pd.DataFrame(),
+            price_data=_scan_price_frame(price_data),
             benchmark_data=benchmark_data if benchmark_data is not None else pd.DataFrame(),
             fundamentals=fundamentals,
             quarterly_growth=quarterly_growth,
@@ -435,6 +553,8 @@ class DataPreparationLayer:
             local_code=identity.local_code,
             fetch_errors=fetch_errors
         )
+        if requirements.needs_prior_5y_volume:
+            self._attach_prior_volume([stock_data], requirements.price_period)
 
         if not allow_partial and fetch_errors:
             raise DataFetchError(canonical_symbol, fetch_errors, partial_data=stock_data)
@@ -518,7 +638,7 @@ class DataPreparationLayer:
             unique_markets = sorted({identity.market or "US" for identity in identities})
             for market in unique_markets:
                 try:
-                    benchmark_bundle = self._fetch_benchmark_bundle(
+                    benchmark_bundle = self._scan_benchmark_bundle(
                         market=market,
                         period=requirements.price_period,
                     )
@@ -627,7 +747,7 @@ class DataPreparationLayer:
                 )
             results[requested_key] = StockData(
                 symbol=symbol,
-                price_data=price_data if price_data is not None else pd.DataFrame(),
+                price_data=_scan_price_frame(price_data),
                 benchmark_data=(
                     market_benchmark_data
                     if market_benchmark_data is not None
@@ -669,6 +789,11 @@ class DataPreparationLayer:
             # Collect per-symbol errors into namespaced dict for bulk error reporting
             for key, msg in fetch_errors.items():
                 all_errors[f"{requested_key}/{key}"] = msg
+
+        if requirements.needs_prior_5y_volume:
+            prior_volume_error = self._attach_prior_volume(results.values(), requirements.price_period)
+            if prior_volume_error:
+                all_errors["<bulk>/prior_volume"] = prior_volume_error
 
         logger.info(f"Bulk data preparation completed for {len(results)} symbols")
 

@@ -88,6 +88,10 @@ def _scan(
     criteria: dict | None = None,
     end: str = "2026-10-16",
 ) -> dict:
+    return _scan_data(_stock(symbol, bars, end), screeners, criteria)
+
+
+def _scan_data(data: StockData, screeners: list[str], criteria: dict | None = None) -> dict:
     registry = ScreenerRegistry()
     for screener in (
         IPOScanner,
@@ -99,11 +103,11 @@ def _scan(
     ):
         registry.register(screener)
     orchestrator = ScanOrchestrator(
-        data_provider=_Provider(_stock(symbol, bars, end)),
+        data_provider=_Provider(data),
         registry=registry,
         market_rs_reader=_Reader(),
     )
-    return orchestrator.scan_stock_multi(symbol, screeners, criteria=criteria)
+    return orchestrator.scan_stock_multi(data.symbol, screeners, criteria=criteria)
 
 
 def _rs_fields(result: dict) -> tuple:
@@ -175,6 +179,30 @@ def test_volume_breakthrough_runs_on_a_young_listing_at_252_bars():
     assert result["screeners_run"] == ["volume_breakthrough"]
     assert result["unavailable_screeners"] == []
     assert _rs_fields(result) == (None, 66, 1, None)
+
+
+def test_volume_breakthrough_counts_the_older_bars_of_a_suspended_stock():
+    # A long halt left 150 bars in the last two years; 700 older bars came before it.
+    data = _stock("AAA", 150)
+    data.prior_volume = pd.Series(
+        1_000_000.0, index=pd.bdate_range(end="2023-06-30", periods=700), name="Volume"
+    )
+
+    result = _scan_data(data, ["ipo", "volume_breakthrough"])
+
+    assert result["screeners_run"] == ["ipo", "volume_breakthrough"]
+    assert result["unavailable_screeners"] == []
+
+
+def test_volume_breakthrough_is_unavailable_when_its_older_bars_could_not_be_read():
+    data = _stock("AAA", 600)
+    data.fetch_errors["prior_volume"] = "database unavailable"
+
+    result = _scan_data(data, ["ipo", "volume_breakthrough"])
+
+    # The other screeners still score the stock.
+    assert result["screeners_run"] == ["ipo"]
+    assert result["unavailable_screeners"] == ["volume_breakthrough"]
 
 
 def test_setup_engine_needs_the_overall_rating(monkeypatch):
