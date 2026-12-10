@@ -17,11 +17,14 @@ vi.mock('../contexts/RuntimeContext', () => ({
   useRuntime: () => runtimeState,
 }));
 
+const pipelineState = {
+  isPipelineRunning: false,
+  lastFinishedAt: 0,
+  startPipeline: vi.fn(),
+};
+
 vi.mock('../contexts/usePipeline', () => ({
-  usePipeline: () => ({
-    isPipelineRunning: false,
-    startPipeline: vi.fn(),
-  }),
+  usePipeline: () => pipelineState,
 }));
 
 vi.mock('../api/economicThemes', () => economicApi);
@@ -106,6 +109,9 @@ describe('ThemesPage', () => {
     localStorage.clear();
     runtimeState.runtimeReady = true;
     runtimeState.features = { social_signals: false };
+    pipelineState.isPipelineRunning = false;
+    pipelineState.lastFinishedAt = 0;
+    pipelineState.startPipeline.mockReset();
     economicApi.getEconomicThemes.mockReset();
     economicApi.getEconomicThemes.mockRejectedValue(new Error('not configured'));
     economicApi.getEconomicTaxonomyReview.mockReset();
@@ -273,5 +279,36 @@ describe('ThemesPage', () => {
 
     unmount();
     vi.useRealTimers();
+  });
+
+  it('refetches observability alongside rankings when clicking Refresh', async () => {
+    const themesApi = await import('../api/themes');
+    themesApi.getPipelineObservability.mockClear();
+
+    renderPage();
+    expect(await screen.findByTestId('taxonomy', {}, { timeout: 5000 })).toBeInTheDocument();
+    await waitFor(() => expect(themesApi.getPipelineObservability).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(themesApi.getPipelineObservability).toHaveBeenCalledTimes(2));
+  });
+
+  it('refetches flat theme rankings and observability after bootstrap settles when a run already finished', async () => {
+    const themesApi = await import('../api/themes');
+    localStorage.setItem('themeView', 'flat');
+    pipelineState.lastFinishedAt = Date.now();
+    themesApi.getThemeRankings.mockClear();
+    themesApi.getPipelineObservability.mockClear();
+    themesApi.getThemesBootstrap.mockResolvedValueOnce({
+      is_stale: false,
+      payload: {
+        rankings: { date: '2026-04-08', total_themes: 0, rankings: [] },
+        observability: { metrics: {}, alerts: [] },
+      },
+    });
+
+    renderPage();
+    await waitFor(() => expect(themesApi.getThemeRankings).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(themesApi.getPipelineObservability).toHaveBeenCalledTimes(1));
   });
 });

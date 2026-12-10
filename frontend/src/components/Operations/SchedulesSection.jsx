@@ -33,6 +33,7 @@ import {
 } from '@mui/material';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import { getScheduledTasks, triggerTask } from '../../api/tasks';
+import { useRefetchWhenShown } from '../../hooks/useRefetchWhenShown';
 import { useIsMobileShell } from '../Layout/shellNav';
 import InactiveMarkets from './InactiveMarkets';
 import { splitByMarket } from './activeMarkets';
@@ -602,7 +603,7 @@ function markQueued(data, taskName, taskId) {
 }
 
 // activeMarkets: markets shown up front (activeMarkets.js); undefined shows all.
-export default function SchedulesSection({ activeMarkets }) {
+export default function SchedulesSection({ activeMarkets, isActive = true }) {
   const queryClient = useQueryClient();
   const isMobile = useIsMobileShell();
   const [error, setError] = useState(null);
@@ -612,10 +613,11 @@ export default function SchedulesSection({ activeMarkets }) {
   const tasksQuery = useQuery({
     queryKey: ['scheduledTasks'],
     queryFn: getScheduledTasks,
-    refetchInterval: (query) => (
+    refetchInterval: (query) => isActive && (
       query.state.data?.tasks?.some((task) => ACTIVE_STATUSES.has(task.last_run?.status)) ? 5000 : 30000
     ),
   });
+  useRefetchWhenShown(isActive, [['scheduledTasks']]);
 
   const setPending = (taskName, isPending) => setPendingNames((current) => {
     const next = new Set(current);

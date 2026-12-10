@@ -224,6 +224,20 @@ def held_task_ids(
     return held
 
 
+def clear_worker_queue_heartbeat(worker: str) -> None:
+    """Remove any leftover heartbeat for this worker name on startup so a
+    restarted container does not look healthy before reaching worker_ready."""
+    if not worker:
+        return
+    client = get_redis_client()
+    if client is None:
+        return
+    try:
+        client.hdel(WORKER_QUEUES_KEY, worker)
+    except redis.RedisError:
+        logger.warning("Could not clear stale worker queue heartbeat", exc_info=True)
+
+
 def start_worker_queue_heartbeat(worker: str, queues: list[str]) -> None:
     """Run the heartbeat in a daemon thread for the life of the worker."""
     threading.Thread(

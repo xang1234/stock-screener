@@ -7,9 +7,9 @@ from contextvars import ContextVar, Token
 from threading import RLock
 from typing import TYPE_CHECKING
 
-from fastapi import Request
-
 if TYPE_CHECKING:
+    from fastapi import Request
+
     from app.wiring.bootstrap import RuntimeServices
 
 

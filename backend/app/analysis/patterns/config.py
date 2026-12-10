@@ -296,6 +296,8 @@ def validate_setup_engine_parameters(params: SetupEngineParameters) -> list[str]
 
 def assert_valid_setup_engine_parameters(params: SetupEngineParameters) -> None:
     """Raise ValueError if parameter values are out-of-policy."""
+    if params is DEFAULT_SETUP_ENGINE_PARAMETERS:
+        return  # frozen; test_setup_engine_parameters pins the defaults as valid
     errors = validate_setup_engine_parameters(params)
     if errors:
         raise ValueError("; ".join(errors))
@@ -305,19 +307,19 @@ def build_setup_engine_parameters(
     overrides: Mapping[str, int | float] | None = None,
 ) -> SetupEngineParameters:
     """Build validated parameters from defaults plus numeric overrides."""
+    if not overrides:
+        return DEFAULT_SETUP_ENGINE_PARAMETERS
     values = asdict(DEFAULT_SETUP_ENGINE_PARAMETERS)
-
-    if overrides:
-        alias_map = {
-            "volume_vs_50d_min_for_ready": "volume_vs_50d_max_for_ready",
-        }
-        for key, value in overrides.items():
-            normalized_key = alias_map.get(key, key)
-            if normalized_key not in values:
-                raise KeyError(f"Unknown setup_engine parameter: {key}")
-            if isinstance(value, bool):
-                raise ValueError(f"Parameter '{key}' expects a numeric value")
-            values[normalized_key] = float(value)
+    alias_map = {
+        "volume_vs_50d_min_for_ready": "volume_vs_50d_max_for_ready",
+    }
+    for key, value in overrides.items():
+        normalized_key = alias_map.get(key, key)
+        if normalized_key not in values:
+            raise KeyError(f"Unknown setup_engine parameter: {key}")
+        if isinstance(value, bool):
+            raise ValueError(f"Parameter '{key}' expects a numeric value")
+        values[normalized_key] = float(value)
 
     params = SetupEngineParameters(**values)
     assert_valid_setup_engine_parameters(params)

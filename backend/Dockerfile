@@ -39,6 +39,9 @@ ENV HOME=/app/data
 ENV XDG_CACHE_HOME=/app/data/.cache
 ENV PATH=/opt/venv/bin:$PATH
 ENV MARKET_CALENDAR_DATA_ROOT=/opt/stockscanner/market-calendars
+# glibc allows up to 8 malloc arenas per core; freed pandas memory fragments
+# across them and rarely goes back to the OS. Two keep RSS near live data.
+ENV MALLOC_ARENA_MAX=2
 
 COPY --from=builder /opt/venv /opt/venv
 COPY --chown=stockscanner:stockscanner backend/data/market_calendars/ /opt/stockscanner/market-calendars/

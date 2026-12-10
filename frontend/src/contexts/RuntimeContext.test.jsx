@@ -48,7 +48,6 @@ vi.mock('../api/breadth', () => ({
   getBreadthBootstrap: vi.fn().mockRejectedValue(new Error('no snapshot')),
   getBreadthContributorIndex: vi.fn().mockResolvedValue({ dates: [] }),
   getBreadthContributors: vi.fn(),
-  getBreadthSummary: vi.fn().mockResolvedValue(null),
   getCurrentBreadth: vi.fn().mockResolvedValue(null),
   getHistoricalBreadth: vi.fn().mockResolvedValue([]),
 }));

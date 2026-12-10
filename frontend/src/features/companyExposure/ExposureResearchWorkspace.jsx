@@ -8,6 +8,7 @@ import {
   getResearchJob, getResearchJobPreview, requestExposureResearch,
   researchJobKey, researchJobRefreshMs, researchPreviewKey,
 } from '../../api/companyExposures';
+import { useRefetchWhenShown } from '../../hooks/useRefetchWhenShown';
 import ExposureResearchPanel from './ExposureResearchPanel';
 
 const isAuthError = (error) => [401, 403].includes(error?.response?.status);
@@ -21,7 +22,7 @@ export const PREVIEW_REFRESH_MS = 60_000;
 
 const newIdempotencyKey = () => `ui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
-export default function ExposureResearchWorkspace() {
+export default function ExposureResearchWorkspace({ isActive = true }) {
   const [keyDraft, setKeyDraft] = useState('');
   const [adminKey, setAdminKey] = useState('');
   const [symbol, setSymbol] = useState('');
@@ -35,7 +36,7 @@ export default function ExposureResearchWorkspace() {
     queryFn: () => getResearchJob(adminKey, jobId),
     enabled: Boolean(adminKey && jobId),
     // Paused jobs keep a slow poll: an operator may resume them via the CLI.
-    refetchInterval: (query) => researchJobRefreshMs(query.state.data),
+    refetchInterval: (query) => isActive && researchJobRefreshMs(query.state.data),
   });
   const revisionId = job.data?.assessment_revision_id;
   const preview = useQuery({
@@ -45,8 +46,9 @@ export default function ExposureResearchWorkspace() {
     // Freshness and holds are evaluated when read and change without a new
     // revision (a deadline passes, a hold is recorded): refresh them.
     staleTime: PREVIEW_REFRESH_MS,
-    refetchInterval: PREVIEW_REFRESH_MS,
+    refetchInterval: isActive && PREVIEW_REFRESH_MS,
   });
+  useRefetchWhenShown(isActive, [researchJobKey(jobId), researchPreviewKey(jobId, revisionId)]);
 
   // One idempotency key per submission: a retry after a lost response reuses
   // it (the server returns the same job); a confirmed response or changed

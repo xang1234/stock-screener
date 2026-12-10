@@ -3,12 +3,18 @@
 The prod overlay once listed only the US/HK/JP/TW market workers, so the other
 markets ran with no CPU or memory limit (and the daily snapshot sized its
 process pool from every host core). These tests pin that every worker the
-base file defines gets limits and a health check that pings its own node.
+base file defines gets limits and a health check that reads its own heartbeat.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import re
+import socket
+import subprocess
+import sys
+import threading
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import yaml
@@ -17,6 +23,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[3]
 BASE = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
 PROD = yaml.safe_load((ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8"))
+PROBE = ROOT / "backend" / "scripts" / "worker_healthcheck.py"
 
 # Workers whose daily pipeline stages are CPU-bound. A cap below one core
 # throttles a single-threaded Python process to a fraction of its speed.
@@ -52,16 +59,81 @@ def test_every_base_worker_has_prod_limits():
         assert limits.get("cpus") and limits.get("memory"), name
 
 
-def test_prod_healthcheck_pings_the_workers_own_node():
+def test_prod_healthcheck_reads_the_workers_own_heartbeat():
+    expected_test = [
+        "CMD-SHELL",
+        "if [ -f /app/scripts/worker_healthcheck.py ]; then exec python /app/scripts/worker_healthcheck.py; else exec celery -A app.celery_app inspect ping -d $$WORKER_NODE_NAME@$$HOSTNAME; fi",
+    ]
+    assert PROD["x-worker-healthcheck"]["test"] == expected_test
     for name, service in _celery_workers().items():
         prod = PROD["services"][name]
-        test = " ".join(prod["healthcheck"]["test"])
-        node = prod.get("environment", {}).get("WORKER_NODE_NAME")
-        resolved = test.replace("$$WORKER_NODE_NAME", str(node))
-        assert f"-d {_node_name(service['command'])}@$$HOSTNAME" in resolved, (
-            f"{name}: health check {test!r} (WORKER_NODE_NAME={node!r}) does not ping "
-            f"node {_node_name(service['command'])!r}"
-        )
+        assert prod["healthcheck"] == PROD["x-worker-healthcheck"], name
+        assert prod["environment"]["WORKER_NODE_NAME"] == _node_name(service["command"]), name
+
+
+def test_exposure_worker_reads_its_own_heartbeat():
+    exposure = yaml.safe_load((ROOT / "docker-compose.exposure.yml").read_text(encoding="utf-8"))
+    worker = exposure["services"]["celery-exposure-research"]
+    assert worker["healthcheck"]["test"] == PROD["x-worker-healthcheck"]["test"]
+    assert worker["environment"]["WORKER_NODE_NAME"] == _node_name(" ".join(worker["command"]))
+
+
+class _Redis:
+    """The two hash calls the heartbeat writer and the probe make."""
+
+    def __init__(self):
+        self.hashes: dict[str, dict[bytes, bytes]] = {}
+
+    def hset(self, key, mapping):
+        self.hashes.setdefault(key, {}).update({k.encode(): v.encode() for k, v in mapping.items()})
+
+    def hget(self, key, field):
+        return self.hashes.get(key, {}).get(field.encode())
+
+
+def test_probe_reads_the_heartbeat_the_worker_writes(monkeypatch, capsys):
+    from app.services import operations_job_service
+
+    store = _Redis()
+    monkeypatch.setattr(operations_job_service, "get_redis_client", lambda: store)
+    spec = importlib.util.spec_from_file_location("worker_healthcheck", PROBE)
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    monkeypatch.setattr(probe, "Redis", lambda **_: store)
+    monkeypatch.setenv("WORKER_NODE_NAME", "general")
+
+    def beat(age_seconds: int) -> None:
+        written_at = datetime.now(timezone.utc) - timedelta(seconds=age_seconds)
+        monkeypatch.setattr(operations_job_service, "_utcnow", lambda: written_at)
+        stopped = threading.Event()
+        stopped.set()
+        operations_job_service.run_worker_queue_heartbeat(f"general@{socket.gethostname()}", ["celery"], stopped)
+
+    assert probe.main() == 1
+    beat(0)
+    assert probe.main() == 0
+    beat(probe.MAX_AGE_SECONDS + 1)
+    assert probe.main() == 1
+
+    # A corrupt entry or an unreachable Redis fails the probe with a message, not a traceback.
+    store.hashes[probe.WORKER_QUEUES_KEY][f"general@{socket.gethostname()}".encode()] = b"not json"
+    assert probe.main() == 1
+
+    def unreachable(*_):
+        raise probe.RedisError("connection refused")
+
+    store.hget = unreachable
+    assert probe.main() == 1
+    assert "connection refused" in capsys.readouterr().err
+
+
+def test_probe_imports_no_application_code():
+    code = (
+        "import runpy, sys; runpy.run_path(sys.argv[1]); "
+        "print(sorted(m for m in sys.modules if m.split('.')[0] in {'app', 'celery', 'pandas', 'sqlalchemy'}))"
+    )
+    result = subprocess.run([sys.executable, "-c", code, str(PROBE)], capture_output=True, text=True, check=True)
+    assert result.stdout.strip() == "[]"
 
 
 def test_prod_redis_limit_holds_the_price_cache():

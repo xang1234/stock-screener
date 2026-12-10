@@ -492,46 +492,41 @@ describe('GroupRankingsPage', () => {
     });
   });
 
-  it('advances the bootstrap date while the page remains open and pins RRG to it', async () => {
+  it('does not poll the published snapshot while idle and pins RRG to its date', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const snapshots = ['2026-04-09', '2026-04-10'].map((snapshotDate) => {
-      const row = { ...rankingRowFor('HK'), date: snapshotDate };
-      return {
-        available: true,
-        is_stale: false,
-        payload: {
-          rankings: {
-            date: snapshotDate,
-            total_groups: 1,
-            market_scope: 'HK',
-            rankings: [row],
-          },
-          movers: {
-            period: '1w',
-            market_scope: 'HK',
-            gainers: [row],
-            losers: [],
-          },
+    const row = { ...rankingRowFor('HK'), date: '2026-04-09' };
+    getGroupsBootstrap.mockResolvedValue({
+      available: true,
+      is_stale: false,
+      payload: {
+        rankings: {
+          date: '2026-04-09',
+          total_groups: 1,
+          market_scope: 'HK',
+          rankings: [row],
         },
-      };
+        movers: {
+          period: '1w',
+          market_scope: 'HK',
+          gainers: [row],
+          losers: [],
+        },
+      },
     });
-    getGroupsBootstrap
-      .mockResolvedValueOnce(snapshots[0])
-      .mockResolvedValueOnce(snapshots[1]);
 
     const { unmount } = renderGroupRankingsPage();
     expect(await screen.findByText('HK | 1 groups | 2026-04-09')).toBeInTheDocument();
 
+    // End-of-day data: an open page does not refetch on a timer.
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(120_000);
     });
-    await waitFor(() => expect(getGroupsBootstrap).toHaveBeenCalledTimes(2));
-    expect(await screen.findByText('HK | 1 groups | 2026-04-10')).toBeInTheDocument();
+    expect(getGroupsBootstrap).toHaveBeenCalledTimes(1);
 
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     await user.click(screen.getByRole('tab', { name: 'RRG' }));
     await waitFor(() => {
-      expect(getRRGBundle).toHaveBeenCalledWith(8, 197, 'HK', '2026-04-10');
+      expect(getRRGBundle).toHaveBeenCalledWith(8, 197, 'HK', '2026-04-09');
     });
 
     unmount();
@@ -591,6 +586,53 @@ describe('GroupRankingsPage', () => {
     expect(await screen.findByText('US | 1 groups | 2026-04-10')).toBeInTheDocument();
     expect(queryClient.getQueryState(['groupMatrix', 'US']).isInvalidated).toBe(true);
     expect(getCurrentRankings).toHaveBeenCalledWith(197, 'US', '2026-04-10');
+  });
+
+  describe('when the calculation status cannot be read', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      runtimeState.features = { tasks: true };
+      runtimeState.primaryMarket = 'US';
+      runtimeState.enabledMarkets = ['US'];
+      triggerCalculation.mockResolvedValue({ task_id: 'group-task-1' });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const startCalculation = async () => {
+      renderGroupRankingsPage();
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      await user.click(await screen.findByRole('button', { name: 'Refresh' }));
+    };
+
+    it('keeps tracking through a single failed read', async () => {
+      getCalculationStatus
+        .mockRejectedValueOnce(new Error('network blip'))
+        .mockResolvedValue({ status: 'completed' });
+
+      await startCalculation();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+
+      expect(await screen.findByRole('button', { name: 'Refresh' })).toBeEnabled();
+      expect(screen.queryByText(/Could not read calculation status/)).not.toBeInTheDocument();
+    });
+
+    it('stops polling and frees Refresh after three failed reads in a row', async () => {
+      getCalculationStatus.mockRejectedValue(new Error('Task not found'));
+
+      await startCalculation();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+
+      expect(await screen.findByText(/Could not read calculation status: Task not found/)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+      expect(getCalculationStatus).toHaveBeenCalledTimes(3);
+    });
   });
 
   it('uses the live latest rankings when bootstrap publication stays stale after calculation', async () => {

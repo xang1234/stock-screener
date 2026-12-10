@@ -40,6 +40,7 @@ import {
 import { fetchAlerts, acknowledgeAlert } from '../api/telemetry';
 import { cancelOperationsJob, fetchOperationsJobs, releasePipelineChain } from '../api/operations';
 import { getBootstrapStatus } from '../api/appRuntime';
+import { useRefetchWhenShown } from '../hooks/useRefetchWhenShown';
 import { useRuntimeActivity } from '../hooks/useRuntimeActivity';
 import { useRuntime } from '../contexts/RuntimeContext';
 import SocialSignalHealthPanel from '../features/socialSignals/SocialSignalHealthPanel';
@@ -277,7 +278,7 @@ function useHashTab(visibleIds) {
 
 // Every visible panel stays mounted and is hidden with `hidden`: the social
 // and exposure panels hold an admin key in state, and job filters and dialogs
-// must survive a tab switch.
+// must survive a tab switch. Panels take isActive so hidden ones stop polling.
 function TabPanel({ id, activeId, visibleIds, children }) {
   if (!visibleIds.includes(id)) return null;
   return (
@@ -748,6 +749,11 @@ export default function OperationsPage() {
   const activityQuery = useRuntimeActivity();
   // Exposure routes are registered only with the themes feature.
   const { features, enabledMarkets, supportedMarkets, deploymentMarkets } = useRuntime();
+  // Tabs show by feature only, so the active tab is known before the queries
+  // below decide whether to poll.
+  const visibleTabs = TABS.filter((tab) => tab.show({ features }));
+  const visibleIds = visibleTabs.map((tab) => tab.id);
+  const [activeId, selectTab] = useHashTab(visibleIds);
 
   const alertsQuery = useQuery({
     queryKey: ['telemetry', 'alerts'],
@@ -771,15 +777,23 @@ export default function OperationsPage() {
     retry: 1,
   });
 
-  // The same cached list SchedulesSection polls; coverage reads each market's
-  // daily pipeline run from it.
+  // Overview coverage reads each market's daily pipeline run from the
+  // scheduled task list, so it polls here while Overview is shown;
+  // SchedulesSection polls the same list while Schedules is.
   const tasksQuery = useQuery({
     queryKey: ['scheduledTasks'],
     queryFn: getScheduledTasks,
     enabled: Boolean(features.tasks),
+    refetchInterval: activeId === 'overview' && POLL_MS,
   });
+  useRefetchWhenShown(activeId === 'overview', [['scheduledTasks']]);
 
-  const contentSourcesQuery = useContentSources({ enabled: Boolean(features.themes) });
+  // Feeds the Sources tab and its failing-source badge; polled while shown.
+  const contentSourcesQuery = useContentSources({
+    enabled: Boolean(features.themes),
+    poll: activeId === 'sources',
+  });
+  useRefetchWhenShown(activeId === 'sources', [['contentSources']]);
   const failingSourceCount = failingSources(contentSourcesQuery.data).length;
 
   const ackMutation = useMutation({
@@ -878,9 +892,6 @@ export default function OperationsPage() {
     alertsFailed: alertsQuery.isError,
     sourcesFailed: contentSourcesQuery.isError,
   };
-  const visibleTabs = TABS.filter((tab) => tab.show(tabContext));
-  const visibleIds = visibleTabs.map((tab) => tab.id);
-  const [activeId, selectTab] = useHashTab(visibleIds);
 
   return (
     <Container maxWidth="xl" sx={{ py: 2 }}>
@@ -1140,7 +1151,7 @@ export default function OperationsPage() {
       </TabPanel>
 
       <TabPanel id="schedules" activeId={activeId} visibleIds={visibleIds}>
-        <SchedulesSection activeMarkets={activeMarkets} />
+        <SchedulesSection activeMarkets={activeMarkets} isActive={activeId === 'schedules'} />
       </TabPanel>
 
       <TabPanel id="alerts" activeId={activeId} visibleIds={visibleIds}>
@@ -1162,11 +1173,11 @@ export default function OperationsPage() {
 
       <TabPanel id="sources" activeId={activeId} visibleIds={visibleIds}>
         {features.themes && <ThemeSourceHealth />}
-        <SocialSignalHealthPanel />
+        <SocialSignalHealthPanel isActive={activeId === 'sources'} />
       </TabPanel>
 
       <TabPanel id="exposure" activeId={activeId} visibleIds={visibleIds}>
-        <ExposureResearchWorkspace />
+        <ExposureResearchWorkspace isActive={activeId === 'exposure'} />
       </TabPanel>
     </Container>
   );

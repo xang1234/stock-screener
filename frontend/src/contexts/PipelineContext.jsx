@@ -32,6 +32,7 @@ export function PipelineProvider({ children }) {
   const queryClient = useQueryClient();
   const [pipelineRunId, setPipelineRunId] = useState(null);
   const [isMinimized, setIsMinimized] = useState(true);
+  const [lastFinishedAt, setLastFinishedAt] = useState(0);
 
   // One request in flight per run, so a slow response cannot land after a newer one.
   const { data, error } = useQuery({
@@ -62,6 +63,15 @@ export function PipelineProvider({ children }) {
     queryClient.invalidateQueries({ queryKey: ['failedItemsCount'] });
   }, [isCompleted, queryClient]);
 
+  // Themes polls observability only while a run is in progress, so refresh
+  // it once the run ends, failed or not.
+  const isFinished = TERMINAL_PIPELINE_STATUSES.has(data?.status);
+  useEffect(() => {
+    if (!isFinished) return;
+    setLastFinishedAt(Date.now());
+    queryClient.invalidateQueries({ queryKey: ['pipelineObservability'] });
+  }, [isFinished, pipelineRunId, queryClient]);
+
   const startPipeline = useCallback((runId) => {
     setPipelineRunId(runId || null);
     setIsMinimized(true);
@@ -79,6 +89,7 @@ export function PipelineProvider({ children }) {
     pipelineRunId,
     pipelineStatus,
     isPipelineRunning,
+    lastFinishedAt,
     isCardVisible,
     isMinimized,
     startPipeline,
@@ -88,6 +99,7 @@ export function PipelineProvider({ children }) {
     pipelineRunId,
     pipelineStatus,
     isPipelineRunning,
+    lastFinishedAt,
     isCardVisible,
     isMinimized,
     startPipeline,

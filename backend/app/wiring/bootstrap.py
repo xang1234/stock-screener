@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from threading import RLock
 from typing import TYPE_CHECKING, TypeAlias, TypeVar
 
-from fastapi import Request
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
@@ -52,6 +51,8 @@ get_validate_social_source_use_case = (
 )
 
 if TYPE_CHECKING:
+    from fastapi import Request
+
     from app.domain.scanning.ports import MarketRsReader
     from app.infra.db.repositories.market_rs_repo import MarketRsRunRepository
     from app.infra.db.uow import SqlUnitOfWork

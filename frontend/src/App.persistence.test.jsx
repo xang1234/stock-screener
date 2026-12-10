@@ -58,23 +58,41 @@ describe('app query persistence', () => {
     expect(shouldDehydratePersistedQuery(successfulQuery(['userWatchlists']))).toBe(true);
   });
 
-  it('persists ordinary successful data queries only', () => {
-    expect(shouldDehydratePersistedQuery(successfulQuery(['scanHistory', 'US']))).toBe(true);
-    expect(shouldDehydratePersistedQuery(failedQuery(['scanHistory', 'US']))).toBe(false);
+  it('persists successful first-paint queries only', () => {
+    expect(shouldDehydratePersistedQuery(successfulQuery(['dailySnapshot', 'US']))).toBe(true);
+    expect(shouldDehydratePersistedQuery(failedQuery(['dailySnapshot', 'US']))).toBe(false);
   });
 
-  it('persists only the most recently loaded scan results page', () => {
+  it.each([
+    ['groupMatrix', 'US'],
+    ['groupDetail', 'Semiconductors', 'US'],
+    ['fundamentals', 'NVDA'],
+    ['stockResult', 'scan-1', 'NVDA'],
+    ['contentItems', { page: 1 }],
+    ['scanHistory', 'US'],
+    // Restoring these would skip the queryFn that seeds the page's live caches.
+    ['groupsBootstrap', 'US'],
+    ['breadthBootstrap', 'US'],
+  ])('leaves the bulky or unlisted %s family out of storage', (...queryKey) => {
+    expect(shouldDehydratePersistedQuery(successfulQuery(queryKey))).toBe(false);
+  });
+
+  it('persists only the most recently loaded scan results page', async () => {
     const queryClient = new QueryClient();
     const queryCache = queryClient.getQueryCache();
+    const find = (queryKey) => queryCache.find({ queryKey, exact: true });
     queryClient.setQueryData(['scanResultsQuery', 'scan-1', 'page-1'], { rows: 1 }, { updatedAt: 1000 });
     queryClient.setQueryData(['scanResultsQuery', 'scan-1', 'page-2'], { rows: 2 }, { updatedAt: 2000 });
-    queryClient.setQueryData(['scanHistory', 'US'], { scans: [] }, { updatedAt: 500 });
-
-    const find = (queryKey) => queryCache.find({ queryKey, exact: true });
+    queryClient.setQueryData(['userWatchlists'], { watchlists: [] }, { updatedAt: 500 });
 
     expect(shouldDehydratePersistedQuery(find(['scanResultsQuery', 'scan-1', 'page-1']), queryCache)).toBe(false);
     expect(shouldDehydratePersistedQuery(find(['scanResultsQuery', 'scan-1', 'page-2']), queryCache)).toBe(true);
-    expect(shouldDehydratePersistedQuery(find(['scanHistory', 'US']), queryCache)).toBe(true);
+    expect(shouldDehydratePersistedQuery(find(['userWatchlists']), queryCache)).toBe(true);
+
+    // Same-turn cache update without an intervening microtask still drops the older page.
+    queryClient.setQueryData(['scanResultsQuery', 'scan-1', 'page-1'], { rows: 1 }, { updatedAt: 3000 });
+    expect(shouldDehydratePersistedQuery(find(['scanResultsQuery', 'scan-1', 'page-1']), queryCache)).toBe(true);
+    expect(shouldDehydratePersistedQuery(find(['scanResultsQuery', 'scan-1', 'page-2']), queryCache)).toBe(false);
   });
 });
 
@@ -87,7 +105,7 @@ async function importAppAt(path) {
 }
 
 // Call after importAppAt, right before render: an earlier test's persister can
-// still write on its 1 s throttle, and a cold import can outlast that.
+// still write on its 3 s throttle, and a cold import can outlast that.
 function persistCapabilities(capabilities) {
   const previousPageClient = new QueryClient();
   previousPageClient.setQueryData(['appCapabilities'], capabilities, { updatedAt: Date.now() - 60_000 });

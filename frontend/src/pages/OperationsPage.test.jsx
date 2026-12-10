@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { Link, MemoryRouter, useLocation } from 'react-router-dom';
 
@@ -400,6 +400,54 @@ describe('OperationsPage', () => {
     expect(within(cell).getByText('app.tasks.daily_market_pipeline_tasks.queue_daily_market_pipeline')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Task search'), { target: { value: 'pipeline (hk' } });
     expect(screen.getByText('Daily Market Pipeline (HK)')).toBeInTheDocument();
+  });
+
+  describe('polling', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      runtimeState.features = { themes: true, tasks: true };
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const advance = (ms) => act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+
+    it('keeps Overview coverage fresh by polling the scheduled task list', async () => {
+      renderPage();
+      await waitFor(() => expect(getScheduledTasks).toHaveBeenCalledTimes(1));
+
+      await advance(30_000);
+
+      await waitFor(() => expect(getScheduledTasks).toHaveBeenCalledTimes(2));
+    });
+
+    it('stops polling schedules and content sources while their tabs are hidden', async () => {
+      renderPage('jobs');
+      await waitFor(() => {
+        expect(getScheduledTasks).toHaveBeenCalledTimes(1);
+        expect(getContentSources).toHaveBeenCalledTimes(1);
+      });
+
+      await advance(65_000);
+
+      expect(getScheduledTasks).toHaveBeenCalledTimes(1);
+      expect(getContentSources).toHaveBeenCalledTimes(1);
+    });
+
+    it('refreshes a panel as soon as its tab is shown again', async () => {
+      renderPage('jobs');
+      await waitFor(() => expect(getScheduledTasks).toHaveBeenCalledTimes(1));
+
+      fireEvent.click(screen.getByRole('tab', { name: /Schedules/ }));
+      await waitFor(() => expect(getScheduledTasks).toHaveBeenCalledTimes(2));
+
+      fireEvent.click(screen.getByRole('tab', { name: /Sources/ }));
+      await waitFor(() => expect(getContentSources).toHaveBeenCalledTimes(2));
+    });
   });
 
   it('shows scheduled jobs only when the tasks feature is enabled', async () => {

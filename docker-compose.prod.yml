@@ -14,19 +14,23 @@
 # =============================================================================
 
 # Shared worker settings. Each worker sets WORKER_NODE_NAME to the name its base
-# command passes to -n, so one health check pings every worker's own node.
+# command passes to -n, so one health check reads every worker's own heartbeat.
 x-worker-logging: &worker-logging
   driver: json-file
   options:
     max-size: "20m"
     max-file: "3"
 
+# Reads the roster heartbeat the worker writes every 60s. `celery inspect ping`
+# imported the whole app on each probe, 100+ MiB inside a 512M worker.
+# Fallback keeps rolling deploys and PR quickstart-smoke (older published image)
+# healthy until the image ships /app/scripts/worker_healthcheck.py.
 x-worker-healthcheck: &worker-healthcheck
-  test: ["CMD-SHELL", "celery -A app.celery_app inspect ping -d $$WORKER_NODE_NAME@$$HOSTNAME"]
+  test: ["CMD-SHELL", "if [ -f /app/scripts/worker_healthcheck.py ]; then exec python /app/scripts/worker_healthcheck.py; else exec celery -A app.celery_app inspect ping -d $$WORKER_NODE_NAME@$$HOSTNAME; fi"]
   interval: 60s
   timeout: 30s
   retries: 3
-  start_period: 30s
+  start_period: 90s
 
 x-worker-prod: &worker-prod
   env_file:

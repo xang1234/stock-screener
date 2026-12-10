@@ -90,7 +90,6 @@ export const breadthBootstrapQuery = (queryClient, market) => ({
         ['breadth', 'historical', market, startDate, endDate],
         payload.history_90d ?? [],
       );
-      queryClient.setQueryData(['breadth', 'summary', market], payload.summary ?? {});
       if (payload.chart_range === '1M') {
         const chartRange = getBreadthDateRange('1M');
         queryClient.setQueryData(

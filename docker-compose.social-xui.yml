@@ -5,7 +5,7 @@ services:
     # X blocks headless browsers, so xui runs headful on a virtual display.
     # A restart keeps the container's /tmp, so clear Xvfb's stale lock first;
     # wait for the display socket, then exec so celery is PID 1 and gets SIGTERM.
-    command: sh -c 'rm -f /tmp/.X99-lock /tmp/.X11-unix/X99; Xvfb :99 -screen 0 1280x900x24 -nolisten tcp & for i in 1 2 3 4 5 6 7 8 9 10; do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.5; done; [ -e /tmp/.X11-unix/X99 ] || exit 1; export DISPLAY=:99 && exec celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q social_ingestion -n social@%h'
+    command: sh -c 'rm -f /tmp/.X99-lock /tmp/.X11-unix/X99; Xvfb :99 -screen 0 1280x900x24 -nolisten tcp & for i in 1 2 3 4 5 6 7 8 9 10; do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.5; done; [ -e /tmp/.X11-unix/X99 ] || exit 1; export DISPLAY=:99 && exec celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --max-tasks-per-child=${CELERY_SOCIAL_MAX_TASKS_PER_CHILD:-10} --max-memory-per-child=${CELERY_SOCIAL_MAX_MEMORY_PER_CHILD_KB:-700000} --without-mingle --without-gossip -Q social_ingestion -n social@%h'
     build:
       context: .
       dockerfile: backend/Dockerfile

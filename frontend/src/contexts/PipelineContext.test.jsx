@@ -70,7 +70,9 @@ describe('PipelineProvider', () => {
 
     expect(pipeline.pipelineStatus.status).toBe('completed');
     expect(pipeline.isPipelineRunning).toBe(false);
+    expect(pipeline.lastFinishedAt).toBeGreaterThan(0);
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['themeRankings'] });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['pipelineObservability'] });
     const calls = api.getPipelineStatus.mock.calls.length;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10000);

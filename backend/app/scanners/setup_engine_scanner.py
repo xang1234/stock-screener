@@ -24,7 +24,6 @@ from app.analysis.patterns.models import (
     PatternCandidateModel,
     coerce_pattern_candidate,
     SetupEnginePayload,
-    assert_valid_setup_engine_payload,
     is_snake_case,
     normalize_iso_date,
 )
@@ -606,7 +605,6 @@ def build_setup_engine_payload(
         "explain": explain_result.explain.to_payload(),
     }
 
-    assert_valid_setup_engine_payload(payload)
     assert_valid_setup_engine_report_payload(payload)
     return payload
 

@@ -31,9 +31,7 @@ from ..services.market_activity_service import (
 from ..services.market_taxonomy_service import TaxonomyLoadError
 from ..wiring.bootstrap import get_group_rank_service, get_market_calendar_service
 from .date_resolution import resolve_task_target_date
-from .group_rank_memory import (
-    release_group_rank_gapfill_memory as _release_group_rank_gapfill_memory,
-)
+from .process_memory import release_process_memory
 from .workload_coordination import serialized_market_workload
 
 logger = logging.getLogger(__name__)
@@ -564,7 +562,7 @@ def calculate_daily_group_rankings_with_gapfill(
                     "✓ Gap-fill complete: %s processed, %s errors",
                     gap_stats.get('processed', 0), gap_stats.get('errors', 0),
                 )
-                _release_group_rank_gapfill_memory()
+                release_process_memory()
             else:
                 logger.info("No missing ranking dates found - data is complete")
                 result['gap_fill'] = {

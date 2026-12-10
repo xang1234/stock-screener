@@ -437,13 +437,10 @@ async def test_manual_calculation_and_backfill_pass_market_to_tasks(client, monk
     from app.tasks import breadth_tasks
 
     monkeypatch.setattr(breadth_module.settings, "feature_tasks", True)
+    monkeypatch.setattr(breadth_module.settings, "enabled_markets", "US,HK")
 
-    calculation_calls = []
-
-    def fake_calculate(calculation_date=None, market="US"):
-        calculation_calls.append((calculation_date, market))
-
-    monkeypatch.setattr(breadth_tasks, "calculate_daily_breadth", fake_calculate)
+    calculate_apply = MagicMock(return_value=SimpleNamespace(id="calculate-hk"))
+    monkeypatch.setattr(breadth_tasks.calculate_daily_breadth, "apply_async", calculate_apply)
 
     backfill_delay = MagicMock(return_value=SimpleNamespace(id="backfill-hk"))
     monkeypatch.setattr(breadth_tasks.backfill_breadth_data, "delay", backfill_delay)
@@ -458,6 +455,46 @@ async def test_manual_calculation_and_backfill_pass_market_to_tasks(client, monk
     )
 
     assert calculate_response.status_code == 200
-    assert calculation_calls == [("2026-04-24", "HK")]
+    assert calculate_response.json()["task_id"] == "calculate-hk"
+    # Queued for the market-jobs worker, never run inside the API process.
+    calculate_apply.assert_called_once_with(
+        args=["2026-04-24"], kwargs={"market": "HK"}, queue="market_jobs_hk"
+    )
     assert backfill_response.status_code == 200
     backfill_delay.assert_called_once_with("2026-04-23", "2026-04-24", market="HK")
+
+
+@pytest.mark.asyncio
+async def test_manual_calculation_rejects_a_market_no_worker_serves(client, monkeypatch):
+    from app.api.v1 import breadth as breadth_module
+    from app.tasks import breadth_tasks
+
+    monkeypatch.setattr(breadth_module.settings, "feature_tasks", True)
+    monkeypatch.setattr(breadth_module.settings, "enabled_markets", "US")
+    calculate_apply = MagicMock()
+    monkeypatch.setattr(breadth_tasks.calculate_daily_breadth, "apply_async", calculate_apply)
+
+    response = await client.post("/api/v1/breadth/calculate", json={"market": "HK"})
+
+    assert response.status_code == 422
+    assert "HK is not in this deployment's ENABLED_MARKETS" in response.json()["detail"]
+    calculate_apply.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_manual_calculation_reports_an_unreachable_broker(client, monkeypatch):
+    from app.api.v1 import breadth as breadth_module
+    from app.tasks import breadth_tasks
+
+    monkeypatch.setattr(breadth_module.settings, "feature_tasks", True)
+    monkeypatch.setattr(breadth_module.settings, "enabled_markets", "US")
+    monkeypatch.setattr(
+        breadth_tasks.calculate_daily_breadth,
+        "apply_async",
+        MagicMock(side_effect=ConnectionError("broker down")),
+    )
+
+    response = await client.post("/api/v1/breadth/calculate", json={"market": "US"})
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Failed to queue breadth calculation"
