@@ -37,6 +37,27 @@ def test_normalize_ohlcv_frame_sorts_and_drops_nan_rows():
     assert "ohlcv_sorted_chronologically" in result.warnings
 
 
+def test_normalize_ohlcv_frame_counts_missing_values_as_dropna_does():
+    # 0/0 in a nullable Float64 column is an unmasked NaN: pandas isna() and
+    # dropna() treat it as present, so no row is dropped or reported.
+    ones = pd.Series([0.0, 1.0], dtype="Float64")
+    frame = pd.DataFrame(
+        {
+            "Open": (ones / ones).array,
+            "High": [2.0, 2.0],
+            "Low": [1.0, 1.0],
+            "Close": [1.5, 1.5],
+            "Volume": [100, 100],
+        },
+        index=pd.to_datetime(["2026-02-03", "2026-02-04"]),
+    )
+
+    result = normalize_ohlcv_frame(frame, timeframe="daily", min_bars=2)
+
+    assert len(result.frame) == 2
+    assert not any(w.startswith("nan_rows_dropped") for w in result.warnings)
+
+
 def test_normalize_ohlcv_frame_missing_column_fails():
     frame = pd.DataFrame(
         {

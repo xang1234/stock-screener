@@ -224,7 +224,7 @@ def normalize_ohlcv_frame(
 
     nan_mask = np.zeros(len(df), dtype=bool)
     for col in required:
-        nan_mask |= pd.isna(df[col].to_numpy())
+        nan_mask |= df[col].isna().to_numpy()
     nan_rows = int(nan_mask.sum())
     if nan_rows > 0:
         df = df.dropna(subset=list(required))
