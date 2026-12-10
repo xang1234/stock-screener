@@ -277,7 +277,7 @@ function useHashTab(visibleIds) {
 
 // Every visible panel stays mounted and is hidden with `hidden`: the social
 // and exposure panels hold an admin key in state, and job filters and dialogs
-// must survive a tab switch.
+// must survive a tab switch. Panels take isActive so hidden ones stop polling.
 function TabPanel({ id, activeId, visibleIds, children }) {
   if (!visibleIds.includes(id)) return null;
   return (
@@ -1140,7 +1140,7 @@ export default function OperationsPage() {
       </TabPanel>
 
       <TabPanel id="schedules" activeId={activeId} visibleIds={visibleIds}>
-        <SchedulesSection activeMarkets={activeMarkets} />
+        <SchedulesSection activeMarkets={activeMarkets} isActive={activeId === 'schedules'} />
       </TabPanel>
 
       <TabPanel id="alerts" activeId={activeId} visibleIds={visibleIds}>
@@ -1161,12 +1161,12 @@ export default function OperationsPage() {
       </TabPanel>
 
       <TabPanel id="sources" activeId={activeId} visibleIds={visibleIds}>
-        {features.themes && <ThemeSourceHealth />}
-        <SocialSignalHealthPanel />
+        {features.themes && <ThemeSourceHealth isActive={activeId === 'sources'} />}
+        <SocialSignalHealthPanel isActive={activeId === 'sources'} />
       </TabPanel>
 
       <TabPanel id="exposure" activeId={activeId} visibleIds={visibleIds}>
-        <ExposureResearchWorkspace />
+        <ExposureResearchWorkspace isActive={activeId === 'exposure'} />
       </TabPanel>
     </Container>
   );

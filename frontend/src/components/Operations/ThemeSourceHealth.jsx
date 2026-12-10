@@ -13,8 +13,8 @@ function formatTime(value) {
   return value ? new Date(value).toLocaleString() : 'Never';
 }
 
-export default function ThemeSourceHealth() {
-  const { data, isLoading, isError } = useContentSources();
+export default function ThemeSourceHealth({ isActive = true }) {
+  const { data, isLoading, isError } = useContentSources({ isActive });
   const active = activeSources(data);
   const failing = failingSources(data);
 

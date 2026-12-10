@@ -125,7 +125,7 @@ if (STATIC_SITE_MODE) {
 const queryCachePersister = createSyncStoragePersister({
   storage: typeof window !== 'undefined' ? window.localStorage : undefined,
   key: 'stockscanner-query-cache',
-  throttleTime: 1000,
+  throttleTime: 3000,
   // On a quota error, drop the oldest query and retry instead of silently
   // skipping the write (which would leave an older snapshot to restore).
   retry: removeOldestQuery,

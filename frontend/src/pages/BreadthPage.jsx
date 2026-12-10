@@ -14,7 +14,6 @@ import { format, parseISO } from 'date-fns';
 import {
   getBreadthContributorIndex,
   getBreadthContributors,
-  getBreadthSummary,
   getCurrentBreadth,
   getHistoricalBreadth,
 } from '../api/breadth';
@@ -71,18 +70,11 @@ function BreadthPage() {
     queryKey: ['breadth', 'current', selectedMarket],
     queryFn: () => getCurrentBreadth(selectedMarket),
     enabled: liveQueriesEnabled,
-    refetchInterval: 60_000,
     staleTime: 60_000,
   });
   const { data: historicalBreadth } = useQuery({
     queryKey: ['breadth', 'historical', selectedMarket, startDate, endDate],
     queryFn: () => getHistoricalBreadth(startDate, endDate, 365, selectedMarket),
-    enabled: liveQueriesEnabled,
-    staleTime: 60_000,
-  });
-  useQuery({
-    queryKey: ['breadth', 'summary', selectedMarket],
-    queryFn: () => getBreadthSummary(selectedMarket),
     enabled: liveQueriesEnabled,
     staleTime: 60_000,
   });

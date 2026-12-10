@@ -52,16 +52,6 @@ export const getHistoricalBreadth = async (startDate, endDate, limit = 365, mark
 };
 
 /**
- * Get summary statistics for market breadth.
- */
-export const getBreadthSummary = async (market = 'US') => {
-  const response = await apiClient.get('/v1/breadth/summary', {
-    params: { market }
-  });
-  return response.data;
-};
-
-/**
  * Manually trigger a breadth calculation for a specific date.
  *
  * @param {string|null} date - Date in YYYY-MM-DD format (null for today)

@@ -21,7 +21,7 @@ const money = (value) => `US$${value ?? '—'}`;
 const errorCode = (error) => error?.response?.data?.detail?.code
   || error?.response?.data?.detail || error?.message || 'Request failed';
 
-export default function SocialSignalHealthPanel() {
+export default function SocialSignalHealthPanel({ isActive = true }) {
   const queryClient = useQueryClient();
   const [keyDraft, setKeyDraft] = useState('');
   const [adminKey, setAdminKey] = useState('');
@@ -45,12 +45,17 @@ export default function SocialSignalHealthPanel() {
         </Button>
       </Stack>
       {/* Remounting per key drops every draft and late response from the previous key. */}
-      <SocialAdminBody key={keyGeneration} adminKey={adminKey} keyGeneration={keyGeneration} />
+      <SocialAdminBody
+        key={keyGeneration}
+        adminKey={adminKey}
+        keyGeneration={keyGeneration}
+        isActive={isActive}
+      />
     </Paper>
   );
 }
 
-function SocialAdminBody({ adminKey, keyGeneration }) {
+function SocialAdminBody({ adminKey, keyGeneration, isActive }) {
   const queryClient = useQueryClient();
   const [showArchived, setShowArchived] = useState(false);
   const [newName, setNewName] = useState('');
@@ -73,16 +78,16 @@ function SocialAdminBody({ adminKey, keyGeneration }) {
   const health = useQuery({
     queryKey: ['socialAdmin', 'health', keyGeneration],
     queryFn: () => getSocialAdminHealth(adminKey), enabled,
-    refetchInterval: (query) => (
+    refetchInterval: (query) => isActive && (
       ['collecting', 'processing'].includes(query.state.data?.latest_live_attempt?.status) ? 5_000 : 30_000
     ),
   });
   const sources = useQuery({
     queryKey: ['socialAdmin', 'sources', keyGeneration, showArchived],
     queryFn: () => getSocialAdminSources(adminKey, showArchived), enabled,
-    refetchInterval: (query) => (query.state.data || []).some(
+    refetchInterval: (query) => isActive && ((query.state.data || []).some(
       (source) => ['queued', 'running'].includes(source.test_progress)
-    ) ? 5_000 : 30_000,
+    ) ? 5_000 : 30_000),
   });
   const analysis = useQuery({
     queryKey: ['socialAdmin', 'analysis', keyGeneration],

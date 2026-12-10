@@ -183,21 +183,21 @@ const RRGOverlay = ({ shown, perSegment, showLabels, showTails, hovered, xAxisMa
   // (stable reference) and skips re-rendering them when only the hover changes.
   const baseTrails = useMemo(() => geometry.flatMap(renderTrail), [geometry]);
 
-  if (!ready) return null;
+  let clip = null;
+  if (ready) {
+    const [rx0, rx1] = xScale.range();
+    const [ry0, ry1] = yScale.range();
+    clip = {
+      x: Math.min(rx0, rx1),
+      y: Math.min(ry0, ry1),
+      width: Math.abs(rx1 - rx0),
+      height: Math.abs(ry1 - ry0),
+    };
+  }
 
-  const [rx0, rx1] = xScale.range();
-  const [ry0, ry1] = yScale.range();
-  const clip = {
-    x: Math.min(rx0, rx1),
-    y: Math.min(ry0, ry1),
-    width: Math.abs(rx1 - rx0),
-    height: Math.abs(ry1 - ry0),
-  };
-
-  const hot = hovered ? geometry.find((s) => s.group === hovered) : null;
-
-  let labels = null;
-  if (showLabels) {
+  // Label collision layout ignores hover too, so it is keyed like the geometry.
+  const labels = useMemo(() => {
+    if (!ready || !showLabels) return null;
     const anchors = [];
     shown.forEach((g) => {
       const cur = g.current;
@@ -209,7 +209,7 @@ const RRGOverlay = ({ shown, perSegment, showLabels, showTails, hovered, xAxisMa
       if (cx < clip.x || cx > clip.x + clip.width || cy < clip.y || cy > clip.y + clip.height) return;
       anchors.push({ cx, cy, text: g.industry_group, color: colorOf(g.quadrant) });
     });
-    labels = layoutLabels(anchors).map((l) => (
+    return layoutLabels(anchors).map((l) => (
       <text
         key={`label-${l.text}`}
         x={l.x}
@@ -222,7 +222,13 @@ const RRGOverlay = ({ shown, perSegment, showLabels, showTails, hovered, xAxisMa
         {l.text}
       </text>
     ));
-  }
+    // sig stands in for the scales and the clip they define, as above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shown, showLabels, sig, colorOf]);
+
+  if (!ready) return null;
+
+  const hot = hovered ? geometry.find((s) => s.group === hovered) : null;
 
   return (
     <g>
@@ -496,16 +502,17 @@ export default function RRGChart({ data, isLoading, error, onSelectGroup, height
                 ))}
 
               {/* Spline trails, direction arrows (per-segment when detailed),
-                  and collision-avoiding head labels (toggle). */}
+                  and collision-avoiding head labels (toggle). An element, not
+                  a function: Recharts clones it, so the overlay keeps its
+                  memos instead of remounting on every hover. */}
               <Customized
-                component={(props) => (
+                component={(
                   <RRGOverlay
                     shown={shown}
                     perSegment={detailed}
                     showLabels={showLabels}
                     showTails={showTails}
                     hovered={hoveredGroup}
-                    {...props}
                   />
                 )}
               />

@@ -498,7 +498,6 @@ function GroupRankingsPage() {
     queryFn: () => getGroupMatrix(selectedMarket),
     enabled: runtimeReady && view === 'matrix',
     staleTime: 60_000,
-    refetchInterval: view === 'matrix' ? 60_000 : false,
   });
   const [rrgScope, setRrgScope] = useState('groups'); // 'groups' | 'sectors'
   const [orderBy, setOrderBy] = useState('rank');
@@ -515,7 +514,6 @@ function GroupRankingsPage() {
 
   const groupsBootstrapQuery = useQuery({
     ...groupsBootstrapQueryOptions(queryClient, selectedMarket),
-    refetchInterval: 60_000,
   });
   const groupsBootstrapPayload = (
     groupsBootstrapQuery.data && !groupsBootstrapQuery.data.is_stale
@@ -550,7 +548,6 @@ function GroupRankingsPage() {
     queryKey: ['groupRankings', selectedMarket, groupsAsOfDate],
     queryFn: () => getCurrentRankings(197, selectedMarket, ...groupAsOfArgs),
     enabled: liveQueriesEnabled && view === 'table',
-    refetchInterval: 60000,
     staleTime: 60_000,
   });
 
@@ -587,13 +584,21 @@ function GroupRankingsPage() {
   });
   const rrgData = rrgBundle?.payload?.[rrgScope] ?? null;
 
-  // Poll calculation status while task is running
-  const { data: calcStatus } = useQuery({
+  // Poll calculation status while task is running. Clearing the task id, on a
+  // terminal status below or an unreadable status here, ends the poll.
+  const { data: calcStatus, error: calcStatusError } = useQuery({
     queryKey: ['calculationStatus', calculationTaskId],
     queryFn: () => getCalculationStatus(calculationTaskId),
     enabled: features.tasks && !!calculationTaskId,
     refetchInterval: 2000,
   });
+
+  useEffect(() => {
+    if (!calcStatusError) return;
+    setCalculationTaskId(null);
+    setIsCalculating(false);
+    setCalculationError(`Could not read calculation status: ${calcStatusError.message}`);
+  }, [calcStatusError]);
 
   const refreshPublishedGroups = useCallback(async () => {
     await queryClient.invalidateQueries({

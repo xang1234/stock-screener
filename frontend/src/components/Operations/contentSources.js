@@ -4,11 +4,11 @@ import { getContentSources } from '../../api/themes';
 const REFRESH_MS = 60000;
 
 // Same key and args as ManageSourcesModal so both read one cache entry.
-export function useContentSources({ enabled = true } = {}) {
+export function useContentSources({ enabled = true, isActive = true } = {}) {
   return useQuery({
     queryKey: ['contentSources'],
     queryFn: () => getContentSources(false),
-    refetchInterval: REFRESH_MS,
+    refetchInterval: isActive && REFRESH_MS,
     enabled,
   });
 }

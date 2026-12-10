@@ -68,7 +68,6 @@ vi.mock('../api/breadth', () => ({
   getBreadthContributors: vi.fn(),
   getCurrentBreadth: vi.fn(),
   getHistoricalBreadth: vi.fn(),
-  getBreadthSummary: vi.fn(),
 }));
 
 vi.mock('../api/stocks', () => ({
@@ -122,13 +121,6 @@ beforeEach(() => {
   breadthApi.getHistoricalBreadth.mockImplementation((startDate, endDate, limit, market = 'US') => (
     Promise.resolve([breadthRow(market)])
   ));
-  breadthApi.getBreadthSummary.mockImplementation((market = 'US') => Promise.resolve({
-    market,
-    latest_date: '2026-04-24',
-    total_records: 1,
-    date_range_start: '2026-04-24',
-    date_range_end: '2026-04-24',
-  }));
   breadthApi.getBreadthBootstrap.mockRejectedValue(new Error('no snapshot'));
   breadthApi.getBreadthContributorIndex.mockImplementation((market = 'US') => Promise.resolve({
     schema: 'breadth-contributors-v1',
@@ -237,7 +229,6 @@ describe('BreadthPage', () => {
 
     await waitFor(() => {
       expect(breadthApi.getCurrentBreadth).toHaveBeenCalledWith('HK');
-      expect(breadthApi.getBreadthSummary).toHaveBeenCalledWith('HK');
       expect(stocksApi.getPriceHistory).toHaveBeenCalledWith('2800.HK', '1mo');
     });
   });
@@ -252,7 +243,6 @@ describe('BreadthPage', () => {
 
     await waitFor(() => {
       expect(breadthApi.getCurrentBreadth).toHaveBeenCalledWith('KR');
-      expect(breadthApi.getBreadthSummary).toHaveBeenCalledWith('KR');
       expect(stocksApi.getPriceHistory).toHaveBeenCalledWith('069500.KS', '1mo');
     });
     expect(screen.getByRole('combobox', { name: /market/i })).toHaveTextContent('KR');
@@ -268,7 +258,6 @@ describe('BreadthPage', () => {
 
     await waitFor(() => {
       expect(breadthApi.getCurrentBreadth).toHaveBeenCalledWith('US');
-      expect(breadthApi.getBreadthSummary).toHaveBeenCalledWith('US');
       expect(stocksApi.getPriceHistory).toHaveBeenCalledWith('SPY', '1mo');
     });
     expect(breadthApi.getCurrentBreadth).not.toHaveBeenCalledWith('AU');

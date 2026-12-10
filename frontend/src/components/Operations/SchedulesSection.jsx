@@ -602,7 +602,7 @@ function markQueued(data, taskName, taskId) {
 }
 
 // activeMarkets: markets shown up front (activeMarkets.js); undefined shows all.
-export default function SchedulesSection({ activeMarkets }) {
+export default function SchedulesSection({ activeMarkets, isActive = true }) {
   const queryClient = useQueryClient();
   const isMobile = useIsMobileShell();
   const [error, setError] = useState(null);
@@ -612,7 +612,7 @@ export default function SchedulesSection({ activeMarkets }) {
   const tasksQuery = useQuery({
     queryKey: ['scheduledTasks'],
     queryFn: getScheduledTasks,
-    refetchInterval: (query) => (
+    refetchInterval: (query) => isActive && (
       query.state.data?.tasks?.some((task) => ACTIVE_STATUSES.has(task.last_run?.status)) ? 5000 : 30000
     ),
   });

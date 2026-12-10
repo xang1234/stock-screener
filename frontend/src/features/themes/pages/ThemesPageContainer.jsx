@@ -100,12 +100,16 @@ function ThemesPage() {
   const { selectedMarket } = useMarket();
   const { isPipelineRunning, startPipeline } = usePipeline();
   const queryClient = useQueryClient();
+  // Rankings and observability change when the pipeline runs; idle views do not poll.
+  const pipelineRefetchInterval = isPipelineRunning ? 60_000 : false;
 
   const economicCatalogQuery = useQuery({
     queryKey: ['economicThemes', 'current'],
     queryFn: () => getEconomicThemes(),
     enabled: runtimeReady,
     retry: false,
+    // Beat publishes economic generations on its own clock and retires old
+    // ones, so an open page keeps following the catalog.
     refetchInterval: 60_000,
     staleTime: 60_000,
   });
@@ -175,7 +179,7 @@ function ThemesPage() {
         page * PAGE_SIZE
       ),
     enabled: liveQueriesEnabled && themeView === 'flat',
-    refetchInterval: 60000,
+    refetchInterval: pipelineRefetchInterval,
     staleTime: 60_000,
   });
 
@@ -324,7 +328,7 @@ function ThemesPage() {
     queryKey: ['pipelineObservability', selectedPipeline],
     queryFn: () => getPipelineObservability(selectedPipeline, 30),
     enabled: liveQueriesEnabled,
-    refetchInterval: 60000,
+    refetchInterval: pipelineRefetchInterval,
     staleTime: 60_000,
   });
 
