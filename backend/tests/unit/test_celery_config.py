@@ -297,7 +297,7 @@ def test_celeryd_init_clears_stale_worker_heartbeat_before_worker_ready(monkeypa
         def hdel(self, key, field):
             deleted.append((key, field))
 
-    monkeypatch.setattr(operations_job_service, "get_redis_client", lambda: FakeRedis())
+    monkeypatch.setattr(operations_job_service, "get_coordination_redis_client", lambda: FakeRedis())
 
     celeryd_init.send(sender="general@worker-host")
 

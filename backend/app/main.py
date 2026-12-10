@@ -17,7 +17,7 @@ from .database import SessionLocal, engine
 from .infra.db.migrations import migrate_database_to_head
 from .infra.db.portability import table_exists
 from .infra.server_timing import install_server_timing
-from .services.redis_pool import get_redis_client
+from .services.redis_pool import get_coordination_redis_client, get_redis_client
 from .wiring.bootstrap import (
     clear_runtime_services,
     initialize_process_runtime_services,
@@ -152,7 +152,7 @@ def _publish_missing_feature_refreshes() -> None:
         SocialSourceRegistry,
     )
     from .services.bootstrap_readiness_service import has_compatible_cot_publication
-    from .services.redis_pool import get_redis_client
+    from .services.redis_pool import get_coordination_redis_client
 
     try:
         with SessionLocal() as db:
@@ -166,7 +166,7 @@ def _publish_missing_feature_refreshes() -> None:
                     and db.get(SocialSignalRunPointer, "latest_published") is None
                 ),
             }
-        redis = get_redis_client()
+        redis = get_coordination_redis_client()
         for feature, unpublished in missing.items():
             if not unpublished or redis is None or not redis.set(
                 f"startup_refresh:{feature}",
@@ -213,13 +213,13 @@ def _publish_startup_recovery() -> None:
     Without Redis, the broker on the same server is likely down too, so
     nothing is published and Beat recovers as before.
     """
-    from .services.redis_pool import get_redis_client
+    from .services.redis_pool import get_coordination_redis_client
     from .tasks.daily_market_pipeline_tasks import catch_up_daily_market_pipeline
     from .tasks.market_queues import market_jobs_queue_for_market
     from .tasks.task_history_tasks import reconcile_task_runs
 
     try:
-        redis = get_redis_client()
+        redis = get_coordination_redis_client()
         if redis is None or not redis.set(
             STARTUP_RECOVERY_GUARD_KEY, "1", nx=True, ex=STARTUP_RECOVERY_GUARD_SECONDS
         ):
@@ -427,46 +427,52 @@ async def readiness():
         checks["database"] = f"error: {type(exc).__name__}"
         healthy = False
 
-    # Redis check — soft dependency (degraded, not unhealthy)
-    try:
-        def _check_redis():
-            client = get_redis_client()
-            return client and client.ping()
-
-        if await asyncio.to_thread(_check_redis):
-            checks["redis"] = "ok"
-        else:
-            checks["redis"] = "warning: unavailable"
-    except (OSError, RuntimeError, ValueError) as exc:
-        _log_critical_error(
-            message="Redis readiness probe failed",
-            exc=exc,
-            event="readiness_check_failed",
-            path="/readyz",
-            error_code="readiness_redis_check_failed",
-            level=logging.WARNING,
-        )
-        checks["redis"] = f"warning: {type(exc).__name__}"
-    except Exception as exc:
-        _log_critical_error(
-            message="Unexpected Redis readiness probe failure",
-            exc=exc,
-            event="readiness_check_failed",
-            path="/readyz",
-            error_code="readiness_redis_check_unexpected",
-            level=logging.WARNING,
-        )
-        checks["redis"] = f"warning: {type(exc).__name__}"
+    # Redis checks — soft dependencies (degraded, not unhealthy). "redis" holds
+    # locks, leases and the worker roster; "redis_cache" may be its own server.
+    for name, get_client in (
+        ("redis", get_coordination_redis_client),
+        ("redis_cache", get_redis_client),
+    ):
+        checks[name] = await _redis_readiness(name, get_client)
 
     status_code = 200 if healthy else 503
     status_label = "ok" if healthy else "unhealthy"
-    if healthy and checks.get("redis", "").startswith("warning"):
+    if healthy and any(checks[name].startswith("warning") for name in ("redis", "redis_cache")):
         status_label = "degraded"
 
     return JSONResponse(
         content={"status": status_label, "checks": checks},
         status_code=status_code,
     )
+
+
+async def _redis_readiness(name: str, get_client) -> str:
+    try:
+        def _ping():
+            client = get_client()
+            return client and client.ping()
+
+        return "ok" if await asyncio.to_thread(_ping) else "warning: unavailable"
+    except (OSError, RuntimeError, ValueError) as exc:
+        _log_critical_error(
+            message=f"{name} readiness probe failed",
+            exc=exc,
+            event="readiness_check_failed",
+            path="/readyz",
+            error_code=f"readiness_{name}_check_failed",
+            level=logging.WARNING,
+        )
+        return f"warning: {type(exc).__name__}"
+    except Exception as exc:
+        _log_critical_error(
+            message=f"Unexpected {name} readiness probe failure",
+            exc=exc,
+            event="readiness_check_failed",
+            path="/readyz",
+            error_code=f"readiness_{name}_check_unexpected",
+            level=logging.WARNING,
+        )
+        return f"warning: {type(exc).__name__}"
 
 
 @app.get("/health")

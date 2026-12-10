@@ -468,6 +468,30 @@ def test_each_worker_profile_registers_every_task_its_queues_receive(tmp_path, f
         _task_modules_for_profile("genral")
 
 
+def test_no_worker_profile_loads_litellm_at_startup():
+    """litellm and openai cost a worker ~100 MiB; only a task that calls an LLM loads them.
+
+    No profile imports every task module, so this covers each profile's subset.
+    """
+    code = (
+        "import sys\n"
+        "from app.celery_app import celery_app\n"
+        "celery_app.loader.import_default_modules()\n"
+        "print(sorted(m for m in ('litellm', 'openai') if m in sys.modules))\n"
+    )
+    env = {key: value for key, value in os.environ.items() if key != "CELERY_TASK_PROFILE"}
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=ROOT / "backend",
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.stdout.splitlines()[-1] == "[]"
+
+
 def test_beat_routes_each_entry_the_same_without_importing_its_task(full_beat_schedule):
     """Beat imports no task module, so it sends by name; a decorator queue must not matter."""
     from app.celery_app import _TASK_PROFILES, celery_app

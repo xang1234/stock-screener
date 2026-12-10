@@ -4,6 +4,9 @@ import json
 from datetime import date
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+import app.services.group_rankings_cache as group_rankings_cache
 from app.services.group_rankings_cache import (
     TTL_SECONDS,
     bump_group_rankings_epoch,
@@ -11,6 +14,17 @@ from app.services.group_rankings_cache import (
 )
 
 MODULE = "app.services.group_rankings_cache"
+
+
+@pytest.fixture(autouse=True)
+def one_redis_for_cache_and_epochs(monkeypatch):
+    """REDIS_CACHE_HOST unset: the coordination client is the cache client."""
+    monkeypatch.setattr(
+        group_rankings_cache,
+        "get_coordination_redis_client",
+        lambda: group_rankings_cache.get_redis_client(),
+        raising=False,
+    )
 
 
 def _fake_redis(store=None):
@@ -135,3 +149,28 @@ def test_matrix_can_use_short_metadata_ttl():
         cached_group_payload(market='US', name='matrix', params='run=1',
             compute=lambda: {'available': True}, ttl_seconds=60)
     assert client.setex.call_args.args[1] == 60
+
+
+def test_a_cache_restart_cannot_reuse_the_epoch_of_a_late_write():
+    """A request that read epoch 1 before redis-cache restarted must not write its
+    old result under the key the next publication makes current."""
+    cache, cache_store = _fake_redis()
+    broker, _ = _fake_redis()
+
+    def compute_old_rankings():
+        cache_store.clear()  # redis-cache restarts empty mid-request
+        bump_group_rankings_epoch("US")  # then new rankings are published
+        return [{"rank": "old"}]
+
+    with patch(f"{MODULE}.get_redis_client", return_value=cache), patch(
+        f"{MODULE}.get_coordination_redis_client", return_value=broker, create=True
+    ):
+        bump_group_rankings_epoch("US")
+        cached_group_payload(
+            market="US", name="rankings", params="limit=197", compute=compute_old_rankings
+        )
+        result = cached_group_payload(
+            market="US", name="rankings", params="limit=197", compute=lambda: [{"rank": "new"}]
+        )
+
+    assert result == [{"rank": "new"}]

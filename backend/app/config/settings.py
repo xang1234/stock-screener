@@ -425,6 +425,9 @@ class Settings(BaseSettings):
 
     # Cache Configuration
     cache_redis_db: int = 2  # Separate DB for cache data
+    # Redis serving cache_redis_db; unset falls back to redis_host/redis_port.
+    redis_cache_host: str | None = None
+    redis_cache_port: int | None = None
     cache_ttl_seconds: int = 604800  # 7 days (fundamentals change slowly)
     cache_warmup_enabled: bool = True  # Enable automatic cache warming
     refresh_skip_hours: float = 4.0  # Skip symbols refreshed within this many hours (auto mode)
@@ -643,6 +646,12 @@ class Settings(BaseSettings):
                 f"Use IANA timezone like 'America/New_York'"
             ) from exc
         return v
+
+    @field_validator("redis_cache_host", "redis_cache_port", mode="before")
+    @classmethod
+    def blank_redis_cache_address_is_unset(cls, v):
+        # A blank REDIS_CACHE_PORT= would otherwise fail int parsing at startup.
+        return None if isinstance(v, str) and not v.strip() else v
 
     @field_validator("admin_principal_id")
     @classmethod

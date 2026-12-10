@@ -397,8 +397,8 @@ class RateBudgetPolicy:
             except Exception:
                 return None
         try:
-            from .redis_pool import get_redis_client
-            return get_redis_client()
+            from .redis_pool import get_coordination_redis_client
+            return get_coordination_redis_client()
         except Exception:
             return None
 

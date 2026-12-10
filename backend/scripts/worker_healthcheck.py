@@ -21,6 +21,8 @@ MAX_AGE_SECONDS = 180  # three missed beats
 def main() -> int:
     try:
         node = f"{os.environ['WORKER_NODE_NAME']}@{socket.gethostname()}"
+        # The roster lives on the persistent broker Redis, never the cache
+        # Redis (redis_pool.get_coordination_redis_client).
         client = Redis(
             host=os.environ.get("REDIS_HOST", "localhost"),
             port=int(os.environ.get("REDIS_PORT", "6379")),

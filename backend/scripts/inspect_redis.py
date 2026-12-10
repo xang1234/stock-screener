@@ -10,12 +10,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import redis
 from app.config import settings
+from app.services.redis_pool import cache_redis_address
 
-# Connect to Redis DB 2 (cache DB)
+# The cache Redis (REDIS_CACHE_HOST, else REDIS_HOST), cache DB
+host, port = cache_redis_address()
 r = redis.Redis(
-    host=settings.redis_host,
-    port=settings.redis_port,
-    db=2,  # Cache DB
+    host=host,
+    port=port,
+    db=settings.cache_redis_db,
     decode_responses=True
 )
 

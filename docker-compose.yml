@@ -13,6 +13,8 @@ x-app-env: &app-env
   MARKET_DATA_SOURCE_MODE: ${MARKET_DATA_SOURCE_MODE:-github_first}
   REDIS_HOST: redis
   REDIS_PORT: "6379"
+  REDIS_CACHE_HOST: ${REDIS_CACHE_HOST:-redis-cache}
+  REDIS_CACHE_PORT: ${REDIS_CACHE_PORT:-6379}
   CELERY_BROKER_URL: redis://redis:6379/0
   CELERY_RESULT_BACKEND: redis://redis:6379/1
   API_HOST: 0.0.0.0
@@ -100,6 +102,8 @@ x-worker-common: &worker-common
       condition: service_healthy
     redis:
       condition: service_healthy
+    redis-cache:
+      condition: service_healthy
   stop_grace_period: 30s
   restart: unless-stopped
 
@@ -115,6 +119,35 @@ services:
       timeout: 5s
       retries: 24
       start_period: 120s
+    restart: unless-stopped
+
+  # Rebuildable cache (CACHE_REDIS_DB): price frames, fundamentals and other
+  # payloads with a TTL. It persists nothing and, at maxmemory, evicts only
+  # keys with a TTL, so cache growth never reaches the AOF broker above and
+  # TTL-less telemetry counters stay. A cold start refills from
+  # PostgreSQL. Locks, leases, rate budgets, the worker roster, partial-bar
+  # markers, price warmup records and group cache epochs stay on the broker
+  # Redis (redis_pool.get_coordination_redis_client).
+  redis-cache:
+    image: redis:7-alpine
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      # Four markets' SSCF2 frames plus fundamentals: ~0.46 GiB, estimated by
+      # re-encoding live frames (2026-12-10). A bulk read's reply buffer also
+      # counts toward the cap.
+      - ${REDIS_CACHE_MAXMEMORY:-1gb}
+      - --maxmemory-policy
+      - volatile-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
     restart: unless-stopped
 
   postgres:
@@ -194,7 +227,7 @@ services:
     build: *backend-build
     environment:
       <<: *app-env
-      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-4}
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
       DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
       DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-5}
     volumes:
@@ -203,6 +236,8 @@ services:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/readyz"]

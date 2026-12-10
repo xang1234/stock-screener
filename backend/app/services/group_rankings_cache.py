@@ -7,7 +7,10 @@ the computed service payloads (plain JSON-serializable dicts/lists) in Redis.
 
 Invalidation is epoch-based: every cache key embeds a per-market epoch
 counter, and the ranking-calculation Celery tasks bump the epoch after
-writing new rankings. Old-epoch entries simply age out via TTL. Redis being
+writing new rankings. Old-epoch entries simply age out via TTL. The epoch
+counters live on the persistent coordination Redis: a counter that reset with
+the cache could repeat, and a request that read the old epoch before the reset
+would then write stale rankings under the current key. Redis being
 unavailable degrades to computing every request — never to an error.
 """
 
@@ -17,7 +20,7 @@ import json
 import logging
 from typing import Any, Callable
 
-from .redis_pool import get_redis_client
+from .redis_pool import get_coordination_redis_client, get_redis_client
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +34,7 @@ def bump_group_rankings_epoch(market: str) -> None:
 
     Never raises: invalidation failure only extends staleness to the TTL.
     """
-    client = get_redis_client()
+    client = get_coordination_redis_client()
     if client is None:
         return
     try:
@@ -62,9 +65,10 @@ def cached_group_payload(
     # silently rather than logging a warning per request. Only genuine Redis
     # errors below are warned.
     client = get_redis_client()
-    if client is not None:
+    epochs = get_coordination_redis_client() if client is not None else None
+    if client is not None and epochs is not None:
         try:
-            epoch = client.get(_EPOCH_KEY_TEMPLATE.format(market=normalized_market))
+            epoch = epochs.get(_EPOCH_KEY_TEMPLATE.format(market=normalized_market))
             epoch_str = epoch.decode() if isinstance(epoch, bytes) else str(epoch or 0)
             key = _PAYLOAD_KEY_TEMPLATE.format(
                 market=normalized_market, epoch=epoch_str, name=name, params=params

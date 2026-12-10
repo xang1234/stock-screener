@@ -158,7 +158,7 @@ class TestRedisRateLimiterFallback:
         limiter = RedisRateLimiter(jitter_ms=0)
         monkeypatch.setattr("app.services.rate_limiter.settings.redis_enabled", False)
         lookup = MagicMock(side_effect=AssertionError("should not probe redis"))
-        monkeypatch.setattr(redis_pool, "get_redis_client", lookup)
+        monkeypatch.setattr(redis_pool, "get_coordination_redis_client", lookup)
 
         assert limiter._get_redis_client() is None
         lookup.assert_not_called()

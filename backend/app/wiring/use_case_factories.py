@@ -310,9 +310,9 @@ def _social_provider_factories(sessions, *, official_client=None, cooldown_gate=
 
 
 def _social_provider_lease():
-    from app.services.redis_pool import get_redis_client
+    from app.services.redis_pool import get_coordination_redis_client
     from app.services.social_signal_runtime_gate import RedisSocialSignalGate
-    return RedisSocialSignalGate(get_redis_client())
+    return RedisSocialSignalGate(get_coordination_redis_client())
 
 
 def _social_read_lease_seconds(minimum):
@@ -322,9 +322,9 @@ def _social_read_lease_seconds(minimum):
 
 
 def _social_llm_request_gate():
-    from app.services.redis_pool import get_redis_client
+    from app.services.redis_pool import get_coordination_redis_client
     from app.services.social_signal_runtime_gate import RedisSocialLLMRequestGate
-    client = get_redis_client()
+    client = get_coordination_redis_client()
     if client is None:
         raise RuntimeError("social_llm_request_gate_unavailable")
     return RedisSocialLLMRequestGate(client)

@@ -182,8 +182,10 @@ def _stub_external_data(monkeypatch):
     monkeypatch.setattr(redis_pool, "get_redis_client", lambda: None, raising=True)
     monkeypatch.setattr(redis_pool, "get_bulk_redis_pool", lambda: None, raising=True)
     monkeypatch.setattr(redis_pool, "get_bulk_redis_client", lambda: None, raising=True)
+    monkeypatch.setattr(redis_pool, "get_coordination_redis_client", lambda: None, raising=True)
     redis_pool._pool = None
     redis_pool._bulk_pool = None
+    redis_pool._coordination_pool = None
 
     yield
 

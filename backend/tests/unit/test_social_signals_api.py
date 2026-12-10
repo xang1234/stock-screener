@@ -227,7 +227,7 @@ async def test_unpublished_queue_shows_attempt_status_and_admin_health_the_detai
     from app.api.v1 import config
 
     monkeypatch.setattr(config.settings, "admin_api_key", "admin-secret")
-    monkeypatch.setattr("app.services.redis_pool.get_redis_client", lambda: None)
+    monkeypatch.setattr("app.services.redis_pool.get_coordination_redis_client", lambda: None)
     operations = await _request(db_session, "GET", "/api/v1/operations/social-signals")
     assert operations.status_code == 200
     assert operations.json()["run_status"] == "running"

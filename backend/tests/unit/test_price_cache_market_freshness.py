@@ -3005,3 +3005,166 @@ def test_db_warm_preserves_existing_frame_sha1_bound_provider_pair(session_facto
     )
     got_1y = service.get_many(["COV1"], period="1y", cache_only=True)["COV1"]
     assert len(got_1y) == len(one_year_df)
+
+
+# ── The partial-bar marker survives a cache Redis restart or eviction ──
+
+
+class _BrokerRedis(_DictRedis):
+    """The AOF broker Redis, which keeps its keys while redis-cache restarts."""
+
+    def mget(self, keys):
+        return [self.values.get(key) for key in keys]
+
+    def scan_iter(self, match=None, count=None):
+        return iter(self.scan(0, match=match)[1])
+
+    def pipeline(self):
+        values = self.values
+
+        class _Pipeline:
+            def __init__(self):
+                self.ops = []
+
+            def setex(self, key, ttl, value):
+                self.ops.append(lambda: values.__setitem__(key, value))
+
+            def delete(self, key):
+                self.ops.append(lambda: values.pop(key, None))
+
+            def execute(self):
+                return [op() for op in self.ops]
+
+        return _Pipeline()
+
+
+_MID_SESSION = _utc(2026, 7, 1, 18, 0)  # 14:00 ET on a Wednesday
+_AFTER_CLOSE = _utc(2026, 7, 1, 21, 0)  # 17:00 ET, past the 16:30 settlement
+
+
+def _session_with_broker(session_factory, monkeypatch):
+    """A cache Redis and a broker Redis; the AAPL history ends the day before the session."""
+    from app.services import redis_pool
+
+    broker = _BrokerRedis()
+    monkeypatch.setattr(redis_pool, "get_coordination_redis_client", lambda: broker)
+    frame = _bars(pd.Timestamp("2026-07-01"), 260)
+    _store_bars(session_factory, "AAPL", frame.iloc[:-2])
+    return _DictRedis(), frame
+
+
+def _write_at(monkeypatch, session_factory, cache, moment, write, frame):
+    import app.services.price_cache_service as module
+
+    monkeypatch.setattr(module, "get_eastern_now", lambda: moment.astimezone(module.EASTERN))
+    write(_service(session_factory, _FrozenCalendar(moment), cache), frame)
+
+
+def _reader_at(monkeypatch, session_factory, cache, moment):
+    import app.services.price_cache_service as module
+
+    monkeypatch.setattr(module, "get_eastern_now", lambda: moment.astimezone(module.EASTERN))
+    monkeypatch.setattr(module, "get_bulk_redis_client", lambda: None)
+    return _service(session_factory, _FrozenCalendar(moment), cache)
+
+
+def _provider_requests(monkeypatch) -> list[str]:
+    import app.services.bulk_data_fetcher as bulk_module
+
+    fetched: list[str] = []
+
+    class _FakeFetcher:
+        def fetch_prices_in_batches(self, symbols, **kwargs):
+            fetched.extend(symbols)
+            return {symbol: {"has_error": True, "error": "stub"} for symbol in symbols}
+
+    monkeypatch.setattr(bulk_module, "BulkDataFetcher", _FakeFetcher)
+    return fetched
+
+
+@pytest.mark.parametrize("write", _PRICE_WRITERS.values(), ids=_PRICE_WRITERS.keys())
+def test_a_cache_restart_after_a_mid_session_fetch_still_reads_the_bar_as_partial(
+    session_factory, monkeypatch, write
+):
+    cache, frame = _session_with_broker(session_factory, monkeypatch)
+    _write_at(monkeypatch, session_factory, cache, _MID_SESSION, write, frame)
+    assert "price:AAPL:fetch_meta" in cache.values
+    cache.values.clear()  # redis-cache persists nothing
+
+    reader = _reader_at(monkeypatch, session_factory, cache, _AFTER_CLOSE)
+    fetched = _provider_requests(monkeypatch)
+
+    assert reader.get_cached_only_fresh("AAPL", period="2y") is None
+    assert reader.get_many_cached_only_fresh(["AAPL"], period="2y")["AAPL"] is None
+    assert reader.get_stale_intraday_symbols() == ["AAPL"]
+    reader.get_many(["AAPL"], period="2y")
+    assert fetched == ["AAPL"]
+
+
+@pytest.mark.parametrize("write", _PRICE_WRITERS.values(), ids=_PRICE_WRITERS.keys())
+def test_a_fetch_after_the_close_clears_the_partial_bar_marker(session_factory, monkeypatch, write):
+    # Otherwise every cache restart would mark each symbol ever fetched mid-session stale.
+    cache, frame = _session_with_broker(session_factory, monkeypatch)
+    _write_at(monkeypatch, session_factory, cache, _MID_SESSION, write, frame)
+    _write_at(monkeypatch, session_factory, cache, _AFTER_CLOSE, write, frame)
+    cache.values.clear()
+
+    reader = _reader_at(monkeypatch, session_factory, cache, _AFTER_CLOSE + timedelta(minutes=30))
+
+    assert reader.get_cached_only_fresh("AAPL", period="2y") is not None
+    assert reader.get_stale_intraday_symbols() == []
+
+
+def test_an_evicted_fetch_meta_still_marks_the_cached_frame_partial(session_factory, monkeypatch):
+    # volatile-lru can evict the small fetch_meta key and keep the frame it describes.
+    cache, frame = _session_with_broker(session_factory, monkeypatch)
+    _write_at(monkeypatch, session_factory, cache, _MID_SESSION, _PRICE_WRITERS["batch"], frame)
+    del cache.values["price:AAPL:fetch_meta"]
+    assert "price:AAPL:recent" in cache.values
+
+    reader = _reader_at(monkeypatch, session_factory, cache, _AFTER_CLOSE)
+    fetched = _provider_requests(monkeypatch)
+
+    assert reader.get_many_cached_only_fresh(["AAPL"], period="2y")["AAPL"] is None
+    reader.get_many(["AAPL"], period="2y")
+    assert fetched == ["AAPL"]
+
+
+@pytest.mark.parametrize(
+    "reader_cache",
+    [lambda: None, lambda: _CountingRedis(fail_pipeline=True)],
+    ids=["no_cache_client", "cache_pipeline_down"],
+)
+def test_a_cache_redis_that_is_down_still_reads_the_bar_as_partial(
+    session_factory, monkeypatch, reader_cache
+):
+    cache, frame = _session_with_broker(session_factory, monkeypatch)
+    _write_at(monkeypatch, session_factory, cache, _MID_SESSION, _PRICE_WRITERS["batch"], frame)
+
+    reader = _reader_at(monkeypatch, session_factory, reader_cache(), _AFTER_CLOSE)
+    fetched = _provider_requests(monkeypatch)
+
+    assert reader.get_cached_only_fresh("AAPL", period="2y") is None
+    reader.get_many(["AAPL"], period="2y")
+    assert fetched == ["AAPL"]
+
+
+def test_a_cache_restart_after_a_completed_warmup_keeps_same_day_breadth_ready(
+    session_factory, monkeypatch
+):
+    # The record says the session's prices reached PostgreSQL, not what the cache holds.
+    from types import SimpleNamespace
+
+    from app.services import redis_pool
+    from app.services.daily_breadth_runner import _validate_same_day_cache_only_breadth
+
+    cache, broker = _DictRedis(), _BrokerRedis()
+    monkeypatch.setattr(redis_pool, "get_coordination_redis_client", lambda: broker)
+    service = _service(session_factory, _FrozenCalendar(_AFTER_CLOSE), cache)
+    service.save_warmup_metadata("completed", 10, 10, market="US")
+    cache.values.clear()  # redis-cache persists nothing
+    coverage = SimpleNamespace(
+        cache_miss_stocks=0, error_stocks=0, total_stocks_scanned=10, skipped_stocks=0
+    )
+
+    assert _validate_same_day_cache_only_breadth(service, coverage, market="US") is None
