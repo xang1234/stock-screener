@@ -139,7 +139,7 @@ class PriceCacheService:
     Service for caching stock price data with incremental updates.
 
     Strategy:
-    - Store recent data (last 30 days) in Redis for fast access
+    - Store the last RECENT_DAYS of data in Redis for fast access
     - Store full historical data in StockPrice table
     - Fetch only missing data (incremental updates)
     - Merge cached + new data on retrieval
@@ -148,12 +148,11 @@ class PriceCacheService:
     # Redis keys
     REDIS_KEY_PREFIX = "price:"
     REDIS_KEY_RECENT = "price:{symbol}:recent"
-    REDIS_KEY_LAST_UPDATE = "price:{symbol}:last_update"
     REDIS_KEY_FETCH_META = "price:{symbol}:fetch_meta"
 
     # TTL settings
     CACHE_TTL_SECONDS = 604800  # 7 days (aligned with config.cache_ttl_seconds)
-    RECENT_DAYS = 1825  # Keep last 5 years in Redis (for 5-year volume analysis)
+    RECENT_DAYS = 760  # 2y scans plus a TTL's slack; longer reads fall back to the DB
 
     def __init__(
         self,
@@ -276,9 +275,6 @@ class PriceCacheService:
     # date), so one key per symbol: readers and writers never pick a namespace.
     def _redis_recent_key(self, symbol: str) -> str:
         return self.REDIS_KEY_RECENT.format(symbol=str(symbol).strip().upper())
-
-    def _redis_last_update_key(self, symbol: str) -> str:
-        return self.REDIS_KEY_LAST_UPDATE.format(symbol=str(symbol).strip().upper())
 
     def _redis_fetch_meta_key(self, symbol: str) -> str:
         return self.REDIS_KEY_FETCH_META.format(symbol=str(symbol).strip().upper())
@@ -901,10 +897,9 @@ class PriceCacheService:
         bundle_revision: Any = _UNSET,
     ) -> bool:
         """
-        Store historical data (up to 5 years) in Redis for fast access.
+        Store the last ``RECENT_DAYS`` of ``data`` in Redis for fast access.
 
-        Stores full 5-year data to support volume breakthrough analysis
-        and Minervini 200-day MA calculations without requiring database fallback.
+        That covers every 2y scan read; longer reads fall back to the database.
 
         ``period`` is the window ``data`` was read or fetched with, when known,
         and ``from_database`` says its history is a database read of that window;
@@ -942,9 +937,6 @@ class PriceCacheService:
 
             ttl = self._cache_policy.ttl_seconds("price")
             self._redis_client.setex(self._redis_recent_key(symbol), ttl, encode_frame(recent_data))
-            self._redis_client.setex(
-                self._redis_last_update_key(symbol), ttl, recent_data.index[-1].strftime('%Y-%m-%d')
-            )
 
             # Store fetch metadata for intraday staleness detection
             if stamp_fetch_metadata:
@@ -1034,9 +1026,6 @@ class PriceCacheService:
                     if recent is None:
                         continue
                     pipeline.setex(self._redis_recent_key(symbol), ttl, encode_frame(recent))
-                    pipeline.setex(
-                        self._redis_last_update_key(symbol), ttl, recent.index[-1].strftime('%Y-%m-%d')
-                    )
                     if meta_json_by_symbol is not None:
                         pipeline.setex(self._redis_fetch_meta_key(symbol), ttl, meta_json_by_symbol[symbol])
                         legacy_keys = self._legacy_fetch_meta_keys(
@@ -1493,12 +1482,10 @@ class PriceCacheService:
             if not self._redis_client:
                 return None
 
-            last_update_key = self._redis_last_update_key("SPY")
-            last_date_str = self._redis_client.get(last_update_key)
-            if last_date_str:
-                decoded = last_date_str.decode() if isinstance(last_date_str, bytes) else last_date_str
-                return date.fromisoformat(decoded)
-            return None
+            frame = decode_frame(self._redis_client.get(self._redis_recent_key("SPY")))
+            if frame is None or frame.empty:
+                return None
+            return frame.index[-1].date()
 
         except Exception as e:
             logger.error(f"Error getting SPY last date from Redis: {e}")
@@ -1907,7 +1894,7 @@ class PriceCacheService:
             logger.error(f"Error caching {symbol}: {e}")
 
     _LUA_SET_IF_META_UNCHANGED = """
-    local cur = redis.call('GET', KEYS[3])
+    local cur = redis.call('GET', KEYS[2])
     local expected = ARGV[1]
     local nil_sentinel = ARGV[2]
     local unchanged = (expected == nil_sentinel and cur == false) or (expected ~= nil_sentinel and cur == expected)
@@ -1915,8 +1902,7 @@ class PriceCacheService:
         local ttl = tonumber(ARGV[3])
         redis.call('SETEX', KEYS[1], ttl, ARGV[4])
         redis.call('SETEX', KEYS[2], ttl, ARGV[5])
-        redis.call('SETEX', KEYS[3], ttl, ARGV[6])
-        for k = 4, #KEYS do
+        for k = 3, #KEYS do
             redis.call('DEL', KEYS[k])
         end
         return 1
@@ -1948,7 +1934,7 @@ class PriceCacheService:
                 shorter than 2y, so ``get_many`` does not serve them to longer
                 requests.
             from_database: The frames are committed rows read back for ``period``,
-                so they vouch for that whole window (up to 5y), not just 2y.
+                so they vouch for that whole window (up to RECENT_DAYS), not just 2y.
             bundle_revisions_by_market: Optional pre-observed durable bundle
                 revisions per market so DB rereads stamp the revision observed
                 before reading rather than a later revision.
@@ -2052,7 +2038,6 @@ class PriceCacheService:
                             if recent is None:
                                 continue
                             encoded = encode_frame(recent)
-                            last_update = recent.index[-1].strftime('%Y-%m-%d')
                             meta_json = json.dumps(
                                 self._fetch_metadata_payload(
                                     sym_market or "US",
@@ -2065,7 +2050,6 @@ class PriceCacheService:
                             expected_meta = nil_sentinel if raw_existing is None else raw_existing
                             keys = [
                                 self._redis_recent_key(symbol),
-                                self._redis_last_update_key(symbol),
                                 meta_key,
                                 *self._legacy_fetch_meta_keys(symbol, sym_market),
                             ]
@@ -2077,7 +2061,6 @@ class PriceCacheService:
                                         nil_sentinel,
                                         ttl,
                                         encoded,
-                                        last_update,
                                         meta_json,
                                     ],
                                 )
@@ -2114,9 +2097,9 @@ class PriceCacheService:
         A top-up fetched for less than 2y (``period``, e.g. the 7d delta; an
         unknown period counts as short) holds too few bars for readers, so
         caching it alone would replace the full history with a frame every read
-        rejects. It extends the cached 5y frame when that frame can take it
-        (``_extend_cached_frames``); other symbols cache the committed 5y
-        database history. A symbol the database returns nothing for keeps its
+        rejects. It extends the cached frame when that frame can take it
+        (``_extend_cached_frames``); other symbols cache the committed
+        database history for the Redis window. A symbol the database returns nothing for keeps its
         fetched frame, stamped with the short period it covers; a failed read
         writes nothing, leaving readers to fall back to the rows just committed.
         """
@@ -2143,7 +2126,7 @@ class PriceCacheService:
             )
         except Exception as exc:
             logger.warning(
-                "Could not read cached frames for %d refreshed symbols; falling back to 5y DB read: %s",
+                "Could not read cached frames for %d refreshed symbols; falling back to a DB read: %s",
                 len(fetched),
                 exc,
                 exc_info=True,
@@ -2171,7 +2154,13 @@ class PriceCacheService:
             pre_read_revisions = self._current_bundle_revisions(
                 set(reread_markets.values()), raise_on_error=True
             )
-            history = self._get_many_from_database(reread, "5y", minimum_rows=1, raise_on_error=True)
+            history = self._get_many_from_database(
+                reread,
+                "5y",
+                since=self._recent_cutoff_date(),
+                minimum_rows=1,
+                raise_on_error=True,
+            )
             post_read_revisions = self._current_bundle_revisions(
                 set(reread_markets.values()), raise_on_error=True
             )
@@ -2222,11 +2211,10 @@ class PriceCacheService:
     if cur == ARGV[1] then
         local ttl = tonumber(ARGV[2])
         redis.call('SETEX', KEYS[1], ttl, ARGV[3])
-        redis.call('SETEX', KEYS[2], ttl, ARGV[4])
-        if ARGV[5] ~= '' then
-            redis.call('SETEX', KEYS[3], ttl, ARGV[5])
+        if ARGV[4] ~= '' then
+            redis.call('SETEX', KEYS[2], ttl, ARGV[4])
         end
-        for k = 4, #KEYS do
+        for k = 3, #KEYS do
             redis.call('DEL', KEYS[k])
         end
         return 1
@@ -2273,12 +2261,12 @@ class PriceCacheService:
         validated_revisions: Mapping[str, Optional[str]] | None = None,
         market_by_symbol: Dict[str, str | None] | None = None,
     ) -> tuple[int, list[str]]:
-        """Publish delta-merged 5y frames only if ``price:<SYM>:recent`` is unchanged.
+        """Publish delta-merged frames only if ``price:<SYM>:recent`` is unchanged.
 
         If a concurrent bundle import invalidated or replaced the key while the
         merge read the DB suffix, or advanced the market's durable bundle
         revision past ``validated_revisions``, the symbol is returned in
-        ``conflicted`` so the caller re-reads the committed 5y DB history. Each
+        ``conflicted`` so the caller re-reads the committed DB history. Each
         published ``fetch_meta`` carries ``delta_lineage`` and the exact
         validated revision rather than a later observation.
         """
@@ -2331,7 +2319,6 @@ class PriceCacheService:
                     conflicted.append(symbol)
                     continue
                 encoded = encode_frame(recent)
-                last_update = recent.index[-1].strftime('%Y-%m-%d')
                 meta_payload = self._fetch_metadata_payload(
                     calendar_market,
                     now_et,
@@ -2342,7 +2329,6 @@ class PriceCacheService:
                     meta_payload["delta_lineage"] = lineage
                 meta_json = json.dumps(meta_payload)
                 recent_key = self._redis_recent_key(symbol)
-                last_update_key = self._redis_last_update_key(symbol)
                 meta_key = self._redis_fetch_meta_key(symbol)
                 legacy_meta_keys = self._legacy_fetch_meta_keys(symbol, calendar_market)
                 expected = expected_raw.get(symbol)
@@ -2350,11 +2336,11 @@ class PriceCacheService:
                     conflicted.append(symbol)
                     continue
                 if script is not None:
-                    keys = [recent_key, last_update_key, meta_key, *legacy_meta_keys]
+                    keys = [recent_key, meta_key, *legacy_meta_keys]
                     ok = int(
                         script(
                             keys=keys,
-                            args=[expected, ttl, encoded, last_update, meta_json],
+                            args=[expected, ttl, encoded, meta_json],
                         )
                         or 0
                     )
@@ -2365,7 +2351,6 @@ class PriceCacheService:
                 else:
                     if self._redis_client.get(recent_key) == expected:
                         self._redis_client.setex(recent_key, ttl, encoded)
-                        self._redis_client.setex(last_update_key, ttl, last_update)
                         self._redis_client.setex(meta_key, ttl, meta_json)
                         if legacy_meta_keys and hasattr(self._redis_client, "delete"):
                             self._redis_client.delete(*legacy_meta_keys)
@@ -2424,7 +2409,7 @@ class PriceCacheService:
         Dict[str, Optional[str]],
         Dict[str, Optional[str]],
     ]:
-        """Cached 5y frames extended with a just-committed short top-up.
+        """Cached frames extended with a just-committed short top-up.
 
         A cached frame qualifies when it decodes, claims the whole Redis window,
         matches the market's durable bundle revision (when recorded), has
@@ -2746,7 +2731,7 @@ class PriceCacheService:
         start = df.index.searchsorted(cutoff)
         if start == 0:
             return df
-        # .copy() releases the 5y block and keeps later column writes warning-free.
+        # .copy() releases the full block and keeps later column writes warning-free.
         trimmed = df.iloc[start:].copy()
         # The cut frame covers only this window, whatever the frame it came from claimed.
         trimmed.attrs = {**trimmed.attrs, _COVERAGE_ATTR: days}
@@ -3227,11 +3212,11 @@ class PriceCacheService:
         else
             local exp_lineage = ARGV[arg_base + per_symbol + 1]
             if exp_lineage ~= nil_sentinel then
-                local cur_meta = redis.call('GET', KEYS[i + 2])
+                local cur_meta = redis.call('GET', KEYS[i + 1])
                 if cur_meta ~= false then
                     local ok, parsed = pcall(cjson.decode, cur_meta)
                     if ok and type(parsed) == 'table' and parsed['delta_lineage'] == exp_lineage then
-                        redis.call('DEL', KEYS[i], KEYS[i + 1])
+                        redis.call('DEL', KEYS[i])
                         cleared = cleared + 1
                     end
                 end
@@ -3246,14 +3231,14 @@ class PriceCacheService:
     local nil_sentinel = ARGV[1]
     local cleared = 0
     local sym_idx = 0
-    for i = 1, #KEYS, 3 do
+    for i = 1, #KEYS, 2 do
         local exp_recent = ARGV[2 + sym_idx * 2]
         local exp_lineage = ARGV[3 + sym_idx * 2]
         local evict = false
         if exp_recent ~= nil_sentinel and redis.call('GET', KEYS[i]) == exp_recent then
             evict = true
         elseif exp_lineage ~= nil_sentinel then
-            local cur_meta = redis.call('GET', KEYS[i + 2])
+            local cur_meta = redis.call('GET', KEYS[i + 1])
             if cur_meta ~= false then
                 local ok, parsed = pcall(cjson.decode, cur_meta)
                 if ok and type(parsed) == 'table' and parsed['delta_lineage'] == exp_lineage then
@@ -3262,7 +3247,7 @@ class PriceCacheService:
             end
         end
         if evict then
-            redis.call('DEL', KEYS[i], KEYS[i + 1])
+            redis.call('DEL', KEYS[i])
             cleared = cleared + 1
         end
         sym_idx = sym_idx + 1
@@ -3288,7 +3273,6 @@ class PriceCacheService:
     ) -> tuple[str, ...]:
         return (
             self._redis_recent_key(symbol),
-            self._redis_last_update_key(symbol),
             self._redis_fetch_meta_key(symbol),
             *self._legacy_fetch_meta_keys(symbol, market),
         )
@@ -3335,7 +3319,7 @@ class PriceCacheService:
 
         Prevents a bundle import from deleting a newer partial bar's frame or
         ``fetch_meta`` published by a concurrent full writer between the DB check
-        and Redis invalidation, while still evicting ``recent`` and ``last_update``
+        and Redis invalidation, while still evicting ``recent``
         if a concurrent 7d delta merge recycled pre-bundle history from ``snapshot``.
         """
         if not self._redis_client:
@@ -3364,7 +3348,7 @@ class PriceCacheService:
                             val = snapshot.get(key)
                             args.append(nil_sentinel if val is None else val)
                         lineage = self._frame_lineage_token(
-                            snapshot.get(sym_keys[0]), snapshot.get(sym_keys[2])
+                            snapshot.get(sym_keys[0]), snapshot.get(sym_keys[1])
                         )
                         if lineage is None:
                             args.append(nil_sentinel)
@@ -3379,12 +3363,12 @@ class PriceCacheService:
                         cleared += 1
                     else:
                         lineage = self._frame_lineage_token(
-                            snapshot.get(sym_keys[0]), snapshot.get(sym_keys[2])
+                            snapshot.get(sym_keys[0]), snapshot.get(sym_keys[1])
                         )
                         if self._meta_matches_delta_lineage(
-                            self._redis_client.get(sym_keys[2]), lineage
+                            self._redis_client.get(sym_keys[1]), lineage
                         ):
-                            self._redis_client.delete(sym_keys[0], sym_keys[1])
+                            self._redis_client.delete(sym_keys[0])
                             cleared += 1
         except Exception as exc:
             logger.error(
@@ -3403,7 +3387,7 @@ class PriceCacheService:
         *,
         market: str | None = None,
     ) -> int:
-        """Evict ``recent`` and ``last_update`` for pre-bundle frames on ``ahead`` symbols.
+        """Evict ``recent`` for pre-bundle frames on ``ahead`` symbols.
 
         Used for symbols that hold DB rows newer than the imported bundle:
         ``fetch_meta`` is never deleted (so any mid-session partial bar stays
@@ -3445,7 +3429,6 @@ class PriceCacheService:
                         keys.extend(
                             (
                                 self._redis_recent_key(symbol),
-                                self._redis_last_update_key(symbol),
                                 self._redis_fetch_meta_key(symbol),
                             )
                         )
@@ -3458,7 +3441,6 @@ class PriceCacheService:
             else:
                 for symbol, exp_recent, lineage in candidates:
                     recent_key = self._redis_recent_key(symbol)
-                    last_update_key = self._redis_last_update_key(symbol)
                     meta_key = self._redis_fetch_meta_key(symbol)
                     if (
                         exp_recent is not None
@@ -3466,7 +3448,7 @@ class PriceCacheService:
                     ) or self._meta_matches_delta_lineage(
                         self._redis_client.get(meta_key), lineage
                     ):
-                        self._redis_client.delete(recent_key, last_update_key)
+                        self._redis_client.delete(recent_key)
                         cleared += 1
         except Exception as exc:
             logger.error(
@@ -3504,7 +3486,6 @@ class PriceCacheService:
                 keys_to_delete = []
                 for symbol in chunk:
                     keys_to_delete.append(self._redis_recent_key(symbol))
-                    keys_to_delete.append(self._redis_last_update_key(symbol))
                     if include_fetch_meta:
                         keys_to_delete.append(self._redis_fetch_meta_key(symbol))
                         keys_to_delete.extend(self._legacy_fetch_meta_keys(symbol, market))
@@ -3539,12 +3520,10 @@ class PriceCacheService:
         # Check Redis
         if self._redis_client:
             try:
-                last_update_key = self._redis_last_update_key(symbol)
-                last_update = self._redis_client.get(last_update_key)
-
-                if last_update:
+                frame = decode_frame(self._redis_client.get(self._redis_recent_key(symbol)))
+                if frame is not None and not frame.empty:
                     stats['redis_cached'] = True
-                    stats['last_update'] = last_update.decode('utf-8')
+                    stats['last_update'] = frame.index[-1].strftime('%Y-%m-%d')
             except Exception as e:
                 logger.debug(f"Error checking Redis stats for {symbol}: {e}")
 

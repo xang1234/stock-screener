@@ -7,8 +7,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
+import pandas as pd
 import pytest
 
+from app.services.cache.redis_codec import encode_frame
 from app.services.price_cache_service import PriceCacheService
 from app.tasks.data_fetch_lock import LOCK_KEY, _RELEASE_LUA, DataFetchLock, _lock_key_for_market
 
@@ -24,7 +26,7 @@ class _DictRedis:
 
     def get(self, key):
         value = self.values.get(key)
-        return None if value is None else value.encode()
+        return value.encode() if isinstance(value, str) else value
 
     def set(self, key, value, nx=False, ex=None):
         if nx and key in self.values:
@@ -146,7 +148,8 @@ def _lock_keys(redis):
 )
 def test_health_reports_a_held_lock_without_touching_it(service, lock, redis, arrange):
     holders = arrange(service, lock, redis)
-    redis.values[service._redis_last_update_key("SPY")] = "2099-01-02"  # SPY fresh
+    spy = pd.DataFrame({"Close": [1.0]}, index=pd.DatetimeIndex(["2099-01-02"], name="Date"))
+    redis.values[service._redis_recent_key("SPY")] = encode_frame(spy)  # SPY fresh
     keys_before = _lock_keys(redis)
 
     status = _health(service, lock)

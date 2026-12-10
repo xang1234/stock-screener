@@ -531,7 +531,7 @@ def test_import_daily_price_bundle_drops_stale_redis_keys_of_imported_symbols(tm
     stale = {
         f"price:{symbol}:{part}": b"stale"
         for symbol in ("0700.HK", "0005.HK")
-        for part in ("recent", "last_update", "fetch_meta")
+        for part in ("recent", "fetch_meta")
     }
     redis_client = _DictRedis(stale)
     price_cache = PriceCacheService(redis_client=redis_client, session_factory=session_factory)
@@ -689,7 +689,6 @@ def test_import_daily_price_bundle_preserves_same_date_partial_written_right_aft
 def test_invalidate_cache_preserves_fetch_meta():
     redis_client = _DictRedis({
         "price:AAPL:recent": b"frame",
-        "price:AAPL:last_update": b"2026-04-17",
         "price:AAPL:fetch_meta": b"partial-meta",
     })
     price_cache = PriceCacheService(redis_client=redis_client, session_factory=_make_session())

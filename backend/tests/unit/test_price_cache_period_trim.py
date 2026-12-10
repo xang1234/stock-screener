@@ -132,7 +132,8 @@ def test_five_year_request_is_not_served_a_frame_cut_for_a_two_year_request():
     pd.testing.assert_frame_equal(five_year, db_frame)
 
 
-def test_frame_cut_for_five_years_serves_later_requests_from_redis():
+def test_five_year_reads_come_from_the_database_and_warm_two_year_reads():
+    # Redis keeps RECENT_DAYS (2y plus slack); a 5y read never fits in it.
     db_frame = _five_year_frame(None)
     service, db_reads = _db_backed_service(db_frame)
     service.get_many(["AAPL"], period="5y")
@@ -140,20 +141,20 @@ def test_frame_cut_for_five_years_serves_later_requests_from_redis():
     five_year = service.get_many(["AAPL"], period="5y")["AAPL"]
     two_year = service.get_many(["AAPL"], period="2y")["AAPL"]
 
-    assert db_reads == ["5y"]
+    assert db_reads == ["5y", "5y"]
     pd.testing.assert_frame_equal(five_year, db_frame)
     pd.testing.assert_frame_equal(
         two_year, PriceCacheService._trim_to_period(db_frame, "2y")
     )
 
 
-def test_young_stock_cut_for_five_years_is_served_from_redis():
+def test_young_stock_read_for_five_years_serves_two_year_requests_from_redis():
     # All the history there is: 250 bars, read with a 5y window.
     db_frame = _five_year_frame(None).iloc[-250:]
     service, db_reads = _db_backed_service(db_frame)
     service.get_many(["AAPL"], period="5y")
 
-    result = service.get_many(["AAPL"], period="5y")["AAPL"]
+    result = service.get_many(["AAPL"], period="2y")["AAPL"]
 
     assert db_reads == ["5y"]
     pd.testing.assert_frame_equal(result, db_frame)
@@ -221,10 +222,10 @@ def test_incremental_merge_of_a_five_year_database_frame_keeps_its_coverage():
     cached = db_frame.iloc[:-1]
 
     service._fetch_incremental_and_merge("AAPL", "5y", cached, cached.index[-1].date())
-    result = service.get_many(["AAPL"], period="5y")["AAPL"]
+    result = service.get_many(["AAPL"], period="2y")["AAPL"]
 
     assert db_reads == []
-    assert len(result) == len(db_frame)
+    pd.testing.assert_frame_equal(result, PriceCacheService._trim_to_period(db_frame, "2y"))
 
 
 @pytest.mark.parametrize("warm_period", ["1y", "5y"])

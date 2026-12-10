@@ -25,7 +25,7 @@ from app.services.market_calendar_service import (
     CalendarCoverageExpired,
     MarketCalendarService,
 )
-from app.services.price_cache_service import PriceCacheService
+from app.services.price_cache_service import _COVERAGE_ATTR as _COVERAGE, PriceCacheService
 
 
 def _utc(*args: int) -> datetime:
@@ -633,6 +633,15 @@ def _store_bars(session_factory, symbol: str, frame: pd.DataFrame) -> None:
 _HISTORY_BARS = 600  # more than 2y, so a 2y re-read would visibly truncate
 
 
+def _redis_window(frame: pd.DataFrame) -> pd.DataFrame:
+    """The part of ``frame`` the price cache keeps in Redis: its last RECENT_DAYS."""
+    return frame[frame.index >= pd.Timestamp(PriceCacheService._recent_cutoff_date())]
+
+
+def _claims_the_redis_window(frame: pd.DataFrame) -> bool:
+    return frame.attrs.get(_COVERAGE) == PriceCacheService.RECENT_DAYS
+
+
 def _top_up_after_history(session_factory, symbols):
     """~2.3y of stored bars ending a few days ago, then a top-up overlapping two of them."""
     today = pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=1)[0]
@@ -651,12 +660,13 @@ def test_short_top_up_caches_full_history(session_factory, period):
 
     service.store_refreshed_batch({"AAPL": top_up, "0700.HK": top_up}, period=period)
 
+    # Stored history + 5 fetched - 2 overlapping, cut to the Redis window (not to 2y).
+    history = _bars(top_up.index[1], _HISTORY_BARS)
+    expected = _redis_window(pd.concat([history.iloc[:-2], top_up]))
     for key in ("price:AAPL:recent", "price:0700.HK:recent"):
         frame = decode_frame(redis.values[key])
-        assert len(frame) == _HISTORY_BARS + 3, key  # stored + 5 fetched - 2 overlapping
-        assert frame.index.is_unique and frame.index.is_monotonic_increasing
-        assert frame.index[-1] == top_up.index[-1]
-        assert service._covers_period(frame, "5y")
+        assert list(frame.index) == list(expected.index), key
+        assert _claims_the_redis_window(frame)
     for key in ("price:AAPL:fetch_meta", "price:0700.HK:fetch_meta"):
         assert key in redis.values
 
@@ -679,13 +689,10 @@ def test_get_many_after_short_top_up_hits_redis_without_refill(session_factory, 
 
     monkeypatch.setattr(service, "_resolve_bulk_fallback", no_refill)
 
-    # 5y readers (VolumeBreakthrough, 5y charts) get the whole frame; 2y
-    # readers get it trimmed to their window.
-    for period, min_bars in (("2y", 500), ("5y", _HISTORY_BARS + 3)):
-        for symbols, market in ((["AAPL"], None), (["0700.HK"], "HK"), (["0700.HK"], None)):
-            frame = service.get_many(symbols, period=period, market=market)[symbols[0]]
-            assert frame is not None, (period, symbols, market)
-            assert len(frame) >= min_bars and frame.index[-1] == top_up.index[-1]
+    for symbols, market in ((["AAPL"], None), (["0700.HK"], "HK"), (["0700.HK"], None)):
+        frame = service.get_many(symbols, period="2y", market=market)[symbols[0]]
+        assert frame is not None, (symbols, market)
+        assert len(frame) >= 500 and frame.index[-1] == top_up.index[-1]
 
 
 def test_short_top_up_for_new_listing_caches_only_its_real_bars(session_factory):
@@ -759,7 +766,7 @@ def test_short_top_up_without_usable_rows_writes_nothing(session_factory):
 # ── A 7d top-up merges into a valid cached frame (Wave 4E) ─────────────
 
 
-_POISON_AT = 100  # a DB row the cached frame does not have; visible only after a 5y re-read
+_POISON_AT = 100  # a DB row the cached frame does not have; visible only after a DB re-read
 
 
 def _merge_setup(session_factory, redis, service):
@@ -788,12 +795,12 @@ def test_short_top_up_merges_into_the_cached_frame_without_a_5y_reread(session_f
     service.store_refreshed_batch({"AAPL": top_up}, period="7d")
 
     merged = _cached_frame(redis)
-    expected = pd.concat([history.iloc[:-2], top_up])
+    expected = _redis_window(pd.concat([history.iloc[:-2], top_up]))
     columns = ["Open", "High", "Low", "Close", "Adj Close", "Volume"]
     pd.testing.assert_frame_equal(
         merged[columns], expected[columns], check_dtype=False, check_freq=False, check_names=False
     )
-    assert service._covers_period(merged, "5y")
+    assert _claims_the_redis_window(merged)
     assert "price:AAPL:fetch_meta" in redis.values
 
 
@@ -835,9 +842,9 @@ def test_short_top_up_rereads_5y_history_when_the_cached_frame_cannot_be_extende
     service.store_refreshed_batch({"AAPL": top_up}, period="7d")
 
     frame = _cached_frame(redis)
-    assert len(frame) == _HISTORY_BARS + 3
+    assert list(frame.index) == list(_redis_window(pd.concat([history.iloc[:-2], top_up])).index)
     assert float(frame["Close"].loc[history.index[_POISON_AT]]) == 5.0
-    assert service._covers_period(frame, "5y")
+    assert _claims_the_redis_window(frame)
 
 
 def test_failed_db_write_leaves_a_mergeable_cached_frame_untouched(session_factory):
@@ -887,7 +894,7 @@ def test_non_us_symbol_is_cached_once_and_served_from_redis_for_any_market(
     write(service, frame)
 
     assert set(redis.values) == {
-        "price:0700.HK:recent", "price:0700.HK:last_update", "price:0700.HK:fetch_meta",
+        "price:0700.HK:recent", "price:0700.HK:fetch_meta",
     }
 
     def no_fallback(*args, **kwargs):
@@ -1414,7 +1421,6 @@ def test_real_redis_bundle_import_evicts_delta_merge_published_between_commit_an
                     db.add(StockUniverse(symbol=sym, market="US", exchange="NASDAQ", is_active=True, status="active"))
                     db.commit()
                 conn.set(f"price:{sym}:recent", encode_frame(old_df))
-                conn.set(f"price:{sym}:last_update", bundle_dates[-1].strftime("%Y-%m-%d"))
 
             price_cache = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 21, 0)), conn)
             bundle_service = DailyPriceBundleService()
@@ -1558,7 +1564,6 @@ def test_real_redis_bundle_import_evicts_unchanged_ahead_recent_breaking_infligh
                 db.add(StockUniverse(symbol="RACE1", market="US", exchange="NASDAQ", is_active=True, status="active"))
                 db.commit()
             conn.set("price:RACE1:recent", encode_frame(old_df))
-            conn.set("price:RACE1:last_update", bundle_dates[-1].strftime("%Y-%m-%d"))
             conn.set(
                 "price:RACE1:fetch_meta",
                 json.dumps({"fetch_timestamp": "2026-07-02T21:00:00+00:00", "market": "US"}),
@@ -2593,3 +2598,4 @@ def test_store_batch_pipeline_failure_fallback_preserves_symbol_market_and_count
     meta = json.loads(redis.values["price:PROBE:fetch_meta"])
     assert meta["market"] == "HK"
     assert meta["needs_refresh_after_close"] is True
+

@@ -433,3 +433,19 @@ def test_benchmark_cache_round_trips_and_ignores_a_legacy_pickle():
     redis.values[service._redis_data_key("SPY", "2y", "US")] = pickle.dumps(_Exploit())
     assert service.load_benchmark_from_redis("SPY", "2y", "US") is None
     assert EXECUTED == []
+
+
+def test_price_cache_reads_the_last_cached_session_from_the_frame():
+    # No separate price:<SYM>:last_update key: the health check and the stats
+    # read the date off the cached frame.
+    from app.services.price_cache_service import PriceCacheService
+
+    redis = _DictRedis()
+    service = PriceCacheService(redis_client=redis, session_factory=lambda: None)
+    assert service._get_spy_last_date() is None
+
+    service._store_recent_in_redis("SPY", _recent_ohlcv(), stamp_fetch_metadata=False)
+
+    expected = _recent_ohlcv().index[-1]
+    assert service._get_spy_last_date() == expected.date()
+    assert not any(key.endswith(":last_update") for key in redis.values)
