@@ -28,7 +28,8 @@ backend container (FastAPI)
   - optional MCP HTTP server
   |
   +--> PostgreSQL: durable data
-  +--> Redis: broker, results, cache, locks, telemetry gauges
+  +--> Redis (AOF): broker, results, locks, leases, rate budgets
+  +--> redis-cache: price/fundamental cache, telemetry gauges
   +--> Celery workers: scans, refreshes, market jobs, theme jobs
   +--> optional Hermes sidecar: assistant gateway
 ```
@@ -68,6 +69,8 @@ Redis is hot operational state:
 - Data-fetch and market-workload locks
 - Rate-limit/circuit-breaker state
 - Runtime activity and telemetry gauges
+
+Docker splits DB 2 by durability. Cache payloads go to `redis-cache` (`REDIS_CACHE_HOST`), which persists nothing and evicts keys with a TTL at `REDIS_CACHE_MAXMEMORY`. Keys that fail closed or coordinate processes (leases, cooldowns, rate budgets, circuit breakers, the worker roster) stay in DB 2 of the AOF Redis through `get_coordination_redis_client()`, and the data-fetch and market-workload locks stay in DB 0. With `REDIS_CACHE_HOST` unset, one Redis holds everything.
 
 The rule of thumb: **Postgres survives restarts; Redis makes work fast, coordinated, and observable.**
 

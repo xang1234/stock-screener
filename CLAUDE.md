@@ -210,6 +210,9 @@ The Celery task `app.tasks.cache_tasks.cleanup_orphaned_scans` remains the sched
   - Price cache: 7d TTL, stores the last 760 days of OHLCV as zlib-compressed SSCF2 frames (`PriceCacheService.RECENT_DAYS`); longer reads fall back to PostgreSQL. Volume Breakthrough reads 2y frames plus the older 5y volume (`StockData.prior_volume`)
   - Fundamentals cache: 7d TTL with DB fallback on Redis miss
   - Benchmark (SPY): 24h TTL with distributed locking to prevent thundering herd
+- Docker runs the cache in its own `redis-cache` service (`REDIS_CACHE_HOST`): no persistence, and at `REDIS_CACHE_MAXMEMORY` (default 1gb) it evicts only keys with a TTL (`volatile-lru`). The AOF `redis` keeps DB 0/1 and, in DB 2, the keys that fail closed or coordinate processes: locks, leases, cooldowns, rate budgets, circuit breakers and the worker roster, reached through `get_coordination_redis_client()`. With `REDIS_CACHE_HOST` unset, one Redis serves both
+- A cache restart drops `price:<SYM>:fetch_meta`. The next auto price refresh refetches every symbol without it (`PriceCacheService.get_symbols_needing_refresh`); until then a bar fetched mid-session reads as complete
+- After upgrading to the split, the old cache keys stay in the broker's DB 2 until their 7-day TTL ends. `redis-cli -n 2 FLUSHDB` on `redis` frees them at once; run it with the app stopped, since it also clears the leases, cooldowns and rate budgets
 
 **LLM Integration** (`services/llm/`):
 - Supported provider path: Groq for chatbot/research, Minimax for primary theme extraction/merge, Z.AI fallback for extraction/merge
