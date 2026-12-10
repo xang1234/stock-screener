@@ -32,7 +32,8 @@ logger = logging.getLogger(__name__)
 _VALID_THEME_PIPELINES = {"technical", "fundamental"}
 
 EMBEDDINGS_ARE_COMPUTED_ON_CELERY = (
-    "Theme embeddings are computed on Celery workers, not in the API. Queue "
+    "Theme embeddings are computed on Celery workers, not in the API. To extract "
+    "themes, queue POST /api/v1/themes/pipeline/run. To consolidate, queue "
     "POST /api/v1/themes/consolidate/async; with dry_run=true it computes "
     "embeddings and reports merge pairs without merging."
 )

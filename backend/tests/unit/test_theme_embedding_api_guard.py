@@ -53,10 +53,16 @@ def serving_api():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "path",
-    ["/api/v1/themes/consolidate?dry_run=false", "/api/v1/themes/embeddings/refresh-campaign"],
+    ("path", "celery_route"),
+    [
+        ("/api/v1/themes/consolidate?dry_run=false", "POST /api/v1/themes/consolidate/async"),
+        ("/api/v1/themes/embeddings/refresh-campaign", "POST /api/v1/themes/consolidate/async"),
+        ("/api/v1/themes/extract", "POST /api/v1/themes/pipeline/run"),
+    ],
 )
-async def test_embedding_work_routes_send_the_caller_to_celery(client, db_session, serving_api, monkeypatch, path):
+async def test_embedding_work_routes_send_the_caller_to_celery(
+    client, db_session, serving_api, monkeypatch, path, celery_route
+):
     _legacy_theme(db_session)
     published = []
     monkeypatch.setattr(
@@ -66,7 +72,7 @@ async def test_embedding_work_routes_send_the_caller_to_celery(client, db_sessio
     response = await client.post(path)
 
     assert response.status_code == 409, response.text
-    assert "POST /api/v1/themes/consolidate/async" in response.json()["detail"]
+    assert celery_route in response.json()["detail"]
     assert published == []
 
 
