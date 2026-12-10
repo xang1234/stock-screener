@@ -193,6 +193,7 @@ def test_every_app_process_shares_one_cache_redis():
     cache_users = set()
     for name, service in services.items():
         assert service["environment"]["REDIS_CACHE_HOST"] == "${REDIS_CACHE_HOST:-redis-cache}", name
+        assert service["environment"]["REDIS_CACHE_PORT"] == "${REDIS_CACHE_PORT:-6379}", name
         command = service.get("command", "")
         command = " ".join(command) if isinstance(command, list) else command
         # Beat imports no task module and never opens redis_pool.
