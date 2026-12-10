@@ -941,6 +941,7 @@ class TestStartupClearReadsWarmupHeartbeat:
         self._beat(prices, now - timedelta(minutes=40))  # killed refresh, 1h TTL
         self._hold(lock, "refresh_all_fundamentals", now - timedelta(minutes=10))
 
+        assert "last_heartbeat" not in lock.get_current_task(market="US")
         assert _clear_startup_lock_if_stale(lock, market="US") is False
         assert lock.is_locked(market="US")
 
