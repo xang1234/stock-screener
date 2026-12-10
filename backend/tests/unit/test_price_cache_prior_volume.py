@@ -33,6 +33,12 @@ class _Redis:
     def get(self, key):
         return self.values.get(key)
 
+    def mget(self, keys):
+        return [self.values.get(key) for key in keys]
+
+    def set(self, key, value):
+        self.setex(key, None, value)
+
     def setex(self, key, ttl, value):
         self.values[key] = value.encode() if isinstance(value, str) else value
 
@@ -72,15 +78,35 @@ class _Pipeline:
         self._ops.append(("set", key, value))
         return self
 
+    def set(self, key, value):
+        return self.setex(key, None, value)
+
+    def delete(self, key):
+        self._ops.append(("delete", key, None))
+        return self
+
     def execute(self, raise_on_error=True):
         results = []
         for op, key, value in self._ops:
             if op == "set":
                 self._redis.setex(key, None, value)
                 results.append(True)
+            elif op == "delete":
+                self._redis.delete(key)
+                results.append(1)
             else:
                 results.append(self._redis.get(key))
         return results
+
+
+@pytest.fixture(autouse=True)
+def broker(monkeypatch):
+    """The persistent coordination Redis; redis-cache restarts never reach it."""
+    from app.services import redis_pool
+
+    broker = _Redis()
+    monkeypatch.setattr(redis_pool, "get_coordination_redis_client", lambda: broker)
+    return broker
 
 
 @pytest.fixture
@@ -222,15 +248,41 @@ def _backfill_then(invalidate):
     ],
 )
 def test_a_write_to_the_rows_retires_the_cached_read(database, write):
-    factory, _, _ = database
+    factory, _, statements = database
     _store(factory, "AAPL", [(_day(-1), 10)])
     service = PriceCacheService(redis_client=_Redis(), session_factory=factory)
     service.get_volume_before({"AAPL": BOUND})
 
     write(service, factory)
 
+    # The next read goes back to the database, and its write-back serves the one after.
+    for expected_queries in (1, 0):
+        result, queries = _reads(statements, lambda: service.get_volume_before({"AAPL": BOUND}))
+        assert queries == expected_queries
+        pd.testing.assert_series_equal(
+            result["AAPL"], _volume([_day(-5), _day(-1)], [99, 10], "int64")
+        )
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        _backfill_with_store_batch,
+        _backfill_with_store,
+        _backfill_then(lambda service: service.invalidate_symbols(["AAPL"])),
+    ],
+    ids=["store_batch_in_cache", "store_in_cache", "invalidate_symbols"],
+)
+def test_a_writer_without_the_cache_still_retires_the_cached_read(database, write):
+    factory, _, _ = database
+    _store(factory, "AAPL", [(_day(-1), 10)])
+    reader = PriceCacheService(redis_client=_Redis(), session_factory=factory)
+    reader.get_volume_before({"AAPL": BOUND})
+
+    write(PriceCacheService(redis_client=None, session_factory=factory), factory)
+
     pd.testing.assert_series_equal(
-        service.get_volume_before({"AAPL": BOUND})["AAPL"],
+        reader.get_volume_before({"AAPL": BOUND})["AAPL"],
         _volume([_day(-5), _day(-1)], [99, 10], "int64"),
     )
 
@@ -327,6 +379,87 @@ def test_a_retire_during_a_read_through_wins(database):
     assert fired
     _, queries = _reads(statements, lambda: service.get_volume_before({"AAPL": BOUND}))
     assert queries == 1
+
+
+def _write_after_the_database_read(factory, cache, lose_retire):
+    """A session factory whose first database read sees AAPL's old rows. Right after
+    it, a writer backfills a bar and retires the entry, then ``lose_retire`` drops
+    whatever the retire left in redis-cache, all before the reader writes back."""
+    writes = []
+
+    def session():
+        db = factory()
+        close = db.close
+
+        def close_then_write():
+            close()
+            if not writes:
+                writes.append(True)
+                _store(factory, "AAPL", [(_day(-5), 99)])
+                PriceCacheService(redis_client=cache, session_factory=factory).retire_prior_volume(
+                    ["AAPL"]
+                )
+                lose_retire(cache)
+
+        db.close = close_then_write
+        return db
+
+    return session, writes
+
+
+@pytest.mark.parametrize(
+    "lose_retire",
+    [
+        lambda cache: cache.values.clear(),
+        lambda cache: cache.values.pop("price:AAPL:prior_volume", None),
+    ],
+    ids=["cache_restart", "retire_evicted"],
+)
+def test_a_late_write_back_is_not_served_after_its_retire_is_lost(database, lose_retire):
+    factory, _, _ = database
+    _store(factory, "AAPL", [(_day(-1), 10)])
+    cache = _Redis()
+    session, writes = _write_after_the_database_read(factory, cache, lose_retire)
+    reader = PriceCacheService(redis_client=cache, session_factory=session)
+
+    # This read started before the write, so it may return the old rows once.
+    reader.get_volume_before({"AAPL": BOUND})
+
+    assert writes
+    pd.testing.assert_series_equal(
+        reader.get_volume_before({"AAPL": BOUND})["AAPL"],
+        _volume([_day(-5), _day(-1)], [99, 10], "int64"),
+    )
+
+
+def test_a_cache_restart_refills_from_the_database(database):
+    factory, _, statements = database
+    _store(factory, "AAPL", [(_day(-1), 10)])
+    cache = _Redis()
+    service = PriceCacheService(redis_client=cache, session_factory=factory)
+    service.get_volume_before({"AAPL": BOUND})
+
+    cache.values.clear()
+
+    for expected_queries in (1, 0):
+        result, queries = _reads(statements, lambda: service.get_volume_before({"AAPL": BOUND}))
+        assert queries == expected_queries
+        pd.testing.assert_series_equal(result["AAPL"], _volume([_day(-1)], [10], "int64"))
+
+
+def test_without_the_coordination_redis_every_read_goes_to_the_database(database, monkeypatch):
+    # Retires live there, so a cached entry cannot be checked against them.
+    from app.services import redis_pool
+
+    monkeypatch.setattr(redis_pool, "get_coordination_redis_client", lambda: None)
+    factory, _, statements = database
+    _store(factory, "AAPL", [(_day(-1), 10)])
+    service = PriceCacheService(redis_client=_Redis(), session_factory=factory)
+
+    for _ in range(2):
+        result, queries = _reads(statements, lambda: service.get_volume_before({"AAPL": BOUND}))
+        assert queries == 1
+        pd.testing.assert_series_equal(result["AAPL"], _volume([_day(-1)], [10], "int64"))
 
 
 def test_a_large_read_uses_bounded_redis_calls(database):
