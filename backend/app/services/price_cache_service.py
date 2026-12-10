@@ -208,15 +208,17 @@ def _encode_volume_rows(rows: list, start: date, end: date) -> Optional[bytes]:
 
 def _cached_volume_series(raw: Any, start: date, before: date) -> Optional[pd.Series]:
     """Volume from ``start`` up to ``before`` in a Redis entry (empty when it holds no such
-    bars); None when the entry is absent, a tombstone, or does not cover that range."""
+    bars); None when the entry is absent, a tombstone, malformed, or does not cover that range."""
+    if not isinstance(raw, (bytes, bytearray)):
+        return None
     try:
         entry = decode_frame(raw)
     except ValueError:
         return None
-    if entry is None:
+    if entry is None or not {"Volume", "Null"} <= set(entry.columns) or entry.index.tz is not None:
         return None
     cached_start, cached_end = entry.attrs.get("start"), entry.attrs.get("end")
-    if not (isinstance(cached_start, date) and isinstance(cached_end, date)):
+    if type(cached_start) is not date or type(cached_end) is not date:
         return None
     if cached_start > start or cached_end < before:
         return None
@@ -525,7 +527,7 @@ class PriceCacheService:
         Each database read is kept in Redis (``price:{symbol}:prior_volume``)
         for later bounds up to ``_PRIOR_VOLUME_READ_SLACK`` past it. Writes to
         a symbol's rows replace the entry with a tombstone
-        (``_retire_prior_volume``); a read-through writes back only if the key
+        (``retire_prior_volume``); a read-through writes back only if the key
         still holds what it read, so a write landing mid-read wins.
         """
         start_date = datetime.now().date() - timedelta(days=_period_days(period))
@@ -554,11 +556,13 @@ class PriceCacheService:
         if not self._redis_client:
             return _UNOBSERVED
         symbols = list(bounds)
+        raws: list = []
         try:
-            pipeline = self._redis_client.pipeline()
-            for symbol in symbols:
-                pipeline.get(self._redis_prior_volume_key(symbol))
-            raws = pipeline.execute()
+            for chunk in self._pipeline_chunks(symbols):
+                pipeline = self._redis_client.pipeline(transaction=False)
+                for symbol in chunk:
+                    pipeline.get(self._redis_prior_volume_key(symbol))
+                raws.extend(pipeline.execute())
         except Exception as exc:
             logger.warning("Could not read cached prior volume for %d symbols: %s", len(symbols), exc)
             return _UNOBSERVED
@@ -623,47 +627,65 @@ class PriceCacheService:
         before: date,
         observed: Mapping[str, Any],
     ) -> None:
-        keys: list[str] = []
-        args: list[Any] = [self._cache_policy.ttl_seconds("price")]
-        for symbol in symbols:
-            entry = _encode_volume_rows(rows.get(symbol, []), start_date, before)
-            if entry is not None:
-                keys.append(self._redis_prior_volume_key(symbol))
-                args += [_raw_digest_or_nil(observed[symbol]), entry]
-        if not keys:
-            return
-        try:
-            self._redis_client.register_script(self._LUA_SET_PRIOR_VOLUME_IF_UNCHANGED)(
-                keys=keys, args=args
-            )
-        except Exception as exc:
-            logger.warning("Could not cache prior volume for %d symbols: %s", len(keys), exc)
+        """Write back the rows just read, ``_DELTA_CAS_CHUNK`` symbols per script call.
 
-    def _retire_prior_volume(self, symbols: Iterable[str]) -> None:
+        Caching is best effort: the read already succeeded, so a symbol that
+        cannot be encoded or a failed call is logged and skipped.
+        """
+        entries: list[tuple[str, str, bytes]] = []
+        for symbol in symbols:
+            try:
+                entry = _encode_volume_rows(rows.get(symbol, []), start_date, before)
+            except (TypeError, ValueError, OverflowError) as exc:
+                logger.warning("Not caching prior volume for %s: %s", symbol, exc)
+                continue
+            if entry is not None:
+                entries.append(
+                    (self._redis_prior_volume_key(symbol), _raw_digest_or_nil(observed[symbol]), entry)
+                )
+        if not entries:
+            return
+        ttl = self._cache_policy.ttl_seconds("price")
+        for start in range(0, len(entries), _DELTA_CAS_CHUNK):
+            chunk = entries[start:start + _DELTA_CAS_CHUNK]
+            try:
+                self._redis_client.register_script(self._LUA_SET_PRIOR_VOLUME_IF_UNCHANGED)(
+                    keys=[key for key, _, _ in chunk],
+                    args=[ttl, *(value for _, digest, entry in chunk for value in (digest, entry))],
+                )
+            except Exception as exc:
+                logger.warning("Could not cache prior volume for %d symbols: %s", len(chunk), exc)
+
+    def retire_prior_volume(self, symbols: Iterable[str]) -> None:
         """Replace the symbols' cached prior volume with a tombstone once their rows change.
 
         A tombstone rather than a delete, so a read-through that saw the key
-        before this write cannot write its older rows back.
+        before this write cannot write its older rows back. Each symbol's
+        canonical spelling (stripped, upper case) is retired too, so a caller
+        naming ``" aapl "`` still retires the ``AAPL`` entry scans read.
         """
         if not self._redis_client:
             return
-        symbols = list(symbols)
-        if not symbols:
-            return
+        keys = list(dict.fromkeys(
+            self._redis_prior_volume_key(spelling)
+            for symbol in symbols
+            for spelling in (symbol, str(symbol).strip().upper())
+        ))
         tombstone = f"tombstone:{uuid.uuid4().hex}"
         ttl = self._cache_policy.ttl_seconds("price")
-        try:
-            pipeline = self._redis_client.pipeline()
-            for symbol in symbols:
-                pipeline.setex(self._redis_prior_volume_key(symbol), ttl, tombstone)
-            pipeline.execute()
-        except Exception as exc:
-            logger.error(
-                "Could not retire cached prior volume for %d symbols: %s",
-                len(symbols),
-                exc,
-                exc_info=True,
-            )
+        for chunk in self._pipeline_chunks(keys):
+            try:
+                pipeline = self._redis_client.pipeline(transaction=False)
+                for key in chunk:
+                    pipeline.setex(key, ttl, tombstone)
+                pipeline.execute()
+            except Exception as exc:
+                logger.error(
+                    "Could not retire cached prior volume for %d keys: %s",
+                    len(chunk),
+                    exc,
+                    exc_info=True,
+                )
 
     def get_many_cached_only_fresh(
         self,
@@ -2421,7 +2443,7 @@ class PriceCacheService:
 
             db.commit()
             if rows_to_insert or rows_to_update:
-                self._retire_prior_volume([symbol])
+                self.retire_prior_volume([symbol])
                 logger.info(
                     "Persisted %s price rows for %s (%d inserts, %d latest-day updates)",
                     len(rows_to_insert) + len(rows_to_update),
@@ -3212,7 +3234,7 @@ class PriceCacheService:
             updated = result["updated"]
             if inserted or updated:
                 db.commit()
-                self._retire_prior_volume(price_rows_by_symbol)
+                self.retire_prior_volume(price_rows_by_symbol)
                 logger.info(
                     "Batch persisted %d price rows for %d symbols (%d inserts, %d latest-day updates)",
                     inserted + updated,
@@ -3955,7 +3977,6 @@ class PriceCacheService:
         symbols_list = list(symbols)
         if not symbols_list:
             return 0
-        self._retire_prior_volume(symbols_list)
         per_symbol = len(self._invalidation_keys_for_symbol(symbols_list[0], market=market))
         cleared = 0
         try:
@@ -4016,8 +4037,6 @@ class PriceCacheService:
         cleared so in-flight delta CAS fails and the next read reloads repaired
         history from PostgreSQL.
         """
-        symbols = list(symbols)
-        self._retire_prior_volume(symbols)
         if not self._redis_client or snapshot is None:
             return 0
         candidates: list[tuple[str, Any, Optional[str]]] = []
@@ -4098,7 +4117,7 @@ class PriceCacheService:
         symbols = list(symbols)
         if not symbols:
             return 0
-        self._retire_prior_volume(symbols)
+        self.retire_prior_volume(symbols)
         cleared = 0
         try:
             for chunk in self._pipeline_chunks(symbols):

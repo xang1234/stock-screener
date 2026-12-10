@@ -407,7 +407,7 @@ def _universe_rows(db) -> list[tuple[str, bool, str]]:
     ]
 
 
-_PRICE_KEY_SUFFIXES = ("recent", "last_update", "fetch_meta")
+_PRICE_KEY_SUFFIXES = ("recent", "last_update", "fetch_meta", "prior_volume")
 
 
 def _former_universe_symbols(db) -> set[str]:

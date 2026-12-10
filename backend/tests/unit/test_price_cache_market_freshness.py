@@ -77,7 +77,7 @@ class _DictRedis:
         ]
         return 0, keys
 
-    def pipeline(self):
+    def pipeline(self, transaction=True):
         redis = self
 
         class _Pipeline:

@@ -748,6 +748,18 @@ class DailyPriceBundleService:
             db.rollback()
             raise
 
+        if price_cache is not None:
+            # Unlike the frames, prior volume needs no snapshot: a tombstone
+            # only costs the next scan a database read.
+            try:
+                price_cache.retire_prior_volume(max_imported_date_by_symbol)
+            except Exception as exc:
+                logger.warning(
+                    "Post-commit prior-volume retire failed for %s bundle: %s",
+                    bundle_metadata.market,
+                    exc,
+                )
+
         if price_cache is not None and not snapshot_failed:
             try:
                 eligible = self._symbols_without_rows_after(db, max_imported_date_by_symbol)

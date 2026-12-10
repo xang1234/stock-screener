@@ -11,7 +11,7 @@ from sqlalchemy.orm import sessionmaker
 from app.database import Base
 from app.models.stock import StockFundamental
 from app.models.stock_universe import StockUniverse
-from app.services.cache.redis_codec import decode_dict
+from app.services.cache.redis_codec import decode_dict, encode_dict
 from app.services.fundamentals_cache_service import FundamentalsCacheService
 from app.services.fx_service import FXQuote
 
@@ -144,6 +144,65 @@ def test_database_hits_resolve_currency_from_each_universe_row(database):
     assert result["S049"]["market_cap_usd"] is None
     assert result["S049"]["fx_metadata"]["source"] == "missing_currency"
     assert result["S049"]["fx_metadata"]["market"] == "US"
+
+
+def test_payloads_stating_market_and_currency_need_no_universe_query(database):
+    factory, statements = database
+    stale_shape = encode_dict({"currency": "USD", "market_cap": 1_000_000})  # no eps_rating
+
+    class _StaleRedis(_Redis):
+        def pipeline(self):
+            pipeline = _Pipeline(self)
+            pipeline.execute = lambda raise_on_error=True: (
+                [stale_shape] * pipeline._gets if pipeline._gets else [True] * len(pipeline._writes)
+            )
+            return pipeline
+
+    service = FundamentalsCacheService(
+        redis_client=_StaleRedis(), session_factory=factory, fx_service=_fx()
+    )
+    symbols = _symbols(49)  # all have universe rows
+
+    result = service.get_many(symbols, market_by_symbol=dict.fromkeys(symbols, "US"))
+
+    assert all(result[symbol]["sector"] == "Technology" for symbol in symbols)
+    assert len(statements) == 1  # the fundamentals rows only
+
+
+def test_a_large_batch_warms_redis_in_bounded_pipelines():
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    db = factory()
+    symbols = [f"L{index:04d}" for index in range(1201)]
+    now = datetime.now(timezone.utc)
+    for symbol in symbols:
+        db.add(StockFundamental(symbol=symbol, market_cap=1, shares_outstanding=1, avg_volume=1, updated_at=now))
+        db.add(StockUniverse(symbol=symbol, market="US", exchange="XNAS", currency="USD", is_active=True, status="active"))
+    db.commit()
+    db.close()
+
+    class _CountingRedis(_Redis):
+        def pipeline(self):
+            pipeline = _Pipeline(self)
+            execute = pipeline.execute
+
+            def bounded_execute(raise_on_error=True):
+                assert len(pipeline._writes) <= 500
+                return execute(raise_on_error)
+
+            pipeline.execute = bounded_execute
+            return pipeline
+
+    redis = _CountingRedis()
+    service = FundamentalsCacheService(redis_client=redis, session_factory=factory, fx_service=_fx())
+
+    result = service.get_many(symbols, market_by_symbol=dict.fromkeys(symbols, "US"))
+
+    assert all(result[symbol] is not None for symbol in symbols)
+    assert {key for key, _, _ in redis.pipelined_writes} == {
+        f"fundamentals:US:{symbol}" for symbol in symbols
+    }
 
 
 def test_database_hits_warm_redis_in_one_pipeline(database):

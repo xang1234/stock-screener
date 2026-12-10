@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from datetime import date, timedelta
 
 import numpy as np
@@ -39,7 +40,7 @@ class _Redis:
         for key in keys:
             self.values.pop(key, None)
 
-    def pipeline(self):
+    def pipeline(self, transaction=True):
         return _Pipeline(self)
 
     def register_script(self, script):
@@ -212,18 +213,12 @@ def _backfill_then(invalidate):
         _backfill_with_store,
         _backfill_then(lambda service: service.invalidate_cache("AAPL")),
         _backfill_then(lambda service: service.invalidate_symbols(["AAPL"])),
-        _backfill_then(lambda service: service.invalidate_symbols_if_unchanged(["AAPL"], {})),
-        _backfill_then(
-            lambda service: service.invalidate_delta_merged_frames_if_lineage_matches(["AAPL"], {})
-        ),
     ],
     ids=[
         "store_batch_in_cache",
         "store_in_cache",
         "invalidate_cache",
         "invalidate_symbols",
-        "invalidate_symbols_if_unchanged",
-        "invalidate_delta_merged_frames",
     ],
 )
 def test_a_write_to_the_rows_retires_the_cached_read(database, write):
@@ -233,6 +228,73 @@ def test_a_write_to_the_rows_retires_the_cached_read(database, write):
     service.get_volume_before({"AAPL": BOUND})
 
     write(service, factory)
+
+    pd.testing.assert_series_equal(
+        service.get_volume_before({"AAPL": BOUND})["AAPL"],
+        _volume([_day(-5), _day(-1)], [99, 10], "int64"),
+    )
+
+
+@pytest.mark.parametrize(
+    "invalidate",
+    [lambda service: service.invalidate_cache("aapl"), lambda service: service.invalidate_symbols([" aapl "])],
+    ids=["invalidate_cache", "invalidate_symbols"],
+)
+def test_invalidating_another_spelling_retires_the_canonical_entry(database, invalidate):
+    factory, _, _ = database
+    _store(factory, "AAPL", [(_day(-1), 10)])
+    service = PriceCacheService(redis_client=_Redis(), session_factory=factory)
+    service.get_volume_before({"AAPL": BOUND})
+    _store(factory, "AAPL", [(_day(-5), 99)])
+
+    invalidate(service)
+
+    pd.testing.assert_series_equal(
+        service.get_volume_before({"AAPL": BOUND})["AAPL"],
+        _volume([_day(-5), _day(-1)], [99, 10], "int64"),
+    )
+
+
+@pytest.mark.parametrize("snapshot_fails", [True, False], ids=["snapshot_failed", "snapshot_taken"])
+def test_a_bundle_import_retires_the_cached_read(database, tmp_path, snapshot_fails):
+    from app.services.daily_price_bundle_service import DailyPriceBundleService
+
+    factory, _, _ = database
+    _store(factory, "AAPL", [(_day(-1), 10)])
+    service = PriceCacheService(redis_client=_Redis(), session_factory=factory)
+    service.get_volume_before({"AAPL": BOUND})
+
+    class _SnapshotFails:
+        def snapshot_symbol_keys(self, *args, **kwargs):
+            raise RuntimeError("redis temporarily unreachable")
+
+        def __getattr__(self, name):
+            return getattr(service, name)
+
+    bundles = DailyPriceBundleService()
+    bundle_path = tmp_path / "daily-price-us.json"
+    bundle_path.write_text(json.dumps({
+        "schema_version": bundles.DAILY_PRICE_BUNDLE_SCHEMA_VERSION,
+        "market": "US",
+        "generated_at": f"{_day(0).isoformat()}T22:00:00Z",
+        "as_of_date": _day(-1).isoformat(),
+        "bar_period": bundles.DAILY_PRICE_BAR_PERIOD,
+        "source_revision": "daily_prices_us:test",
+        "symbol_count": 1,
+        "rows": [{
+            "symbol": "AAPL",
+            "prices": [
+                {"date": day.isoformat(), "open": 10.0, "high": 10.0, "low": 10.0,
+                 "close": 10.0, "adj_close": 10.0, "volume": volume}
+                for day, volume in ((_day(-5), 99), (_day(-1), 10))
+            ],
+        }],
+    }), encoding="utf-8")
+
+    with factory() as db:
+        bundles.import_daily_price_bundle(
+            db, input_path=bundle_path, price_cache=_SnapshotFails() if snapshot_fails else service
+        )
 
     pd.testing.assert_series_equal(
         service.get_volume_before({"AAPL": BOUND})["AAPL"],
@@ -267,12 +329,58 @@ def test_a_retire_during_a_read_through_wins(database):
     assert queries == 1
 
 
+def test_a_large_read_uses_bounded_redis_calls(database):
+    factory, _, statements = database
+    symbols = [f"S{index:04d}" for index in range(1201)]
+    _store(factory, "S0000", [(_day(-1), 10)])
+    _store(factory, "S1200", [(_day(-2), 20)])
+
+    class _Bounded(_Redis):
+        def pipeline(self, transaction=True):
+            pipeline = _Pipeline(self)
+            execute = pipeline.execute
+
+            def bounded_execute(raise_on_error=True):
+                assert len(pipeline._ops) <= 500
+                return execute(raise_on_error)
+
+            pipeline.execute = bounded_execute
+            return pipeline
+
+        def register_script(self, script):
+            compare_and_set = super().register_script(script)
+
+            def bounded(keys, args):
+                assert len(keys) <= 200
+                return compare_and_set(keys, args)
+
+            return bounded
+
+    service = PriceCacheService(redis_client=_Bounded(), session_factory=factory)
+    bounds = dict.fromkeys(symbols, BOUND)
+    expected = {
+        "S0000": _volume([_day(-1)], [10], "int64"),
+        "S1200": _volume([_day(-2)], [20], "int64"),
+    }
+
+    for expected_queries in (5, 0):  # 250 symbols per database query
+        result, queries = _reads(statements, lambda: service.get_volume_before(bounds))
+        assert queries == expected_queries
+        assert result.keys() == expected.keys()
+        for symbol, series in expected.items():
+            pd.testing.assert_series_equal(result[symbol], series)
+
+    service.invalidate_symbols(symbols)
+    _, queries = _reads(statements, lambda: service.get_volume_before(bounds))
+    assert queries == 5
+
+
 def test_a_redis_read_failure_falls_back_to_the_database(database):
     factory, _, _ = database
     _store(factory, "AAPL", [(_day(-1), 10)])
 
     class _Down(_Redis):
-        def pipeline(self):
+        def pipeline(self, transaction=True):
             raise ConnectionError("redis down")
 
     service = PriceCacheService(redis_client=_Down(), session_factory=factory)

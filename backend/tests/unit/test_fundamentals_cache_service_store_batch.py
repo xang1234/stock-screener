@@ -148,6 +148,21 @@ def test_store_batch_commits_once_per_chunk_and_caches_after_commit():
         db.close()
 
 
+def test_store_batch_caches_the_rest_when_one_payload_cannot_be_encoded():
+    service, factory, redis, _ = _service()
+    items = {
+        "AAPL": {"pe_ratio": 20.0},
+        # Not a column, so the database ignores it, but Redis cannot encode a set.
+        "ODD": {"pe_ratio": 25.0, "tags": {"growth"}},
+        "MSFT": {"pe_ratio": 30.0},
+    }
+
+    persisted = service.store_batch(items, market_by_symbol={s: "US" for s in items}, skip_ownership=True)
+
+    assert persisted == ["AAPL", "ODD", "MSFT"]
+    assert _cached_symbols(service, redis, list(items)) == ["AAPL", "MSFT"]
+
+
 def test_store_batch_isolates_a_row_the_database_rejects():
     service, factory, redis, _ = _service()
     items = {

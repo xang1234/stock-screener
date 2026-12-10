@@ -124,7 +124,10 @@ def _service(session_factory, fetcher):
     calendar = _WeekdayCalendar()
     return StaticDailyPriceRefreshService(
         session_factory=session_factory,
-        price_cache=SimpleNamespace(store_batch_in_cache=_store(session_factory)),
+        price_cache=SimpleNamespace(
+            store_batch_in_cache=_store(session_factory),
+            retire_prior_volume=lambda _symbols: None,
+        ),
         fetcher=fetcher,
         batch_size_for_market=lambda _market: 50,
         calendar_service=calendar,
@@ -365,7 +368,10 @@ def test_a_gap_symbol_whose_bootstrap_failed_is_still_repaired():
     calendar = _WeekdayCalendar()
     service = StaticDailyPriceRefreshService(
         session_factory=session_factory,
-        price_cache=SimpleNamespace(store_batch_in_cache=_store(session_factory)),
+        price_cache=SimpleNamespace(
+            store_batch_in_cache=_store(session_factory),
+            retire_prior_volume=lambda _symbols: None,
+        ),
         fetcher=fetcher,
         batch_size_for_market=lambda _market: 50,
         calendar_service=calendar,
