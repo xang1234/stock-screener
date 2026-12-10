@@ -337,11 +337,14 @@ function ThemesPage() {
   });
 
   // If a tracked run ended while themesBootstrap was still in flight, its
-  // pre-completion payload could seed observability right before live queries
-  // enable. Invalidate once live queries become active so fresh data loads.
+  // pre-completion payload could seed observability and rankings right before
+  // live queries enable. Invalidate them once live queries become active so
+  // fresh data loads.
   useEffect(() => {
     if (liveQueriesEnabled && lastFinishedAt > 0) {
       queryClient.invalidateQueries({ queryKey: ['pipelineObservability', selectedPipeline] });
+      queryClient.invalidateQueries({ queryKey: ['themeRankings'] });
+      queryClient.invalidateQueries({ queryKey: ['l1Rankings', selectedPipeline] });
     }
   }, [liveQueriesEnabled, lastFinishedAt, selectedPipeline, queryClient]);
 
