@@ -130,6 +130,10 @@ def _with_wall_dates(frame: pd.DataFrame) -> pd.DataFrame:
 _COVERAGE_ATTR = "price_cache_period_days"
 
 
+def _float_values(values: pd.Series) -> np.ndarray:
+    return pd.to_numeric(values, errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+
+
 def _redis_value_digest(value: Any) -> str:
     """SHA-1 hex of a value as Redis stores it: what Lua's ``redis.sha1hex`` returns.
 
@@ -142,6 +146,8 @@ def _redis_value_digest(value: Any) -> str:
 
 # Missing-key marker for the compare scripts; a digest or lineage is never empty.
 _LUA_NIL = ""
+# Fewest rows a Redis frame needs before a read trusts it over the database.
+_REDIS_FRAME_MIN_ROWS = 200
 # Delta-merge compare-and-set writes queued per Redis round trip.
 _DELTA_CAS_CHUNK = 200
 # DataFrame.attrs key binding the durable bundle revision directly to the encoded
@@ -481,16 +487,16 @@ class PriceCacheService:
         admit shorter but structurally valid histories. ``since`` replaces the
         period's first date.
 
-        A warm Redis frame that covers the window, has every database column
-        and is fresh by date is served without a database read; everything
-        else reads the database. Either way the frame must hold
-        ``required_as_of_date`` and pass the market-calendar and fetch-metadata
-        (intraday) freshness checks.
+        A warm Redis frame that matches what the database would return (see
+        ``_recent_frame_since``) and is fresh by date is served without a
+        database read; everything else reads the database. Either way the
+        frame must hold ``required_as_of_date`` and pass the market-calendar
+        and fetch-metadata (intraday) freshness checks.
         """
         start_date = since or datetime.now().date() - timedelta(days=_period_days(period))
         minimum_rows = max(1, int(minimum_rows))
         calendar_markets = self._calendar_markets(list(symbols))
-        redis_frames, meta_by_symbol = self._recent_frames_and_metadata(
+        redis_frames, redis_meta = self._recent_frames_and_metadata(
             symbols, calendar_markets, start_date=start_date, minimum_rows=minimum_rows
         )
 
@@ -505,27 +511,40 @@ class PriceCacheService:
                 and self._contains_required_as_of_date(data, required_as_of_date)
             )
 
-        results = {
+        served = {
             symbol: frame
-            for symbol, frame in redis_frames.items()
-            if fresh_by_date(symbol, *frame)
+            for symbol, (frame, last_date) in redis_frames.items()
+            if fresh_by_date(symbol, frame, last_date)
         }
-        database_symbols = [symbol for symbol in symbols if symbol not in results]
-        results.update(
-            self._get_many_from_database(
-                database_symbols, period, since=since, minimum_rows=minimum_rows
-            )
+        # A Redis frame and its metadata come from one pipeline snapshot.
+        meta_by_symbol = {symbol: redis_meta.get(symbol) for symbol in served}
+        database = self._get_many_from_database(
+            [symbol for symbol in symbols if symbol not in served],
+            period,
+            since=since,
+            minimum_rows=minimum_rows,
+        )
+        from_database = {
+            symbol: calendar_markets[symbol]
+            for symbol, (frame, last_date) in database.items()
+            if fresh_by_date(symbol, frame, last_date)
+        }
+        served.update((symbol, database[symbol][0]) for symbol in from_database)
+        # Writers commit rows before they mark them, so a database row's
+        # metadata is read after the row.
+        meta_by_symbol.update(
+            self._fetch_metadata_many(list(from_database), market_by_symbol=from_database)
         )
         return {
             symbol: (
-                results[symbol][0]
-                if fresh_by_date(symbol, *results[symbol])
+                served[symbol]
+                if symbol in served
                 and not self._is_fetch_metadata_stale(
                     meta_by_symbol.get(symbol), market=calendar_markets[symbol]
                 )
                 else None
             )
-            for symbol in results
+            for symbol in symbols
         }
 
     def _recent_frames_and_metadata(
@@ -541,15 +560,14 @@ class PriceCacheService:
     ]:
         """Read each symbol's recent frame and fetch metadata in one pipeline per chunk.
 
-        A frame is returned, cut to start at ``start_date``, only when it was
-        cut from a window reaching back that far, carries every column a
-        database read returns, and keeps ``minimum_rows`` rows. A Redis error
-        reads as no frame and no metadata, as a failed metadata read always did.
+        Frames come back cut to start at ``start_date`` (``_recent_frame_since``).
+        A window longer than Redis keeps reads nothing. A Redis error reads as no
+        frame and no metadata, as a failed metadata read always did.
         """
-        if not self._redis_client or not symbols:
+        window_days = (datetime.now().date() - start_date).days
+        if not self._redis_client or not symbols or window_days > self.RECENT_DAYS:
             return {}, {}
         client = get_bulk_redis_client() or self._redis_client
-        window_days = (datetime.now().date() - start_date).days
         frames: Dict[str, tuple[pd.DataFrame, date]] = {}
         meta_by_symbol: Dict[str, Optional[Dict]] = {}
         for chunk in self._pipeline_chunks(symbols):
@@ -589,6 +607,15 @@ class PriceCacheService:
         window_days: int,
         minimum_rows: int,
     ) -> Optional[pd.DataFrame]:
+        """A Redis frame cut at ``start_date``, when it holds what the database would.
+
+        The frame must be a full history (``_REDIS_FRAME_MIN_ROWS``, as
+        ``get_many`` requires) in date order, cut from a window reaching back
+        to ``start_date``, with every database column. The database stores
+        Close for a missing Adj Close and an integer Volume (0 when missing),
+        so a frame without finite Adj Close and finite whole Volume is left to
+        the database.
+        """
         if not raw or isinstance(raw, Exception):
             return None
         try:
@@ -597,12 +624,32 @@ class PriceCacheService:
             return None
         if (
             frame is None
+            or len(frame) < _REDIS_FRAME_MIN_ROWS
+            or not frame.index.is_monotonic_increasing
             or not set(STOCK_PRICE_FRAME_COLUMNS) <= set(frame.columns)
             or frame.attrs.get(_COVERAGE_ATTR, DEFAULT_PERIOD_DAYS) < window_days
         ):
             return None
-        start = frame.index.searchsorted(pd.Timestamp(start_date, tz=frame.index.tz))
-        frame = frame.iloc[start:] if start else frame
+        adjusted_close = _float_values(frame["Adj Close"])
+        volume = _float_values(frame["Volume"])
+        if not (
+            np.isfinite(adjusted_close).all()
+            and np.isfinite(volume).all()
+            and (volume == np.trunc(volume)).all()
+        ):
+            return None
+        start = frame.index.searchsorted(
+            pd.Timestamp(start_date, tz=getattr(frame.index, "tz", None))
+        )
+        if start:
+            frame = frame.iloc[start:].copy()
+            # The cut frame covers only this window, whatever the full one claimed.
+            frame.attrs = {
+                **frame.attrs,
+                _COVERAGE_ATTR: min(
+                    frame.attrs.get(_COVERAGE_ATTR, DEFAULT_PERIOD_DAYS), window_days
+                ),
+            }
         return frame if len(frame) >= minimum_rows else None
 
     def _fetch_metadata_from_raws(self, raws: list) -> Optional[Dict]:
@@ -2499,10 +2546,13 @@ class PriceCacheService:
             except Exception as exc:
                 logger.warning("Delta-merge CAS write failed for %s: %s", symbol, exc)
                 conflicted.append(symbol)
+        # Each pipeline carries up to _DELTA_CAS_CHUNK whole frames: use the
+        # long-timeout bulk client, as the bulk reads do.
+        client = (get_bulk_redis_client() or self._redis_client) if queued else None
         for start in range(0, len(queued), _DELTA_CAS_CHUNK):
             chunk = queued[start:start + _DELTA_CAS_CHUNK]
             try:
-                pipeline = self._redis_client.pipeline(transaction=False)
+                pipeline = client.pipeline(transaction=False)
                 for _, keys, args in chunk:
                     script(keys=keys, args=args, client=pipeline)
                 results = pipeline.execute(raise_on_error=False)
@@ -2512,6 +2562,14 @@ class PriceCacheService:
                 )
                 conflicted.extend(symbol for symbol, _, _ in chunk)
                 continue
+            failures = [result for result in results if isinstance(result, Exception)]
+            if failures:
+                logger.warning(
+                    "Delta-merge CAS: %d of %d writes in a pipeline failed (first: %s)",
+                    len(failures),
+                    len(chunk),
+                    failures[0],
+                )
             for (symbol, _, _), result in zip(chunk, results):
                 if not isinstance(result, Exception) and int(result or 0):
                     written += 1
@@ -3052,7 +3110,7 @@ class PriceCacheService:
 
                             # Check if Redis data is sufficient for requested period:
                             # at least 200 days, cut from a window no shorter than the request
-                            if len(df) >= 200 and self._covers_period(df, period):
+                            if len(df) >= _REDIS_FRAME_MIN_ROWS and self._covers_period(df, period):
                                 # Check freshness using the pre-computed per-market expected session (B2 optimization)
                                 last_date = df.index[-1]
                                 if hasattr(last_date, 'date'):
