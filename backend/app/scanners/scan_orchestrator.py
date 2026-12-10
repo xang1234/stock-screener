@@ -215,6 +215,15 @@ def _required_bars_for_screener(name: str) -> int:
     return _SCREENER_MIN_BARS.get(name, _DEFAULT_SCREENER_MIN_BARS)
 
 
+def _volume_breakthrough_has_history(stock_data: StockData) -> bool:
+    """Whether price_data plus the older bars in prior_volume hold a year of volume."""
+    if "prior_volume" in stock_data.fetch_errors:
+        return False  # without its older bars it would score a 2y high as a 5y high
+    prior = stock_data.prior_volume
+    bars = _history_bar_count(stock_data) + (len(prior) if prior is not None else 0)
+    return bars >= _required_bars_for_screener("volume_breakthrough")
+
+
 def _setup_engine_has_history(stock_data: StockData) -> bool:
     """Whether the history passes Setup Engine's daily and completed-week checks."""
     requirements = SetupEngineDataRequirements()
@@ -300,11 +309,12 @@ def _partition_screeners(
     runnable: dict[str, BaseStockScreener] = {}
     unavailable: list[str] = []
     for name, screener in screeners.items():
-        has_history = (
-            _setup_engine_has_history(stock_data)
-            if name == "setup_engine"
-            else history_bars >= _required_bars_for_screener(name)
-        )
+        if name == "setup_engine":
+            has_history = _setup_engine_has_history(stock_data)
+        elif name == "volume_breakthrough":
+            has_history = _volume_breakthrough_has_history(stock_data)
+        else:
+            has_history = history_bars >= _required_bars_for_screener(name)
         if not has_history or (
             lacks_overall_rs and screener.needs_overall_rs(criteria)
         ):

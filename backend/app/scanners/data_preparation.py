@@ -9,7 +9,7 @@ import dataclasses
 import logging
 import random
 import time
-from datetime import date
+from datetime import date, timedelta
 from typing import Dict, Iterable, List, Optional
 
 import pandas as pd
@@ -21,7 +21,7 @@ from ..services.benchmark_cache_service import (
     BenchmarkDataBundle,
 )
 from ..services.fundamentals_cache_service import FundamentalsCacheService
-from ..services.price_cache_service import PriceCacheService
+from ..services.price_cache_service import DEFAULT_PERIOD_DAYS, PERIOD_DAYS, PriceCacheService
 from ..services.rate_limiter import RateLimitTimeoutError
 from ..services.security_master_service import (
     SecurityMasterResolver,
@@ -37,6 +37,9 @@ logger = logging.getLogger(__name__)
 _TRANSIENT_TYPES = (ConnectionError, TimeoutError, RateLimitTimeoutError)
 # A scan prepares its chunks seconds apart; they share one benchmark read.
 _BENCHMARK_MEMO_SECONDS = 60.0
+# Frames start at their window's first session; a week past the window start
+# covers holidays and a provider frame's time-zone skew.
+_FIRST_BAR_SLACK = timedelta(days=7)
 
 
 def _scan_price_frame(price_data: pd.DataFrame | None) -> pd.DataFrame:
@@ -240,19 +243,21 @@ class DataPreparationLayer:
             memo[(market, period)] = (now, bundle)
         return bundle
 
-    def _attach_prior_volume(self, items: Iterable[StockData]) -> str | None:
+    def _attach_prior_volume(self, items: Iterable[StockData], period: str) -> str | None:
         """Give each item the stored volume older than its price_data, back to 5y.
 
-        Returns the error when the read fails; each item records it and keeps
-        only its price_data history.
+        ``period`` is the window price_data was read with. Returns the error
+        when the read fails; each item records it and keeps only its
+        price_data history.
         """
         items = [item for item in items if not item.price_data.empty]
         if not items:
             return None
-        # Every frame was read with the same window and holds each stored bar
-        # from its start, so the earliest first bar bounds every symbol's older
-        # bars: one range scan, where per-symbol bounds cost twice as much.
-        before = min(pd.Timestamp(item.price_data.index[0]).date() for item in items)
+        # One range scan for every symbol, bounded by the window rather than by
+        # any one frame, so an early provider frame or a young listing cannot
+        # move it. Each symbol keeps only the bars before its own first bar.
+        window_start = date.today() - timedelta(days=PERIOD_DAYS.get(period, DEFAULT_PERIOD_DAYS))
+        before = window_start + _FIRST_BAR_SLACK
         try:
             volumes = self.price_cache.get_volume_before(
                 [item.symbol for item in items], before, period="5y"
@@ -264,9 +269,12 @@ class DataPreparationLayer:
             return str(exc)
         for item in items:
             prior = volumes.get(item.symbol)
-            if prior is not None and item.price_data.index.tz is not None:
-                prior = prior.tz_localize(item.price_data.index.tz)
-            item.prior_volume = prior
+            if prior is not None:
+                first_bar = item.price_data.index[0]
+                if first_bar.tz is not None:
+                    prior = prior.tz_localize(first_bar.tz)
+                prior = prior[prior.index < first_bar]
+            item.prior_volume = prior if prior is not None and len(prior) else None
         return None
 
     def _detect_and_set_mixed_market_flag(
@@ -501,7 +509,7 @@ class DataPreparationLayer:
             fetch_errors=fetch_errors
         )
         if requirements.needs_prior_5y_volume:
-            self._attach_prior_volume([stock_data])
+            self._attach_prior_volume([stock_data], requirements.price_period)
 
         if not allow_partial and fetch_errors:
             raise DataFetchError(canonical_symbol, fetch_errors, partial_data=stock_data)
@@ -738,7 +746,7 @@ class DataPreparationLayer:
                 all_errors[f"{requested_key}/{key}"] = msg
 
         if requirements.needs_prior_5y_volume:
-            prior_volume_error = self._attach_prior_volume(results.values())
+            prior_volume_error = self._attach_prior_volume(results.values(), requirements.price_period)
             if prior_volume_error:
                 all_errors["<bulk>/prior_volume"] = prior_volume_error
 

@@ -11,6 +11,7 @@ Canonical price contract ADR:
 docs/learning_loop/adr_ll2_e1_canonical_price_contract_v1.md
 """
 import hashlib
+import itertools
 import json
 import logging
 import uuid
@@ -402,31 +403,42 @@ class PriceCacheService:
         """Volume of each symbol's stored bars from the start of ``period`` up to ``before``.
 
         Lets a 2y scan frame see a longer volume history without loading the
-        older OHLCV. The rows are normalized as a ``period`` read normalizes
-        them. Symbols with no such bars are left out; database errors raise.
+        older OHLCV. It returns the bars a ``period`` read keeps. Symbols with
+        no such bars are left out; database errors raise.
         """
+        from sqlalchemy import func
+
         symbols = list(symbols)
         start_date = datetime.now().date() - timedelta(days=_period_days(period))
         if not symbols or before <= start_date:
             return {}
+        # normalize_price_frame drops a bar whose open, high, low or close is
+        # NULL, NaN or infinite; abs() < inf is false for exactly those, so the
+        # same bars are dropped here and only Volume leaves the database.
+        finite_ohlc = [
+            func.abs(getattr(StockPrice, column)) < float("inf")
+            for column in ("open", "high", "low", "close")
+        ]
         chunk_size = max(1, int(getattr(settings, "price_cache_db_chunk_size", 250) or 250))
         volumes: Dict[str, pd.Series] = {}
         db = self._session_factory()
         try:
             for start in range(0, len(symbols), chunk_size):
-                rows = db.query(
-                    *(getattr(StockPrice, column) for column in STOCK_PRICE_ROW_COLUMNS)
-                ).filter(
+                rows = db.query(StockPrice.symbol, StockPrice.date, StockPrice.volume).filter(
                     StockPrice.symbol.in_(symbols[start:start + chunk_size]),
                     StockPrice.date >= start_date,
                     StockPrice.date < before,
+                    *finite_ohlc,
                 ).order_by(StockPrice.symbol, StockPrice.date.asc()).all()
-                frames = stock_price_frames_by_symbol(rows, include_adj_close=False)
-                for symbol, frame in frames.items():
-                    frame = normalize_price_frame(frame)
-                    if frame is not None:
-                        # An all-NULL volume column comes back as objects.
-                        volumes[symbol] = pd.to_numeric(frame["Volume"], errors="coerce")
+                for symbol, bars in itertools.groupby(rows, key=lambda row: row[0]):
+                    bars = list(bars)
+                    # A NULL volume makes the column float, as in a period read.
+                    volume = pd.to_numeric(pd.Series([bar[2] for bar in bars]), errors="coerce")
+                    volumes[symbol] = pd.Series(
+                        volume.to_numpy(),
+                        index=pd.DatetimeIndex([bar[1] for bar in bars], name="Date"),
+                        name="Volume",
+                    )
         finally:
             db.close()
         return volumes

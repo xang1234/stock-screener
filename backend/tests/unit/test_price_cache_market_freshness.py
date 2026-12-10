@@ -2604,7 +2604,9 @@ def test_volume_before_joins_a_two_year_read_into_the_five_year_read(session_fac
     service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), _DictRedis())
     history = _bars(pd.Timestamp.today().normalize(), 1600)  # past the 5y window
     history["Volume"] = range(len(history))
-    history.iloc[-900, history.columns.get_loc("Close")] = float("nan")  # a 5y read drops this row
+    # A 5y read drops bars with a NaN or infinite price; so must the volume read.
+    history.iloc[-900, history.columns.get_loc("Close")] = float("nan")
+    history.iloc[-950, history.columns.get_loc("High")] = float("inf")
     _store_bars(session_factory, "AAPL", history)
     five_year = service._get_many_from_database(["AAPL"], "5y")["AAPL"][0]
     two_year = service._get_many_from_database(["AAPL"], "2y")["AAPL"][0]

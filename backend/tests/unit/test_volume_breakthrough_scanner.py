@@ -157,3 +157,32 @@ def test_breakthrough_day_is_reported_from_the_two_year_frame():
 
     assert result.details["days_ago"] == 3
     assert result.details["is_five_year_high"] is True
+
+
+def test_an_empty_prior_volume_reads_like_none():
+    full, fundamentals = _CASES["young_ipo_under_two_years"]()
+
+    with_empty = _scan(full, fundamentals, prior_volume=pd.Series(dtype="float64"))
+    without = _scan(full, fundamentals)
+
+    assert repr((with_empty.score, with_empty.rating, with_empty.details)) == repr(
+        (without.score, without.rating, without.details)
+    )
+
+
+def test_a_failed_older_volume_read_is_not_scored_as_a_five_year_high():
+    full, fundamentals = _CASES["five_year_high_today"]()
+    recent, _ = _split_at_two_years(full)
+    data = StockData(
+        symbol="X",
+        market="US",
+        price_data=recent,
+        benchmark_data=pd.DataFrame(),
+        fundamentals=fundamentals,
+        fetch_errors={"prior_volume": "database unavailable"},
+    )
+
+    result = VolumeBreakthroughScanner().scan_stock("X", data)
+
+    assert result.rating == "Insufficient Data"
+    assert result.passes is False

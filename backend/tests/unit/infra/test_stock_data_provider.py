@@ -6,7 +6,7 @@ handling, missing-data detection, bulk operations, and adapter delegation.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -765,12 +765,36 @@ class TestBulkDataPreparation:
             ["AAPL", "MSFT"], DataRequirements(needs_prior_5y_volume=True)
         )
 
-        # The earliest first bar bounds every symbol's older bars.
+        # A week past the 2y window start bounds every frame's first bar.
         mock_price_cache.get_volume_before.assert_called_once_with(
-            ["AAPL", "MSFT"], aapl.index[0].date(), period="5y"
+            ["AAPL", "MSFT"], date.today() - timedelta(days=730 - 7), period="5y"
         )
-        assert results["AAPL"].prior_volume is older
+        pd.testing.assert_series_equal(results["AAPL"].prior_volume, older)
         assert results["MSFT"].prior_volume is None
+
+    def test_bulk_cuts_older_volume_at_each_symbols_own_first_bar(
+        self, data_layer, mock_price_cache
+    ):
+        # Frames in one chunk start on different days (a provider frame two
+        # sessions early, a cache frame on time); each gets exactly the bars
+        # before its own first one, with no gap and no overlap.
+        window_start = pd.Timestamp(date.today() - timedelta(days=730))
+        days = pd.bdate_range(end=window_start + pd.Timedelta(days=6), periods=40)
+        stored = pd.Series(range(40), index=days, name="Volume", dtype="int64")
+        early = days[-6]
+        on_time = days[days >= window_start][0]
+        mock_price_cache.get_many.return_value = {
+            "EARLY": _make_price_df(days=504).set_axis(pd.bdate_range(start=early, periods=504)),
+            "ONTIME": _make_price_df(days=504).set_axis(pd.bdate_range(start=on_time, periods=504)),
+        }
+        mock_price_cache.get_volume_before.return_value = {"EARLY": stored, "ONTIME": stored}
+
+        results = data_layer.prepare_data_bulk(
+            ["EARLY", "ONTIME"], DataRequirements(needs_prior_5y_volume=True)
+        )
+
+        pd.testing.assert_series_equal(results["EARLY"].prior_volume, stored[stored.index < early])
+        pd.testing.assert_series_equal(results["ONTIME"].prior_volume, stored[stored.index < on_time])
 
     def test_bulk_records_a_failed_older_volume_read(self, data_layer, mock_price_cache):
         mock_price_cache.get_many.return_value = {"AAPL": _make_price_df(days=504)}
@@ -791,7 +815,7 @@ class TestBulkDataPreparation:
 
         result = data_layer.prepare_data("AAPL", DataRequirements(needs_prior_5y_volume=True))
 
-        assert result.prior_volume is older
+        pd.testing.assert_series_equal(result.prior_volume, older)
 
     def test_bulk_does_not_reuse_a_missing_benchmark(
         self, data_layer, mock_price_cache, mock_benchmark_cache
