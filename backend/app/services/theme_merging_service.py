@@ -1018,13 +1018,6 @@ class ThemeMergingService:
         embedding = self.embedding_repo.get_for_cluster(cluster_id)
         return self._embedding_record_needs_refresh(cluster, embedding)
 
-    def _load_embedding(self, embedding_record: ThemeEmbedding) -> np.ndarray:
-        """Load embedding from database record"""
-        vector = ThemeEmbeddingEngine.deserialize(embedding_record.embedding)
-        if vector is None:
-            raise ValueError("Invalid embedding payload")
-        return vector
-
     def _embedding_record_needs_refresh(
         self,
         theme: ThemeCluster,
@@ -1150,13 +1143,18 @@ class ThemeMergingService:
                 # If pipeline filter is set, skip themes not in that pipeline
                 if pipeline and theme_pipeline != pipeline:
                     continue
+                vector = ThemeEmbeddingEngine.deserialize(emb.embedding)
+                if vector is None or vector.ndim != 1:
+                    logger.warning("Skipping unreadable embedding for theme cluster %s", emb.theme_cluster_id)
+                    continue
                 theme_data.append({
                     "id": emb.theme_cluster_id,
                     "pipeline": theme_pipeline,
                     "canonical_key": (theme.canonical_key or "").strip().lower(),
                     "category": (theme.category or "").strip().lower(),
-                    "vector": self._load_embedding(emb),
+                    "vector": vector,
                 })
+
 
         if len(theme_data) < 2:
             return []
@@ -1164,6 +1162,19 @@ class ThemeMergingService:
         by_pipeline: dict[str, list[dict]] = {}
         for row in theme_data:
             by_pipeline.setdefault(row["pipeline"], []).append(row)
+        for pipeline_key, rows in by_pipeline.items():
+            # One model gives one length; a row of another length is corrupt.
+            dimension = Counter(len(row["vector"]) for row in rows).most_common(1)[0][0]
+            dropped = [row["id"] for row in rows if len(row["vector"]) != dimension]
+            if dropped:
+                logger.warning(
+                    "Skipping %s-pipeline embeddings not %s long for theme clusters %s",
+                    pipeline_key,
+                    dimension,
+                    dropped,
+                )
+                by_pipeline[pipeline_key] = [row for row in rows if len(row["vector"]) == dimension]
+
 
         pair_scores: dict[tuple[int, int], dict] = {}
         similarity_cache: dict[tuple[int, int], float] = {}

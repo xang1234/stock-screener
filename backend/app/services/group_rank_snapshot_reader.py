@@ -208,7 +208,7 @@ class GroupRankSnapshotReader:
                 if series_only
                 else self._payload(date_records)
             )
-        if include_top_symbol_names and snapshots:
+        if include_top_symbol_names and snapshots and not series_only:
             annotate_top_symbol_names(
                 db,
                 [row for snapshot in snapshots.values() for row in snapshot],

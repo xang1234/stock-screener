@@ -701,3 +701,20 @@ def test_find_all_similar_pairs_uses_blocking_and_top_k(db_session):
     assert metrics["recall_sample_size"] == 5
     assert metrics["sampled_recall"] is not None
     assert 0.0 <= metrics["sampled_recall"] <= 1.0
+
+
+def test_find_all_similar_pairs_skips_an_embedding_of_the_wrong_length(db_session):
+    service = _make_service(db_session, _StubEmbeddingEngine())
+    first = _make_theme_with_embedding(
+        db_session, canonical_key="ai_chips", name="AI Chips", category="technology", vector="[1.0, 0.0]"
+    )
+    second = _make_theme_with_embedding(
+        db_session, canonical_key="ai_compute", name="AI Compute", category="technology", vector="[0.99, 0.01]"
+    )
+    _make_theme_with_embedding(
+        db_session, canonical_key="ai_power", name="AI Power", category="technology", vector="[1.0, 0.0, 0.0]"
+    )
+
+    pairs = service.find_all_similar_pairs(threshold=0.9, pipeline="technical")
+
+    assert [(row["theme1_id"], row["theme2_id"]) for row in pairs] == [(first.id, second.id)]

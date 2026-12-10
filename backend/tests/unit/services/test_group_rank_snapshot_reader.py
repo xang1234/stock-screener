@@ -260,6 +260,23 @@ def test_series_only_window_validates_dates_and_returns_series_fields(db_session
     assert "top_symbol" not in row
 
 
+def test_series_only_window_never_annotates_top_symbol_names(db_session):
+    run = _run(db_session, run_id=41)
+    _rank(db_session, formula=BALANCED_RS_FORMULA_VERSION, rank=1, run_id=run.id)
+    db_session.commit()
+
+    result = GroupRankSnapshotReader().inspect_window(
+        db_session,
+        market="US",
+        formula_version=BALANCED_RS_FORMULA_VERSION,
+        dates=(AS_OF,),
+        series_only=True,
+    )
+
+    (row,) = result.snapshots[AS_OF]
+    assert "top_symbol_name" not in row
+
+
 def test_load_window_remains_strict_when_any_requested_date_is_invalid(db_session):
     from app.services.group_rank_snapshot_reader import (
         GroupSnapshotWindowIntegrityError,

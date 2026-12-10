@@ -357,6 +357,7 @@ def extract_themes(limit: int = 50, pipeline: str = None):
 
     finally:
         db.close()
+        release_encoders()
 
 
 @celery_app.task(name='app.tasks.theme_discovery_tasks.reprocess_failed_themes')
@@ -463,6 +464,7 @@ def reprocess_failed_themes(limit: int = 500, pipeline: str = None):
 
     finally:
         db.close()
+        release_encoders()
 
 
 @celery_app.task(name='app.tasks.theme_discovery_tasks.calculate_theme_metrics')
