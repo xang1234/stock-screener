@@ -134,7 +134,7 @@ services:
       - -c
       - work_mem=16MB
       - -c
-      - maintenance_work_mem=128MB
+      - maintenance_work_mem=64MB
       - -c
       - random_page_cost=1.1
       - -c
@@ -224,10 +224,13 @@ services:
     environment:
       <<: *worker-env
       CELERY_TASK_PROFILE: general
+    # A forked child's RSS starts at the parent's (~400 MiB here), so this cap
+    # recycles a child once a task grows it ~50 MiB: two children stay well
+    # inside the prod overlay's 1G.
     command: >
       celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=2
       --max-tasks-per-child=${CELERY_GENERAL_MAX_TASKS_PER_CHILD:-20}
-      --max-memory-per-child=${CELERY_GENERAL_MAX_MEMORY_PER_CHILD_KB:-700000}
+      --max-memory-per-child=${CELERY_GENERAL_MAX_MEMORY_PER_CHILD_KB:-450000}
       --without-mingle --without-gossip -Q celery -n general@%h
 
   celery-datafetch:

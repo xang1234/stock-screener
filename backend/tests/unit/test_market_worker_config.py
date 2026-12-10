@@ -63,7 +63,8 @@ def _worker_queues(tmp_path: Path, enabled_markets: str, workers: dict[str, dict
 
     queues: dict[str, set[str]] = {}
     for name, service in workers.items():
-        argv = shlex.split(_interpolate(service["command"]))
+        command = service["command"]
+        argv = command if isinstance(command, list) else shlex.split(_interpolate(command))
         result = subprocess.run(
             argv, cwd=ROOT / "backend", env=env, capture_output=True, text=True, timeout=60
         )
@@ -446,11 +447,13 @@ def test_each_worker_profile_registers_every_task_its_queues_receive(tmp_path, f
         own = {q for q in (getattr(task, "queue", None), routes.get(name, {}).get("queue")) if q}
         sent_to.setdefault(name, set()).update(own or {"celery"})
 
+    exposure = yaml.safe_load((ROOT / "docker-compose.exposure.yml").read_text(encoding="utf-8"))
     workers = {
         name: service
         for name, service in BASE["services"].items()
         if name.startswith("celery-") and " worker " in str(service.get("command", ""))
     }
+    workers["celery-exposure-research"] = exposure["services"]["celery-exposure-research"]
     worker_queues = _worker_queues(tmp_path, ",".join(SUPPORTED_MARKETS), workers)
     for worker, queues in worker_queues.items():
         modules = set(_TASK_PROFILES[workers[worker]["environment"]["CELERY_TASK_PROFILE"]])

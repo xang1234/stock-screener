@@ -16,7 +16,6 @@ import sys
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
 
 import yaml
 
@@ -68,6 +67,13 @@ def test_prod_healthcheck_reads_the_workers_own_heartbeat():
         assert prod["environment"]["WORKER_NODE_NAME"] == _node_name(service["command"]), name
 
 
+def test_exposure_worker_reads_its_own_heartbeat():
+    exposure = yaml.safe_load((ROOT / "docker-compose.exposure.yml").read_text(encoding="utf-8"))
+    worker = exposure["services"]["celery-exposure-research"]
+    assert worker["healthcheck"]["test"] == PROD["x-worker-healthcheck"]["test"]
+    assert worker["environment"]["WORKER_NODE_NAME"] == _node_name(" ".join(worker["command"]))
+
+
 class _Redis:
     """The two hash calls the heartbeat writer and the probe make."""
 
@@ -81,7 +87,7 @@ class _Redis:
         return self.hashes.get(key, {}).get(field.encode())
 
 
-def test_probe_reads_the_heartbeat_the_worker_writes(monkeypatch):
+def test_probe_reads_the_heartbeat_the_worker_writes(monkeypatch, capsys):
     from app.services import operations_job_service
 
     store = _Redis()
@@ -89,7 +95,7 @@ def test_probe_reads_the_heartbeat_the_worker_writes(monkeypatch):
     spec = importlib.util.spec_from_file_location("worker_healthcheck", PROBE)
     probe = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(probe)
-    monkeypatch.setattr(probe, "redis", SimpleNamespace(Redis=lambda **_: store))
+    monkeypatch.setattr(probe, "Redis", lambda **_: store)
     monkeypatch.setenv("WORKER_NODE_NAME", "general")
 
     def beat(age_seconds: int) -> None:
@@ -104,6 +110,17 @@ def test_probe_reads_the_heartbeat_the_worker_writes(monkeypatch):
     assert probe.main() == 0
     beat(probe.MAX_AGE_SECONDS + 1)
     assert probe.main() == 1
+
+    # A corrupt entry or an unreachable Redis fails the probe with a message, not a traceback.
+    store.hashes[probe.WORKER_QUEUES_KEY][f"general@{socket.gethostname()}".encode()] = b"not json"
+    assert probe.main() == 1
+
+    def unreachable(*_):
+        raise probe.RedisError("connection refused")
+
+    store.hget = unreachable
+    assert probe.main() == 1
+    assert "connection refused" in capsys.readouterr().err
 
 
 def test_probe_imports_no_application_code():

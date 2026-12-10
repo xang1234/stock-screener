@@ -1,6 +1,7 @@
 """
 Tests for Celery schedule helpers and related settings validators.
 """
+import gc
 import threading
 
 import pytest
@@ -274,3 +275,13 @@ class TestDefaultAppOnEveryThread:
         own = Celery("thread-local-app", set_as_current=False)
 
         assert _async_result_app_on_new_thread(prepare=own.set_current) is own
+
+
+def test_worker_init_freezes_the_imported_heap_before_the_pool_forks():
+    from celery.signals import worker_init
+
+    try:
+        worker_init.send(sender=None)
+        assert gc.get_freeze_count() > 0
+    finally:
+        gc.unfreeze()

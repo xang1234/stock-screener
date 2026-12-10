@@ -3,6 +3,7 @@ Celery configuration for background task processing.
 
 Handles async bulk scanning of stocks and cache warming.
 """
+import gc
 import logging
 import os
 from datetime import datetime, timezone
@@ -23,6 +24,7 @@ from celery.schedules import crontab
 from celery.signals import (
     task_postrun,
     task_prerun,
+    worker_init,
     worker_process_init,
     worker_ready,
     worker_shutting_down,
@@ -142,6 +144,7 @@ _TASK_PROFILES = {
     ],
     'userscans': ['app.tasks.scan_tasks'],
     'social': ['app.interfaces.tasks.social_signal_tasks'],
+    'exposure': ['app.tasks.company_exposure_tasks'],
     'beat': [],
 }
 
@@ -447,8 +450,20 @@ def _record_registry_run_finished(sender=None, task_id=None, kwargs=None, retval
     )
 
 
-# ponytail: a full collection costs ~0.2s in a fully loaded worker, paid after
-# every task. Beat sends a few tasks a minute; skip small tasks if that grows.
+@worker_init.connect
+def _freeze_imported_heap(**_):
+    """Keep the parent's imported heap shared with its prefork children.
+
+    A collection writes the GC header of every object it walks, so a child
+    collecting inherited objects copies their pages (half of a 548 MiB parent
+    after one collect, measured). Celery sends worker_init after importing the
+    task modules and before forking the pool; frozen objects are never walked.
+    """
+    gc.collect()
+    gc.freeze()
+
+
+# Walks only objects created after _freeze_imported_heap, so it stays cheap.
 @task_postrun.connect
 def _release_task_memory(**_):
     from .tasks.process_memory import release_process_memory
