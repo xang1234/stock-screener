@@ -240,6 +240,7 @@ class TestSerializedDataFetchDecorator:
             app,
             "test_task",
             name="tests.serialized_data_fetch_task",
+            shared=False,  # keep it off every later-finalized app, incl. celery_app
         )
         def task(_self):
             return "ok"
@@ -277,6 +278,7 @@ class TestSerializedDataFetchDecorator:
             enabled=lambda: False,
             disabled_reason="options_analytics_disabled",
             name="tests.disabled_serialized_data_fetch_task",
+            shared=False,  # keep it off every later-finalized app, incl. celery_app
         )
         def task(_self):
             return "unreachable"
