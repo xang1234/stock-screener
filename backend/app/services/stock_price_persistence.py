@@ -13,13 +13,21 @@ from app.services.price_row_normalization import finite_ohlc_values
 from app.services.price_value_policy import is_usable_adjusted_close
 
 
+_SYMBOL_QUERY_CHUNK = 500
+
+
 def persist_stock_price_mappings(
     db: Session,
     price_rows_by_symbol: Mapping[str, Sequence[Mapping[str, Any]]],
     *,
-    chunk_size: int = 100,
+    chunk_size: int = 1000,
 ) -> dict[str, int]:
-    """Persist StockPrice mapping rows using the canonical latest-row update policy."""
+    """Persist StockPrice mapping rows using the canonical latest-row update policy.
+
+    ``chunk_size`` rows go to each bulk insert or update; the existing-row
+    lookup binds at most ``_SYMBOL_QUERY_CHUNK`` symbols, under SQLite's
+    999-variable limit.
+    """
     normalized_rows: dict[str, list[dict[str, Any]]] = {}
     symbol_dates: dict[str, set[date]] = {}
     latest_dates: dict[str, date] = {}
@@ -29,8 +37,7 @@ def persist_stock_price_mappings(
         for row in rows:
             row_date = row.get("date")
             if isinstance(row_date, date):
-                normalized = dict(row)
-                symbol_rows.append(normalized)
+                symbol_rows.append(row if isinstance(row, dict) else dict(row))
                 symbol_dates.setdefault(symbol, set()).add(row_date)
                 latest = latest_dates.get(symbol)
                 latest_dates[symbol] = row_date if latest is None or row_date > latest else latest
@@ -48,8 +55,8 @@ def persist_stock_price_mappings(
         tuple[str, date],
         tuple[object, object, object, object, object, object],
     ] = {}
-    for chunk_start in range(0, len(symbols), chunk_size):
-        chunk_symbols = symbols[chunk_start:chunk_start + chunk_size]
+    for chunk_start in range(0, len(symbols), _SYMBOL_QUERY_CHUNK):
+        chunk_symbols = symbols[chunk_start:chunk_start + _SYMBOL_QUERY_CHUNK]
         rows = (
             db.query(
                 StockPrice.symbol,

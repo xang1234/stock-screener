@@ -52,6 +52,7 @@ from .errors import CacheRefreshError
 from .price_row_normalization import (
     normalize_price_batch,
     normalize_price_frame,
+    ohlcv_row_mappings,
     STOCK_PRICE_FRAME_COLUMNS,
     STOCK_PRICE_ROW_COLUMNS,
     stock_price_frame,
@@ -127,6 +128,22 @@ def _with_wall_dates(frame: pd.DataFrame) -> pd.DataFrame:
 # A 5y read that returns 250 bars is complete for 5y; a 2y read of 500 bars is not,
 # and row counts cannot tell the two apart.
 _COVERAGE_ATTR = "price_cache_period_days"
+
+
+def _redis_value_digest(value: Any) -> str:
+    """SHA-1 hex of a value as Redis stores it: what Lua's ``redis.sha1hex`` returns.
+
+    Compare-and-set scripts send this instead of the whole frame they read.
+    It is computed from the value itself, so entries from any writer match.
+    """
+    raw = value if isinstance(value, bytes) else str(value).encode("utf-8")
+    return hashlib.sha1(raw).hexdigest()
+
+
+# Missing-key marker for the compare scripts; a digest or lineage is never empty.
+_LUA_NIL = ""
+# Delta-merge compare-and-set writes queued per Redis round trip.
+_DELTA_CAS_CHUNK = 200
 # DataFrame.attrs key binding the durable bundle revision directly to the encoded
 # frame so a DB-only warmup (which writes `recent` without touching `fetch_meta`)
 # cannot inherit a newer writer's `fetch_meta.bundle_revision`.
@@ -1899,22 +1916,11 @@ class PriceCacheService:
             data = normalize_price_frame(data)
             if data is None:
                 return False
-            # Reset index to get Date as a column
-            df = data.reset_index()
-            if 'Date' not in df.columns and len(df.columns) > 0:
-                df = df.rename(columns={df.columns[0]: 'Date'})
-            if df.empty:
+            rows = list(ohlcv_row_mappings(data))
+            if not rows:
                 return False
 
-            normalized_dates = []
-            for _, row in df.iterrows():
-                row_date = row["Date"]
-                if isinstance(row_date, pd.Timestamp):
-                    row_date = row_date.date()
-                elif isinstance(row_date, datetime):
-                    row_date = row_date.date()
-                normalized_dates.append(row_date)
-
+            normalized_dates = [row_date for row_date, _ in rows]
             latest_row_date = max(normalized_dates)
             existing_dates = {
                 record.date
@@ -1927,15 +1933,7 @@ class PriceCacheService:
             rows_to_insert = []
             rows_to_update = []
 
-            for _, row in df.iterrows():
-                row_date = row['Date']
-
-                # Convert pd.Timestamp to date for proper comparison with existing_dates
-                if isinstance(row_date, pd.Timestamp):
-                    row_date = row_date.date()
-                elif isinstance(row_date, datetime):
-                    row_date = row_date.date()
-
+            for row_date, row in rows:
                 # Prepare row for bulk insert
                 try:
                     price_dict = stock_price_row_from_ohlcv(
@@ -1951,7 +1949,7 @@ class PriceCacheService:
                         rows_to_update.append(price_dict)
 
                 except Exception as e:
-                    logger.warning(f"Error preparing row for {symbol} on {row.get('Date')}: {e}")
+                    logger.warning(f"Error preparing row for {symbol} on {row_date}: {e}")
                     continue
 
             # Bulk insert historical rows, overwrite the latest day if it already exists.
@@ -2355,7 +2353,7 @@ class PriceCacheService:
 
     _LUA_SET_IF_RECENT_UNCHANGED = """
     local cur = redis.call('GET', KEYS[1])
-    if cur == ARGV[1] then
+    if cur and redis.sha1hex(cur) == ARGV[1] then
         local ttl = tonumber(ARGV[2])
         redis.call('SETEX', KEYS[1], ttl, ARGV[3])
         if ARGV[4] ~= '' then
@@ -2440,6 +2438,7 @@ class PriceCacheService:
         )
         written = 0
         conflicted: list[str] = []
+        queued: list[tuple[str, list[str], list[Any]]] = []
         for symbol, frame in frames.items():
             try:
                 calendar_market = calendar_markets[symbol]
@@ -2483,18 +2482,11 @@ class PriceCacheService:
                     conflicted.append(symbol)
                     continue
                 if script is not None:
-                    keys = [recent_key, meta_key, *legacy_meta_keys]
-                    ok = int(
-                        script(
-                            keys=keys,
-                            args=[expected, ttl, encoded, meta_json],
-                        )
-                        or 0
-                    )
-                    if ok:
-                        written += 1
-                    else:
-                        conflicted.append(symbol)
+                    queued.append((
+                        symbol,
+                        [recent_key, meta_key, *legacy_meta_keys],
+                        [_redis_value_digest(expected), ttl, encoded, meta_json],
+                    ))
                 else:
                     if self._redis_client.get(recent_key) == expected:
                         self._redis_client.setex(recent_key, ttl, encoded)
@@ -2507,6 +2499,24 @@ class PriceCacheService:
             except Exception as exc:
                 logger.warning("Delta-merge CAS write failed for %s: %s", symbol, exc)
                 conflicted.append(symbol)
+        for start in range(0, len(queued), _DELTA_CAS_CHUNK):
+            chunk = queued[start:start + _DELTA_CAS_CHUNK]
+            try:
+                pipeline = self._redis_client.pipeline(transaction=False)
+                for _, keys, args in chunk:
+                    script(keys=keys, args=args, client=pipeline)
+                results = pipeline.execute(raise_on_error=False)
+            except Exception as exc:
+                logger.warning(
+                    "Delta-merge CAS pipeline failed for %d symbols: %s", len(chunk), exc
+                )
+                conflicted.extend(symbol for symbol, _, _ in chunk)
+                continue
+            for (symbol, _, _), result in zip(chunk, results):
+                if not isinstance(result, Exception) and int(result or 0):
+                    written += 1
+                else:
+                    conflicted.append(symbol)
         return written, conflicted
 
     def _prefix_row_counts(
@@ -2709,16 +2719,7 @@ class PriceCacheService:
                 if data is None or data.empty:
                     continue
 
-                df = data.reset_index()
-                if 'Date' not in df.columns and len(df.columns) > 0:
-                    df = df.rename(columns={df.columns[0]: 'Date'})
-                for _, row in df.iterrows():
-                    row_date = row['Date']
-                    if isinstance(row_date, pd.Timestamp):
-                        row_date = row_date.date()
-                    elif isinstance(row_date, datetime):
-                        row_date = row_date.date()
-
+                for row_date, row in ohlcv_row_mappings(data):
                     try:
                         price_dict = stock_price_row_from_ohlcv(
                             symbol=symbol,
@@ -2731,7 +2732,7 @@ class PriceCacheService:
                     except (KeyError, TypeError, ValueError, OverflowError) as e:
                         logger.warning(f"Error preparing row for {symbol}: {e}")
 
-            result = persist_stock_price_mappings(db, price_rows_by_symbol, chunk_size=100)
+            result = persist_stock_price_mappings(db, price_rows_by_symbol)
             inserted = result["inserted"]
             updated = result["updated"]
             if inserted or updated:
@@ -3335,7 +3336,7 @@ class PriceCacheService:
                     unchanged = false
                     break
                 end
-            elseif cur ~= exp then
+            elseif not cur or redis.sha1hex(cur) ~= exp then
                 unchanged = false
                 break
             end
@@ -3371,7 +3372,8 @@ class PriceCacheService:
         local exp_recent = ARGV[2 + sym_idx * 2]
         local exp_lineage = ARGV[3 + sym_idx * 2]
         local evict = false
-        if exp_recent ~= nil_sentinel and redis.call('GET', KEYS[i]) == exp_recent then
+        local cur = redis.call('GET', KEYS[i])
+        if exp_recent ~= nil_sentinel and cur and redis.sha1hex(cur) == exp_recent then
             evict = true
         elseif exp_lineage ~= nil_sentinel then
             local cur_meta = redis.call('GET', KEYS[i + 1])
@@ -3470,26 +3472,19 @@ class PriceCacheService:
         try:
             if hasattr(self._redis_client, "register_script"):
                 script = self._redis_client.register_script(self._LUA_DELETE_SYMBOLS_IF_UNCHANGED)
-                nil_token = f"__nil__:{uuid.uuid4().hex}"
-                # Match bytes vs str encoding used by the client's responses.
-                use_bytes = any(isinstance(v, bytes) for v in snapshot.values())
-                nil_sentinel: Any = nil_token.encode() if use_bytes else nil_token
                 for chunk in self._pipeline_chunks(symbols_list):
                     keys: list[str] = []
-                    args: list[Any] = [per_symbol, nil_sentinel]
+                    args: list[Any] = [per_symbol, _LUA_NIL]
                     for symbol in chunk:
                         sym_keys = self._invalidation_keys_for_symbol(symbol, market=market)
                         keys.extend(sym_keys)
                         for key in sym_keys:
                             val = snapshot.get(key)
-                            args.append(nil_sentinel if val is None else val)
+                            args.append(_LUA_NIL if val is None else _redis_value_digest(val))
                         lineage = self._frame_lineage_token(
                             snapshot.get(sym_keys[0]), snapshot.get(sym_keys[1])
                         )
-                        if lineage is None:
-                            args.append(nil_sentinel)
-                        else:
-                            args.append(lineage.encode() if use_bytes else lineage)
+                        args.append(lineage or _LUA_NIL)
                     cleared += int(script(keys=keys, args=args) or 0)
             else:
                 for symbol in symbols_list:
@@ -3550,16 +3545,13 @@ class PriceCacheService:
                 script = self._redis_client.register_script(
                     self._LUA_DELETE_RECENT_IF_DELTA_LINEAGE
                 )
-                nil_token = f"__nil__:{uuid.uuid4().hex}"
-                use_bytes = any(isinstance(v, bytes) for v in snapshot.values())
-                nil_sentinel: Any = nil_token.encode() if use_bytes else nil_token
                 candidate_by_symbol = {
                     symbol: (exp_recent, lineage)
                     for symbol, exp_recent, lineage in candidates
                 }
                 for chunk in self._pipeline_chunks([s for s, _, _ in candidates]):
                     keys: list[str] = []
-                    args: list[Any] = [nil_sentinel]
+                    args: list[Any] = [_LUA_NIL]
                     for symbol in chunk:
                         exp_recent, lineage = candidate_by_symbol[symbol]
                         keys.extend(
@@ -3568,11 +3560,10 @@ class PriceCacheService:
                                 self._redis_fetch_meta_key(symbol),
                             )
                         )
-                        args.append(nil_sentinel if exp_recent is None else exp_recent)
-                        if lineage is None:
-                            args.append(nil_sentinel)
-                        else:
-                            args.append(lineage.encode() if use_bytes else lineage)
+                        args.append(
+                            _LUA_NIL if exp_recent is None else _redis_value_digest(exp_recent)
+                        )
+                        args.append(lineage or _LUA_NIL)
                     cleared += int(script(keys=keys, args=args) or 0)
             else:
                 for symbol, exp_recent, lineage in candidates:

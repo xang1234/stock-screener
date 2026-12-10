@@ -2692,3 +2692,84 @@ def test_required_session_check_reads_wall_dates_of_any_index():
 
     assert PriceCacheService._contains_required_as_of_date(frame, date(2026, 7, 3))
     assert not PriceCacheService._contains_required_as_of_date(frame, date(2026, 7, 4))
+
+
+# ── Pipelined digest compare-and-set for delta-merged frames ────────────
+
+
+@pytest.fixture
+def real_redis():
+    import shutil
+    import socket
+    import subprocess
+    import time
+    import redis as redis_pkg
+
+    if shutil.which("redis-server") is None:
+        pytest.skip("redis-server binary is not installed")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    server = subprocess.Popen(
+        ["redis-server", "--port", str(port), "--save", "", "--appendonly", "no"],
+        stdout=subprocess.DEVNULL,
+    )
+    client = redis_pkg.Redis(port=port)
+    for _ in range(50):
+        try:
+            client.ping()
+            break
+        except redis_pkg.ConnectionError:
+            time.sleep(0.1)
+    yield client
+    server.terminate()
+    server.wait()
+
+
+def _merged_frame(close_base: float) -> pd.DataFrame:
+    days = pd.bdate_range(end=pd.Timestamp.now().normalize(), periods=300)
+    close = [close_base + index for index in range(len(days))]
+    return pd.DataFrame(
+        {"Open": close, "High": close, "Low": close, "Close": close, "Adj Close": close, "Volume": 1_000_000},
+        index=pd.DatetimeIndex(days, name="Date"),
+    )
+
+
+def test_delta_cas_pipeline_matches_frames_by_content(session_factory, real_redis, monkeypatch):
+    import app.services.price_cache_service as price_cache_module
+
+    monkeypatch.setattr(price_cache_module, "_DELTA_CAS_CHUNK", 1)  # one pipeline per symbol
+    service = _service(session_factory, _FrozenCalendar(datetime.now(timezone.utc)), real_redis)
+    # Frames as any earlier writer left them: plain values with no stored token.
+    before = {symbol: encode_frame(_merged_frame(base)) for symbol, base in (("AAPL", 10.0), ("MSFT", 20.0), ("0700.HK", 30.0))}
+    for symbol, raw in before.items():
+        real_redis.set(f"price:{symbol}:recent", raw)
+    real_redis.set("price:MSFT:recent", encode_frame(_merged_frame(99.0)))  # replaced meanwhile
+    real_redis.delete("price:0700.HK:recent")  # invalidated meanwhile
+
+    written, conflicted = service._write_delta_merged_frames(
+        {symbol: _merged_frame(500.0) for symbol in before},
+        expected_raw=before,
+        expected_lineage={symbol: f"lineage-{symbol}" for symbol in before},
+    )
+
+    assert (written, sorted(conflicted)) == (1, ["0700.HK", "MSFT"])
+    assert decode_frame(real_redis.get("price:AAPL:recent"))["Close"].iloc[-1] == 799.0
+    assert json.loads(real_redis.get("price:AAPL:fetch_meta"))["delta_lineage"] == "lineage-AAPL"
+    assert decode_frame(real_redis.get("price:MSFT:recent"))["Close"].iloc[-1] == 398.0
+    assert real_redis.get("price:MSFT:fetch_meta") is None
+    assert real_redis.get("price:0700.HK:recent") is None
+
+
+def test_conditional_invalidation_sends_digests_and_spares_changed_keys(session_factory, real_redis):
+    service = _service(session_factory, _FrozenCalendar(datetime.now(timezone.utc)), real_redis)
+    for symbol, base in (("AAPL", 10.0), ("MSFT", 20.0)):
+        real_redis.set(f"price:{symbol}:recent", encode_frame(_merged_frame(base)))
+    snapshot = service.snapshot_symbol_keys(["AAPL", "MSFT"])
+    real_redis.set("price:MSFT:recent", encode_frame(_merged_frame(99.0)))
+
+    cleared = service.invalidate_symbols_if_unchanged(["AAPL", "MSFT"], snapshot)
+
+    assert cleared == 1
+    assert real_redis.get("price:AAPL:recent") is None
+    assert real_redis.get("price:MSFT:recent") is not None
