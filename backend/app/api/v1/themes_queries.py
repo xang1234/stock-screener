@@ -809,6 +809,11 @@ def find_similar_themes(
 
     service = ThemeMergingService(db)
     similar = service.find_similar_themes(theme_id, threshold=threshold)
+    if similar is None:
+        raise HTTPException(
+            status_code=409,
+            detail="Theme has no stored embedding yet; the theme embedding refresh job computes it",
+        )
 
     return SimilarThemesResponse(
         source_theme_id=theme_id,

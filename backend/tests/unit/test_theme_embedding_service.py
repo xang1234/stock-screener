@@ -121,3 +121,41 @@ def test_failed_encoder_load_does_not_poison_process_cache(monkeypatch):
     assert encoder is not None
     assert attempts["count"] == 1
     assert _FakeSentenceTransformer.init_calls == [("all-MiniLM-L6-v2", "cpu")]
+
+
+def test_no_model_loads_while_live_encoding_is_off(monkeypatch):
+    _FakeSentenceTransformer.init_calls.clear()
+    monkeypatch.setattr(theme_embedding_service, "SENTENCE_TRANSFORMERS_AVAILABLE", True)
+    monkeypatch.setattr(theme_embedding_service, "SentenceTransformer", _FakeSentenceTransformer)
+    monkeypatch.setattr(theme_embedding_service, "_ENCODER_CACHE", {}, raising=False)
+
+    theme_embedding_service.set_live_encoding(False)
+    try:
+        engine = theme_embedding_service.ThemeEmbeddingEngine("all-MiniLM-L6-v2")
+        assert engine.get_encoder() is None
+        assert engine.encode_many(["A"]) is None
+    finally:
+        theme_embedding_service.set_live_encoding(True)
+
+    assert _FakeSentenceTransformer.init_calls == []
+
+
+def test_release_encoders_makes_the_next_engine_load_a_fresh_model(monkeypatch):
+    _FakeSentenceTransformer.init_calls.clear()
+    monkeypatch.setattr(theme_embedding_service, "SENTENCE_TRANSFORMERS_AVAILABLE", True)
+    monkeypatch.setattr(theme_embedding_service, "SentenceTransformer", _FakeSentenceTransformer)
+    monkeypatch.setattr(theme_embedding_service, "_ENCODER_CACHE", {}, raising=False)
+
+    first = theme_embedding_service.ThemeEmbeddingEngine("all-MiniLM-L6-v2").get_encoder()
+    theme_embedding_service.release_encoders()
+    second = theme_embedding_service.ThemeEmbeddingEngine("all-MiniLM-L6-v2").get_encoder()
+
+    assert first is not second
+    assert len(_FakeSentenceTransformer.init_calls) == 2
+
+
+def test_stored_vectors_deserialize_as_float32():
+    vector = theme_embedding_service.ThemeEmbeddingEngine.deserialize("[0.25, 0.5]")
+
+    assert vector.dtype == np.float32
+    assert vector.tolist() == [0.25, 0.5]

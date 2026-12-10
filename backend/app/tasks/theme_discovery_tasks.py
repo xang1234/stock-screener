@@ -32,6 +32,7 @@ from ..database import SessionLocal
 from ..services.redis_pool import get_redis_client
 from ..services.runtime_preferences_service import get_runtime_bootstrap_status
 from ..services.legacy_theme_write_guard import skip_in_economic_authority
+from ..services.theme_embedding_service import release_encoders
 
 logger = logging.getLogger(__name__)
 
@@ -711,6 +712,7 @@ def recompute_stale_theme_embeddings(
     finally:
         db.close()
         _release_theme_stale_embedding_lock(lock_client, lock_token or "")
+        release_encoders()
 
 
 @celery_app.task(name='app.tasks.theme_discovery_tasks.promote_candidate_themes')
@@ -1467,6 +1469,7 @@ def consolidate_themes(dry_run: bool = False):
 
     finally:
         db.close()
+        release_encoders()
 
 
 # ==================== L1 Taxonomy Tasks ====================

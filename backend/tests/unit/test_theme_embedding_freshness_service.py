@@ -184,65 +184,56 @@ def test_update_theme_embedding_recomputes_when_marked_stale(db_session):
     assert engine.calls == 2
 
 
-def test_find_similar_themes_refreshes_stale_records_before_similarity(db_session):
+def _bare_theme(db_session, key: str) -> ThemeCluster:
+    theme = ThemeCluster(
+        canonical_key=key,
+        display_name=key,
+        name=key,
+        category="technology",
+        pipeline="technical",
+        is_active=True,
+        first_seen_at=datetime.utcnow(),
+        last_seen_at=datetime.utcnow(),
+    )
+    db_session.add(theme)
+    db_session.flush()
+    return theme
+
+
+def test_find_similar_themes_compares_stored_vectors_without_encoding(db_session):
+    """It serves API requests: stale vectors still compare, nothing is encoded or written."""
     engine = _StubEmbeddingEngine()
     service = _make_service(db_session, engine)
-
-    source = ThemeCluster(
-        canonical_key="ai_infrastructure",
-        display_name="AI Infrastructure",
-        name="AI Infrastructure",
-        aliases=["AI Infra"],
-        description="Compute + power infra",
-        category="technology",
-        pipeline="technical",
-        is_active=True,
-        first_seen_at=datetime.utcnow(),
-        last_seen_at=datetime.utcnow(),
+    source, peer, unembedded, other_model = (
+        _bare_theme(db_session, key) for key in ("source", "peer", "unembedded", "other_model")
     )
-    peer = ThemeCluster(
-        canonical_key="ai_datacenter_power",
-        display_name="AI Datacenter Power",
-        name="AI Datacenter Power",
-        aliases=["AI Power"],
-        description="Datacenter power demand",
-        category="technology",
-        pipeline="technical",
-        is_active=True,
-        first_seen_at=datetime.utcnow(),
-        last_seen_at=datetime.utcnow(),
-    )
-    db_session.add_all([source, peer])
-    db_session.flush()
     db_session.add_all(
         [
-            ThemeEmbedding(
-                theme_cluster_id=source.id,
-                embedding="[0.0, 1.0]",
-                embedding_model="all-MiniLM-L6-v2",
-                model_version="embedding-v1",
-                is_stale=True,
-            ),
-            ThemeEmbedding(
-                theme_cluster_id=peer.id,
-                embedding="[1.0, 0.0]",
-                embedding_model="all-MiniLM-L6-v2",
-                model_version="embedding-v1",
-                is_stale=True,
-            ),
+            ThemeEmbedding(theme_cluster_id=source.id, embedding="[0.0, 1.0]", embedding_model="all-MiniLM-L6-v2",
+                           model_version="embedding-v1", is_stale=True),
+            ThemeEmbedding(theme_cluster_id=peer.id, embedding="[0.6, 0.8]", embedding_model="all-MiniLM-L6-v2",
+                           model_version="embedding-v1", is_stale=True),
+            ThemeEmbedding(theme_cluster_id=other_model.id, embedding="[0.0, 1.0]", embedding_model="another-model",
+                           model_version="embedding-v1", is_stale=False),
         ]
     )
     db_session.commit()
 
     similar = service.find_similar_themes(source.id, threshold=0.0)
 
-    assert engine.calls >= 2
-    assert any(item["theme_id"] == peer.id for item in similar)
+    assert [(item["theme_id"], item["similarity"]) for item in similar] == [(peer.id, 0.8)]
+    assert (engine.calls, engine.batch_calls) == (0, 0)
+    assert service.embedding_repo.get_for_cluster(source.id).is_stale is True
 
-    refreshed_source = service.embedding_repo.get_for_cluster(source.id)
-    refreshed_peer = service.embedding_repo.get_for_cluster(peer.id)
-    assert refreshed_source is not None and refreshed_source.is_stale is False
-    assert refreshed_peer is not None and refreshed_peer.is_stale is False
+
+def test_find_similar_themes_is_none_without_a_stored_embedding(db_session):
+    engine = _StubEmbeddingEngine()
+    service = _make_service(db_session, engine)
+    source = _bare_theme(db_session, "source")
+    db_session.commit()
+
+    assert service.find_similar_themes(source.id, threshold=0.0) is None
+    assert engine.calls == 0
 
 
 def test_find_similar_themes_loads_peer_embeddings_in_one_query(db_session):
@@ -692,15 +683,6 @@ def test_find_all_similar_pairs_uses_blocking_and_top_k(db_session):
         category="industrials",
         vector="[0.01, 0.99]",
     )
-
-    calls = {"count": 0}
-    original_cosine = service._cosine_similarity
-
-    def _counting_cosine(a, b):
-        calls["count"] += 1
-        return original_cosine(a, b)
-
-    service._cosine_similarity = _counting_cosine
 
     pairs = service.find_all_similar_pairs(
         threshold=0.90,
