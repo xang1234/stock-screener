@@ -250,7 +250,15 @@ def _random_walk_frame(periods: int, seed: int) -> pd.DataFrame:
 
 @pytest.mark.parametrize(
     "case",
-    ["finite", "trailing_nan_close", "scattered_nan", "high_below_low", "short_history", "no_benchmark"],
+    [
+        "finite",
+        "trailing_nan_close",
+        "scattered_nan",
+        "high_below_low",
+        "short_history",
+        "no_benchmark",
+        "nullable_float64",
+    ],
 )
 def test_readiness_matches_full_series_reference_exactly(case):
     frame = _random_walk_frame(40 if case == "short_history" else 504, seed=len(case))
@@ -269,6 +277,10 @@ def test_readiness_matches_full_series_reference_exactly(case):
         frame.loc[tail, "High"] = close - 0.7 * atr
         frame.loc[tail, "Low"] = close + 0.7 * atr
         frame.loc[tail, "Volume"] = 1.0
+    if case == "nullable_float64":
+        frame = frame.astype({column: "Float64" for column in ("High", "Low", "Close", "Volume")})
+        frame.iloc[100, frame.columns.get_loc("High")] = pd.NA
+        frame.iloc[-5, frame.columns.get_loc("Volume")] = pd.NA
     benchmark = None if case == "no_benchmark" else _random_walk_frame(504, seed=99)["Close"]
 
     computed = compute_breakout_readiness_features(frame, pivot_price=55.0, benchmark_close=benchmark)

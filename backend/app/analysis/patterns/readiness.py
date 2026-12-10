@@ -86,6 +86,11 @@ def _last_valid(values: np.ndarray) -> float | None:
     return float(values[valid[-1]])
 
 
+def _floats(series: pd.Series) -> np.ndarray:
+    # Nullable (Float64/Int64) columns hold pd.NA, which needs an explicit NaN.
+    return series.to_numpy(dtype=float, na_value=np.nan)
+
+
 def _safe_divide(numerator: np.ndarray, denominator: np.ndarray) -> np.ndarray:
     return numerator / np.where(denominator == 0.0, np.nan, denominator)
 
@@ -134,9 +139,9 @@ def _compute_readiness_core(
 
     close_series = _resolve_series(price_frame, "Close").astype(float)
     close = close_series.to_numpy()
-    high = _resolve_series(price_frame, "High").to_numpy(dtype=float)
-    low = _resolve_series(price_frame, "Low").to_numpy(dtype=float)
-    volume = _resolve_series(price_frame, "Volume").to_numpy(dtype=float)
+    high = _floats(_resolve_series(price_frame, "High"))
+    low = _floats(_resolve_series(price_frame, "Low"))
+    volume = _floats(_resolve_series(price_frame, "Volume"))
     latest_close = _last_valid(close)
 
     distance_to_pivot_pct: float | None = None
@@ -150,7 +155,7 @@ def _compute_readiness_core(
         )
 
     true_range = true_range_from_ohlc(price_frame)
-    atr14 = atr_from_true_range(true_range, period=atr_period, method="wilder").to_numpy()
+    atr14 = _floats(atr_from_true_range(true_range, period=atr_period, method="wilder"))
     atr14_latest = _last_valid(atr14)
 
     atr14_pct: float | None = None
@@ -191,7 +196,7 @@ def _compute_readiness_core(
     # Readiness measures the range as |high - low|, which the shared True
     # Range (signed high - low) understates only on bars with high < low.
     true_range_pct = (
-        _safe_divide(np.fmax(true_range.to_numpy(), np.abs(high - low)), close_abs) * 100.0
+        _safe_divide(np.fmax(_floats(true_range), np.abs(high - low)), close_abs) * 100.0
     )
     # The window counts booleans, so only the last one matters.
     quiet_days_10d: int | None = None
