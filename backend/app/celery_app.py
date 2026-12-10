@@ -22,6 +22,7 @@ os.environ['OBJC_DISABLE_INITIALIZE_FORK_SAFETY'] = 'YES'
 from celery import Celery
 from celery.schedules import crontab
 from celery.signals import (
+    celeryd_init,
     task_postrun,
     task_prerun,
     worker_init,
@@ -363,6 +364,17 @@ def _clear_stale_data_fetch_lock(sender, **kwargs):
             _clear_startup_lock_if_stale(lock, market=worker_market)
     except Exception as e:
         _logger.warning("Failed to check/clear stale lock on startup: %s", e)
+
+
+@celeryd_init.connect
+def _clear_stale_worker_heartbeat(sender=None, **kwargs):
+    """Drop any heartbeat left by a previous process in the same container
+    before this worker reaches worker_ready."""
+    if not sender:
+        return
+    from .services import operations_job_service
+
+    operations_job_service.clear_worker_queue_heartbeat(sender)
 
 
 @worker_ready.connect

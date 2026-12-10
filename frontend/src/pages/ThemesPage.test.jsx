@@ -274,4 +274,16 @@ describe('ThemesPage', () => {
     unmount();
     vi.useRealTimers();
   });
+
+  it('refetches observability alongside rankings when clicking Refresh', async () => {
+    const themesApi = await import('../api/themes');
+    themesApi.getPipelineObservability.mockClear();
+
+    renderPage();
+    expect(await screen.findByTestId('taxonomy', {}, { timeout: 5000 })).toBeInTheDocument();
+    await waitFor(() => expect(themesApi.getPipelineObservability).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(themesApi.getPipelineObservability).toHaveBeenCalledTimes(2));
+  });
 });

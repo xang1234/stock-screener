@@ -89,8 +89,7 @@ describe('app query persistence', () => {
     expect(shouldDehydratePersistedQuery(find(['scanResultsQuery', 'scan-1', 'page-2']), queryCache)).toBe(true);
     expect(shouldDehydratePersistedQuery(find(['userWatchlists']), queryCache)).toBe(true);
 
-    // The next persist pass sees a page loaded after this one.
-    await Promise.resolve();
+    // Same-turn cache update without an intervening microtask still drops the older page.
     queryClient.setQueryData(['scanResultsQuery', 'scan-1', 'page-1'], { rows: 1 }, { updatedAt: 3000 });
     expect(shouldDehydratePersistedQuery(find(['scanResultsQuery', 'scan-1', 'page-1']), queryCache)).toBe(true);
     expect(shouldDehydratePersistedQuery(find(['scanResultsQuery', 'scan-1', 'page-2']), queryCache)).toBe(false);

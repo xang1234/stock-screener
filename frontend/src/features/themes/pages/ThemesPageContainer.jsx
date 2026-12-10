@@ -98,7 +98,7 @@ function ThemesPage() {
 
   const { runtimeReady, features = {} } = useRuntime();
   const { selectedMarket } = useMarket();
-  const { isPipelineRunning, startPipeline } = usePipeline();
+  const { isPipelineRunning, lastFinishedAt = 0, startPipeline } = usePipeline();
   const queryClient = useQueryClient();
   // Rankings and observability change when the pipeline runs; idle views do not poll.
   const pipelineRefetchInterval = isPipelineRunning ? 60_000 : false;
@@ -324,13 +324,26 @@ function ThemesPage() {
     staleTime: 60_000,
   });
 
-  const { data: observability, isLoading: isLoadingObservability } = useQuery({
+  const {
+    data: observability,
+    isLoading: isLoadingObservability,
+    refetch: refetchObservability,
+  } = useQuery({
     queryKey: ['pipelineObservability', selectedPipeline],
     queryFn: () => getPipelineObservability(selectedPipeline, 30),
     enabled: liveQueriesEnabled,
     refetchInterval: pipelineRefetchInterval,
     staleTime: 60_000,
   });
+
+  // If a tracked run ended while themesBootstrap was still in flight, its
+  // pre-completion payload could seed observability right before live queries
+  // enable. Invalidate once live queries become active so fresh data loads.
+  useEffect(() => {
+    if (liveQueriesEnabled && lastFinishedAt > 0) {
+      queryClient.invalidateQueries({ queryKey: ['pipelineObservability', selectedPipeline] });
+    }
+  }, [liveQueriesEnabled, lastFinishedAt, selectedPipeline, queryClient]);
 
   const handleViewChange = (_, newView) => {
     if (newView !== null && VALID_THEME_VIEWS.has(newView)) {
@@ -398,6 +411,7 @@ function ThemesPage() {
     (candidateQueueSummary?.total || 0);
 
   const handleRefresh = () => {
+    refetchObservability();
     if (themeView === 'grouped') {
       refetchGroupedRankings();
       return;

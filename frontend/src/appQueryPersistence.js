@@ -25,28 +25,20 @@ const LATEST_ONLY_QUERY_ROOTS = new Set([
 
 export const PERSISTED_QUERY_CACHE_BUSTER = 'v5';
 
-// A dehydrate pass asks about every query synchronously, so each family's
-// newest timestamp is computed once per pass and dropped on the next
-// microtask, before the cache can change.
-let latestByCache = null;
-
-const latestUpdatedAt = (queryCache, root) => {
-  if (!latestByCache) {
-    latestByCache = new WeakMap();
-    queueMicrotask(() => { latestByCache = null; });
-  }
-  let latest = latestByCache.get(queryCache);
-  if (!latest) {
-    latest = new Map();
-    for (const query of queryCache.getAll()) {
-      const family = query.queryKey[0];
-      if (LATEST_ONLY_QUERY_ROOTS.has(family) && query.state.status === 'success') {
-        latest.set(family, Math.max(latest.get(family) ?? 0, query.state.dataUpdatedAt ?? 0));
-      }
+const isLatestInFamily = (query, queryCache) => {
+  const root = query.queryKey[0];
+  const updatedAt = query.state.dataUpdatedAt ?? 0;
+  for (const other of queryCache.getAll()) {
+    if (
+      other !== query
+      && other.queryKey[0] === root
+      && other.state.status === 'success'
+      && (other.state.dataUpdatedAt ?? 0) > updatedAt
+    ) {
+      return false;
     }
-    latestByCache.set(queryCache, latest);
   }
-  return latest.get(root) ?? 0;
+  return true;
 };
 
 export const shouldDehydratePersistedQuery = (query, queryCache) => {
@@ -54,5 +46,5 @@ export const shouldDehydratePersistedQuery = (query, queryCache) => {
   const root = query.queryKey[0];
   if (!PERSISTED_QUERY_ROOTS.has(root)) return false;
   if (!LATEST_ONLY_QUERY_ROOTS.has(root) || !queryCache) return true;
-  return (query.state.dataUpdatedAt ?? 0) >= latestUpdatedAt(queryCache, root);
+  return isLatestInFamily(query, queryCache);
 };
