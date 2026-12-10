@@ -1,8 +1,10 @@
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import inspect
+from sqlalchemy import create_engine, event, inspect
 from sqlalchemy.orm import sessionmaker
+
+from app.database import Base
 
 from app.domain.relative_strength import (
     BALANCED_RS_FORMULA_VERSION,
@@ -15,8 +17,29 @@ from app.infra.db.models.relative_strength import (
     StockRsSnapshot,
 )
 from app.infra.db.repositories.market_rs_repo import MarketRsRunRepository
+from app.models.industry import IBDGroupRank
 
 AS_OF = date(2026, 4, 10)
+
+
+@pytest.fixture
+def fk_db_session():
+    """A session on a database that enforces foreign keys, as PostgreSQL does."""
+    engine = create_engine("sqlite://")
+    event.listen(engine, "connect", lambda conn, _record: conn.execute("PRAGMA foreign_keys=ON"))
+    Base.metadata.create_all(
+        engine,
+        tables=[
+            MarketRsRun.__table__,
+            StockRsSnapshot.__table__,
+            StockRsPlacementSnapshot.__table__,
+            IBDGroupRank.__table__,
+        ],
+    )
+    session = sessionmaker(bind=engine)()
+    yield session
+    session.close()
+    engine.dispose()
 
 
 def _run_kwargs(**overrides):
@@ -319,7 +342,8 @@ def test_replace_rows_writes_placements_once_and_restart_resets_them(db_session)
     assert db_session.query(StockRsPlacementSnapshot).count() == 0
 
 
-def test_rebuilding_a_completed_run_drops_its_placements(db_session):
+def test_rebuilding_a_completed_run_drops_its_placements(fk_db_session):
+    db_session = fk_db_session
     repo = MarketRsRunRepository()
     run = repo.start_or_restart(db_session, **_run_kwargs(expected_symbol_count=3))
     repo.replace_rows(

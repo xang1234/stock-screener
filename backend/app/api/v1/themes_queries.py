@@ -7,7 +7,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 from ...database import get_db
@@ -59,7 +59,9 @@ from ...services.theme_correlation_service import ThemeCorrelationService
 from ...services.theme_discovery_service import ThemeDiscoveryService
 from ...services.theme_merging_service import ThemeMergingService
 from ...wiring.bootstrap import get_ui_snapshot_service
+from ._etag import etag_json_response
 from .themes_common import (
+    EMBEDDINGS_ARE_COMPUTED_ON_CELERY,
     parse_csv_values,
     reject_legacy_theme_reads,
     reject_legacy_theme_writes,
@@ -88,6 +90,7 @@ def _economic_endpoint_required() -> None:
 
 @router.get("/bootstrap", response_model=UISnapshotEnvelope)
 def get_themes_bootstrap(
+    request: Request,
     pipeline: str = Query("technical", pattern="^(technical|fundamental)$"),
     theme_view: str = Query("grouped", pattern="^(grouped|flat)$"),
     snapshot_service=Depends(get_ui_snapshot_service),
@@ -96,7 +99,9 @@ def get_themes_bootstrap(
     snapshot = snapshot_service.get_themes_bootstrap(pipeline=pipeline, theme_view=theme_view)
     if snapshot is None:
         raise HTTPException(status_code=404, detail="No published themes bootstrap snapshot is available")
-    return UISnapshotEnvelope(**snapshot.to_dict())
+    return etag_json_response(
+        request, snapshot.envelope_json, snapshot.etag, cache_control="private, no-cache"
+    )
 
 
 @router.get("/pipelines")
@@ -805,6 +810,11 @@ def find_similar_themes(
 
     service = ThemeMergingService(db)
     similar = service.find_similar_themes(theme_id, threshold=threshold)
+    if similar is None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Theme {theme_id} has no stored embedding yet. {EMBEDDINGS_ARE_COMPUTED_ON_CELERY}",
+        )
 
     return SimilarThemesResponse(
         source_theme_id=theme_id,

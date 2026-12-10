@@ -31,6 +31,9 @@ class _SnapshotService:
     def get_groups_bootstrap(self):
         return SNAPSHOT
 
+    def get_themes_bootstrap(self, pipeline="technical", theme_view="grouped"):
+        return SNAPSHOT
+
 
 @pytest_asyncio.fixture
 async def client(monkeypatch):
@@ -53,6 +56,7 @@ async def client(monkeypatch):
         "/api/v1/scans/bootstrap?market=US",
         "/api/v1/breadth/bootstrap?market=US",
         "/api/v1/groups/bootstrap?market=US",
+        "/api/v1/themes/bootstrap?pipeline=technical",
     ],
 )
 async def test_bootstrap_serves_the_envelope_and_revalidates_with_etag(client, path):

@@ -663,8 +663,13 @@ class ThemeMergingService:
         batches_processed = 0
         attempted_cluster_ids: set[int] = set()
         failed_clusters: list[dict[str, object]] = []
+        # Without a model every row would fail and be pushed to the back;
+        # leave them all as they are.
+        encoder_available = self.embedding_engine.get_encoder() is not None
 
         for batch_index in range(1, bounded_max_batches + 1):
+            if not encoder_available:
+                break
             query = self.db.query(ThemeCluster).join(
                 ThemeEmbedding, ThemeEmbedding.theme_cluster_id == ThemeCluster.id
             ).filter(*base_filters)
@@ -746,6 +751,7 @@ class ThemeMergingService:
             "stale_remaining_after": stale_remaining_after,
             "has_more": stale_remaining_after > 0,
             "failed_clusters": failed_clusters[:25],
+            "encoder_available": encoder_available,
         }
 
     def _collect_embedding_freshness_metrics(self, *, pipeline: str | None = None) -> dict[str, object]:
@@ -863,7 +869,10 @@ class ThemeMergingService:
         pass_summaries: list[dict[str, object]] = []
 
         passes_executed = 0
+        encoder_available = self.embedding_engine.get_encoder() is not None
         for pass_no in range(1, bounded_max_passes + 1):
+            if not encoder_available:
+                break
             passes_executed += 1
             refresh_candidates = self._missing_or_non_stale_refresh_candidates(pipeline=pipeline)
             batch_candidates = refresh_candidates[:bounded_refresh_batch_size]
@@ -986,6 +995,7 @@ class ThemeMergingService:
             "stale_max_batches_per_pass": bounded_stale_batches,
             "max_passes": bounded_max_passes,
             "passes_executed": passes_executed,
+            "encoder_available": encoder_available,
             "initial_metrics": initial_metrics,
             "passes": pass_summaries,
             "final_metrics": final_metrics,
@@ -1018,17 +1028,6 @@ class ThemeMergingService:
         embedding = self.embedding_repo.get_for_cluster(cluster_id)
         return self._embedding_record_needs_refresh(cluster, embedding)
 
-    def _load_embedding(self, embedding_record: ThemeEmbedding) -> np.ndarray:
-        """Load embedding from database record"""
-        vector = ThemeEmbeddingEngine.deserialize(embedding_record.embedding)
-        if vector is None:
-            raise ValueError("Invalid embedding payload")
-        return vector
-
-    def _cosine_similarity(self, a: np.ndarray, b: np.ndarray) -> float:
-        """Calculate cosine similarity between two vectors"""
-        return ThemeEmbeddingEngine.cosine_similarity(a, b)
-
     def _embedding_record_needs_refresh(
         self,
         theme: ThemeCluster,
@@ -1046,8 +1045,13 @@ class ThemeMergingService:
         self,
         theme_id: int,
         threshold: float = None
-    ) -> list[dict]:
-        """Find themes similar to the given theme"""
+    ) -> list[dict] | None:
+        """Themes whose stored embedding is at least ``threshold`` cosine-similar.
+
+        Compares stored embeddings of the current model only, stale ones
+        included (the refresh job recomputes them), and never encodes: it
+        serves API requests. None when the theme has no such embedding.
+        """
         if threshold is None:
             threshold = self.EMBEDDING_THRESHOLD
 
@@ -1055,54 +1059,50 @@ class ThemeMergingService:
         if not source_theme:
             return []
 
-        # Get source theme embedding (refresh when missing/stale/outdated)
-        source_embedding_record = self.embedding_repo.get_for_cluster(theme_id)
-        if self._embedding_record_needs_refresh(source_theme, source_embedding_record):
-            source_embedding_record, _ = self.update_theme_embedding(source_theme)
-        if not source_embedding_record:
-            return []
+        def stored(cluster_ids: list[int]) -> dict[int, ThemeEmbedding]:
+            return self.embedding_repo.get_by_cluster_ids(
+                cluster_ids,
+                embedding_model=self.EMBEDDING_MODEL,
+                model_version=self.EMBEDDING_MODEL_VERSION,
+                include_stale=True,
+            )
 
-        source_embedding = self._load_embedding(source_embedding_record)
+        source_record = stored([theme_id]).get(theme_id)
+        source_vector = ThemeEmbeddingEngine.deserialize(source_record.embedding) if source_record else None
+        if source_vector is None:
+            return None
 
         other_themes = self.db.query(ThemeCluster).filter(
             ThemeCluster.id != theme_id,
             ThemeCluster.is_active == True,
             ThemeCluster.is_l1 == False,
         ).all()
+        # One query for every candidate's embedding (#420).
+        records_by_theme = stored([theme.id for theme in other_themes])
 
-        # One query for every candidate's embedding (#420). include_stale keeps
-        # stale rows in the map, as get_for_cluster would; the refresh check
-        # below decides what to do with them.
-        records_by_theme = self.embedding_repo.get_by_cluster_ids(
-            [theme.id for theme in other_themes], include_stale=True
-        )
-
-        # Calculate similarities
-        similar = []
+        candidates: list[ThemeCluster] = []
+        vectors: list[np.ndarray] = []
         for theme in other_themes:
-            other_record = records_by_theme.get(theme.id)
-            if self._embedding_record_needs_refresh(theme, other_record):
-                other_record, _ = self.update_theme_embedding(theme)
-            if not other_record:
-                continue
+            record = records_by_theme.get(theme.id)
+            vector = ThemeEmbeddingEngine.deserialize(record.embedding) if record else None
+            if vector is not None and vector.shape == source_vector.shape:
+                candidates.append(theme)
+                vectors.append(vector)
+        if not candidates:
+            return []
 
-            try:
-                other_vec = self._load_embedding(other_record)
-            except Exception:
-                continue
-
-            similarity = self._cosine_similarity(source_embedding, other_vec)
-
-            if similarity >= threshold:
-                similar.append({
-                    "theme_id": theme.id,
-                    "name": theme.name,
-                    "similarity": round(similarity, 4),
-                    "aliases": theme.aliases,
-                    "category": theme.category,
-                })
-
-        # Sort by similarity descending
+        similarities = ThemeEmbeddingEngine.cosine_similarities(source_vector, np.vstack(vectors))
+        similar = [
+            {
+                "theme_id": theme.id,
+                "name": theme.name,
+                "similarity": round(float(similarity), 4),
+                "aliases": theme.aliases,
+                "category": theme.category,
+            }
+            for theme, similarity in zip(candidates, similarities)
+            if similarity >= threshold
+        ]
         similar.sort(key=lambda x: x["similarity"], reverse=True)
         return similar
 
@@ -1131,6 +1131,13 @@ class ThemeMergingService:
             return []
 
         effective_top_k = max(1, int(top_k or self.CANDIDATE_TOP_K))
+        active_themes = {
+            theme.id: theme
+            for theme in self.db.query(ThemeCluster).filter(
+                ThemeCluster.is_active == True,
+                ThemeCluster.is_l1 == False,
+            )
+        }
         # Build lookup with pipeline + lexical keys used for blocking.
         theme_data = []
         for emb in embeddings:
@@ -1140,20 +1147,26 @@ class ThemeMergingService:
                 continue
             if (emb.model_version or "") != self.EMBEDDING_MODEL_VERSION:
                 continue
-            theme = self.db.query(ThemeCluster).filter(
-                ThemeCluster.id == emb.theme_cluster_id
-            ).first()
-            if theme and theme.is_active and not theme.is_l1:
+            theme = active_themes.get(emb.theme_cluster_id)
+            if theme:
                 theme_pipeline = theme.pipeline or "technical"
                 # If pipeline filter is set, skip themes not in that pipeline
                 if pipeline and theme_pipeline != pipeline:
+                    continue
+                vector = ThemeEmbeddingEngine.deserialize(emb.embedding)
+                if vector is None or len(vector) != self.EMBEDDING_DIM:
+                    logger.warning(
+                        "Skipping embedding for theme cluster %s: unreadable or not %s long",
+                        emb.theme_cluster_id,
+                        self.EMBEDDING_DIM,
+                    )
                     continue
                 theme_data.append({
                     "id": emb.theme_cluster_id,
                     "pipeline": theme_pipeline,
                     "canonical_key": (theme.canonical_key or "").strip().lower(),
                     "category": (theme.category or "").strip().lower(),
-                    "vector": self._load_embedding(emb),
+                    "vector": vector,
                 })
 
         if len(theme_data) < 2:
@@ -1167,9 +1180,17 @@ class ThemeMergingService:
         similarity_cache: dict[tuple[int, int], float] = {}
         compared_count = 0
         sampled_recall: float | None = None
+        # Per pipeline: unit-length float32 rows and each theme's row, so one
+        # matrix-vector product scores a source against all its candidates.
+        unit_rows: dict[str, tuple[np.ndarray, dict[int, int]]] = {}
 
         for pipeline_key, rows in by_pipeline.items():
             id_to_row = {int(row["id"]): row for row in rows}
+            unit = np.vstack([row["vector"] for row in rows]).astype(np.float32, copy=False)
+            norms = np.linalg.norm(unit, axis=1, keepdims=True)
+            unit = np.divide(unit, norms, out=np.zeros_like(unit), where=norms != 0)
+            position = {int(row["id"]): index for index, row in enumerate(rows)}
+            unit_rows[pipeline_key] = (unit, position)
             token_to_ids: dict[str, set[int]] = {}
             first_token_to_ids: dict[str, set[int]] = {}
             category_to_ids: dict[str, set[int]] = {}
@@ -1233,14 +1254,15 @@ class ThemeMergingService:
                 scored_candidates.sort(
                     key=lambda item: (-item[1], self._stable_candidate_rank(source_id, item[0]))
                 )
+                block = [candidate_id for candidate_id, _score in scored_candidates[: self.CANDIDATE_BLOCK_MAX]]
+                block_similarities = unit[[position[candidate_id] for candidate_id in block]] @ unit[position[source_id]]
                 source_matches: list[tuple[int, float]] = []
-                for candidate_id, _lexical_score in scored_candidates[: self.CANDIDATE_BLOCK_MAX]:
+                for candidate_id, block_similarity in zip(block, block_similarities):
                     pair_key = (source_id, candidate_id) if source_id < candidate_id else (candidate_id, source_id)
+                    # The first score of a pair stands for both directions.
                     similarity = similarity_cache.get(pair_key)
                     if similarity is None:
-                        left = id_to_row[pair_key[0]]
-                        right = id_to_row[pair_key[1]]
-                        similarity = self._cosine_similarity(left["vector"], right["vector"])
+                        similarity = float(block_similarity)
                         similarity_cache[pair_key] = similarity
                         compared_count += 1
                     if similarity < threshold:
@@ -1268,7 +1290,9 @@ class ThemeMergingService:
                     continue
                 sample_limit = min(len(rows), max(2, int(recall_sample_size)))
                 sample_rows = sorted(rows, key=lambda row: int(row["id"]))[:sample_limit]
-                sample_ids = {int(row["id"]) for row in sample_rows}
+                unit, position = unit_rows[pipeline_key]
+                sample_unit = unit[[position[int(row["id"])] for row in sample_rows]]
+                sample_similarities = sample_unit @ sample_unit.T
                 for i in range(len(sample_rows)):
                     left_id = int(sample_rows[i]["id"])
                     for j in range(i + 1, len(sample_rows)):
@@ -1276,7 +1300,7 @@ class ThemeMergingService:
                         pair_key = (left_id, right_id) if left_id < right_id else (right_id, left_id)
                         similarity = similarity_cache.get(pair_key)
                         if similarity is None:
-                            similarity = self._cosine_similarity(sample_rows[i]["vector"], sample_rows[j]["vector"])
+                            similarity = float(sample_similarities[i, j])
                         if similarity >= threshold:
                             recall_denominator += 1
                             if pair_key in pair_scores:

@@ -28,7 +28,11 @@ from ...services.theme_pipeline_state_service import (
     reconcile_source_pipeline_change,
     validate_pipeline_selection,
 )
-from .themes_common import detect_source_type_from_url, reject_legacy_theme_writes
+from .themes_common import (
+    detect_source_type_from_url,
+    reject_legacy_theme_writes,
+    require_live_theme_encoding,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -228,7 +232,11 @@ def run_ingestion(
     return IngestionResponse(**result)
 
 
-@router.post("/extract", response_model=ExtractionResponse, dependencies=[Depends(reject_legacy_theme_writes)])
+@router.post(
+    "/extract",
+    response_model=ExtractionResponse,
+    dependencies=[Depends(reject_legacy_theme_writes), Depends(require_live_theme_encoding)],
+)
 def run_extraction(
     limit: int = Query(50, ge=1, le=200, description="Max items to process"),
     pipeline: str = Query("technical", pattern="^(technical|fundamental)$", description="Pipeline: technical or fundamental"),

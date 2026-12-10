@@ -54,6 +54,19 @@ class GroupSnapshotUnavailable(LookupError):
         )
 
 
+# What _validate reads, plus the fields of a Group's RS series.
+_SERIES_COLUMNS = (
+    IBDGroupRank.market,
+    IBDGroupRank.date,
+    IBDGroupRank.rs_formula_version,
+    IBDGroupRank.rank,
+    IBDGroupRank.market_rs_run_id,
+    IBDGroupRank.industry_group,
+    IBDGroupRank.avg_rs_rating,
+    IBDGroupRank.num_stocks,
+)
+
+
 class GroupRankSnapshotReader:
     def load_publication(
         self,
@@ -140,14 +153,20 @@ class GroupRankSnapshotReader:
         formula_version: str,
         dates: tuple[date, ...] | list[date],
         include_top_symbol_names: bool = True,
+        series_only: bool = False,
     ) -> GroupSnapshotWindowResult:
+        """Validate and return each date's Group rows.
+
+        ``series_only`` reads only ``_SERIES_COLUMNS`` and returns each row as
+        a plain dict of them, not the full ranking payload.
+        """
         normalized_market = str(market or "").strip().upper()
         normalized_formula = str(formula_version or "").strip()
         selected_dates = tuple(sorted(dict.fromkeys(dates)))
         if not selected_dates:
             return GroupSnapshotWindowResult(snapshots={}, errors={})
         records = (
-            db.query(IBDGroupRank)
+            db.query(*_SERIES_COLUMNS if series_only else (IBDGroupRank,))
             .filter(
                 IBDGroupRank.market == normalized_market,
                 IBDGroupRank.rs_formula_version == normalized_formula,
@@ -184,8 +203,12 @@ class GroupRankSnapshotReader:
             except GroupSnapshotIntegrityError as exc:
                 errors[snapshot_date] = str(exc)
                 continue
-            snapshots[snapshot_date] = self._payload(date_records)
-        if include_top_symbol_names and snapshots:
+            snapshots[snapshot_date] = (
+                [record._asdict() for record in date_records]
+                if series_only
+                else self._payload(date_records)
+            )
+        if include_top_symbol_names and snapshots and not series_only:
             annotate_top_symbol_names(
                 db,
                 [row for snapshot in snapshots.values() for row in snapshot],

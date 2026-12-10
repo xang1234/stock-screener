@@ -244,6 +244,40 @@ def test_bulk_insert_updates_columns_per_row_shape(db_session, repo):
     assert rows == {"AAPL": (15.0, 4.0), "MSFT": (25.0, 5.0)}
 
 
+def test_a_chunk_whose_rows_null_different_fields_is_one_insert(db_session, repo):
+    inserts: list[str] = []
+
+    def _record(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("INSERT"):
+            inserts.append(statement)
+
+    bind = db_session.get_bind()
+    event.listen(bind, "before_cursor_execute", _record)
+    try:
+        repo.persist_orchestrator_results(
+            "s1",
+            [
+                ("AAPL", _raw(10.0, rs_rating=90.0)),
+                ("MSFT", _raw(20.0, stage=2)),
+                ("AMD", _raw(30.0)),
+            ],
+        )
+    finally:
+        event.remove(bind, "before_cursor_execute", _record)
+    db_session.commit()
+
+    assert len(inserts) == 1
+    rows = {
+        r.symbol: (r.rs_rating, r.stage, r.rs_line_new_high)
+        for r in db_session.query(ScanResult).filter_by(scan_id="s1").all()
+    }
+    assert rows == {
+        "AAPL": (90.0, None, False),
+        "MSFT": (None, 2, False),
+        "AMD": (None, None, False),
+    }
+
+
 def test_terminal_completed_status_does_not_overwrite_concurrent_cancel(db_session, repo):
     from app.infra.db.repositories.scan_repo import SqlScanRepository
 

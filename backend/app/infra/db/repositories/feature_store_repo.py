@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import Text, case, cast, exists, func, text, type_coerce
+from sqlalchemy import Text, case, cast, exists, func, insert, text, type_coerce
 from sqlalchemy.dialects.postgresql import JSONB, array
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Engine
@@ -330,13 +330,10 @@ class SqlFeatureStoreRepository(FeatureStoreRepository):
         if not symbols:
             return
 
-        for i in range(0, len(symbols), _BATCH_SIZE):
-            batch = symbols[i : i + _BATCH_SIZE]
-            objects = [
-                FeatureRunUniverseSymbol(run_id=run_id, symbol=s) for s in batch
-            ]
-            self._session.bulk_save_objects(objects)
-
+        self._session.execute(
+            insert(FeatureRunUniverseSymbol.__table__),
+            [{"run_id": run_id, "symbol": symbol} for symbol in symbols],
+        )
         self._session.flush()
 
     def count_by_run_id(self, run_id: int) -> int:

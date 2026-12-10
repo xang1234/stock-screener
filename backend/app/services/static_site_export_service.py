@@ -446,6 +446,9 @@ class StaticSiteExportService:
             path_prefix=path_prefix,
             market=market,
         )
+        # The rest of the market reads serialized_rows; free the loaded rows
+        # before the Group and RRG queries.
+        del scan_rows
         groups_payload = self._build_optional_section_payload(
             section=f"{market} groups",
             warnings=warnings,
@@ -474,7 +477,6 @@ class StaticSiteExportService:
                 formula_version=formula_version,
             ),
         )
-        del scan_rows
         chart_manifest = self._export_chart_bundle(
             output_dir=output_dir,
             generated_at=generated_at,

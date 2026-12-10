@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import base64
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
@@ -147,6 +148,27 @@ def run_worker_queue_heartbeat(worker: str, queues: list[str], stop: threading.E
             return
 
 
+def _inspect_replies(make_inspect: Callable[[Any], Any], *commands: str) -> list[Any]:
+    """Raw replies to each inspect command, broadcast on threads.
+
+    Each broadcast waits out its whole timeout, so on threads they wait
+    together. kombu names a broadcast's reply queue from its thread, so
+    replies cannot cross between them.
+
+    Each thread broadcasts on its own unpooled connection. Control.broadcast
+    holds the connection it broadcasts on while Mailbox._publish takes another
+    from the broker pool for its producer, so pooled broadcasts on threads can
+    hold the whole pool and wait on each other forever.
+    """
+
+    def reply(command: str) -> Any:
+        with celery_app.connection_for_read() as connection:
+            return getattr(make_inspect(connection), command)()
+
+    with ThreadPoolExecutor(max_workers=len(commands)) as pool:
+        return list(pool.map(reply, commands))
+
+
 def held_task_ids(
     queues: Iterable[str] | None = None,
     *,
@@ -173,8 +195,12 @@ def held_task_ids(
     """
     wanted = None if queues is None else set(queues)
     ignored = {worker for worker in (ignore_workers or ()) if worker}
-    inspect = celery_app.control.inspect(timeout=timeout)
-    active, reserved, scheduled = inspect.active(), inspect.reserved(), inspect.scheduled()
+    active, reserved, scheduled = _inspect_replies(
+        lambda connection: celery_app.control.inspect(timeout=timeout, connection=connection),
+        "active",
+        "reserved",
+        "scheduled",
+    )
     if not ignored and (not active or reserved is None or scheduled is None):
         return None
     if ignored and active and (reserved is None or scheduled is None):
@@ -554,8 +580,8 @@ class OperationsJobService:
                 records.append(record)
         return records
 
-    def _inspect(self) -> Any:
-        return celery_app.control.inspect(timeout=1.0)
+    def _inspect(self, connection: Any = None) -> Any:
+        return celery_app.control.inspect(timeout=1.0, connection=connection)
 
     def _worker_queue_map(self, active_queues: dict[str, Any]) -> dict[str, list[str]]:
         mapped: dict[str, list[str]] = {}
@@ -614,12 +640,12 @@ class OperationsJobService:
     def _inspect_jobs(self) -> tuple[list[_JobRecord], list[dict[str, Any]], set[str]]:
         """Live jobs, the worker roster, and the workers that answered
         active_queues (an empty queue list there is a known zero)."""
-        inspect = self._inspect()
-        stats = inspect.stats() or {}
-        active = inspect.active() or {}
-        reserved = inspect.reserved() or {}
-        scheduled = inspect.scheduled() or {}
-        active_queues = inspect.active_queues() or {}
+        stats, active, reserved, scheduled, active_queues = (
+            reply or {}
+            for reply in _inspect_replies(
+                self._inspect, "stats", "active", "reserved", "scheduled", "active_queues"
+            )
+        )
         queue_map = self._worker_queue_map(active_queues)
 
         workers: list[dict[str, Any]] = []
@@ -1154,7 +1180,9 @@ class OperationsJobService:
     def _query_task(self, task_id: str) -> list[_JobRecord]:
         """Ask workers about one task id: one broadcast instead of the five a
         full inventory sends."""
-        replies = self._inspect().query_task(task_id) or {}
+        # Unpooled, for the reason _inspect_replies gives.
+        with celery_app.connection_for_read() as connection:
+            replies = self._inspect(connection).query_task(task_id) or {}
         records: list[_JobRecord] = []
         for worker, tasks in replies.items():
             state, request = (tasks or {}).get(task_id) or (None, None)
@@ -1178,7 +1206,9 @@ class OperationsJobService:
         # and on a worker at once, and the merge prefers the worker state.
         live += self._query_task(task_id)
         if not live:
-            scheduled = self._scheduled_records(self._inspect().scheduled() or {}, {})
+            with celery_app.connection_for_read() as connection:
+                scheduled_replies = self._inspect(connection).scheduled() or {}
+            scheduled = self._scheduled_records(scheduled_replies, {})
             live = [job for job in scheduled if job.task_id == task_id]
         records = self._merge_live_jobs(live)
         if task_id not in records:

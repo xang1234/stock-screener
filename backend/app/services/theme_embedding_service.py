@@ -20,6 +20,24 @@ SENTENCE_TRANSFORMERS_AVAILABLE = importlib.util.find_spec("sentence_transformer
 SentenceTransformer = None
 _ENCODER_CACHE: dict[str, object | None] = {}
 _ENCODER_CACHE_MISS = object()
+# The API process turns this off while it serves (main.lifespan): requests read
+# stored embeddings and never load a model, which would stay cached for the
+# life of the worker.
+_live_encoding = True
+
+
+def set_live_encoding(enabled: bool) -> None:
+    global _live_encoding
+    _live_encoding = enabled
+
+
+def is_live_encoding_enabled() -> bool:
+    return _live_encoding
+
+
+def release_encoders() -> None:
+    """Drop this process's cached models once a batch embedding job is done."""
+    _ENCODER_CACHE.clear()
 
 
 class ThemeEmbeddingEngine:
@@ -30,7 +48,7 @@ class ThemeEmbeddingEngine:
         self._encoder = None
 
     def get_encoder(self):
-        if not SENTENCE_TRANSFORMERS_AVAILABLE:
+        if not SENTENCE_TRANSFORMERS_AVAILABLE or not _live_encoding:
             return None
         if self._encoder is not None:
             return self._encoder
@@ -93,6 +111,13 @@ class ThemeEmbeddingEngine:
         return float(np.dot(left, right) / (left_norm * right_norm))
 
     @staticmethod
+    def cosine_similarities(vector: np.ndarray, matrix: np.ndarray) -> np.ndarray:
+        """Cosine similarity of ``vector`` to each row of ``matrix``; 0 where a norm is 0."""
+        norms = np.linalg.norm(matrix, axis=1) * np.linalg.norm(vector)
+        dots = matrix @ vector
+        return np.divide(dots, norms, out=np.zeros_like(dots), where=norms != 0)
+
+    @staticmethod
     def serialize(vector: np.ndarray) -> str:
         return json.dumps(vector.tolist())
 
@@ -101,9 +126,13 @@ class ThemeEmbeddingEngine:
         if not payload:
             return None
         try:
-            return np.array(json.loads(payload))
+            vector = np.array(json.loads(payload), dtype=np.float32)
         except Exception:
             return None
+        # Only a non-empty, finite 1-D vector can be scored; anything else reads as missing.
+        if vector.ndim != 1 or not vector.size or not np.isfinite(vector).all():
+            return None
+        return vector
 
 
 class ThemeEmbeddingRepository:

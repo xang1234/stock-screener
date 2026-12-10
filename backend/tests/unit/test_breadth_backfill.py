@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 import app.services.breadth_backfill as breadth_backfill_module
@@ -57,8 +57,11 @@ def _flat_price_df(
     )
 
 
-def _make_db_session():
+def _make_db_session(*, enforce_foreign_keys: bool = False):
     engine = create_engine("sqlite:///:memory:")
+    if enforce_foreign_keys:
+        # As PostgreSQL does: deleting a snapshot cascades to its contributors.
+        event.listen(engine, "connect", lambda conn, _record: conn.execute("PRAGMA foreign_keys=ON"))
     Base.metadata.create_all(
         engine,
         tables=[
@@ -1220,8 +1223,8 @@ def contributor_writes(monkeypatch):
     event.remove(Engine, "before_cursor_execute", record)
 
 
-def _mover_backfill_db(existing_snapshot_dates=()):
-    db = _make_db_session()
+def _mover_backfill_db(existing_snapshot_dates=(), *, enforce_foreign_keys=False):
+    db = _make_db_session(enforce_foreign_keys=enforce_foreign_keys)
     db.add_all(
         StockUniverse(symbol=symbol, is_active=True, status=UNIVERSE_STATUS_ACTIVE)
         for symbol in _MOVERS
@@ -1307,7 +1310,7 @@ def test_backfill_writes_contributors_only_for_retained_sessions(
 def test_contributor_only_backfill_writes_only_retained_sessions(
     monkeypatch, contributor_writes
 ):
-    db = _mover_backfill_db()
+    db = _mover_backfill_db(enforce_foreign_keys=True)
     price_cache = MagicMock()
     price_cache.get_many_cached_only_fresh.return_value = dict.fromkeys(
         _MOVERS, _mover_df(_MOVER_END)
