@@ -676,7 +676,7 @@ def test_orchestrator_releases_gapfill_memory_before_today(monkeypatch):
     events: list[str] = []
     monkeypatch.setattr(
         module,
-        "_release_group_rank_gapfill_memory",
+        "release_process_memory",
         lambda: events.append("released"),
         raising=False,
     )

@@ -1,4 +1,4 @@
-"""Memory cleanup for group-rank task orchestration."""
+"""Return freed heap pages from a worker process to the OS."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ import sys
 logger = logging.getLogger(__name__)
 
 
-def release_group_rank_gapfill_memory() -> None:
-    """Return freed pandas/SQLAlchemy heap pages before ranking today."""
+def release_process_memory() -> None:
+    """Collect cycles, then let glibc give freed pandas/SQLAlchemy arenas back."""
     collected = gc.collect()
     if sys.platform.startswith("linux"):
         try:
@@ -21,5 +21,5 @@ def release_group_rank_gapfill_memory() -> None:
             if malloc_trim is not None:
                 malloc_trim(0)
         except Exception:
-            logger.debug("malloc_trim unavailable after group-ranking gap-fill", exc_info=True)
-    logger.debug("Collected %d objects after group-ranking gap-fill", collected)
+            logger.debug("malloc_trim unavailable", exc_info=True)
+    logger.debug("Collected %d objects", collected)

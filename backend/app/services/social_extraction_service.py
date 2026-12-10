@@ -14,7 +14,6 @@ from app.domain.social_signals.records import (
     SocialPostRecord,
 )
 from app.models.app_settings import AppSetting
-from app.services.llm.llm_service import LLMService
 from app.services.llm.config import is_model_supported_for_use_case
 
 
@@ -267,6 +266,9 @@ class SocialExtractionService:
     async def extract(self, posts: tuple[SocialPostRecord, ...]) -> ExtractionResult:
         supplied = self.source_inputs(posts)
         model = self._model()
+        # Imported here so workers that never extract do not load litellm.
+        from app.services.llm.llm_service import LLMService
+
         llm = self.llm if self.llm is not None else LLMService(use_case="extraction")
         response = await llm.completion(messages=[{"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": json.dumps({"posts": supplied}, ensure_ascii=False)}],

@@ -70,42 +70,99 @@ def _ibd_classification_sync_schedule_for_market(market: str) -> tuple[int, int,
         ) from exc
 
 
-# Import scanners to trigger registration
-# This ensures all screeners are registered with the registry before tasks run
-import app.scanners  # noqa: F401
+_TASK_MODULES = [
+    'app.tasks.scan_tasks',
+    'app.tasks.cache_tasks',  # Cache warming tasks
+    'app.tasks.breadth_tasks',  # Market breadth tasks
+    'app.tasks.fundamentals_tasks',  # Fundamental data caching tasks
+    'app.tasks.group_rank_tasks',  # IBD group ranking tasks
+    'app.tasks.group_history_tasks',  # Group history bootstrap and repair
+    'app.tasks.market_rs_tasks',  # Canonical Market RS snapshot tasks
+    'app.tasks.industry_tasks',  # Tracked IBD industry reference loading
+    'app.tasks.theme_discovery_tasks',  # Theme discovery pipeline tasks
+    'app.tasks.economic_taxonomy_tasks',  # Global Economic Taxonomy runtime
+    'app.tasks.company_exposure_tasks',  # Company exposure research (own queue)
+    'app.tasks.live_attachment_tasks',
+    'app.tasks.theme_intelligence_tasks',
+    'app.tasks.universe_tasks',  # Stock universe management tasks
+    'app.tasks.daily_market_pipeline_tasks',  # Per-market daily refresh + scan pipeline
+    'app.tasks.runtime_bootstrap_tasks',  # Local-default first-run bootstrap orchestration
+    'app.tasks.static_export_tasks',  # Scheduled static-data bundle export
+    'app.tasks.task_history_tasks',  # Closes runs no task signal reported
+    'app.tasks.factor_returns_tasks',  # Weekly Ken French factor download
+    'app.tasks.feature_run_retention_tasks',  # Weekly feature run cleanup and compaction
+    'app.tasks.social_run_retention_tasks',  # Weekly failed social run cleanup
+    'app.interfaces.tasks.feature_store_tasks',  # Daily feature snapshot
+    'app.interfaces.tasks.options_analytics_tasks',  # US options follow-on
+    'app.interfaces.tasks.cot_tasks',  # Global CFTC positioning refresh
+    'app.interfaces.tasks.social_signal_tasks',  # Social collection/analysis
+]
+
+# CELERY_TASK_PROFILE narrows a Compose worker to the task modules whose tasks
+# can reach the queues it consumes, so it never imports the rest (litellm, the
+# theme pipeline, scanners). Unset imports every module, as start_celery.sh
+# and the tests do. Beat sends every entry by name and needs none; see
+# test_market_worker_config.py for the queue coverage these lists must keep.
+_TASK_PROFILES = {
+    'general': [
+        'app.tasks.scan_tasks',
+        'app.tasks.cache_tasks',
+        'app.tasks.breadth_tasks',
+        'app.tasks.fundamentals_tasks',
+        'app.tasks.group_history_tasks',
+        'app.tasks.theme_discovery_tasks',
+        'app.tasks.economic_taxonomy_tasks',
+        'app.tasks.live_attachment_tasks',
+        'app.tasks.theme_intelligence_tasks',
+        'app.tasks.daily_market_pipeline_tasks',
+        'app.tasks.runtime_bootstrap_tasks',
+        'app.tasks.static_export_tasks',
+        'app.tasks.task_history_tasks',
+        'app.tasks.feature_run_retention_tasks',
+        'app.tasks.social_run_retention_tasks',
+    ],
+    'datafetch': [
+        'app.tasks.cache_tasks',
+        'app.tasks.fundamentals_tasks',
+        'app.tasks.universe_tasks',
+        'app.tasks.daily_market_pipeline_tasks',
+        'app.tasks.theme_intelligence_tasks',
+        'app.tasks.factor_returns_tasks',
+        'app.interfaces.tasks.options_analytics_tasks',
+        'app.interfaces.tasks.cot_tasks',
+    ],
+    'marketjobs': [
+        'app.tasks.breadth_tasks',
+        'app.tasks.group_rank_tasks',
+        'app.tasks.group_history_tasks',
+        'app.tasks.market_rs_tasks',
+        'app.tasks.industry_tasks',
+        'app.tasks.daily_market_pipeline_tasks',
+        'app.interfaces.tasks.feature_store_tasks',
+    ],
+    'userscans': ['app.tasks.scan_tasks'],
+    'social': ['app.interfaces.tasks.social_signal_tasks'],
+    'beat': [],
+}
+
+
+def _task_modules_for_profile(profile: str | None) -> list[str]:
+    name = (profile or '').strip().lower()
+    if not name:
+        return _TASK_MODULES
+    if name not in _TASK_PROFILES:
+        raise ValueError(
+            f"Unknown CELERY_TASK_PROFILE {profile!r}; expected one of {sorted(_TASK_PROFILES)}"
+        )
+    return _TASK_PROFILES[name]
+
 
 # Create Celery application instance
 celery_app = Celery(
     "stock_scanner",
     broker=settings.celery_broker_url,
     backend=settings.celery_result_backend,
-    include=[
-        'app.tasks.scan_tasks',
-        'app.tasks.cache_tasks',  # Cache warming tasks
-        'app.tasks.breadth_tasks',  # Market breadth tasks
-        'app.tasks.fundamentals_tasks',  # Fundamental data caching tasks
-        'app.tasks.group_rank_tasks',  # IBD group ranking tasks
-        'app.tasks.group_history_tasks',  # Group history bootstrap and repair
-        'app.tasks.market_rs_tasks',  # Canonical Market RS snapshot tasks
-        'app.tasks.industry_tasks',  # Tracked IBD industry reference loading
-        'app.tasks.theme_discovery_tasks',  # Theme discovery pipeline tasks
-        'app.tasks.economic_taxonomy_tasks',  # Global Economic Taxonomy runtime
-        'app.tasks.company_exposure_tasks',  # Company exposure research (own queue)
-        'app.tasks.live_attachment_tasks',
-        'app.tasks.theme_intelligence_tasks',
-        'app.tasks.universe_tasks',  # Stock universe management tasks
-        'app.tasks.daily_market_pipeline_tasks',  # Per-market daily refresh + scan pipeline
-        'app.tasks.runtime_bootstrap_tasks',  # Local-default first-run bootstrap orchestration
-        'app.tasks.static_export_tasks',  # Scheduled static-data bundle export
-        'app.tasks.task_history_tasks',  # Closes runs no task signal reported
-        'app.tasks.factor_returns_tasks',  # Weekly Ken French factor download
-        'app.tasks.feature_run_retention_tasks',  # Weekly feature run cleanup and compaction
-        'app.tasks.social_run_retention_tasks',  # Weekly failed social run cleanup
-        'app.interfaces.tasks.feature_store_tasks',  # Daily feature snapshot
-        'app.interfaces.tasks.options_analytics_tasks',  # US options follow-on
-        'app.interfaces.tasks.cot_tasks',  # Global CFTC positioning refresh
-        'app.interfaces.tasks.social_signal_tasks',  # Social collection/analysis
-    ]
+    include=_task_modules_for_profile(os.environ.get('CELERY_TASK_PROFILE')),
 )
 # Celery(...) only makes this app current on the thread that built it. FastAPI runs
 # `def` handlers in a threadpool, so a bare AsyncResult there would otherwise fall
@@ -388,6 +445,15 @@ def _record_registry_run_finished(sender=None, task_id=None, kwargs=None, retval
         result=retval,
         error=str(retval) if status == 'failed' else None,
     )
+
+
+# ponytail: a full collection costs ~0.2s in a fully loaded worker, paid after
+# every task. Beat sends a few tasks a minute; skip small tasks if that grows.
+@task_postrun.connect
+def _release_task_memory(**_):
+    from .tasks.process_memory import release_process_memory
+
+    release_process_memory()
 
 
 # Task routing: set conservative defaults so any caller that omits an explicit
