@@ -9,7 +9,7 @@ import json
 import pandas as pd
 import pytest
 
-from app.services.cache.redis_codec import encode_dict
+from app.services.cache.redis_codec import decode_dict, encode_dict
 from app.domain.markets import Market
 from app.domain.providers.data_plan import DATASET_FUNDAMENTALS, PLAN_VERSION
 from app.services.benchmark_cache_service import BenchmarkCacheService
@@ -79,9 +79,14 @@ class _Pipeline:
     def __init__(self, results):
         self.results = results
         self.keys = []
+        self.writes = []
 
     def get(self, key):
         self.keys.append(key)
+        return self
+
+    def setex(self, key, ttl, value):
+        self.writes.append((key, ttl, value))
         return self
 
     def execute(self, raise_on_error=True):
@@ -166,17 +171,11 @@ def test_fundamentals_bulk_db_fallback_warms_market_scoped_keys(monkeypatch):
     redis = _Redis([None])
     service = FundamentalsCacheService(redis_client=redis, session_factory=lambda: None)
     payload = {"market_cap": 100, "sector": "Internet"}
-    stored = []
 
     monkeypatch.setattr(
         service,
         "_get_many_from_database",
         lambda symbols: {"0700.HK": (payload, datetime.utcnow())},
-    )
-    monkeypatch.setattr(
-        service,
-        "_store_in_redis_for_market",
-        lambda symbol, data, market=None: stored.append((symbol, data, market)),
     )
 
     result = service.get_many(["0700.HK"], market_by_symbol={"0700.HK": "HK"})
@@ -189,7 +188,8 @@ def test_fundamentals_bulk_db_fallback_warms_market_scoped_keys(monkeypatch):
         "mic": None,
         "providers": ["yfinance"],
     }
-    assert stored == [("0700.HK", result["0700.HK"], "HK")]
+    [(key, ttl, value)] = redis.pipeline_instance.writes
+    assert (key, ttl, decode_dict(value)) == ("fundamentals:HK:0700.HK", 604800, result["0700.HK"])
 
 
 def test_price_cache_invalidate_clears_the_symbol_keys_preserving_fetch_meta():

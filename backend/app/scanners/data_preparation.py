@@ -43,6 +43,19 @@ _BENCHMARK_MEMO_SECONDS = 60.0
 _FIRST_BAR_SLACK = timedelta(days=7)
 
 
+def _volume_bounds(items: list[StockData], before: date) -> dict[str, date]:
+    """Each item's volume read bound: ``before``, or the day after its first bar when sooner.
+
+    Bars from that day on fall at or past the first bar and are cut anyway, so
+    the result is the same; the tighter bound lets a cached read cover the
+    item whatever else shares its chunk.
+    """
+    return {
+        item.symbol: min(before, item.price_data.index[0].date() + timedelta(days=1))
+        for item in items
+    }
+
+
 def _scan_price_frame(price_data: pd.DataFrame | None) -> pd.DataFrame:
     """Price history without Adj Close, which no screener reads.
 
@@ -297,14 +310,14 @@ class DataPreparationLayer:
             if mature_items:
                 volumes.update(
                     self.price_cache.get_volume_before(
-                        [item.symbol for item in mature_items], before, period="5y"
+                        _volume_bounds(mature_items, before), period="5y"
                     )
                 )
             if late_items:
                 late_before = max(item.price_data.index[0].date() for item in late_items)
                 volumes.update(
                     self.price_cache.get_volume_before(
-                        [item.symbol for item in late_items], late_before, period="5y"
+                        _volume_bounds(late_items, late_before), period="5y"
                     )
                 )
         except Exception as exc:

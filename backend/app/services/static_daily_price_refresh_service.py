@@ -1218,6 +1218,8 @@ class StaticDailyPriceRefreshService:
                     flush=True,
                 )
                 return set()
+        # The later cache store may find nothing new to write, so it would not retire them.
+        self._price_cache.retire_prior_volume(rows_by_symbol)
         return set(rows_by_symbol)
 
     def _retry_rate_limited_failures(

@@ -48,6 +48,10 @@ from .universe_row_facts import (
 
 logger = logging.getLogger(__name__)
 
+# Redis writes queued per pipeline round trip.
+_REDIS_WRITE_CHUNK = 500
+
+
 def _assign_if_present(record: Any, attr: str, data: Dict[str, Any], key: str) -> None:
     """Write ``data[key]`` only when non-None; prevents partial refresh
     payloads from wiping previously stored market-state fields."""
@@ -494,11 +498,13 @@ class FundamentalsCacheService:
         currency: Optional[str] = None,
         *,
         convert_fx: bool = True,
+        fallback: Optional[UniverseRowFacts] = None,
     ) -> bool:
         """Backfill derived metadata fields for older cache rows.
 
         ``convert_fx=False`` leaves the USD fields alone: a missing FX rate
-        would otherwise be fetched from a provider.
+        would otherwise be fetched from a provider. ``fallback`` is the
+        symbol's universe row facts when the caller already loaded them.
 
         Returns ``True`` when any field was backfilled.
         """
@@ -508,6 +514,7 @@ class FundamentalsCacheService:
             data,
             market=market,
             currency=currency,
+            fallback=fallback,
         )
         resolved_market = row_facts.market
         if data.get("field_completeness_score") is None:
@@ -787,20 +794,39 @@ class FundamentalsCacheService:
         return data
 
     def _store_many_in_redis(self, entries: list[tuple[str, Dict, Optional[str]]]) -> None:
-        """Pipeline ``(symbol, data, market)`` writes; a Redis failure never fails persistence."""
-        if not self._redis_client or not entries:
+        """Pipeline ``(symbol, data, market)`` writes, 500 per round trip.
+
+        A payload that cannot be keyed or encoded is skipped; a Redis failure
+        loses its chunk only. Neither fails persistence.
+        """
+        if not self._redis_client:
             return
-        try:
-            pipeline = self._redis_client.pipeline()
-            for symbol, data, market in entries:
-                pipeline.setex(
-                    self._redis_data_key(symbol, market),
-                    self._cache_policy.ttl_seconds("fundamentals", market=market),
-                    encode_dict(self._redis_payload(data)),
-                )
-            pipeline.execute()
-        except Exception as e:
-            logger.error(f"Error storing {len(entries)} fundamentals in Redis: {e}", exc_info=True)
+        for start in range(0, len(entries), _REDIS_WRITE_CHUNK):
+            chunk = entries[start:start + _REDIS_WRITE_CHUNK]
+            try:
+                pipeline = self._redis_client.pipeline()
+                for symbol, data, market in chunk:
+                    try:
+                        key = self._redis_data_key(symbol, market)
+                        ttl = self._cache_policy.ttl_seconds("fundamentals", market=market)
+                        encoded = encode_dict(self._redis_payload(data))
+                    except (TypeError, ValueError) as exc:
+                        logger.warning("Not caching %s fundamentals in Redis: %s", symbol, exc)
+                        continue
+                    pipeline.setex(key, ttl, encoded)
+                pipeline.execute()
+            except Exception as e:
+                logger.error(f"Error storing {len(chunk)} fundamentals in Redis: {e}", exc_info=True)
+
+    def _missing_row_facts(
+        self, payloads: Dict[str, Dict], markets: Dict[str, Optional[str]]
+    ) -> Dict[str, UniverseRowFacts]:
+        """Universe row facts, in one batch, for the payloads that do not state both market and currency."""
+        return self._row_facts_resolver.resolve_many(
+            symbol
+            for symbol, payload in payloads.items()
+            if not UniverseRowFactsResolver.stated_facts(payload, market=markets[symbol]).complete
+        )
 
     def _store_in_database(
         self,
@@ -1108,21 +1134,17 @@ class FundamentalsCacheService:
             logger.warning("Redis not available for bulk get - using database fallback")
             # Fallback: query database directly
             db_results = self._get_many_from_database(symbols)
-            cached_data = {}
-            for symbol, (data, _) in db_results.items():
-                if data is not None:
-                    symbol_market = self._market_for_symbol(
-                        symbol,
-                        market=market,
-                        market_by_symbol=market_by_symbol,
-                    )
-                    self._ensure_field_availability_metadata(
-                        symbol,
-                        data,
-                        symbol_market,
-                    )
-                cached_data[symbol] = data
-            return cached_data
+            hits = {symbol: data for symbol, (data, _) in db_results.items() if data is not None}
+            markets = {
+                symbol: self._market_for_symbol(symbol, market=market, market_by_symbol=market_by_symbol)
+                for symbol in hits
+            }
+            row_facts = self._missing_row_facts(hits, markets)
+            for symbol, data in hits.items():
+                self._ensure_field_availability_metadata(
+                    symbol, data, markets[symbol], fallback=row_facts.get(symbol)
+                )
+            return {symbol: data for symbol, (data, _) in db_results.items()}
 
         try:
             # Build pipeline for bulk fetch from Redis
@@ -1184,36 +1206,38 @@ class FundamentalsCacheService:
                 )
 
                 db_results = self._get_many_from_database(db_lookup_symbols)
-
-                db_hits = []
-                for symbol in db_lookup_symbols:
-                    fundamentals, last_update = db_results.get(symbol, (None, None))
-
-                    if fundamentals is not None and self._is_data_fresh(last_update):
-                        symbol_market = self._market_for_symbol(
-                            symbol,
-                            market=market,
-                            market_by_symbol=market_by_symbol,
+                db_hits = [
+                    symbol
+                    for symbol in db_lookup_symbols
+                    if db_results.get(symbol, (None, None))[0] is not None
+                    and self._is_data_fresh(db_results[symbol][1])
+                ]
+                for symbol in db_hits:
+                    fundamentals = db_results[symbol][0]
+                    if symbol in redis_needs_enrichment and cached_data.get(symbol):
+                        cached_data[symbol] = self._merge_fundamentals(
+                            cached_data[symbol], fundamentals
                         )
-                        if symbol in redis_needs_enrichment and cached_data.get(symbol):
-                            cached_data[symbol] = self._merge_fundamentals(
-                                cached_data[symbol], fundamentals
-                            )
-                        else:
-                            cached_data[symbol] = fundamentals
-                        self._ensure_field_availability_metadata(
-                            symbol,
-                            cached_data[symbol],
-                            symbol_market,
-                        )
-                        db_hits.append(symbol)
+                    else:
+                        cached_data[symbol] = fundamentals
+                markets = {
+                    symbol: self._market_for_symbol(
+                        symbol, market=market, market_by_symbol=market_by_symbol
+                    )
+                    for symbol in db_hits
+                }
+                row_facts = self._missing_row_facts(
+                    {symbol: cached_data[symbol] for symbol in db_hits}, markets
+                )
+                for symbol in db_hits:
+                    self._ensure_field_availability_metadata(
+                        symbol, cached_data[symbol], markets[symbol], fallback=row_facts.get(symbol)
+                    )
 
-                        # Warm Redis for next time
-                        self._store_in_redis_for_market(
-                            symbol,
-                            cached_data[symbol],
-                            market=symbol_market,
-                        )
+                # Warm Redis for next time
+                self._store_many_in_redis(
+                    [(symbol, cached_data[symbol], markets[symbol]) for symbol in db_hits]
+                )
 
                 logger.info(
                     "Database fallback: %d hits, %d still missing",
