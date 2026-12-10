@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import ANY, MagicMock
 
 import app.services.breadth_backfill as breadth_backfill_module
 import app.services.breadth_calculator_service as breadth_calculator_module
@@ -562,12 +562,14 @@ def test_cache_only_daily_breadth_requires_calculation_session():
     )
 
     assert result.coverage.cache_miss_stocks == 1
-    # The 80-session fixture is short, so the full-period read comes last.
-    price_cache.get_many_cached_only_fresh.assert_called_with(
+    # Missing the required session in the warm-up window, AAA cannot have it
+    # over the full period either, so it is read once.
+    price_cache.get_many_cached_only_fresh.assert_called_once_with(
         ["AAA"],
         period="2y",
         required_as_of_date=calculation_date,
         minimum_rows=1,
+        since=ANY,
     )
 
 
@@ -1862,7 +1864,16 @@ def test_daily_breadth_loads_metadata_for_contributors_only(monkeypatch):
     current.assert_called_once_with(db, "US", ["AAA"])
 
 
-def test_daily_breadth_reads_the_warmup_window_then_rereads_short_histories():
+@pytest.mark.parametrize(
+    ("policy", "reread"),
+    [
+        # A cache-only read requires the session, so a symbol without it is final.
+        (_policy("refresh_guarded", date(2026, 3, 20)), {"SHORT"}),
+        (DerivedDataExecutionPolicy.provider_allowed(), {"SHORT", "MISSING"}),
+    ],
+    ids=["cache_only", "provider_allowed"],
+)
+def test_daily_breadth_reads_the_warmup_window_then_rereads_short_histories(policy, reread):
     calculation_date = date(2026, 3, 20)
     db = _make_db_session()
     for symbol in ("LONG", "SHORT", "MISSING"):
@@ -1889,13 +1900,22 @@ def test_daily_breadth_reads_the_warmup_window_then_rereads_short_histories():
             reads.append((set(symbols), since))
             return {symbol: histories[symbol] for symbol in symbols}
 
+        def get_historical_data(self, symbol, period="2y"):
+            return None
+
     BreadthCalculatorService(db, RecordingCache()).calculate_daily_breadth(
         calculation_date,
-        policy=_policy("refresh_guarded", calculation_date),
+        policy=policy,
     )
 
     (first_symbols, since), (reread_symbols, reread_since) = reads
     assert first_symbols == {"LONG", "SHORT", "MISSING"}
     assert since is not None and since <= calculation_date - timedelta(days=365)
     # LONG holds the whole warm-up; the others may hold more over the full period.
-    assert (reread_symbols, reread_since) == ({"SHORT", "MISSING"}, None)
+    assert (reread_symbols, reread_since) == (reread, None)
+
+
+def test_sessions_through_leaves_an_unparseable_index_to_validation():
+    history = pd.DataFrame({"Close": [1.0, 2.0]}, index=["not a date", "2026-03-20"])
+
+    assert breadth_calculator_module._sessions_through(history, pd.Timestamp("2026-03-20")) == 0

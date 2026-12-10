@@ -62,10 +62,23 @@ _SINCE_SLACK_DAYS = 30
 def _sessions_through(history: pd.DataFrame, day: pd.Timestamp | None) -> int:
     if day is None:
         return len(history)
-    index = pd.DatetimeIndex(history.index)
+    try:
+        index = pd.DatetimeIndex(history.index)
+    except (TypeError, ValueError, OverflowError):
+        return 0  # validate_price_frame rejects it after the full read
     if index.tz is not None:
         index = index.tz_localize(None)
     return int((index.normalize() <= day).sum())
+
+
+def _period_covering(start: date, *, cache_anchor_date: date) -> str:
+    """The shortest cache period that reaches back from ``cache_anchor_date`` to ``start``."""
+    required_calendar_days = (cache_anchor_date - start).days
+    if required_calendar_days <= 730:
+        return "2y"
+    if required_calendar_days <= 1825:
+        return "5y"
+    return "max"
 
 
 class BreadthCalculatorService:
@@ -138,19 +151,17 @@ class BreadthCalculatorService:
         )[calculation_date]
         members = snapshot.members
         symbols = [member.symbol for member in members]
+        warmup_start = self._warmup_start((calculation_date,)) if symbols else None
         history_period = (
-            self._history_period_for_dates(
-                (calculation_date,),
-                cache_anchor_date=datetime.now(UTC).date(),
-            )
-            if symbols
+            _period_covering(warmup_start, cache_anchor_date=datetime.now(UTC).date())
+            if warmup_start is not None
             else "2y"
         )
         # Read only the warm-up window (with slack for missing sessions);
         # _load_price_data_for_batch re-reads any symbol it leaves short.
         since = (
-            self._warmup_start((calculation_date,)) - timedelta(days=_SINCE_SLACK_DAYS)
-            if symbols
+            warmup_start - timedelta(days=_SINCE_SLACK_DAYS)
+            if warmup_start is not None
             else None
         )
 
@@ -252,12 +263,9 @@ class BreadthCalculatorService:
     ) -> str:
         if not calculation_dates:
             return "2y"
-        required_calendar_days = (cache_anchor_date - self._warmup_start(calculation_dates)).days
-        if required_calendar_days <= 730:
-            return "2y"
-        if required_calendar_days <= 1825:
-            return "5y"
-        return "max"
+        return _period_covering(
+            self._warmup_start(calculation_dates), cache_anchor_date=cache_anchor_date
+        )
 
     def _warmup_start(self, calculation_dates: tuple[date, ...]) -> date:
         """The session ``BREADTH_FEATURE_WARMUP_SESSIONS`` before the first date's session."""
@@ -489,10 +497,12 @@ class BreadthCalculatorService:
     ) -> tuple[dict[str, pd.DataFrame | None], list[str]]:
         """Load batch price histories once, with optional cache misses fetched a single time.
 
-        With ``since``, a symbol that comes back without a frame or with no
-        more than the warm-up sessions through ``warmup_through`` (a listing
-        with missing sessions) is read again over the whole ``period``, so its
-        feature window is the one the full read gives.
+        With ``since``, a symbol that comes back with no more than the warm-up
+        sessions through ``warmup_through`` (a listing with missing sessions),
+        or without a frame when no session was required, is read again over
+        the whole ``period``, so its feature window is the one the full read
+        gives. A required session lies after ``since``, so a symbol missing it
+        there cannot have it in the longer read either.
         """
         cache_kwargs = {"period": period}
         if required_as_of_date is not None:
@@ -509,8 +519,11 @@ class BreadthCalculatorService:
             short = [
                 symbol
                 for symbol in batch_symbols
-                if (history := price_data_by_symbol.get(symbol)) is None
-                or _sessions_through(history, through) <= BREADTH_FEATURE_WARMUP_SESSIONS
+                if (
+                    required_as_of_date is None
+                    if (history := price_data_by_symbol.get(symbol)) is None
+                    else _sessions_through(history, through) <= BREADTH_FEATURE_WARMUP_SESSIONS
+                )
             ]
             if short:
                 price_data_by_symbol.update(
