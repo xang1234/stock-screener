@@ -2617,3 +2617,78 @@ def test_volume_before_joins_a_two_year_read_into_the_five_year_read(session_fac
         pd.concat([older["AAPL"], two_year["Volume"]]), five_year["Volume"]
     )
     assert "MSFT" not in older
+
+
+# ── Redis-first fresh bulk read ────────────────────────────────────────
+
+
+def _warm_recent_frame(last_day: date, *, close_base: float, coverage: int = 760, adj: bool = True) -> bytes:
+    days = pd.bdate_range(end=pd.Timestamp(last_day), periods=60)
+    close = [close_base + index for index in range(len(days))]
+    frame = pd.DataFrame(
+        {"Open": close, "High": close, "Low": close, "Close": close, "Adj Close": close, "Volume": 1_000_000},
+        index=pd.DatetimeIndex(days, name="Date"),
+    )
+    if not adj:
+        frame = frame.drop(columns="Adj Close")
+    frame.attrs[_COVERAGE] = coverage
+    return encode_frame(frame)
+
+
+def _fresh_hk_read(session_factory, recent: bytes | None, **kwargs):
+    _store_hk_prices(session_factory, "0700.HK", date(2026, 7, 3))  # closes from 300
+    redis = _CountingRedis({"price:0700.HK:recent": recent} if recent else {})
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
+    frame = service.get_many_cached_only_fresh(["0700.HK"], period="2y", **kwargs)["0700.HK"]
+    return frame, redis
+
+
+def test_fresh_bulk_read_serves_a_covering_redis_frame_from_since(session_factory):
+    since = date(2026, 4, 20)
+
+    frame, redis = _fresh_hk_read(
+        session_factory, _warm_recent_frame(date(2026, 7, 3), close_base=900.0), since=since
+    )
+
+    assert frame["Close"].iloc[-1] == 959.0  # the Redis frame, not the database rows
+    assert frame.index[0] == pd.Timestamp("2026-04-20")
+    assert redis.pipeline_executes == 1
+
+
+@pytest.mark.parametrize(
+    "recent",
+    [
+        _warm_recent_frame(date(2026, 7, 3), close_base=900.0, adj=False),  # not every DB column
+        _warm_recent_frame(date(2026, 7, 3), close_base=900.0, coverage=30),  # cut too short
+        _warm_recent_frame(date(2026, 7, 2), close_base=900.0),  # lacks the required session
+    ],
+    ids=["no_adj_close", "short_coverage", "missing_session"],
+)
+def test_fresh_bulk_read_falls_back_to_the_database(session_factory, recent):
+    frame, _ = _fresh_hk_read(
+        session_factory,
+        recent,
+        since=date(2026, 4, 20),
+        required_as_of_date=date(2026, 7, 3),
+    )
+
+    assert frame["Close"].iloc[-1] == 359.0
+
+
+def test_fresh_bulk_read_rejects_a_redis_frame_fetched_mid_session(session_factory):
+    _store_hk_prices(session_factory, "0700.HK", date(2026, 7, 3))
+    redis = _DictRedis({
+        "price:0700.HK:recent": _warm_recent_frame(date(2026, 7, 3), close_base=900.0),
+        "price:0700.HK:fetch_meta": _meta(_utc(2026, 7, 3, 3, 0), legacy_flag=False),
+    })
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
+
+    assert service.get_many_cached_only_fresh(["0700.HK"], period="2y")["0700.HK"] is None
+
+
+def test_required_session_check_reads_wall_dates_of_any_index():
+    index = pd.DatetimeIndex(["2026-07-02 16:00", "2026-07-03 09:30"]).tz_localize("Asia/Hong_Kong")
+    frame = pd.DataFrame({"Close": [1.0, 2.0]}, index=index)
+
+    assert PriceCacheService._contains_required_as_of_date(frame, date(2026, 7, 3))
+    assert not PriceCacheService._contains_required_as_of_date(frame, date(2026, 7, 4))

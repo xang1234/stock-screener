@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -265,7 +265,8 @@ def test_calculate_daily_breadth_uses_bulk_cached_prices(monkeypatch):
     assert metrics["cache_miss_stocks"] == 0
     assert result.contributor_snapshot is not None
     assert result.contributor_snapshot.calculation_date == date(2026, 3, 20)
-    price_cache.get_many_cached_only_fresh.assert_called_once_with(
+    # The 80-session fixture is short, so the full-period read comes last.
+    price_cache.get_many_cached_only_fresh.assert_called_with(
         ["AAA", "BBB"],
         period="2y",
         required_as_of_date=date(2026, 3, 20),
@@ -465,7 +466,8 @@ def test_historical_daily_breadth_uses_the_requested_dates_universe(monkeypatch)
     assert result.indicators["eligibility_signature"] == breadth_eligibility_signature(
         ("HISTORICAL",)
     )
-    price_cache.get_many_cached_only_fresh.assert_called_once_with(
+    # The 80-session fixture is short, so the full-period read comes last.
+    price_cache.get_many_cached_only_fresh.assert_called_with(
         ["HISTORICAL"],
         period="2y",
     )
@@ -560,7 +562,8 @@ def test_cache_only_daily_breadth_requires_calculation_session():
     )
 
     assert result.coverage.cache_miss_stocks == 1
-    price_cache.get_many_cached_only_fresh.assert_called_once_with(
+    # The 80-session fixture is short, so the full-period read comes last.
+    price_cache.get_many_cached_only_fresh.assert_called_with(
         ["AAA"],
         period="2y",
         required_as_of_date=calculation_date,
@@ -592,6 +595,7 @@ def test_cache_only_daily_breadth_admits_short_history_for_formula_eligibility()
             *,
             required_as_of_date=None,
             minimum_rows=50,
+            since=None,
         ):
             assert symbols == ["NEW"]
             assert period == "2y"
@@ -638,7 +642,8 @@ def test_calculate_daily_breadth_preserves_historical_fetch_fallback():
     assert metrics["total_stocks_scanned"] == 2
     assert metrics["cache_miss_stocks"] == 1
     assert metrics["skipped_stocks"] == 0
-    price_cache.get_many_cached_only_fresh.assert_called_once_with(
+    # The 80-session fixture is short, so the full-period read comes last.
+    price_cache.get_many_cached_only_fresh.assert_called_with(
         ["AAA", "BBB"],
         period="2y",
     )
@@ -1041,7 +1046,7 @@ def test_historical_daily_breadth_loads_full_52_week_warmup():
     full_history = _flat_price_df(calculation_date, periods=252)
 
     class DateAwareCache:
-        def get_many_cached_only_fresh(self, symbols, period="2y"):
+        def get_many_cached_only_fresh(self, symbols, period="2y", since=None):
             assert symbols == ["HISTORICAL"]
             return {
                 "HISTORICAL": (
@@ -1545,7 +1550,8 @@ def test_live_and_backfill_use_identical_canonical_counts():
 
     assert backfill["processed"] == 1
     assert live.indicators["broad_universe_count"] == 1
-    assert price_cache.get_many_cached_only_fresh.call_count == 2
+    # Daily reads the warm-up window, then the full period for the short fixture.
+    assert price_cache.get_many_cached_only_fresh.call_count == 3
     assert all(
         call.args[0] == ["AAA"]
         for call in price_cache.get_many_cached_only_fresh.call_args_list
@@ -1613,8 +1619,9 @@ def test_calculate_daily_breadth_reduces_each_price_batch_before_the_next(
     whole, whole_sizes, whole_loads = run(500)
 
     assert streamed_sizes == [1, 1, 1]
-    assert streamed_loads == 3
-    assert (whole_sizes, whole_loads) == ([3], 1)
+    # Each batch reads its warm-up window, then the full period for the short fixtures.
+    assert streamed_loads == 6
+    assert (whole_sizes, whole_loads) == ([3], 2)
     assert streamed.to_metrics_dict() == whole.to_metrics_dict()
     assert streamed.daily_result == whole.daily_result
     assert streamed.to_metrics_dict()["total_stocks_scanned"] == 3
@@ -1853,3 +1860,42 @@ def test_daily_breadth_loads_metadata_for_contributors_only(monkeypatch):
 
     assert [row.symbol for row in result.contributor_snapshot.contributors] == ["AAA"]
     current.assert_called_once_with(db, "US", ["AAA"])
+
+
+def test_daily_breadth_reads_the_warmup_window_then_rereads_short_histories():
+    calculation_date = date(2026, 3, 20)
+    db = _make_db_session()
+    for symbol in ("LONG", "SHORT", "MISSING"):
+        db.add(
+            StockUniverse(
+                symbol=symbol,
+                market="US",
+                currency="USD",
+                is_active=True,
+                status=UNIVERSE_STATUS_ACTIVE,
+                is_common_stock=True,
+            )
+        )
+    db.commit()
+    histories = {
+        "LONG": _flat_price_df(calculation_date, periods=300),
+        "SHORT": _flat_price_df(calculation_date),
+        "MISSING": None,
+    }
+    reads = []
+
+    class RecordingCache:
+        def get_many_cached_only_fresh(self, symbols, period="2y", *, since=None, **_):
+            reads.append((set(symbols), since))
+            return {symbol: histories[symbol] for symbol in symbols}
+
+    BreadthCalculatorService(db, RecordingCache()).calculate_daily_breadth(
+        calculation_date,
+        policy=_policy("refresh_guarded", calculation_date),
+    )
+
+    (first_symbols, since), (reread_symbols, reread_since) = reads
+    assert first_symbols == {"LONG", "SHORT", "MISSING"}
+    assert since is not None and since <= calculation_date - timedelta(days=365)
+    # LONG holds the whole warm-up; the others may hold more over the full period.
+    assert (reread_symbols, reread_since) == ({"SHORT", "MISSING"}, None)

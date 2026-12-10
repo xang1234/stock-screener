@@ -153,6 +153,8 @@ _FRAME_COLUMN_NAMES = {
     "date": "Date", "open": "Open", "high": "High", "low": "Low",
     "close": "Close", "adj_close": "Adj Close", "volume": "Volume",
 }
+# Columns of a frame read with ``include_adj_close=True``.
+STOCK_PRICE_FRAME_COLUMNS = tuple(_FRAME_COLUMN_NAMES[name] for name in STOCK_PRICE_ROW_COLUMNS[2:])
 
 
 def stock_price_frames_by_symbol(

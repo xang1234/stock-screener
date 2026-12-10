@@ -52,6 +52,7 @@ from .errors import CacheRefreshError
 from .price_row_normalization import (
     normalize_price_batch,
     normalize_price_frame,
+    STOCK_PRICE_FRAME_COLUMNS,
     STOCK_PRICE_ROW_COLUMNS,
     stock_price_frame,
     stock_price_frames_by_symbol,
@@ -323,10 +324,12 @@ class PriceCacheService:
             return True
         if data is None or data.empty:
             return False
-        return any(
-            pd.Timestamp(index_value).date() == required_as_of_date
-            for index_value in data.index
-        )
+        # Compare wall-clock dates, as Timestamp(value).date() does per row.
+        index = pd.DatetimeIndex(data.index)
+        if index.tz is not None:
+            index = index.tz_localize(None)
+        day = pd.Timestamp(required_as_of_date)
+        return bool(((index >= day) & (index < day + pd.Timedelta(days=1))).any())
 
     def get_cached_only_fresh(
         self,
@@ -450,49 +453,151 @@ class PriceCacheService:
         *,
         required_as_of_date: date | None = None,
         minimum_rows: int = 50,
+        since: date | None = None,
     ) -> Dict[str, Optional[pd.DataFrame]]:
         """
         Get fresh-enough cached price data for multiple symbols without Yahoo fetches.
 
-        Symbols with stale or missing database rows return None so callers can
+        Symbols with stale or missing cached rows return None so callers can
         distinguish safe cached-only reads from symbols that still lack current
         technical input data. ``minimum_rows`` lets formula-specific consumers
-        admit shorter but structurally valid histories.
+        admit shorter but structurally valid histories. ``since`` replaces the
+        period's first date.
+
+        A warm Redis frame that covers the window, has every database column
+        and is fresh by date is served without a database read; everything
+        else reads the database. Either way the frame must hold
+        ``required_as_of_date`` and pass the market-calendar and fetch-metadata
+        (intraday) freshness checks.
         """
-        results = self._get_many_from_database(
-            symbols,
-            period,
-            minimum_rows=minimum_rows,
+        start_date = since or datetime.now().date() - timedelta(days=_period_days(period))
+        minimum_rows = max(1, int(minimum_rows))
+        calendar_markets = self._calendar_markets(list(symbols))
+        redis_frames, meta_by_symbol = self._recent_frames_and_metadata(
+            symbols, calendar_markets, start_date=start_date, minimum_rows=minimum_rows
         )
-        fresh_results: Dict[str, Optional[pd.DataFrame]] = {}
-        calendar_markets = self._calendar_markets(list(results))
 
-        # Date checks first; only survivors need their fetch metadata.
-        candidates = {
-            symbol: calendar_markets[symbol]
-            for symbol, (data, last_date) in results.items()
-            if data is not None
-            and not data.empty
-            and (
-                required_as_of_date is not None
-                or self._is_data_fresh(last_date, market=calendar_markets[symbol])
+        def fresh_by_date(symbol: str, data: Optional[pd.DataFrame], last_date: Optional[date]) -> bool:
+            return (
+                data is not None
+                and not data.empty
+                and (
+                    required_as_of_date is not None
+                    or self._is_data_fresh(last_date, market=calendar_markets[symbol])
+                )
+                and self._contains_required_as_of_date(data, required_as_of_date)
             )
-            and self._contains_required_as_of_date(data, required_as_of_date)
+
+        results = {
+            symbol: frame
+            for symbol, frame in redis_frames.items()
+            if fresh_by_date(symbol, *frame)
         }
-        meta_by_symbol = self._fetch_metadata_many(
-            list(candidates), market_by_symbol=candidates
+        database_symbols = [symbol for symbol in symbols if symbol not in results]
+        results.update(
+            self._get_many_from_database(
+                database_symbols, period, since=since, minimum_rows=minimum_rows
+            )
         )
+        return {
+            symbol: (
+                results[symbol][0]
+                if fresh_by_date(symbol, *results[symbol])
+                and not self._is_fetch_metadata_stale(
+                    meta_by_symbol.get(symbol), market=calendar_markets[symbol]
+                )
+                else None
+            )
+            for symbol in results
+        }
 
-        for symbol, (data, _last_date) in results.items():
-            calendar_market = candidates.get(symbol)
-            if calendar_market is not None and not self._is_fetch_metadata_stale(
-                meta_by_symbol.get(symbol), market=calendar_market
-            ):
-                fresh_results[symbol] = data
-            else:
-                fresh_results[symbol] = None
+    def _recent_frames_and_metadata(
+        self,
+        symbols: list[str],
+        calendar_markets: Mapping[str, str | None],
+        *,
+        start_date: date,
+        minimum_rows: int,
+    ) -> tuple[
+        Dict[str, tuple[pd.DataFrame, date]],
+        Dict[str, Optional[Dict]],
+    ]:
+        """Read each symbol's recent frame and fetch metadata in one pipeline per chunk.
 
-        return fresh_results
+        A frame is returned, cut to start at ``start_date``, only when it was
+        cut from a window reaching back that far, carries every column a
+        database read returns, and keeps ``minimum_rows`` rows. A Redis error
+        reads as no frame and no metadata, as a failed metadata read always did.
+        """
+        if not self._redis_client or not symbols:
+            return {}, {}
+        client = get_bulk_redis_client() or self._redis_client
+        window_days = (datetime.now().date() - start_date).days
+        frames: Dict[str, tuple[pd.DataFrame, date]] = {}
+        meta_by_symbol: Dict[str, Optional[Dict]] = {}
+        for chunk in self._pipeline_chunks(symbols):
+            key_counts: list[int] = []
+            try:
+                pipeline = client.pipeline()
+                for symbol in chunk:
+                    keys = (
+                        self._redis_recent_key(symbol),
+                        self._redis_fetch_meta_key(symbol),
+                        *self._legacy_fetch_meta_keys(symbol, calendar_markets.get(symbol)),
+                    )
+                    key_counts.append(len(keys))
+                    for key in keys:
+                        pipeline.get(key)
+                raw_results = pipeline.execute(raise_on_error=False)
+            except Exception as exc:
+                logger.error("Error batch-reading recent frames: %s", exc, exc_info=True)
+                continue
+            offset = 0
+            for symbol, count in zip(chunk, key_counts):
+                sym_raws = raw_results[offset:offset + count]
+                offset += count
+                meta_by_symbol[symbol] = self._fetch_metadata_from_raws(sym_raws[1:])
+                frame = self._recent_frame_since(
+                    sym_raws[0], start_date, window_days=window_days, minimum_rows=minimum_rows
+                )
+                if frame is not None:
+                    frames[symbol] = (frame, frame.index[-1].date())
+        return frames, meta_by_symbol
+
+    @staticmethod
+    def _recent_frame_since(
+        raw: Any,
+        start_date: date,
+        *,
+        window_days: int,
+        minimum_rows: int,
+    ) -> Optional[pd.DataFrame]:
+        if not raw or isinstance(raw, Exception):
+            return None
+        try:
+            frame = normalize_price_frame(decode_frame(raw))
+        except ValueError:  # a malformed payload is a miss
+            return None
+        if (
+            frame is None
+            or not set(STOCK_PRICE_FRAME_COLUMNS) <= set(frame.columns)
+            or frame.attrs.get(_COVERAGE_ATTR, DEFAULT_PERIOD_DAYS) < window_days
+        ):
+            return None
+        start = frame.index.searchsorted(pd.Timestamp(start_date, tz=frame.index.tz))
+        frame = frame.iloc[start:] if start else frame
+        return frame if len(frame) >= minimum_rows else None
+
+    def _fetch_metadata_from_raws(self, raws: list) -> Optional[Dict]:
+        """The canonical metadata, else the latest of the legacy (pre-cutover) keys."""
+        canonical = self._parse_fetch_metadata(raws[0]) if raws else None
+        if canonical is not None:
+            return canonical
+        return latest_fetch_metadata([
+            parsed
+            for raw in raws[1:]
+            if isinstance((parsed := self._parse_fetch_metadata(raw)), dict)
+        ])
 
     def _fetch_metadata_many(
         self,
@@ -530,18 +635,10 @@ class PriceCacheService:
                 continue
             offset = 0
             for symbol, count in zip(chunk, key_counts):
-                sym_raws = raw_results[offset:offset + count]
+                meta_by_symbol[symbol] = self._fetch_metadata_from_raws(
+                    raw_results[offset:offset + count]
+                )
                 offset += count
-                canonical = self._parse_fetch_metadata(sym_raws[0]) if sym_raws else None
-                if canonical is not None:
-                    meta_by_symbol[symbol] = canonical
-                else:
-                    legacy_metas = [
-                        parsed
-                        for raw in sym_raws[1:]
-                        if isinstance((parsed := self._parse_fetch_metadata(raw)), dict)
-                    ]
-                    meta_by_symbol[symbol] = latest_fetch_metadata(legacy_metas)
         return meta_by_symbol
 
     @staticmethod
@@ -2941,18 +3038,7 @@ class PriceCacheService:
                     raw_data = sym_raws[0] if sym_raws else None
                     if isinstance(raw_data, Exception):
                         raw_data = None  # per-key error: treat as a cache miss
-                    canonical_meta = (
-                        self._parse_fetch_metadata(sym_raws[1]) if len(sym_raws) > 1 else None
-                    )
-                    if canonical_meta is not None:
-                        meta = canonical_meta
-                    else:
-                        legacy_metas = [
-                            parsed
-                            for raw in sym_raws[2:]
-                            if isinstance((parsed := self._parse_fetch_metadata(raw)), dict)
-                        ]
-                        meta = latest_fetch_metadata(legacy_metas)
+                    meta = self._fetch_metadata_from_raws(sym_raws[1:])
                     fetch_meta_by_symbol[symbol] = meta
                     if raw_data:
                         try:

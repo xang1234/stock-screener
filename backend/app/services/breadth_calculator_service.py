@@ -54,6 +54,18 @@ from .price_cache_service import PriceCacheService
 
 logger = logging.getLogger(__name__)
 DEFAULT_BREADTH_EXECUTION_POLICY = DerivedDataExecutionPolicy.provider_allowed()
+# Calendar days read before the warm-up start, so most listings with a few
+# missing sessions still hold the full warm-up without a second read.
+_SINCE_SLACK_DAYS = 30
+
+
+def _sessions_through(history: pd.DataFrame, day: pd.Timestamp | None) -> int:
+    if day is None:
+        return len(history)
+    index = pd.DatetimeIndex(history.index)
+    if index.tz is not None:
+        index = index.tz_localize(None)
+    return int((index.normalize() <= day).sum())
 
 
 class BreadthCalculatorService:
@@ -134,6 +146,13 @@ class BreadthCalculatorService:
             if symbols
             else "2y"
         )
+        # Read only the warm-up window (with slack for missing sessions);
+        # _load_price_data_for_batch re-reads any symbol it leaves short.
+        since = (
+            self._warmup_start((calculation_date,)) - timedelta(days=_SINCE_SLACK_DAYS)
+            if symbols
+            else None
+        )
 
         accumulator = self.engine.accumulator(
             market=self.market,
@@ -150,6 +169,8 @@ class BreadthCalculatorService:
                 cache_only=policy.cache_only,
                 required_as_of_date=(calculation_date if policy.cache_only else None),
                 period=history_period,
+                since=since,
+                warmup_through=calculation_date,
             )
             price_coverage.record_batch(batch_symbols, cache_misses)
             usable: dict[str, pd.DataFrame] = {}
@@ -231,6 +252,15 @@ class BreadthCalculatorService:
     ) -> str:
         if not calculation_dates:
             return "2y"
+        required_calendar_days = (cache_anchor_date - self._warmup_start(calculation_dates)).days
+        if required_calendar_days <= 730:
+            return "2y"
+        if required_calendar_days <= 1825:
+            return "5y"
+        return "max"
+
+    def _warmup_start(self, calculation_dates: tuple[date, ...]) -> date:
+        """The session ``BREADTH_FEATURE_WARMUP_SESSIONS`` before the first date's session."""
         from ..wiring.bootstrap import get_market_calendar_service
 
         calendar = get_market_calendar_service()
@@ -252,17 +282,11 @@ class BreadthCalculatorService:
                     f"{anchor_date.isoformat()}"
                 )
             anchor_date = sessions[-1]
-        warmup_start = calendar.session_anchors(
+        return calendar.session_anchors(
             self.market,
             anchor_date,
             offsets=(BREADTH_FEATURE_WARMUP_SESSIONS,),
         )[BREADTH_FEATURE_WARMUP_SESSIONS]
-        required_calendar_days = (cache_anchor_date - warmup_start).days
-        if required_calendar_days <= 730:
-            return "2y"
-        if required_calendar_days <= 1825:
-            return "5y"
-        return "max"
 
     @staticmethod
     def _prices_for_feature_window(
@@ -460,8 +484,16 @@ class BreadthCalculatorService:
         *,
         required_as_of_date: date | None = None,
         period: str = "2y",
+        since: date | None = None,
+        warmup_through: date | None = None,
     ) -> tuple[dict[str, pd.DataFrame | None], list[str]]:
-        """Load batch price histories once, with optional cache misses fetched a single time."""
+        """Load batch price histories once, with optional cache misses fetched a single time.
+
+        With ``since``, a symbol that comes back without a frame or with no
+        more than the warm-up sessions through ``warmup_through`` (a listing
+        with missing sessions) is read again over the whole ``period``, so its
+        feature window is the one the full read gives.
+        """
         cache_kwargs = {"period": period}
         if required_as_of_date is not None:
             cache_kwargs["required_as_of_date"] = required_as_of_date
@@ -470,7 +502,20 @@ class BreadthCalculatorService:
         price_data_by_symbol = self.price_cache.get_many_cached_only_fresh(
             batch_symbols,
             **cache_kwargs,
+            **({"since": since} if since is not None else {}),
         )
+        if since is not None:
+            through = pd.Timestamp(warmup_through) if warmup_through is not None else None
+            short = [
+                symbol
+                for symbol in batch_symbols
+                if (history := price_data_by_symbol.get(symbol)) is None
+                or _sessions_through(history, through) <= BREADTH_FEATURE_WARMUP_SESSIONS
+            ]
+            if short:
+                price_data_by_symbol.update(
+                    self.price_cache.get_many_cached_only_fresh(short, **cache_kwargs)
+                )
         cache_miss_symbols: list[str] = []
 
         if cache_only:
