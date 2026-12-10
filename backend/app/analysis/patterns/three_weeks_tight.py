@@ -96,11 +96,14 @@ class ThreeWeeksTightDetector(PatternDetector):
                 warnings=warnings,
             )
 
+        dates = weekly.index
+        closes = weekly["Close"].to_numpy(dtype=float)
+        last_close = float(closes[-1])
         candidates: list[PatternCandidateModel] = []
         for run_rank, run in enumerate(runs[:_MAX_CANDIDATES], start=1):
-            pivot_date = weekly.index[run.pivot_idx].date().isoformat()
-            run_slice = weekly.iloc[run.start_idx : run.end_idx + 1]
-            median_close = float(run_slice["Close"].median())
+            pivot_date = dates[run.pivot_idx].date().isoformat()
+            # Series.median of NaN-free closes is np.median of the same values.
+            median_close = float(np.median(closes[run.start_idx : run.end_idx + 1]))
             confidence = min(
                 0.95,
                 max(
@@ -138,8 +141,7 @@ class ThreeWeeksTightDetector(PatternDetector):
                     pivot_type="tight_area_high",
                     pivot_date=pivot_date,
                     distance_to_pivot_pct=(
-                        ((run.pivot_price - float(weekly["Close"].iat[-1]))
-                         / max(float(weekly["Close"].iat[-1]), 1e-9))
+                        ((run.pivot_price - last_close) / max(last_close, 1e-9))
                         * 100.0
                     ),
                     quality_score=quality_score,
@@ -159,12 +161,8 @@ class ThreeWeeksTightDetector(PatternDetector):
                             if run.vol_vs_10w is not None
                             else None
                         ),
-                        "run_start_date": weekly.index[run.start_idx]
-                        .date()
-                        .isoformat(),
-                        "run_end_date": weekly.index[run.end_idx]
-                        .date()
-                        .isoformat(),
+                        "run_start_date": dates[run.start_idx].date().isoformat(),
+                        "run_end_date": dates[run.end_idx].date().isoformat(),
                         "median_close": round(median_close, 6),
                         "recency_weeks": run.recency_weeks,
                     },
@@ -252,14 +250,15 @@ def _find_tight_runs(
     ``tests/unit/test_three_weeks_tight_detector_equivalence.py``, where it pins this
     one's output.
     """
-    close_arr = weekly["Close"].to_numpy(dtype=float)
-    high_arr = weekly["High"].to_numpy(dtype=float)
-    low_arr = weekly["Low"].to_numpy(dtype=float)
-    vol_arr = weekly["Volume"].to_numpy(dtype=float)
     n = len(weekly)
-
     if n == 0:
         return []
+
+    # One (4, n) array, so each window length takes one sliding view.
+    columns = np.stack(
+        [weekly[col].to_numpy(dtype=float) for col in ("Close", "High", "Low", "Volume")]
+    )
+    close_arr, high_arr, low_arr, vol_arr = columns
 
     strict_threshold = (
         parameters.three_weeks_tight_max_contraction_pct_strict
@@ -294,10 +293,9 @@ def _find_tight_runs(
         if weeks_tight > n:
             continue
 
-        close_win = sliding_window_view(close_arr, weeks_tight)
-        high_win = sliding_window_view(high_arr, weeks_tight)
-        low_win = sliding_window_view(low_arr, weeks_tight)
-        vol_win = sliding_window_view(vol_arr, weeks_tight)
+        close_win, high_win, low_win, vol_win = sliding_window_view(
+            columns, weeks_tight, axis=1
+        )
 
         median_close = np.median(close_win, axis=1)
         positive = median_close > 0.0

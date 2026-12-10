@@ -99,10 +99,11 @@ class HighTightFlagDetector(PatternDetector):
 
         candidates: list[PatternCandidateModel] = []
         failed_reasons: list[str] = []
-        close = normalized.frame["Close"]
-        high = normalized.frame["High"]
-        low = normalized.frame["Low"]
-        volume = normalized.frame["Volume"]
+        dates = normalized.frame.index
+        closes = normalized.frame["Close"].to_numpy(dtype=float)
+        highs = normalized.frame["High"].to_numpy(dtype=float)
+        lows = normalized.frame["Low"].to_numpy(dtype=float)
+        volumes = normalized.frame["Volume"].to_numpy(dtype=float)
 
         for pole_rank, window in enumerate(pole_windows, start=1):
             flag_candidate, rejected = _find_best_flag_candidate(
@@ -113,22 +114,20 @@ class HighTightFlagDetector(PatternDetector):
             if flag_candidate is None:
                 continue
 
-            start_date = close.index[window.start_idx].date().isoformat()
-            end_date = close.index[window.end_idx].date().isoformat()
-            flag_start_date = close.index[flag_candidate.start_idx].date().isoformat()
-            flag_end_date = close.index[flag_candidate.end_idx].date().isoformat()
-            start_close = float(close.iat[window.start_idx])
-            end_close = float(close.iat[window.end_idx])
+            start_date = dates[window.start_idx].date().isoformat()
+            end_date = dates[window.end_idx].date().isoformat()
+            flag_start_date = dates[flag_candidate.start_idx].date().isoformat()
+            flag_end_date = dates[flag_candidate.end_idx].date().isoformat()
+            start_close = float(closes[window.start_idx])
+            end_close = float(closes[window.end_idx])
             pole_return_pct = window.pole_return * 100.0
-            pole_interval_high = float(high.iloc[window.start_idx : window.end_idx + 1].max())
-            pole_interval_low = float(low.iloc[window.start_idx : window.end_idx + 1].min())
-            pole_volume_mean = float(
-                volume.iloc[window.start_idx : window.end_idx + 1].mean()
-            )
+            pole = slice(window.start_idx, window.end_idx + 1)
+            pole_interval_high = float(highs[pole].max())
+            pole_interval_low = float(lows[pole].min())
+            # ndarray.mean sums pairwise like Series.mean, so values match it.
+            pole_volume_mean = float(volumes[pole].mean())
             flag_volume_mean = float(
-                volume.iloc[
-                    flag_candidate.start_idx : flag_candidate.end_idx + 1
-                ].mean()
+                volumes[flag_candidate.start_idx : flag_candidate.end_idx + 1].mean()
             )
 
             recency_weight = _recency_weight(flag_candidate.recency_bars)
@@ -177,9 +176,7 @@ class HighTightFlagDetector(PatternDetector):
                     source_detector=self.name,
                     pivot_price=flag_candidate.flag_high,
                     pivot_type="flag_high",
-                    pivot_date=close.index[flag_candidate.pivot_idx]
-                    .date()
-                    .isoformat(),
+                    pivot_date=dates[flag_candidate.pivot_idx].date().isoformat(),
                     quality_score=quality_score,
                     readiness_score=readiness_score,
                     confidence=confidence,
@@ -282,7 +279,7 @@ def _find_pole_windows(frame: pd.DataFrame) -> list[_PoleCandidateWindow]:
         end_closes = closes[end_indices]
 
         valid_start = start_closes > 0.0
-        if not np.any(valid_start):
+        if not valid_start.any():
             continue
 
         pole_returns = np.full_like(end_closes, np.nan, dtype=float)
@@ -294,7 +291,7 @@ def _find_pole_windows(frame: pd.DataFrame) -> list[_PoleCandidateWindow]:
         )
         pole_returns -= 1.0
         valid = valid_start & (pole_returns >= _MIN_POLE_RETURN)
-        if not np.any(valid):
+        if not valid.any():
             continue
 
         valid_start_indices = start_indices[valid]
@@ -459,19 +456,15 @@ def _find_best_flag_candidate(
         + _recency_weights(recency_bars_values) * 0.10
     )
 
-    def _candidate_sort_key(position: int) -> tuple[float, float, int, int, int]:
-        pivot_offset = int(np.nanargmax(high_segment[: duration_bars[position]]))
-        return (
+    # Each position is its own duration, so (score, depth, duration) never ties
+    # and later recency or pivot tie-breaks could never decide.
+    best_position = min(
+        valid_positions.tolist(),
+        key=lambda position: (
             -float(scores[position]),
             float(flag_depth_pct[position]),
             int(duration_bars[position]),
-            int(recency_bars_values[position]),
-            -(start_idx + pivot_offset),
-        )
-
-    best_position = min(
-        (int(position) for position in valid_positions),
-        key=_candidate_sort_key,
+        ),
     )
     best_duration = int(duration_bars[best_position])
     pivot_idx = start_idx + int(np.nanargmax(high_segment[:best_duration]))
