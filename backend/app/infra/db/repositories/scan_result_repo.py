@@ -324,7 +324,10 @@ class SqlScanResultRepository(ScanResultRepository):
         for row in unique_rows:
             batches_by_shape.setdefault(frozenset(row), []).append(row)
         for keys, batch in batches_by_shape.items():
-            statement = insert(ScanResult)
+            # The Table, not the mapped class: an ORM bulk INSERT drops each
+            # row's None keys and splits the chunk into one statement per
+            # None pattern; Core sends it as one multi-row INSERT.
+            statement = insert(ScanResult.__table__)
             update_cols = {
                 column: statement.excluded[column]
                 for column in keys
