@@ -13,64 +13,50 @@ import { useState, useEffect, useRef, useCallback } from 'react';
  * @returns {Object} Navigation state and functions
  */
 export const useChartNavigation = (symbols, initialSymbol, isOpen) => {
-  const [currentIndex, setCurrentIndex] = useState(0);
-  const [currentSymbol, setCurrentSymbol] = useState(initialSymbol);
+  // null until the open symbol is found in the list. The symbol is derived
+  // from it, so the first open render shows initialSymbol, never symbols[0]
+  // (which used to fetch the first row's chart data on every open).
+  const [index, setIndex] = useState(null);
 
   // Keep a ref to the latest symbols array so callbacks never use stale data
   const symbolsRef = useRef(symbols);
   symbolsRef.current = symbols;
 
-  // Immediately set currentSymbol when modal opens with initialSymbol
-  // This ensures the chart can render before the symbols list loads
+  // Locate the open symbol once the list loads or changes; forget it on close.
   useEffect(() => {
-    if (isOpen && initialSymbol) {
-      setCurrentSymbol(initialSymbol);
+    if (!isOpen) {
+      setIndex(null);
+      return;
     }
-  }, [isOpen, initialSymbol]);
-
-  // Find and set the correct index once symbols list loads or changes
-  useEffect(() => {
-    if (isOpen && symbols && symbols.length > 0 && initialSymbol) {
-      const index = symbols.indexOf(initialSymbol);
-      if (index >= 0) {
-        setCurrentIndex(index);
-      }
+    const found = symbols?.length && initialSymbol ? symbols.indexOf(initialSymbol) : -1;
+    if (found >= 0) {
+      setIndex(found);
     }
   }, [symbols, initialSymbol, isOpen]);
 
-  // Update currentSymbol whenever index changes (for navigation)
-  useEffect(() => {
-    if (symbols && symbols.length > 0 && symbols[currentIndex]) {
-      setCurrentSymbol(symbols[currentIndex]);
-    }
-  }, [currentIndex, symbols]);
-
-  // Reset when modal closes
-  useEffect(() => {
-    if (!isOpen) {
-      setCurrentIndex(0);
-      setCurrentSymbol(null);
-    }
-  }, [isOpen]);
+  const currentSymbol = isOpen
+    ? (index != null && symbols?.[index]) || initialSymbol || null
+    : null;
+  const currentIndex = index ?? Math.max(0, symbols?.indexOf(currentSymbol) ?? 0);
 
   // Stable callbacks that always read from the ref
   const goNext = useCallback(() => {
     const syms = symbolsRef.current;
     if (!syms || syms.length === 0) return;
-    setCurrentIndex((prev) => (prev < syms.length - 1 ? prev + 1 : 0));
+    setIndex((prev) => ((prev ?? 0) < syms.length - 1 ? (prev ?? 0) + 1 : 0));
   }, []);
 
   const goPrevious = useCallback(() => {
     const syms = symbolsRef.current;
     if (!syms || syms.length === 0) return;
-    setCurrentIndex((prev) => (prev > 0 ? prev - 1 : syms.length - 1));
+    setIndex((prev) => ((prev ?? 0) > 0 ? prev - 1 : syms.length - 1));
   }, []);
 
-  const goToIndex = useCallback((index) => {
+  const goToIndex = useCallback((target) => {
     const syms = symbolsRef.current;
     if (!syms || syms.length === 0) return;
-    if (index >= 0 && index < syms.length) {
-      setCurrentIndex(index);
+    if (target >= 0 && target < syms.length) {
+      setIndex(target);
     }
   }, []);
 
