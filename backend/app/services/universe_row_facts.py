@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from sqlalchemy.orm import Session
 
@@ -34,23 +34,30 @@ class UniverseRowFactsResolver:
         self._session_factory = session_factory
 
     def resolve(self, symbol: str) -> UniverseRowFacts:
+        return self.resolve_many([symbol])[symbol]
+
+    def resolve_many(self, symbols: Iterable[str]) -> dict[str, UniverseRowFacts]:
+        """Facts for each symbol from one query; a symbol with no row gets empty facts."""
+        facts = dict.fromkeys(symbols, UniverseRowFacts())
+        if not facts:
+            return facts
         db = None
         try:
             db = self._session_factory()
-            row = (
-                db.query(StockUniverse.market, StockUniverse.currency)
-                .filter(StockUniverse.symbol == symbol)
-                .first()
+            rows = (
+                db.query(StockUniverse.symbol, StockUniverse.market, StockUniverse.currency)
+                .filter(StockUniverse.symbol.in_(list(facts)))
+                .all()
             )
-            if not row:
-                return UniverseRowFacts()
-            return UniverseRowFacts(
-                market=_row_text(row, 0, "market"),
-                currency=_row_text(row, 1, "currency"),
-            )
+            for row in rows:
+                facts[row[0]] = UniverseRowFacts(
+                    market=_row_text(row, 1, "market"),
+                    currency=_row_text(row, 2, "currency"),
+                )
+            return facts
         except Exception as exc:  # pragma: no cover - DB hiccup shouldn't block fetch
-            logger.warning("Universe row fact lookup failed for %s (%s)", symbol, exc)
-            return UniverseRowFacts()
+            logger.warning("Universe row fact lookup failed for %d symbols (%s)", len(facts), exc)
+            return dict.fromkeys(facts, UniverseRowFacts())
         finally:
             if db is not None:
                 db.close()

@@ -494,11 +494,13 @@ class FundamentalsCacheService:
         currency: Optional[str] = None,
         *,
         convert_fx: bool = True,
+        fallback: Optional[UniverseRowFacts] = None,
     ) -> bool:
         """Backfill derived metadata fields for older cache rows.
 
         ``convert_fx=False`` leaves the USD fields alone: a missing FX rate
-        would otherwise be fetched from a provider.
+        would otherwise be fetched from a provider. ``fallback`` is the
+        symbol's universe row facts when the caller already loaded them.
 
         Returns ``True`` when any field was backfilled.
         """
@@ -508,6 +510,7 @@ class FundamentalsCacheService:
             data,
             market=market,
             currency=currency,
+            fallback=fallback,
         )
         resolved_market = row_facts.market
         if data.get("field_completeness_score") is None:
@@ -1108,6 +1111,9 @@ class FundamentalsCacheService:
             logger.warning("Redis not available for bulk get - using database fallback")
             # Fallback: query database directly
             db_results = self._get_many_from_database(symbols)
+            row_facts = self._row_facts_resolver.resolve_many(
+                symbol for symbol, (data, _) in db_results.items() if data is not None
+            )
             cached_data = {}
             for symbol, (data, _) in db_results.items():
                 if data is not None:
@@ -1120,6 +1126,7 @@ class FundamentalsCacheService:
                         symbol,
                         data,
                         symbol_market,
+                        fallback=row_facts[symbol],
                     )
                 cached_data[symbol] = data
             return cached_data
@@ -1184,36 +1191,38 @@ class FundamentalsCacheService:
                 )
 
                 db_results = self._get_many_from_database(db_lookup_symbols)
+                db_hits = [
+                    symbol
+                    for symbol in db_lookup_symbols
+                    if db_results.get(symbol, (None, None))[0] is not None
+                    and self._is_data_fresh(db_results[symbol][1])
+                ]
+                row_facts = self._row_facts_resolver.resolve_many(db_hits)
 
-                db_hits = []
-                for symbol in db_lookup_symbols:
-                    fundamentals, last_update = db_results.get(symbol, (None, None))
+                warm = []
+                for symbol in db_hits:
+                    fundamentals = db_results[symbol][0]
+                    symbol_market = self._market_for_symbol(
+                        symbol,
+                        market=market,
+                        market_by_symbol=market_by_symbol,
+                    )
+                    if symbol in redis_needs_enrichment and cached_data.get(symbol):
+                        cached_data[symbol] = self._merge_fundamentals(
+                            cached_data[symbol], fundamentals
+                        )
+                    else:
+                        cached_data[symbol] = fundamentals
+                    self._ensure_field_availability_metadata(
+                        symbol,
+                        cached_data[symbol],
+                        symbol_market,
+                        fallback=row_facts[symbol],
+                    )
+                    warm.append((symbol, cached_data[symbol], symbol_market))
 
-                    if fundamentals is not None and self._is_data_fresh(last_update):
-                        symbol_market = self._market_for_symbol(
-                            symbol,
-                            market=market,
-                            market_by_symbol=market_by_symbol,
-                        )
-                        if symbol in redis_needs_enrichment and cached_data.get(symbol):
-                            cached_data[symbol] = self._merge_fundamentals(
-                                cached_data[symbol], fundamentals
-                            )
-                        else:
-                            cached_data[symbol] = fundamentals
-                        self._ensure_field_availability_metadata(
-                            symbol,
-                            cached_data[symbol],
-                            symbol_market,
-                        )
-                        db_hits.append(symbol)
-
-                        # Warm Redis for next time
-                        self._store_in_redis_for_market(
-                            symbol,
-                            cached_data[symbol],
-                            market=symbol_market,
-                        )
+                # Warm Redis for next time
+                self._store_many_in_redis(warm)
 
                 logger.info(
                     "Database fallback: %d hits, %d still missing",
