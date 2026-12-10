@@ -56,18 +56,20 @@ def resample_ohlcv(
     c = _resolve_column(ordered, close_col, close_col.lower())
     v = _resolve_column(ordered, volume_col, volume_col.lower())
 
-    out = (
-        ordered[[o, h, l, c, v]]
-        .resample(rule)
-        .agg({
-            o: "first",
-            h: "max",
-            l: "min",
-            c: "last",
-            v: "sum",
-        })
-        .dropna(subset=[c])
-    )
+    out = _resample_weekly_numpy(ordered, (o, h, l, c, v), rule)
+    if out is None:
+        out = (
+            ordered[[o, h, l, c, v]]
+            .resample(rule)
+            .agg({
+                o: "first",
+                h: "max",
+                l: "min",
+                c: "last",
+                v: "sum",
+            })
+            .dropna(subset=[c])
+        )
     if exclude_incomplete_last_period and has_incomplete_last_period(
         ordered.index,
         rule=rule,
@@ -76,6 +78,113 @@ def resample_ohlcv(
     ):
         out = out.iloc[:-1]
     return out
+
+
+_WEEK_ANCHORS = {
+    f"W-{day}": weekday
+    for weekday, day in enumerate(("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"))
+}
+
+
+def _resample_weekly_numpy(
+    ordered: pd.DataFrame, columns: tuple[str, str, str, str, str], rule: str
+) -> pd.DataFrame | None:
+    """``resample(rule).agg(first/max/min/last/sum).dropna(subset=[close])`` in NumPy.
+
+    Only for anchored weekly rules on a sorted, tz-naive, NaT-free index with
+    float64 prices and float64/int64 volume; None sends anything else to pandas.
+    """
+    anchor = _WEEK_ANCHORS.get(rule)
+    index = ordered.index
+    if anchor is None or len(index) == 0 or index.tz is not None or index.hasnans:
+        return None
+    if not ordered.columns.is_unique:
+        return None
+    series = [ordered[col] for col in columns]
+    if any(s.dtype != np.float64 for s in series[:4]) or series[4].dtype not in (
+        np.float64,
+        np.int64,
+    ):
+        return None
+    o, h, l, c, v = (s.to_numpy() for s in series)
+
+    # Each bar belongs to the week ending on the first anchor day on or after
+    # its date (pandas' closed="right", label="right"); 1970-01-01 is a Thursday.
+    days = index.to_numpy().astype("datetime64[D]").astype(np.int64)
+    label_days = days + (anchor - (days + 3)) % 7
+    starts = np.flatnonzero(np.r_[True, label_days[1:] != label_days[:-1]])
+
+    positions = np.arange(len(days))
+
+    def first(values: np.ndarray) -> np.ndarray:
+        valid = np.minimum.reduceat(np.where(np.isnan(values), len(values), positions), starts)
+        return np.append(values, np.nan)[valid]
+
+    def last(values: np.ndarray) -> np.ndarray:
+        valid = np.maximum.reduceat(np.where(np.isnan(values), -1, positions), starts)
+        return np.append(values, np.nan)[valid]
+
+    close = last(c)
+    keep = ~np.isnan(close)
+    week_numbers = (label_days[starts] - label_days[0]) // 7
+    labels = _weekly_labels(
+        int(label_days[0]), int(week_numbers[-1]) + 1, rule, index.unit, index.name
+    )
+    if keep.all() and len(labels) == len(starts):
+        labels = labels.copy()  # the cached index stays unshared
+    else:
+        # dropna(subset=[close]) takes the kept rows of the full weekly range;
+        # take() derives the same freq from them as that path does.
+        labels = labels.take(week_numbers[keep])
+    volume = (
+        np.add.reduceat(v, starts) if v.dtype == np.int64 else _kahan_sum_reduceat(v, starts)
+    )
+    out = pd.DataFrame(
+        {
+            columns[0]: first(o)[keep],
+            columns[1]: np.fmax.reduceat(h, starts)[keep],
+            columns[2]: np.fmin.reduceat(l, starts)[keep],
+            columns[3]: close[keep],
+            columns[4]: volume[keep],
+        },
+        index=labels,
+    )
+    out.columns.name = ordered.columns.name
+    return out
+
+
+@lru_cache(maxsize=512)
+def _weekly_labels(
+    first_day: int, periods: int, rule: str, unit: str, name
+) -> pd.DatetimeIndex:
+    """Every ``rule`` label from ``first_day`` on, as resample builds them.
+
+    A weekly date_range steps one week at a time in Python (~1ms for two
+    years), and nearly every symbol in a scan shares one range.
+    """
+    return pd.date_range(
+        pd.Timestamp(first_day, unit="D"), periods=periods, freq=rule, unit=unit, name=name
+    )
+
+
+def _kahan_sum_reduceat(values: np.ndarray, starts: np.ndarray) -> np.ndarray:
+    """NaN-skipping per-bucket sum with the Kahan compensation pandas' groupby sum uses."""
+    sizes = np.diff(np.append(starts, len(values)))
+    total = np.zeros(len(starts))
+    compensation = np.zeros(len(starts))
+    for offset in range(int(sizes.max())):
+        buckets = np.flatnonzero(sizes > offset)
+        value = values[starts[buckets] + offset]
+        present = ~np.isnan(value)
+        buckets, value = buckets[present], value[present]
+        y = value - compensation[buckets]
+        t = total[buckets] + y
+        with np.errstate(invalid="ignore"):
+            error = (t - total[buckets]) - y
+        # An infinite value leaves NaN compensation; pandas resets it to 0.
+        compensation[buckets] = np.where(np.isnan(error), 0.0, error)
+        total[buckets] = t
+    return total
 
 
 def has_incomplete_last_period(

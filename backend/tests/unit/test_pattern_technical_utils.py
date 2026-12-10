@@ -62,6 +62,119 @@ def test_resample_ohlcv_weekly_aggregates_correctly():
     assert weekly.iloc[0]["Volume"] == 600
 
 
+def _pandas_resample(frame: pd.DataFrame, rule: str) -> pd.DataFrame:
+    """The pandas pipeline resample_ohlcv must reproduce exactly."""
+    ordered = frame if frame.index.is_monotonic_increasing else frame.sort_index()
+    o, h, l, c, v = ordered.columns[:5]
+    return (
+        ordered[[o, h, l, c, v]]
+        .resample(rule)
+        .agg({o: "first", h: "max", l: "min", c: "last", v: "sum"})
+        .dropna(subset=[c])
+    )
+
+
+def _random_ohlcv(index: pd.DatetimeIndex, seed: int = 3) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    close = 40.0 + np.cumsum(rng.normal(0.05, 1.1, len(index)))
+    return pd.DataFrame(
+        {
+            "Open": close * rng.uniform(0.97, 1.03, len(index)),
+            "High": close * rng.uniform(1.0, 1.04, len(index)),
+            "Low": close * rng.uniform(0.96, 1.0, len(index)),
+            "Close": close,
+            # Fractional volumes make the per-week sum depend on summation order.
+            "Volume": rng.uniform(1e5, 5e6, len(index)) / 3.0,
+        },
+        index=index,
+    )
+
+
+def _with_nans(frame: pd.DataFrame) -> pd.DataFrame:
+    frame = frame.copy()
+    rng = np.random.default_rng(11)
+    for col in frame.columns:
+        frame.loc[rng.random(len(frame)) < 0.08, col] = np.nan
+    frame.iloc[10:15, frame.columns.get_loc("Close")] = np.nan  # a week with no close
+    frame.iloc[40:45, frame.columns.get_loc("Close")] = np.nan  # and another one
+    frame.iloc[20:25, frame.columns.get_loc("Open")] = np.nan
+    frame.iloc[30:35, frame.columns.get_loc("Volume")] = np.nan
+    frame.iloc[50, frame.columns.get_loc("Volume")] = np.inf
+    frame.iloc[60, frame.columns.get_loc("High")] = np.inf
+    return frame
+
+
+def _resample_parity_cases() -> dict[str, tuple[pd.DataFrame, str]]:
+    days = pd.bdate_range("2023-01-02", periods=380)
+    base = _random_ohlcv(days)
+    holidays = base.drop(days[[3, 17, 18, 60, 61, 62, 63, 64, 200, 251]])
+    every_other_week = base[(days.isocalendar().week.to_numpy() % 2) == 0]
+    weekend = _random_ohlcv(pd.date_range("2024-01-01", periods=120, freq="D"))
+    unsorted = pd.concat([base.iloc[200:], base.iloc[:200], base.iloc[[5, 6, 150]] * 1.01])
+    intraday = base.set_axis(days + pd.Timedelta(hours=16))
+    lowercase = base.rename(columns=str.lower).rename_axis("Date").rename_axis("Price", axis=1)
+    int_volume = base.assign(Volume=np.arange(len(base), dtype=np.int64) * 1_000)
+    seconds = base.set_axis(days.as_unit("s"))
+    pre_1970 = _random_ohlcv(pd.bdate_range("1968-06-03", periods=200))
+    return {
+        "normal": (base, "W-FRI"),
+        "holiday_gapped": (holidays, "W-FRI"),
+        "every_other_week": (every_other_week, "W-FRI"),
+        "nan_and_inf": (_with_nans(base), "W-FRI"),
+        "all_close_nan": (base.iloc[:12].assign(Close=np.nan), "W-FRI"),
+        "single_row": (base.iloc[:1], "W-FRI"),
+        "weekend_sessions": (weekend, "W-FRI"),
+        "unsorted_with_duplicates": (unsorted, "W-FRI"),
+        "intraday_timestamps": (intraday, "W-FRI"),
+        "lowercase_named_axes": (lowercase, "W-FRI"),
+        "int_volume": (int_volume, "W-FRI"),
+        "int_volume_gapped": (int_volume.drop(days[60:70]), "W-FRI"),
+        "second_unit": (seconds, "W-FRI"),
+        "pre_1970": (pre_1970, "W-FRI"),
+        "w_mon": (_with_nans(base), "W-MON"),
+        "w_sun": (weekend, "W-SUN"),
+        "tz_new_york": (base.tz_localize("America/New_York"), "W-FRI"),
+        "tz_tokyo": (holidays.tz_localize("UTC").tz_convert("Asia/Tokyo"), "W-FRI"),
+        "nullable": (base.astype("Float64"), "W-FRI"),
+        "int_prices": (_sample_ohlcv(), "W-FRI"),
+        "float32": (base.astype(np.float32), "W-FRI"),
+        "empty": (base.iloc[:0], "W-FRI"),
+        "month_end": (base, "ME"),
+    }
+
+
+@pytest.mark.parametrize("case", sorted(_resample_parity_cases()))
+def test_resample_ohlcv_matches_pandas_resample_exactly(case):
+    frame, rule = _resample_parity_cases()[case]
+
+    weekly = resample_ohlcv(frame, rule=rule)
+    expected = _pandas_resample(frame, rule)
+
+    pd.testing.assert_frame_equal(weekly, expected, check_exact=True, check_freq=True)
+    assert weekly.index.freq == expected.index.freq
+    assert weekly.columns.name == expected.columns.name
+
+
+def test_renaming_one_weekly_result_leaves_the_next_untouched():
+    frame = _random_ohlcv(pd.bdate_range("2023-01-02", periods=120))
+    first = resample_ohlcv(frame)
+    first.index.name = "renamed"
+
+    assert resample_ohlcv(frame).index.name is None
+
+
+@pytest.mark.parametrize("market", ["US", "JP"])
+def test_resample_ohlcv_excludes_incomplete_week_like_pandas(market):
+    frame = _random_ohlcv(pd.bdate_range(end=_JP_VERNAL_EQUINOX_THURSDAY, periods=60))
+
+    weekly = resample_ohlcv(frame, exclude_incomplete_last_period=True, market=market)
+    expected = _pandas_resample(frame, "W-FRI")
+    if has_incomplete_last_period(frame.index, rule="W-FRI", market=market):
+        expected = expected.iloc[:-1]
+
+    pd.testing.assert_frame_equal(weekly, expected, check_exact=True, check_freq=True)
+
+
 def _daily_bars_ending(end: str, periods: int, tz: str | None = None) -> pd.DataFrame:
     index = pd.bdate_range(end=end, periods=periods, tz=tz)
     return pd.DataFrame(
