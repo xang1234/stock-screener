@@ -199,7 +199,8 @@ def test_price_cache_invalidate_clears_the_symbol_keys_preserving_fetch_meta():
     service.invalidate_cache("0700.HK", market="HK")
 
     # Ordinary invalidation keeps fetch_meta so partial intraday bars stay detectable.
-    assert sorted(redis.deleted) == ["price:0700.HK:recent"]
+    # With no coordination Redis to version it, prior volume is deleted too.
+    assert sorted(redis.deleted) == ["price:0700.HK:prior_volume", "price:0700.HK:recent"]
 
 
 def test_price_cache_invalidate_symbols_clears_fetch_meta_when_requested():
@@ -210,6 +211,7 @@ def test_price_cache_invalidate_symbols_clears_fetch_meta_when_requested():
 
     assert sorted(redis.deleted) == [
         "price:0700.HK:fetch_meta",
+        "price:0700.HK:prior_volume",
         "price:0700.HK:recent",
         "price:HK:0700.HK:fetch_meta",
         "price:US:0700.HK:fetch_meta",
