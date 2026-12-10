@@ -703,6 +703,65 @@ def test_find_all_similar_pairs_uses_blocking_and_top_k(db_session):
     assert 0.0 <= metrics["sampled_recall"] <= 1.0
 
 
+class _NoModelEngine(_StubEmbeddingEngine):
+    def get_encoder(self):
+        return None
+
+    def encode(self, text: str):
+        self.calls += 1
+        return None
+
+    def encode_many(self, texts: list[str], batch_size: int = 32, normalize_embeddings: bool = True):
+        self.batch_calls += 1
+        return None
+
+
+def _write_statements(db_session, run):
+    from sqlalchemy import event
+
+    writes: list[str] = []
+
+    def record(conn, cursor, statement, *_args):
+        if statement.lstrip().split(" ", 1)[0].upper() in {"INSERT", "UPDATE", "DELETE"}:
+            writes.append(statement)
+
+    bind = db_session.get_bind()
+    event.listen(bind, "before_cursor_execute", record)
+    try:
+        result = run()
+    finally:
+        event.remove(bind, "before_cursor_execute", record)
+    return result, writes
+
+
+def test_stale_recompute_without_a_model_writes_nothing(db_session):
+    service = _make_service(db_session, _NoModelEngine())
+    for key in ("ai_chips", "ai_power"):
+        theme = _bare_theme(db_session, key)
+        _make_embedding(db_session, theme.id, stale=True)
+
+    result, writes = _write_statements(db_session, lambda: service.recompute_stale_embeddings(batch_size=1))
+
+    assert writes == []
+    assert (result["processed"], result["failed"], result["stale_remaining_after"]) == (0, 0, 2)
+    assert result["encoder_available"] is False
+
+
+def test_refresh_campaign_without_a_model_runs_no_pass_and_writes_nothing(db_session):
+    service = _make_service(db_session, _NoModelEngine())
+    stale = _bare_theme(db_session, "ai_chips")
+    _make_embedding(db_session, stale.id, stale=True)
+    _bare_theme(db_session, "ai_power")  # no embedding at all
+    db_session.commit()
+
+    result, writes = _write_statements(db_session, lambda: service.run_embedding_refresh_campaign(max_passes=6))
+
+    assert writes == []
+    assert (result["passes_executed"], result["passes"]) == (0, [])
+    assert result["encoder_available"] is False
+    assert result["gates"]["ready_for_merge_waves"] is False
+
+
 def test_find_all_similar_pairs_skips_an_embedding_of_the_wrong_length(db_session):
     service = _make_service(db_session, _StubEmbeddingEngine())
     first = _make_theme_with_embedding(

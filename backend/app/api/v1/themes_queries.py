@@ -61,6 +61,7 @@ from ...services.theme_merging_service import ThemeMergingService
 from ...wiring.bootstrap import get_ui_snapshot_service
 from ._etag import etag_json_response
 from .themes_common import (
+    EMBEDDINGS_ARE_COMPUTED_ON_CELERY,
     parse_csv_values,
     reject_legacy_theme_reads,
     reject_legacy_theme_writes,
@@ -812,7 +813,7 @@ def find_similar_themes(
     if similar is None:
         raise HTTPException(
             status_code=409,
-            detail="Theme has no stored embedding yet; the theme embedding refresh job computes it",
+            detail=f"Theme {theme_id} has no stored embedding yet. {EMBEDDINGS_ARE_COMPUTED_ON_CELERY}",
         )
 
     return SimilarThemesResponse(

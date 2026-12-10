@@ -663,8 +663,13 @@ class ThemeMergingService:
         batches_processed = 0
         attempted_cluster_ids: set[int] = set()
         failed_clusters: list[dict[str, object]] = []
+        # Without a model every row would fail and be pushed to the back;
+        # leave them all as they are.
+        encoder_available = self.embedding_engine.get_encoder() is not None
 
         for batch_index in range(1, bounded_max_batches + 1):
+            if not encoder_available:
+                break
             query = self.db.query(ThemeCluster).join(
                 ThemeEmbedding, ThemeEmbedding.theme_cluster_id == ThemeCluster.id
             ).filter(*base_filters)
@@ -746,6 +751,7 @@ class ThemeMergingService:
             "stale_remaining_after": stale_remaining_after,
             "has_more": stale_remaining_after > 0,
             "failed_clusters": failed_clusters[:25],
+            "encoder_available": encoder_available,
         }
 
     def _collect_embedding_freshness_metrics(self, *, pipeline: str | None = None) -> dict[str, object]:
@@ -863,7 +869,10 @@ class ThemeMergingService:
         pass_summaries: list[dict[str, object]] = []
 
         passes_executed = 0
+        encoder_available = self.embedding_engine.get_encoder() is not None
         for pass_no in range(1, bounded_max_passes + 1):
+            if not encoder_available:
+                break
             passes_executed += 1
             refresh_candidates = self._missing_or_non_stale_refresh_candidates(pipeline=pipeline)
             batch_candidates = refresh_candidates[:bounded_refresh_batch_size]
@@ -986,6 +995,7 @@ class ThemeMergingService:
             "stale_max_batches_per_pass": bounded_stale_batches,
             "max_passes": bounded_max_passes,
             "passes_executed": passes_executed,
+            "encoder_available": encoder_available,
             "initial_metrics": initial_metrics,
             "passes": pass_summaries,
             "final_metrics": final_metrics,
@@ -1155,7 +1165,6 @@ class ThemeMergingService:
                     "vector": vector,
                 })
 
-
         if len(theme_data) < 2:
             return []
 
@@ -1174,7 +1183,6 @@ class ThemeMergingService:
                     dropped,
                 )
                 by_pipeline[pipeline_key] = [row for row in rows if len(row["vector"]) == dimension]
-
 
         pair_scores: dict[tuple[int, int], dict] = {}
         similarity_cache: dict[tuple[int, int], float] = {}

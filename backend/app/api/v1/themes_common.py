@@ -19,6 +19,7 @@ from ...services.legacy_theme_write_guard import (
     mark_legacy_theme_writer,
 )
 from ...services.theme_development_preparation import economic_authority
+from ...services.theme_embedding_service import is_live_encoding_enabled
 from ...services.theme_identity_normalization import (
     UNKNOWN_THEME_KEY,
     canonical_theme_key,
@@ -30,6 +31,12 @@ logger = logging.getLogger(__name__)
 
 _VALID_THEME_PIPELINES = {"technical", "fundamental"}
 
+EMBEDDINGS_ARE_COMPUTED_ON_CELERY = (
+    "Theme embeddings are computed on Celery workers, not in the API. Queue "
+    "POST /api/v1/themes/consolidate/async; with dry_run=true it computes "
+    "embeddings and reports merge pairs without merging."
+)
+
 
 def reject_legacy_theme_writes(db: Session = Depends(get_db)) -> None:
     """Route dependency: legacy Theme writers return 409 under economic authority (#472).
@@ -40,6 +47,13 @@ def reject_legacy_theme_writes(db: Session = Depends(get_db)) -> None:
     if legacy_theme_writes_blocked(db):
         raise HTTPException(status_code=409, detail=ECONOMIC_ENDPOINT_REQUIRED)
     mark_legacy_theme_writer(db)
+
+
+def require_live_theme_encoding() -> None:
+    """Route dependency: 409 for work that encodes embeddings, which the API
+    process never does while it serves (main.lifespan)."""
+    if not is_live_encoding_enabled():
+        raise HTTPException(status_code=409, detail=EMBEDDINGS_ARE_COMPUTED_ON_CELERY)
 
 
 def reject_legacy_theme_reads(db: Session = Depends(get_db)) -> None:

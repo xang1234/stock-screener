@@ -39,7 +39,11 @@ from ...services.theme_correlation_service import ThemeCorrelationService
 from ...services.theme_discovery_service import ThemeDiscoveryService
 from ...services.theme_equivalence_service import ThemeEquivalenceService
 from ...services.theme_merging_service import ThemeMergingService
-from .themes_common import reject_legacy_theme_reads, reject_legacy_theme_writes
+from .themes_common import (
+    reject_legacy_theme_reads,
+    reject_legacy_theme_writes,
+    require_live_theme_encoding,
+)
 
 router = APIRouter()
 
@@ -114,7 +118,11 @@ def get_merge_history(
     )
 
 
-@router.post("/consolidate", response_model=ConsolidationResultResponse, dependencies=[Depends(reject_legacy_theme_writes)])
+@router.post(
+    "/consolidate",
+    response_model=ConsolidationResultResponse,
+    dependencies=[Depends(reject_legacy_theme_writes), Depends(require_live_theme_encoding)],
+)
 def run_theme_consolidation(
     dry_run: bool = Query(True, description="If true, report only without executing merges"),
     db: Session = Depends(get_db),
@@ -167,7 +175,11 @@ def get_merge_plan_dry_run(
     )
 
 
-@router.post("/embeddings/refresh-campaign", response_model=EmbeddingRefreshCampaignResponse, dependencies=[Depends(reject_legacy_theme_writes)])
+@router.post(
+    "/embeddings/refresh-campaign",
+    response_model=EmbeddingRefreshCampaignResponse,
+    dependencies=[Depends(reject_legacy_theme_writes), Depends(require_live_theme_encoding)],
+)
 def run_embedding_refresh_campaign(
     pipeline: Optional[str] = Query(None, pattern="^(technical|fundamental)$"),
     refresh_batch_size: int = Query(100, ge=1, le=1000, description="Missing/outdated refresh batch size per pass"),

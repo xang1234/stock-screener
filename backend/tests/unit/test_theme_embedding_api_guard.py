@@ -1,11 +1,17 @@
-"""Celery tasks that can load the theme embedding model drop it when they finish."""
+"""The API process compares stored theme embeddings and never computes them;
+Celery tasks that load the model drop it when they finish."""
 
 from __future__ import annotations
 
+import httpx
 import pytest
+import pytest_asyncio
 
+from app.database import get_db
+from app.main import app
 from app.models.economic_taxonomy_runtime import TaxonomyAuthority
 from app.models.theme import ThemeCluster
+from app.services import theme_embedding_service
 from app.tasks import theme_discovery_tasks
 
 
@@ -22,6 +28,58 @@ def _legacy_theme(db_session) -> ThemeCluster:
     db_session.add(theme)
     db_session.commit()
     return theme
+
+
+@pytest_asyncio.fixture
+async def client(db_session, monkeypatch):
+    from app.services import server_auth
+
+    monkeypatch.setattr(server_auth.settings, "server_auth_enabled", False)
+    app.dependency_overrides[get_db] = lambda: db_session
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+            yield c
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+@pytest.fixture
+def serving_api():
+    """Live encoding off, as main.lifespan sets it while the API serves."""
+    theme_embedding_service.set_live_encoding(False)
+    yield
+    theme_embedding_service.set_live_encoding(True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path",
+    ["/api/v1/themes/consolidate?dry_run=false", "/api/v1/themes/embeddings/refresh-campaign"],
+)
+async def test_embedding_work_routes_send_the_caller_to_celery(client, db_session, serving_api, monkeypatch, path):
+    _legacy_theme(db_session)
+    published = []
+    monkeypatch.setattr(
+        theme_discovery_tasks, "queue_themes_bootstrap_publish", lambda *args, **kwargs: published.append(args)
+    )
+
+    response = await client.post(path)
+
+    assert response.status_code == 409, response.text
+    assert "POST /api/v1/themes/consolidate/async" in response.json()["detail"]
+    assert published == []
+
+
+@pytest.mark.asyncio
+async def test_similar_for_a_theme_without_a_stored_embedding_is_409(client, db_session):
+    theme = _legacy_theme(db_session)
+
+    response = await client.post(f"/api/v1/themes/{theme.id}/similar")
+
+    assert response.status_code == 409, response.text
+    detail = response.json()["detail"]
+    assert f"Theme {theme.id} has no stored embedding yet" in detail
+    assert "POST /api/v1/themes/consolidate/async" in detail
 
 
 class _Raises:

@@ -31,6 +31,10 @@ def set_live_encoding(enabled: bool) -> None:
     _live_encoding = enabled
 
 
+def is_live_encoding_enabled() -> bool:
+    return _live_encoding
+
+
 def release_encoders() -> None:
     """Drop this process's cached models once a batch embedding job is done."""
     _ENCODER_CACHE.clear()
