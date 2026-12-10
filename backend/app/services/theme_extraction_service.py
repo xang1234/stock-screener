@@ -32,7 +32,7 @@ from ..models.theme import (
 from ..models.app_settings import AppSetting
 from .errors import ProviderQuotaServiceError, ProviderRateLimitServiceError
 from .theme_evidence_eligibility_service import legacy_eligibility_exists
-from .llm import LLMService, LLMError, LLMQuotaExceededError, LLMRateLimitError
+from . import llm as llm_api  # a from-import of LLMService would load litellm at import time
 from .llm.config import is_model_supported_for_use_case
 from .security_master_service import SecurityMasterResolver, security_master_resolver
 from . import multi_market_ticker_validator as multi_market
@@ -419,7 +419,7 @@ class ThemeExtractionService:
     def _init_client(self) -> None:
         """Initialize sanctioned LLM extraction client."""
         try:
-            self.llm = LLMService(use_case="extraction")
+            self.llm = llm_api.LLMService(use_case="extraction")
             self.provider = "litellm"
             self._min_request_interval = 0.5
             logger.info("LLMService initialized for theme extraction")
@@ -677,9 +677,9 @@ class ThemeExtractionService:
         # spend it.
         max_tokens = (
             self.HIGH_EXTRACTION_MAX_TOKENS
-            if LLMService._is_minimax_model(active_model)
-            or LLMService._is_zai_model(active_model)
-            or LLMService._is_ollama_model(active_model)
+            if llm_api.LLMService._is_minimax_model(active_model)
+            or llm_api.LLMService._is_zai_model(active_model)
+            or llm_api.LLMService._is_ollama_model(active_model)
             else self.DEFAULT_EXTRACTION_MAX_TOKENS
         )
 
@@ -694,7 +694,7 @@ class ThemeExtractionService:
                 temperature=0.2,
                 max_tokens=max_tokens,
             )
-            return LLMService.extract_content(response)
+            return llm_api.LLMService.extract_content(response)
 
         # Run async in sync context
         try:
@@ -789,9 +789,9 @@ Example themes for this pipeline: {examples_str}
                 )
             try:
                 response_text = self._try_generate_litellm(prompt)
-            except LLMQuotaExceededError as exc:
+            except llm_api.LLMQuotaExceededError as exc:
                 raise ProviderQuotaServiceError(str(exc)) from exc
-            except LLMRateLimitError as exc:
+            except llm_api.LLMRateLimitError as exc:
                 raise ProviderRateLimitServiceError(str(exc)) from exc
 
             # Extract JSON from response
@@ -872,7 +872,7 @@ Example themes for this pipeline: {examples_str}
             ThemeExtractionProviderUnavailableError,
             ProviderRateLimitServiceError,
             ProviderQuotaServiceError,
-            LLMError,
+            llm_api.LLMError,
         ) as e:
             logger.error(f"LLM extraction failed (will retry): {e}")
             raise  # Re-raise so process_batch() marks extraction_error
@@ -909,11 +909,11 @@ Example themes for this pipeline: {examples_str}
             self.last_claim_review = exc.audit or {"policy_version": POLICY_VERSION, "status": "unavailable",
                 "error_code": str(exc), "candidates": deepcopy(mentions), "decisions": []}
             cause = exc.__cause__
-            if isinstance(cause, LLMQuotaExceededError):
+            if isinstance(cause, llm_api.LLMQuotaExceededError):
                 raise ProviderQuotaServiceError(str(cause)) from cause
-            if isinstance(cause, LLMRateLimitError):
+            if isinstance(cause, llm_api.LLMRateLimitError):
                 raise ProviderRateLimitServiceError(str(cause)) from cause
-            if isinstance(cause, (LLMError, ProviderQuotaServiceError, ProviderRateLimitServiceError)):
+            if isinstance(cause, (llm_api.LLMError, ProviderQuotaServiceError, ProviderRateLimitServiceError)):
                 raise cause
             raise
 
@@ -1364,13 +1364,13 @@ Example themes for this pipeline: {examples_str}
             return "llm_response_parse_error"
         if isinstance(error, ThemeExtractionProviderUnavailableError):
             return "llm_provider_unavailable"
-        if isinstance(error, LLMQuotaExceededError):
+        if isinstance(error, llm_api.LLMQuotaExceededError):
             return "llm_provider_quota_exhausted"
         if isinstance(error, ProviderQuotaServiceError):
             return error.error_code
         if isinstance(error, ProviderRateLimitServiceError):
             return error.error_code
-        if isinstance(error, LLMError):
+        if isinstance(error, llm_api.LLMError):
             return f"llm_{name}"
         if "json" in name:
             return "json_decode_error"
@@ -1380,7 +1380,7 @@ Example themes for this pipeline: {examples_str}
         """Detect hard provider quota errors that should abort the current batch."""
         if isinstance(error, ProviderQuotaServiceError):
             return True
-        if isinstance(error, LLMQuotaExceededError):
+        if isinstance(error, llm_api.LLMQuotaExceededError):
             return True
         error_text = str(error).lower()
         quota_markers = (
@@ -1440,7 +1440,7 @@ Example themes for this pipeline: {examples_str}
             ThemeExtractionProviderUnavailableError,
             ProviderRateLimitServiceError,
             ProviderQuotaServiceError,
-            LLMError,
+            llm_api.LLMError,
             SQLAlchemyError,
             ValueError,
             TypeError,
