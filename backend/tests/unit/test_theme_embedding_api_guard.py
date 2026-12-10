@@ -136,3 +136,24 @@ def test_tasks_that_can_load_the_model_release_it_when_they_finish(db_session, m
     run_task(monkeypatch)
 
     assert released == [True]
+
+
+class _DryRunConsolidation:
+    def __init__(self, *_args, **_kwargs):
+        pass
+
+    def run_consolidation(self, dry_run):
+        detail = {"theme1": "AI Memory", "theme2": "HBM", "similarity": 0.97, "action": "auto_merge"}
+        return {
+            "embeddings_updated": 0, "pairs_found": 1, "llm_verified": 1, "auto_merged": 1,
+            "queued_for_review": 0, "errors": [], "merge_details": [detail],
+        }
+
+
+def test_async_dry_run_reports_the_pairs_the_sync_dry_run_did(db_session, monkeypatch):
+    _legacy_theme(db_session)
+    monkeypatch.setattr("app.services.theme_merging_service.ThemeMergingService", _DryRunConsolidation)
+
+    result = theme_discovery_tasks.consolidate_themes(dry_run=True)
+
+    assert [(d["theme1"], d["theme2"], d["action"]) for d in result["merge_details"]] == [("AI Memory", "HBM", "auto_merge")]

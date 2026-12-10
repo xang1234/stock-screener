@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 import app.services.theme_embedding_service as theme_embedding_service
 
@@ -159,3 +160,8 @@ def test_stored_vectors_deserialize_as_float32():
 
     assert vector.dtype == np.float32
     assert vector.tolist() == [0.25, 0.5]
+
+
+@pytest.mark.parametrize("payload", ["1", "[]", "[[0.5, 0.5]]", "[null, 1]", "[1e999, 1]", "not json"])
+def test_a_stored_vector_that_is_not_a_finite_1d_array_reads_as_missing(payload):
+    assert theme_embedding_service.ThemeEmbeddingEngine.deserialize(payload) is None

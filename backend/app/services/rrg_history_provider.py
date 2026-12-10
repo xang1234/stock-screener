@@ -75,10 +75,6 @@ class StoredGroupRankHistoryProvider:
         if not selected_dates:
             return None, {}, {}
         latest_day = selected_dates[-1]
-        snapshots = [
-            (snapshot_date, snapshots_by_date.get(snapshot_date, []))
-            for snapshot_date in selected_dates
-        ]
         # Full ranking rows for the latest date only; history needs 4 fields.
         current = self._snapshot_reader.inspect_window(
             db,
@@ -87,6 +83,12 @@ class StoredGroupRankHistoryProvider:
             dates=(latest_day,),
             include_top_symbol_names=False,
         ).snapshots.get(latest_day, [])
+        # The latest point comes from that read too, so a recalculation that
+        # commits between the two reads cannot split it from the metadata.
+        snapshots = [
+            (snapshot_date, snapshots_by_date.get(snapshot_date, []))
+            for snapshot_date in selected_dates[:-1]
+        ] + [(latest_day, current)]
         latest_date = latest_day.isoformat()
         meta = {row["industry_group"]: row for row in current}
         rows = [

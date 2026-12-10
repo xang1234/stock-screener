@@ -1456,6 +1456,7 @@ def consolidate_themes(dry_run: bool = False):
             'llm_verified': result['llm_verified'],
             'auto_merged': result['auto_merged'],
             'queued_for_review': result['queued_for_review'],
+            'merge_details': result['merge_details'],
             'errors': len(result['errors']),
             'duration_seconds': round(duration, 2),
             'timestamp': datetime.now().isoformat()

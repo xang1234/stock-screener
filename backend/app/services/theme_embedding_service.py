@@ -126,9 +126,13 @@ class ThemeEmbeddingEngine:
         if not payload:
             return None
         try:
-            return np.array(json.loads(payload), dtype=np.float32)
+            vector = np.array(json.loads(payload), dtype=np.float32)
         except Exception:
             return None
+        # Only a non-empty, finite 1-D vector can be scored; anything else reads as missing.
+        if vector.ndim != 1 or not vector.size or not np.isfinite(vector).all():
+            return None
+        return vector
 
 
 class ThemeEmbeddingRepository:

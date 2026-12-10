@@ -58,6 +58,7 @@ def _make_service(db_session, engine: _StubEmbeddingEngine) -> ThemeMergingServi
     service.embedding_engine = engine
     service.EMBEDDING_MODEL = "all-MiniLM-L6-v2"
     service.EMBEDDING_MODEL_VERSION = "embedding-v1"
+    service.EMBEDDING_DIM = 2
     return service
 
 
@@ -773,6 +774,24 @@ def test_find_all_similar_pairs_skips_an_embedding_of_the_wrong_length(db_sessio
     _make_theme_with_embedding(
         db_session, canonical_key="ai_power", name="AI Power", category="technology", vector="[1.0, 0.0, 0.0]"
     )
+
+    pairs = service.find_all_similar_pairs(threshold=0.9, pipeline="technical")
+
+    assert [(row["theme1_id"], row["theme2_id"]) for row in pairs] == [(first.id, second.id)]
+
+
+def test_find_all_similar_pairs_keeps_model_length_vectors_when_most_are_another_length(db_session):
+    service = _make_service(db_session, _StubEmbeddingEngine())
+    first = _make_theme_with_embedding(
+        db_session, canonical_key="ai_chips", name="AI Chips", category="technology", vector="[1.0, 0.0]"
+    )
+    second = _make_theme_with_embedding(
+        db_session, canonical_key="ai_compute", name="AI Compute", category="technology", vector="[0.99, 0.01]"
+    )
+    for key in ("ai_power", "ai_cooling", "ai_memory"):
+        _make_theme_with_embedding(
+            db_session, canonical_key=key, name=key, category="technology", vector="[1.0, 0.0, 0.0]"
+        )
 
     pairs = service.find_all_similar_pairs(threshold=0.9, pipeline="technical")
 

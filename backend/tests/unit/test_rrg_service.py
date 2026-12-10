@@ -467,6 +467,31 @@ def test_stored_history_provider_ignores_invalid_dates_outside_repair_window():
     assert len(series["Software"]) == 13
 
 
+def test_stored_history_provider_takes_the_latest_point_from_the_metadata_read():
+    dates = _weekly_fridays(13, start=date(2025, 12, 5))
+
+    def rows(rating):
+        return [{"industry_group": "Software", "rank": 1, "avg_rs_rating": rating, "num_stocks": 10}]
+
+    class _Reader:
+        @staticmethod
+        def available_dates(*_args, **_kwargs):
+            return tuple(dates)
+
+        @staticmethod
+        def inspect_window(*_args, series_only=False, **_kwargs):
+            # A recalculation of the latest date commits between the two reads.
+            rating = 60.0 if series_only else 75.0
+            return GroupSnapshotWindowResult(snapshots={item: rows(rating) for item in dates}, errors={})
+
+    _latest, meta, series = StoredGroupRankHistoryProvider(snapshot_reader=_Reader()).get_all_groups_history(
+        object(), market="US", days=400, as_of_date=dates[-1]
+    )
+
+    assert series["Software"][-1][1] == meta["Software"]["avg_rs_rating"] == 75.0
+    assert series["Software"][-2][1] == 60.0
+
+
 def test_get_rrg_rejects_unknown_scope_at_service_boundary():
     session = _session()
 

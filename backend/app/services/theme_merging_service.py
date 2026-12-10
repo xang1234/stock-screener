@@ -1154,8 +1154,12 @@ class ThemeMergingService:
                 if pipeline and theme_pipeline != pipeline:
                     continue
                 vector = ThemeEmbeddingEngine.deserialize(emb.embedding)
-                if vector is None or vector.ndim != 1:
-                    logger.warning("Skipping unreadable embedding for theme cluster %s", emb.theme_cluster_id)
+                if vector is None or len(vector) != self.EMBEDDING_DIM:
+                    logger.warning(
+                        "Skipping embedding for theme cluster %s: unreadable or not %s long",
+                        emb.theme_cluster_id,
+                        self.EMBEDDING_DIM,
+                    )
                     continue
                 theme_data.append({
                     "id": emb.theme_cluster_id,
@@ -1171,18 +1175,6 @@ class ThemeMergingService:
         by_pipeline: dict[str, list[dict]] = {}
         for row in theme_data:
             by_pipeline.setdefault(row["pipeline"], []).append(row)
-        for pipeline_key, rows in by_pipeline.items():
-            # One model gives one length; a row of another length is corrupt.
-            dimension = Counter(len(row["vector"]) for row in rows).most_common(1)[0][0]
-            dropped = [row["id"] for row in rows if len(row["vector"]) != dimension]
-            if dropped:
-                logger.warning(
-                    "Skipping %s-pipeline embeddings not %s long for theme clusters %s",
-                    pipeline_key,
-                    dimension,
-                    dropped,
-                )
-                by_pipeline[pipeline_key] = [row for row in rows if len(row["vector"]) == dimension]
 
         pair_scores: dict[tuple[int, int], dict] = {}
         similarity_cache: dict[tuple[int, int], float] = {}
