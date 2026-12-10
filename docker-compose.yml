@@ -124,9 +124,10 @@ services:
   # Rebuildable cache (CACHE_REDIS_DB): price frames, fundamentals and other
   # payloads with a TTL. It persists nothing and, at maxmemory, evicts only
   # keys with a TTL, so cache growth never reaches the AOF broker above and
-  # TTL-less metadata (group cache epochs) stays. A cold start refills from
-  # PostgreSQL. Locks, leases, rate budgets, the worker roster and partial-bar
-  # markers stay on the broker Redis (redis_pool.get_coordination_redis_client).
+  # TTL-less telemetry counters stay. A cold start refills from
+  # PostgreSQL. Locks, leases, rate budgets, the worker roster, partial-bar
+  # markers and group cache epochs stay on the broker Redis
+  # (redis_pool.get_coordination_redis_client).
   redis-cache:
     image: redis:7-alpine
     command:

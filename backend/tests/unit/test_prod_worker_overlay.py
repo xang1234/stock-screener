@@ -207,7 +207,7 @@ def test_cache_redis_persists_nothing_and_evicts_before_its_prod_limit():
     command = BASE["services"]["redis-cache"]["command"]
     flags = dict(zip(command[1::2], command[2::2]))
     assert flags["--save"] == "" and flags["--appendonly"] == "no"
-    # Only keys with a TTL are evicted, so TTL-less metadata (group cache epochs) stays.
+    # Only keys with a TTL are evicted, so TTL-less telemetry counters stay.
     assert flags["--maxmemory-policy"] == "volatile-lru"
     maxmemory = re.fullmatch(r"\$\{REDIS_CACHE_MAXMEMORY:-(\w+)\}", flags["--maxmemory"]).group(1)
     limit = PROD["services"]["redis-cache"]["deploy"]["resources"]["limits"]["memory"]
