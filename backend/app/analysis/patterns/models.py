@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from datetime import date, datetime
 from typing import Any, Literal, Mapping, Sequence, TypedDict, cast
 
@@ -662,6 +663,9 @@ SETUP_ENGINE_REQUIRED_KEYS: tuple[str, ...] = (
 )
 
 
+# Payload validation checks the same few hundred keys and dates for every
+# candidate of every symbol, so the answers are cached.
+@lru_cache(maxsize=4096)
 def is_snake_case(name: str) -> bool:
     """Return True when *name* follows snake_case."""
     return bool(_SNAKE_CASE_RE.fullmatch(name))
@@ -680,6 +684,11 @@ def normalize_iso_date(value: str | date | datetime | None) -> str | None:
     if not isinstance(value, str):
         raise ValueError(f"Date value must be str/date/datetime, got {type(value)!r}")
 
+    return _checked_iso_date(value)
+
+
+@lru_cache(maxsize=4096)
+def _checked_iso_date(value: str) -> str:
     if not _ISO_DATE_RE.fullmatch(value):
         raise ValueError("Date value must use YYYY-MM-DD format")
 

@@ -99,3 +99,22 @@ def test_report_validator_checks_confidence_consistency():
 def test_canonical_examples_are_valid():
     for payload in canonical_setup_engine_report_examples():
         assert validate_setup_engine_report_payload(payload) == []
+
+
+def test_report_validator_names_the_path_of_a_non_json_value():
+    payload = canonical_setup_engine_report_examples()[0]
+    payload["explain"]["key_levels"]["pivot_price"] = {1.0}
+
+    errors = validate_setup_engine_report_payload(payload)
+
+    assert any(err.startswith("$.explain.key_levels.pivot_price:") for err in errors)
+
+
+@pytest.mark.parametrize("pivot_date", [["2026-02-13"], {"day": 13}, "2026-02-30"])
+def test_report_validator_reports_a_bad_pivot_date_as_an_error(pivot_date):
+    payload = canonical_setup_engine_report_examples()[0]
+    payload["pivot_date"] = pivot_date
+
+    errors = validate_setup_engine_report_payload(payload)
+
+    assert any(err.startswith("pivot_date invalid:") for err in errors)
