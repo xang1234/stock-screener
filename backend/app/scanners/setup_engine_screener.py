@@ -235,10 +235,14 @@ class SetupEngineScanner(BaseStockScreener):
         pivot_price = agg_output.pivot_price
 
         # 12. Compute readiness features
+        precomputed = data.precomputed_scan_context
         readiness_features = compute_breakout_readiness_features(
             price_data,
             pivot_price=pivot_price,
             benchmark_close=spy_close,
+            rs_line_leadership=(
+                precomputed.rs_line_leadership if precomputed is not None else None
+            ),
         )
 
         # 13. Compute operational invalidation flags

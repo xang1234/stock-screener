@@ -48,7 +48,7 @@ def resample_ohlcv(
 ) -> pd.DataFrame:
     """Resample OHLCV bars using first/max/min/last/sum aggregation."""
     _require_datetime_index(df)
-    ordered = df.sort_index()
+    ordered = df if df.index.is_monotonic_increasing else df.sort_index()
 
     o = _resolve_column(ordered, open_col, open_col.lower())
     h = _resolve_column(ordered, high_col, high_col.lower())
@@ -195,16 +195,15 @@ def true_range(
     low: pd.Series,
     previous_close: pd.Series,
 ) -> pd.Series:
-    """Compute True Range from high/low and previous close."""
-    ranges = pd.concat(
-        [
-            high - low,
-            (high - previous_close).abs(),
-            (low - previous_close).abs(),
-        ],
-        axis=1,
+    """Compute True Range from high/low and previous close.
+
+    ``fmax`` skips NaN like a row-wise ``max``, so the first bar (no previous
+    close) takes ``high - low``.
+    """
+    return np.fmax(
+        np.fmax(high - low, (high - previous_close).abs()),
+        (low - previous_close).abs(),
     )
-    return ranges.max(axis=1)
 
 
 def true_range_from_ohlc(
@@ -261,6 +260,18 @@ def average_true_range(
         low_col=low_col,
         close_col=close_col,
     )
+    return atr_from_true_range(tr, period=period, method=method)
+
+
+def atr_from_true_range(
+    tr: pd.Series,
+    *,
+    period: int = 14,
+    method: Literal["wilder", "sma"] = "wilder",
+) -> pd.Series:
+    """Smooth a True Range series into ATR (Wilder EMA or simple moving average)."""
+    if period < 1:
+        raise ValueError("period must be >= 1")
     if method == "wilder":
         return tr.ewm(alpha=1 / period, adjust=False, min_periods=period).mean()
     if method == "sma":
@@ -333,15 +344,7 @@ def rolling_linear_regression(
 
     if valid_idx.size > 0:
         w = windows[valid_idx]
-        x = np.arange(window, dtype=float)
-        x_mean = x.mean()
-        x_centered = x - x_mean
-        denom = np.sum(x_centered * x_centered)
-
-        y_mean = w.mean(axis=1, keepdims=True)
-        y_centered = w - y_mean
-
-        slopes_valid = np.sum(y_centered * x_centered, axis=1) / denom
+        x, x_mean, y_mean, slopes_valid = _ols_slopes(w)
         intercepts_valid = y_mean[:, 0] - slopes_valid * x_mean
 
         y_hat = intercepts_valid[:, None] + slopes_valid[:, None] * x[None, :]
@@ -362,9 +365,52 @@ def rolling_linear_regression(
     )
 
 
+def _ols_slopes(
+    windows: np.ndarray,
+) -> tuple[np.ndarray, float, np.ndarray, np.ndarray]:
+    """OLS slope of each row of ``windows`` against x=[0..window-1].
+
+    Returns (x, x_mean, row means, slopes) so callers can derive the intercept.
+    """
+    x = np.arange(windows.shape[1], dtype=float)
+    x_mean = x.mean()
+    x_centered = x - x_mean
+    denom = np.sum(x_centered * x_centered)
+
+    y_mean = windows.mean(axis=1, keepdims=True)
+    y_centered = windows - y_mean
+    return x, x_mean, y_mean, np.sum(y_centered * x_centered, axis=1) / denom
+
+
+def _last_full_window_end(values: np.ndarray, window: int) -> int | None:
+    """End (exclusive) of the newest run of ``window`` non-NaN values, or None."""
+    end = len(values)
+    for nan_at in np.flatnonzero(np.isnan(values))[::-1]:
+        if end - nan_at - 1 >= window:
+            break
+        end = int(nan_at)
+    return end if end >= window else None
+
+
 def rolling_slope(series: pd.Series, *, window: int) -> pd.Series:
     """Convenience wrapper: rolling regression slope only."""
     return rolling_linear_regression(series, window=window)["slope"]
+
+
+def last_ols_slope(series: pd.Series, *, window: int) -> float | None:
+    """Last non-NaN value of ``rolling_slope(series, window)``, fitting one window."""
+    if window < 2:
+        raise ValueError("window must be >= 2")
+    values = series.to_numpy(dtype=float)
+    end = _last_full_window_end(values, window)
+    if end is None:
+        return None
+    slope = _ols_slopes(values[end - window : end][None, :])[3][0]
+    if np.isnan(slope):
+        # Only infinite inputs make a NaN-free window's slope NaN; scan them all.
+        valid = rolling_slope(series, window=window).dropna()
+        return None if valid.empty else float(valid.iloc[-1])
+    return float(slope)
 
 
 def rolling_percentile_rank(series: pd.Series, *, window: int) -> pd.Series:
@@ -388,6 +434,18 @@ def rolling_percentile_rank(series: pd.Series, *, window: int) -> pd.Series:
         out[valid_idx + window - 1] = rank_pct
 
     return pd.Series(out, index=series.index, name=series.name)
+
+
+def last_percentile_rank(series: pd.Series, *, window: int) -> float | None:
+    """Last non-NaN value of ``rolling_percentile_rank(series, window)``."""
+    if window < 1:
+        raise ValueError("window must be >= 1")
+    values = series.to_numpy(dtype=float)
+    end = _last_full_window_end(values, window)
+    if end is None:
+        return None
+    tail = values[end - window : end]
+    return float((tail <= tail[-1]).sum() / float(window) * 100.0)
 
 
 _NEW_HIGH_EPS = 1e-12
