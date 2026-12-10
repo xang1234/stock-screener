@@ -15,6 +15,7 @@ import weakref
 from dataclasses import dataclass
 from typing import Any, Literal, Mapping, Sequence
 
+import numpy as np
 import pandas as pd
 
 
@@ -43,8 +44,9 @@ class NormalizedOHLCV:
 
 
 # Frames produced by normalize_ohlcv_frame, keyed by id(), with their shape,
-# column/index identity, and normalization warnings. Re-checking those cheap
-# invariants guards against callers mutating a normalized frame in place.
+# column/index identity, required-column dtypes, and normalization warnings.
+# Re-checking those cheap invariants guards against callers mutating a
+# normalized frame in place.
 _NORMALIZED_FRAMES: dict[
     int,
     tuple[
@@ -76,7 +78,7 @@ def _remember_normalized(
         len(frame),
         tuple(frame.columns),
         id(frame.index),
-        tuple(frame.dtypes),
+        tuple(frame[col].dtype for col in required),
     )
 
 
@@ -91,12 +93,14 @@ def _recall_warnings(
         or len(frame) != entry[3]
         or tuple(frame.columns) != entry[4]
         or id(frame.index) != entry[5]
-        or tuple(frame.dtypes) != entry[6]
     ):
         return None
-    # In-place edits can add NaN, so rescan; on the raw arrays this is cheap.
-    if any(pd.isna(frame[col].to_numpy()).any() for col in required):
-        return None
+    # In-place edits can retype a required column or add NaN to it, so recheck
+    # both; the other columns pass through normalization untouched.
+    for col, dtype in zip(required, entry[6]):
+        column = frame[col]
+        if column.dtype != dtype or pd.isna(column.to_numpy()).any():
+            return None
     return entry[2]
 
 
@@ -218,7 +222,10 @@ def normalize_ohlcv_frame(
         if not pd.api.types.is_numeric_dtype(df[col]):
             df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    nan_rows = int(df[list(required)].isna().any(axis=1).sum())
+    nan_mask = np.zeros(len(df), dtype=bool)
+    for col in required:
+        nan_mask |= pd.isna(df[col].to_numpy())
+    nan_rows = int(nan_mask.sum())
     if nan_rows > 0:
         df = df.dropna(subset=list(required))
         warnings.append(f"nan_rows_dropped:{nan_rows}")

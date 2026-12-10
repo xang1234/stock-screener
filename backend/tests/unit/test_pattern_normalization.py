@@ -186,6 +186,12 @@ def test_normalize_ohlcv_frame_revalidates_after_in_place_mutation():
     assert len(after_nan.frame) == len(frame) - 1
     assert "nan_rows_dropped:1" in after_nan.warnings
 
+    # Retype a required column in place: must coerce it back to numbers.
+    after_nan.frame["Open"] = after_nan.frame["Open"].astype(str)
+    after_retype = normalize_ohlcv_frame(after_nan.frame, timeframe="daily", min_bars=30)
+    assert after_retype.frame is not after_nan.frame
+    assert after_retype.frame["Open"].dtype == np.float64
+
     # Drop a required column in place: must fail validation instead of returning stale ok.
     del after_nan.frame["Volume"]
     after_drop = normalize_ohlcv_frame(after_nan.frame, timeframe="daily", min_bars=30)
