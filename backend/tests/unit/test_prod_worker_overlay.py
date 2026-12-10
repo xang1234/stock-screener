@@ -95,7 +95,7 @@ def test_probe_reads_the_heartbeat_the_worker_writes(monkeypatch, capsys):
     from app.services import operations_job_service
 
     store = _Redis()
-    monkeypatch.setattr(operations_job_service, "get_redis_client", lambda: store)
+    monkeypatch.setattr(operations_job_service, "get_coordination_redis_client", lambda: store)
     spec = importlib.util.spec_from_file_location("worker_healthcheck", PROBE)
     probe = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(probe)
@@ -127,7 +127,9 @@ def test_probe_reads_the_heartbeat_the_worker_writes(monkeypatch, capsys):
     assert "connection refused" in capsys.readouterr().err
 
 
-def test_probe_reads_the_cache_redis_the_heartbeat_goes_to(monkeypatch):
+def test_probe_reads_the_broker_redis_even_with_a_cache_redis(monkeypatch):
+    """The roster lives on the persistent broker Redis (get_coordination_redis_client),
+    so worker health never depends on the evicting, non-persistent cache Redis."""
     spec = importlib.util.spec_from_file_location("worker_healthcheck", PROBE)
     probe = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(probe)
@@ -149,7 +151,7 @@ def test_probe_reads_the_cache_redis_the_heartbeat_goes_to(monkeypatch):
     monkeypatch.setenv("REDIS_CACHE_PORT", "6380")
     probe.main()
 
-    assert connected == [("redis", 6379, 2), ("redis-cache", 6380, 2)]
+    assert connected == [("redis", 6379, 2), ("redis", 6379, 2)]
 
 
 def test_probe_imports_no_application_code():
@@ -185,21 +187,27 @@ def _app_services() -> dict[str, dict]:
 
 
 def test_every_app_process_shares_one_cache_redis():
-    """Locks, heartbeats and RateBudgetPolicy keys live in the cache Redis, so a
-    process pointed elsewhere would neither see nor honour them."""
+    """A process pointed at another cache Redis would read and write its own copy."""
     services = _app_services()
     assert {"backend", "celery-general", "celery-exposure-research"} <= set(services)
+    cache_users = set()
     for name, service in services.items():
         assert service["environment"]["REDIS_CACHE_HOST"] == "${REDIS_CACHE_HOST:-redis-cache}", name
-    for name in ("backend", "celery-general", "celery-datafetch", "celery-exposure-research"):
-        assert "redis-cache" in services[name]["depends_on"], name
+        command = service.get("command", "")
+        command = " ".join(command) if isinstance(command, list) else command
+        # Beat imports no task module and never opens redis_pool.
+        if name == "backend" or " worker " in command:
+            assert "redis-cache" in service["depends_on"], name
+            cache_users.add(name)
+    assert {"backend", *_celery_workers(), "celery-exposure-research"} == cache_users
 
 
 def test_cache_redis_persists_nothing_and_evicts_before_its_prod_limit():
     command = BASE["services"]["redis-cache"]["command"]
     flags = dict(zip(command[1::2], command[2::2]))
     assert flags["--save"] == "" and flags["--appendonly"] == "no"
-    assert flags["--maxmemory-policy"] == "allkeys-lru"
+    # Only keys with a TTL are evicted, so TTL-less metadata (group cache epochs) stays.
+    assert flags["--maxmemory-policy"] == "volatile-lru"
     maxmemory = re.fullmatch(r"\$\{REDIS_CACHE_MAXMEMORY:-(\w+)\}", flags["--maxmemory"]).group(1)
     limit = PROD["services"]["redis-cache"]["deploy"]["resources"]["limits"]["memory"]
     # Reply buffers and allocator overhead sit above maxmemory.

@@ -647,6 +647,12 @@ class Settings(BaseSettings):
             ) from exc
         return v
 
+    @field_validator("redis_cache_host", "redis_cache_port", mode="before")
+    @classmethod
+    def blank_redis_cache_address_is_unset(cls, v):
+        # A blank REDIS_CACHE_PORT= would otherwise fail int parsing at startup.
+        return None if isinstance(v, str) and not v.strip() else v
+
     @field_validator("admin_principal_id")
     @classmethod
     def validate_admin_principal_id(cls, v: str) -> str:

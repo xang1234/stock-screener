@@ -771,7 +771,7 @@ def test_a_silent_worker_on_other_queues_does_not_keep_a_dead_chain_claimed(monk
     monkeypatch.setattr(
         operations_job_service.celery_app.control, "inspect", lambda **_kwargs: replies
     )
-    monkeypatch.setattr(operations_job_service, "get_redis_client", lambda: redis_client)
+    monkeypatch.setattr(operations_job_service, "get_coordination_redis_client", lambda: redis_client)
 
     assert module.renew_daily_market_pipeline_claims.run()["claims"] == {"US": "missing"}
     claims.clock += PIPELINE_CHAIN_HEARTBEAT_SECONDS

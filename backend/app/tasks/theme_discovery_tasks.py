@@ -29,7 +29,7 @@ from uuid import uuid4
 from ..celery_app import celery_app
 from ..config import settings
 from ..database import SessionLocal
-from ..services.redis_pool import get_redis_client
+from ..services.redis_pool import get_coordination_redis_client
 from ..services.runtime_preferences_service import get_runtime_bootstrap_status
 from ..services.legacy_theme_write_guard import skip_in_economic_authority
 
@@ -118,7 +118,7 @@ def _theme_metrics_work_pending(db, pipeline: str) -> bool:
 
 
 def _acquire_theme_stale_embedding_lock(task_id: str) -> tuple[object | None, str | None]:
-    client = get_redis_client()
+    client = get_coordination_redis_client()
     if client is None:
         return None, None
     token = f"{task_id}:{uuid4().hex}"

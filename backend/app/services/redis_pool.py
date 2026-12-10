@@ -4,10 +4,11 @@ Shared Redis Connection Pool for all cache services.
 Provides a singleton connection pool that all cache services share,
 reducing connection overhead and preventing connection exhaustion.
 
-Both pools serve CACHE_REDIS_DB on REDIS_CACHE_HOST/REDIS_CACHE_PORT, which
-default to the broker's REDIS_HOST/REDIS_PORT. Locks, leases, heartbeats and
-rate budgets live beside the cache, so read them through this module, never
-through REDIS_HOST.
+The cache pools serve CACHE_REDIS_DB on REDIS_CACHE_HOST/REDIS_CACHE_PORT,
+which default to the broker's REDIS_HOST/REDIS_PORT. A separate cache Redis may
+evict keys or restart empty, so locks, leases, cooldowns, rate budgets, circuit
+breakers and the worker roster go through get_coordination_redis_client(): the
+same DB on the persistent broker Redis.
 
 Benefits:
 - Single pool with max_connections limit (default: 10)
@@ -35,11 +36,12 @@ logger = logging.getLogger(__name__)
 # Module-level pool instances (singletons)
 _pool: Optional[ConnectionPool] = None
 _bulk_pool: Optional[ConnectionPool] = None
+_coordination_pool: Optional[ConnectionPool] = None
 _shared_pool_disabled_logged = False
 _bulk_pool_disabled_logged = False
 
 
-def _cache_address() -> tuple[str, int]:
+def cache_redis_address() -> tuple[str, int]:
     return (
         settings.redis_cache_host or settings.redis_host,
         settings.redis_cache_port or settings.redis_port,
@@ -95,7 +97,7 @@ def get_redis_pool() -> Optional[ConnectionPool]:
         _log_disabled_once(bulk=False)
         return None
 
-    host, port = _cache_address()
+    host, port = cache_redis_address()
     try:
         _pool = ConnectionPool(
             host=host,
@@ -145,7 +147,7 @@ def get_bulk_redis_pool() -> Optional[ConnectionPool]:
 
     try:
         bulk_timeout = getattr(settings, 'redis_bulk_socket_timeout', 30)
-        host, port = _cache_address()
+        host, port = cache_redis_address()
         _bulk_pool = ConnectionPool(
             host=host,
             port=port,
@@ -216,6 +218,46 @@ def get_redis_client() -> Optional[Redis]:
         return None
 
 
+def get_coordination_redis_client() -> Optional[Redis]:
+    """
+    Get a client for keys that fail closed or coordinate processes.
+
+    They live in CACHE_REDIS_DB on the persistent broker Redis
+    (REDIS_HOST/REDIS_PORT), never on a cache Redis that evicts or restarts
+    empty. With one Redis for both, this is get_redis_client().
+    """
+    global _coordination_pool
+
+    if cache_redis_address() == (settings.redis_host, settings.redis_port):
+        return get_redis_client()
+
+    if _coordination_pool is None:
+        if not is_redis_enabled():
+            _log_disabled_once(bulk=False)
+            return None
+        try:
+            pool = ConnectionPool(
+                host=settings.redis_host,
+                port=settings.redis_port,
+                db=settings.cache_redis_db,
+                max_connections=10,
+                socket_connect_timeout=2,
+                socket_timeout=2,
+                decode_responses=False,
+            )
+            Redis(connection_pool=pool).ping()
+        except Exception as e:
+            logger.warning(f"Failed to create Redis coordination pool: {e}")
+            return None
+        _coordination_pool = pool
+        logger.info(
+            f"Redis coordination pool initialized: "
+            f"{settings.redis_host}:{settings.redis_port}/db{settings.cache_redis_db}"
+        )
+
+    return Redis(connection_pool=_coordination_pool, decode_responses=False)
+
+
 def reset_pool() -> None:
     """
     Reset all connection pools (for testing or reconnection).
@@ -223,7 +265,8 @@ def reset_pool() -> None:
     This closes all connections in both pools and clears the singletons.
     The next call to get_redis_pool()/get_bulk_redis_pool() will create fresh pools.
     """
-    global _pool, _bulk_pool, _shared_pool_disabled_logged, _bulk_pool_disabled_logged
+    global _pool, _bulk_pool, _coordination_pool
+    global _shared_pool_disabled_logged, _bulk_pool_disabled_logged
 
     if _pool is not None:
         try:
@@ -242,6 +285,15 @@ def reset_pool() -> None:
             logger.warning(f"Error disconnecting bulk pool: {e}")
         finally:
             _bulk_pool = None
+
+    if _coordination_pool is not None:
+        try:
+            _coordination_pool.disconnect()
+            logger.info("Redis coordination pool disconnected")
+        except Exception as e:
+            logger.warning(f"Error disconnecting coordination pool: {e}")
+        finally:
+            _coordination_pool = None
 
     _shared_pool_disabled_logged = False
     _bulk_pool_disabled_logged = False

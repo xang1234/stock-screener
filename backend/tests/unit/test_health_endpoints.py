@@ -35,6 +35,7 @@ class TestReadyz:
         mock_engine = MagicMock()
         mock_engine.connect.return_value = mock_conn
         with patch("app.main.get_redis_client", return_value=mock_redis), \
+             patch("app.main.get_coordination_redis_client", return_value=mock_redis), \
              patch("app.main.engine", mock_engine), \
              patch("app.main.table_exists", return_value=True):
             response = await client.get("/readyz")
@@ -43,10 +44,36 @@ class TestReadyz:
             assert data["status"] == "ok"
             assert data["checks"]["database"] == "ok"
             assert data["checks"]["redis"] == "ok"
+            assert data["checks"]["redis_cache"] == "ok"
+
+    @pytest.mark.parametrize("down", ["redis", "redis_cache"])
+    async def test_degraded_when_either_redis_is_down(self, client, down):
+        """The broker Redis (locks, roster) and the cache Redis are probed apart,
+        so neither outage hides behind the other."""
+        up = MagicMock()
+        up.ping.return_value = True
+        mock_conn = MagicMock()
+        mock_conn.__enter__ = MagicMock(return_value=mock_conn)
+        mock_conn.__exit__ = MagicMock(return_value=False)
+        mock_engine = MagicMock()
+        mock_engine.connect.return_value = mock_conn
+        clients = {"redis": up, "redis_cache": up, down: None}
+        with patch("app.main.get_coordination_redis_client", return_value=clients["redis"]), \
+             patch("app.main.get_redis_client", return_value=clients["redis_cache"]), \
+             patch("app.main.engine", mock_engine), \
+             patch("app.main.table_exists", return_value=True):
+            response = await client.get("/readyz")
+            assert response.status_code == 200
+            data = response.json()
+            assert data["status"] == "degraded"
+            assert data["checks"][down] == "warning: unavailable"
+            other = ({"redis", "redis_cache"} - {down}).pop()
+            assert data["checks"][other] == "ok"
 
     async def test_degraded_when_redis_unavailable(self, client):
         """Redis is a soft dependency — unavailable Redis degrades but doesn't fail."""
-        with patch("app.main.get_redis_client", return_value=None):
+        with patch("app.main.get_redis_client", return_value=None), \
+             patch("app.main.get_coordination_redis_client", return_value=None):
             response = await client.get("/readyz")
             assert response.status_code == 200
             data = response.json()
@@ -57,7 +84,8 @@ class TestReadyz:
         """Redis connection error results in degraded (200), not unhealthy (503)."""
         mock_client = MagicMock()
         mock_client.ping.side_effect = ConnectionError("refused")
-        with patch("app.main.get_redis_client", return_value=mock_client):
+        with patch("app.main.get_redis_client", return_value=mock_client), \
+             patch("app.main.get_coordination_redis_client", return_value=mock_client):
             response = await client.get("/readyz")
             assert response.status_code == 200
             data = response.json()

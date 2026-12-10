@@ -120,10 +120,12 @@ services:
       start_period: 120s
     restart: unless-stopped
 
-  # Rebuildable cache (CACHE_REDIS_DB): price frames, fundamentals, and the
-  # short-lived locks, leases and heartbeats kept beside them. It persists
-  # nothing and evicts at maxmemory, so cache growth never reaches the AOF
-  # broker above. A cold start refills from PostgreSQL.
+  # Rebuildable cache (CACHE_REDIS_DB): price frames, fundamentals and other
+  # payloads with a TTL. It persists nothing and, at maxmemory, evicts only
+  # keys with a TTL, so cache growth never reaches the AOF broker above and
+  # TTL-less metadata (group cache epochs) stays. A cold start refills from
+  # PostgreSQL. Locks, leases, rate budgets and the worker roster stay on the
+  # broker Redis (redis_pool.get_coordination_redis_client).
   redis-cache:
     image: redis:7-alpine
     command:
@@ -138,7 +140,7 @@ services:
       # counts toward the cap.
       - ${REDIS_CACHE_MAXMEMORY:-1gb}
       - --maxmemory-policy
-      - allkeys-lru
+      - volatile-lru
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s

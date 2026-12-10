@@ -25,7 +25,7 @@ from app.config import settings
 from app.models.app_settings import AppSetting
 from app.models.scan_result import Scan
 from app.services.job_backend import CeleryJobBackend
-from app.services.redis_pool import get_redis_client
+from app.services.redis_pool import get_coordination_redis_client
 from app.services.market_activity_service import (
     MARKET_ACTIVITY_KEY_PREFIX,
     RUNTIME_ACTIVITY_CATEGORY,
@@ -134,7 +134,7 @@ def run_worker_queue_heartbeat(worker: str, queues: list[str], stop: threading.E
     """Write this worker's roster entry now and every heartbeat until stop.
     A failed write is logged and retried next beat; the entry then ages out."""
     while True:
-        client = get_redis_client()
+        client = get_coordination_redis_client()
         if client is not None:
             try:
                 client.hset(
@@ -182,7 +182,7 @@ def held_task_ids(
     active_map = active or {}
     reserved_map = reserved or {}
     scheduled_map = scheduled or {}
-    client = get_redis_client()
+    client = get_coordination_redis_client()
     if client is None:
         return None
     now = _utcnow()
@@ -229,7 +229,7 @@ def clear_worker_queue_heartbeat(worker: str) -> None:
     restarted container does not look healthy before reaching worker_ready."""
     if not worker:
         return
-    client = get_redis_client()
+    client = get_coordination_redis_client()
     if client is None:
         return
     try:
@@ -939,11 +939,11 @@ class OperationsJobService:
         """Workers per queue: this poll's active_queues replies plus the
         roster, so a worker silent this poll counts by its heartbeat. None
         (unknown, which must not read as "nobody serves this queue") when no
-        worker answered active_queues, the cache Redis is unavailable, the
+        worker answered active_queues, the coordination Redis is unavailable, the
         roster is younger than one full round of heartbeats (just started, or
         flushed), or a worker answered without its queues and has no entry."""
         answered = {worker["worker"]: worker["queues"] for worker in workers if worker["worker"] in queue_repliers}
-        client = get_redis_client()
+        client = get_coordination_redis_client()
         if not answered or client is None:
             return None
         now = _utcnow()

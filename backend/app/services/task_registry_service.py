@@ -758,9 +758,9 @@ class TaskRegistryService:
 
     def _gate(self):
         if self._social_gate is None:
-            from app.services.redis_pool import get_redis_client
+            from app.services.redis_pool import get_coordination_redis_client
             from app.services.social_signal_runtime_gate import RedisSocialSignalGate
-            self._social_gate = RedisSocialSignalGate(get_redis_client())
+            self._social_gate = RedisSocialSignalGate(get_coordination_redis_client())
         return self._social_gate
 
     def _get_task(self, task_name: str):

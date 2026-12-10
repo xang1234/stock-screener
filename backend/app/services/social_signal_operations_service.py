@@ -86,8 +86,8 @@ class SocialSignalOperationsService:
         now = self.clock()
         if self.redis is None:
             try:
-                from app.services.redis_pool import get_redis_client
-                self.redis = get_redis_client()
+                from app.services.redis_pool import get_coordination_redis_client
+                self.redis = get_coordination_redis_client()
             except Exception:
                 self.redis = False
         registry = db.get(SocialSourceRegistry, 1)

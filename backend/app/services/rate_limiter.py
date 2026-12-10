@@ -99,8 +99,8 @@ class RedisRateLimiter:
         if not getattr(settings, "redis_enabled", True):
             return None
         try:
-            from .redis_pool import get_redis_client
-            client = get_redis_client()
+            from .redis_pool import get_coordination_redis_client
+            client = get_coordination_redis_client()
             if client:
                 client.ping()
                 return client

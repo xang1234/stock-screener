@@ -1054,7 +1054,7 @@ def _list_with_workers(messages_by_queue, active_queues, market_holders=None, *,
     with patch("app.services.operations_job_service.get_workload_coordination") as coordination, patch(
         "app.services.operations_job_service.get_data_fetch_lock",
         return_value=lock,
-    ), patch("app.services.operations_job_service.get_redis_client", return_value=redis_client):
+    ), patch("app.services.operations_job_service.get_coordination_redis_client", return_value=redis_client):
         coordination.return_value.get_external_fetch_holder.return_value = None
         coordination.return_value.get_market_workload_holders.return_value = market_holders or {}
         coordination.return_value.get_pipeline_chain_holders.return_value = {}
@@ -1075,7 +1075,7 @@ def _beat_once(memory, worker, queues):
 
     stop = threading.Event()
     stop.set()
-    with patch("app.services.operations_job_service.get_redis_client", return_value=memory):
+    with patch("app.services.operations_job_service.get_coordination_redis_client", return_value=memory):
         run_worker_queue_heartbeat(worker, queues, stop)
 
 
@@ -1332,7 +1332,7 @@ def _held(
     )
     with patch(
         "app.services.operations_job_service.celery_app.control.inspect", return_value=inspect
-    ), patch("app.services.operations_job_service.get_redis_client", return_value=client):
+    ), patch("app.services.operations_job_service.get_coordination_redis_client", return_value=client):
         return operations_job_service.held_task_ids(
             queues=queues, ignore_workers=ignore_workers
         )

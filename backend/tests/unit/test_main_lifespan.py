@@ -134,7 +134,7 @@ def test_missing_feature_refreshes_are_queued_once(monkeypatch, tmp_path):
     redis.set.side_effect = lambda key, value, nx, ex: (
         key not in guard_keys and not guard_keys.add(key)
     )
-    monkeypatch.setattr("app.services.redis_pool.get_redis_client", lambda: redis)
+    monkeypatch.setattr("app.services.redis_pool.get_coordination_redis_client", lambda: redis)
     cot = Mock()
     social = Mock()
     monkeypatch.setattr("app.interfaces.tasks.cot_tasks.refresh_cot", cot)
@@ -163,7 +163,7 @@ def test_failed_feature_enqueue_releases_its_guard_and_continues(monkeypatch, tm
         key not in guard_keys and not guard_keys.add(key)
     )
     redis.delete.side_effect = guard_keys.discard
-    monkeypatch.setattr("app.services.redis_pool.get_redis_client", lambda: redis)
+    monkeypatch.setattr("app.services.redis_pool.get_coordination_redis_client", lambda: redis)
     cot = Mock()
     cot.delay.side_effect = ConnectionError("broker unavailable")
     social = Mock()
@@ -193,7 +193,7 @@ def _recovery_publishers(monkeypatch, *, markets="US,HK", warmup=True, redis_up=
     )
     redis.delete.side_effect = guard_keys.discard
     monkeypatch.setattr(
-        "app.services.redis_pool.get_redis_client", lambda: redis if redis_up else None
+        "app.services.redis_pool.get_coordination_redis_client", lambda: redis if redis_up else None
     )
     reconcile = Mock()
     catch_up = Mock()
