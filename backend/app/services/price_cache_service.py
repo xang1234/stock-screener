@@ -291,9 +291,11 @@ class PriceCacheService:
             ),
             read_partial_bars=self._all_partial_bar_markers,
         )
+        # Warmup readiness says the session's prices reached PostgreSQL, so it
+        # must outlive a cache restart.
         self._warmup_store = PriceCacheWarmupStore(
             logger=logger,
-            redis_client=self._redis_client,
+            redis_client=self._coordination_redis(),
             metadata_key=WARMUP_METADATA_KEY,
             heartbeat_key=WARMUP_HEARTBEAT_KEY,
         )

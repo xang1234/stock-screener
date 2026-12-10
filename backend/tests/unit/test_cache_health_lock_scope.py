@@ -64,7 +64,11 @@ def lock(redis):
 
 
 @pytest.fixture
-def service(redis):
+def service(redis, monkeypatch):
+    from app.services import redis_pool
+
+    # The warmup store lives on the coordination Redis; here one Redis serves all.
+    monkeypatch.setattr(redis_pool, "get_coordination_redis_client", lambda: redis)
     return PriceCacheService(redis_client=redis, session_factory=lambda: None)
 
 

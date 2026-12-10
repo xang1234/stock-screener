@@ -3147,3 +3147,24 @@ def test_a_cache_redis_that_is_down_still_reads_the_bar_as_partial(
     assert reader.get_cached_only_fresh("AAPL", period="2y") is None
     reader.get_many(["AAPL"], period="2y")
     assert fetched == ["AAPL"]
+
+
+def test_a_cache_restart_after_a_completed_warmup_keeps_same_day_breadth_ready(
+    session_factory, monkeypatch
+):
+    # The record says the session's prices reached PostgreSQL, not what the cache holds.
+    from types import SimpleNamespace
+
+    from app.services import redis_pool
+    from app.services.daily_breadth_runner import _validate_same_day_cache_only_breadth
+
+    cache, broker = _DictRedis(), _BrokerRedis()
+    monkeypatch.setattr(redis_pool, "get_coordination_redis_client", lambda: broker)
+    service = _service(session_factory, _FrozenCalendar(_AFTER_CLOSE), cache)
+    service.save_warmup_metadata("completed", 10, 10, market="US")
+    cache.values.clear()  # redis-cache persists nothing
+    coverage = SimpleNamespace(
+        cache_miss_stocks=0, error_stocks=0, total_stocks_scanned=10, skipped_stocks=0
+    )
+
+    assert _validate_same_day_cache_only_breadth(service, coverage, market="US") is None
