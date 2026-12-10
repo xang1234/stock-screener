@@ -60,7 +60,11 @@ def test_every_base_worker_has_prod_limits():
 
 
 def test_prod_healthcheck_reads_the_workers_own_heartbeat():
-    assert PROD["x-worker-healthcheck"]["test"] == ["CMD", "python", "/app/scripts/worker_healthcheck.py"]
+    expected_test = [
+        "CMD-SHELL",
+        "if [ -f /app/scripts/worker_healthcheck.py ]; then exec python /app/scripts/worker_healthcheck.py; else exec celery -A app.celery_app inspect ping -d $$WORKER_NODE_NAME@$$HOSTNAME; fi",
+    ]
+    assert PROD["x-worker-healthcheck"]["test"] == expected_test
     for name, service in _celery_workers().items():
         prod = PROD["services"][name]
         assert prod["healthcheck"] == PROD["x-worker-healthcheck"], name

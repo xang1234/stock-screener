@@ -112,8 +112,8 @@ services:
         max-size: "20m"
         max-file: "3"
     healthcheck:
-      test: ["CMD", "python", "/app/scripts/worker_healthcheck.py"]
+      test: ["CMD-SHELL", "if [ -f /app/scripts/worker_healthcheck.py ]; then exec python /app/scripts/worker_healthcheck.py; else exec celery -A app.celery_app inspect ping -d $$WORKER_NODE_NAME@$$HOSTNAME; fi"]
       interval: 60s
-      timeout: 10s
+      timeout: 30s
       retries: 3
       start_period: 90s
