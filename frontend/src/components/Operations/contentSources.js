@@ -4,11 +4,13 @@ import { getContentSources } from '../../api/themes';
 const REFRESH_MS = 60000;
 
 // Same key and args as ManageSourcesModal so both read one cache entry.
-export function useContentSources({ enabled = true, isActive = true } = {}) {
+// OperationsPage polls it while Sources is shown; ThemeSourceHealth reads that
+// entry without starting a second timer.
+export function useContentSources({ enabled = true, poll = false } = {}) {
   return useQuery({
     queryKey: ['contentSources'],
     queryFn: () => getContentSources(false),
-    refetchInterval: isActive && REFRESH_MS,
+    refetchInterval: poll && REFRESH_MS,
     enabled,
   });
 }

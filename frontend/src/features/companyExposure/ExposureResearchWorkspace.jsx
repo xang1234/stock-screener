@@ -8,6 +8,7 @@ import {
   getResearchJob, getResearchJobPreview, requestExposureResearch,
   researchJobKey, researchJobRefreshMs, researchPreviewKey,
 } from '../../api/companyExposures';
+import { useRefetchWhenShown } from '../../hooks/useRefetchWhenShown';
 import ExposureResearchPanel from './ExposureResearchPanel';
 
 const isAuthError = (error) => [401, 403].includes(error?.response?.status);
@@ -47,6 +48,7 @@ export default function ExposureResearchWorkspace({ isActive = true }) {
     staleTime: PREVIEW_REFRESH_MS,
     refetchInterval: isActive && PREVIEW_REFRESH_MS,
   });
+  useRefetchWhenShown(isActive, [researchJobKey(jobId), researchPreviewKey(jobId, revisionId)]);
 
   // One idempotency key per submission: a retry after a lost response reuses
   // it (the server returns the same job); a confirmed response or changed

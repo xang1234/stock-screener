@@ -1,6 +1,9 @@
 // Only small queries a reload needs for its first paint go to localStorage.
 // Every write serializes the whole persisted set on the main thread, so bulky
 // or high-churn families (matrices, details, fundamentals, polls) refetch.
+// The groups/breadth bootstraps stay out: their queryFn seeds the page's
+// live caches, and a restored bootstrap skips it, so every live query
+// would fetch on reload instead of the one bootstrap request.
 const PERSISTED_QUERY_ROOTS = new Set([
   'appCapabilities',
   'dailySnapshot',
@@ -8,8 +11,6 @@ const PERSISTED_QUERY_ROOTS = new Set([
   'strategyProfile',
   'scanResultsQuery',
   'scanSocialSymbols',
-  'groupsBootstrap',
-  'breadthBootstrap',
   'userWatchlists',
 ]);
 

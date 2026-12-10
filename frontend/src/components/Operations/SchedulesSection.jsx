@@ -33,6 +33,7 @@ import {
 } from '@mui/material';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import { getScheduledTasks, triggerTask } from '../../api/tasks';
+import { useRefetchWhenShown } from '../../hooks/useRefetchWhenShown';
 import { useIsMobileShell } from '../Layout/shellNav';
 import InactiveMarkets from './InactiveMarkets';
 import { splitByMarket } from './activeMarkets';
@@ -616,6 +617,7 @@ export default function SchedulesSection({ activeMarkets, isActive = true }) {
       query.state.data?.tasks?.some((task) => ACTIVE_STATUSES.has(task.last_run?.status)) ? 5000 : 30000
     ),
   });
+  useRefetchWhenShown(isActive, [['scheduledTasks']]);
 
   const setPending = (taskName, isPending) => setPendingNames((current) => {
     const next = new Set(current);

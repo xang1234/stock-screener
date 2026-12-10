@@ -70,6 +70,9 @@ describe('app query persistence', () => {
     ['stockResult', 'scan-1', 'NVDA'],
     ['contentItems', { page: 1 }],
     ['scanHistory', 'US'],
+    // Restoring these would skip the queryFn that seeds the page's live caches.
+    ['groupsBootstrap', 'US'],
+    ['breadthBootstrap', 'US'],
   ])('leaves the bulky or unlisted %s family out of storage', (...queryKey) => {
     expect(shouldDehydratePersistedQuery(successfulQuery(queryKey))).toBe(false);
   });

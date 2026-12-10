@@ -14,6 +14,7 @@ import {
   retrySocialAnalysis, testSocialSource, transitionSocialSource,
   updateSocialAdminRuntime, updateSocialCompanyIdentities,
 } from '../../api/socialSignals';
+import { useRefetchWhenShown } from '../../hooks/useRefetchWhenShown';
 import { ATTEMPT_TITLES } from './socialSignalPresentation';
 
 const UNRESOLVED_PAGE_SIZE = 50;
@@ -89,6 +90,7 @@ function SocialAdminBody({ adminKey, keyGeneration, isActive }) {
       (source) => ['queued', 'running'].includes(source.test_progress)
     ) ? 5_000 : 30_000),
   });
+  useRefetchWhenShown(isActive, [['socialAdmin', 'health'], ['socialAdmin', 'sources']]);
   const analysis = useQuery({
     queryKey: ['socialAdmin', 'analysis', keyGeneration],
     queryFn: () => getSocialAnalysis(adminKey), enabled,

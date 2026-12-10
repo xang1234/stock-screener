@@ -62,6 +62,13 @@ export function PipelineProvider({ children }) {
     queryClient.invalidateQueries({ queryKey: ['failedItemsCount'] });
   }, [isCompleted, queryClient]);
 
+  // Themes polls observability only while a run is in progress, so refresh
+  // it once the run ends, failed or not.
+  const isFinished = TERMINAL_PIPELINE_STATUSES.has(data?.status);
+  useEffect(() => {
+    if (isFinished) queryClient.invalidateQueries({ queryKey: ['pipelineObservability'] });
+  }, [isFinished, queryClient]);
+
   const startPipeline = useCallback((runId) => {
     setPipelineRunId(runId || null);
     setIsMinimized(true);

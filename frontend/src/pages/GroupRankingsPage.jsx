@@ -590,7 +590,11 @@ function GroupRankingsPage() {
     queryKey: ['calculationStatus', calculationTaskId],
     queryFn: () => getCalculationStatus(calculationTaskId),
     enabled: features.tasks && !!calculationTaskId,
-    refetchInterval: 2000,
+    // Three failed reads in a row, not one network blip, end the tracking.
+    retry: 2,
+    // Stop on error: a fetch on a query with no data clears its error, so
+    // polling on would erase it before the effect below can read it.
+    refetchInterval: (query) => (query.state.status === 'error' ? false : 2000),
   });
 
   useEffect(() => {

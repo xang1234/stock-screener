@@ -588,20 +588,51 @@ describe('GroupRankingsPage', () => {
     expect(getCurrentRankings).toHaveBeenCalledWith(197, 'US', '2026-04-10');
   });
 
-  it('stops polling and frees Refresh when the calculation status cannot be read', async () => {
-    runtimeState.features = { tasks: true };
-    runtimeState.primaryMarket = 'US';
-    runtimeState.enabledMarkets = ['US'];
-    triggerCalculation.mockResolvedValue({ task_id: 'group-task-lost' });
-    getCalculationStatus.mockRejectedValue(new Error('Task not found'));
+  describe('when the calculation status cannot be read', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      runtimeState.features = { tasks: true };
+      runtimeState.primaryMarket = 'US';
+      runtimeState.enabledMarkets = ['US'];
+      triggerCalculation.mockResolvedValue({ task_id: 'group-task-1' });
+    });
 
-    renderGroupRankingsPage();
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: 'Refresh' }));
+    afterEach(() => {
+      vi.useRealTimers();
+    });
 
-    expect(await screen.findByText(/Could not read calculation status: Task not found/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
-    expect(getCalculationStatus).toHaveBeenCalledTimes(1);
+    const startCalculation = async () => {
+      renderGroupRankingsPage();
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      await user.click(await screen.findByRole('button', { name: 'Refresh' }));
+    };
+
+    it('keeps tracking through a single failed read', async () => {
+      getCalculationStatus
+        .mockRejectedValueOnce(new Error('network blip'))
+        .mockResolvedValue({ status: 'completed' });
+
+      await startCalculation();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+
+      expect(await screen.findByRole('button', { name: 'Refresh' })).toBeEnabled();
+      expect(screen.queryByText(/Could not read calculation status/)).not.toBeInTheDocument();
+    });
+
+    it('stops polling and frees Refresh after three failed reads in a row', async () => {
+      getCalculationStatus.mockRejectedValue(new Error('Task not found'));
+
+      await startCalculation();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+
+      expect(await screen.findByText(/Could not read calculation status: Task not found/)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+      expect(getCalculationStatus).toHaveBeenCalledTimes(3);
+    });
   });
 
   it('uses the live latest rankings when bootstrap publication stays stale after calculation', async () => {
