@@ -65,14 +65,17 @@ def dataframe_to_points(data: pd.DataFrame | None, days: int) -> list[dict]:
     df = df.rename(columns={date_col: "Date"})
     df["Date"] = pd.to_datetime(df["Date"]).dt.strftime("%Y-%m-%d")
 
+    columns = ("Date", "Open", "High", "Low", "Close", "Volume")
     return [
         {
-            "date": row["Date"],
-            "open": round(float(row["Open"]), 2),
-            "high": round(float(row["High"]), 2),
-            "low": round(float(row["Low"]), 2),
-            "close": round(float(row["Close"]), 2),
-            "volume": int(row["Volume"]),
+            "date": day,
+            "open": round(float(open_), 2),
+            "high": round(float(high), 2),
+            "low": round(float(low), 2),
+            "close": round(float(close), 2),
+            "volume": int(volume),
         }
-        for _, row in df.iterrows()
+        for day, open_, high, low, close, volume in zip(
+            *(df[column].tolist() for column in columns)
+        )
     ]

@@ -291,16 +291,19 @@ class StaticChartBundleExporter:
         frame = filtered.reset_index()
         frame = frame.rename(columns={frame.columns[0]: "Date"})
         frame["Date"] = frame["Date"].dt.strftime("%Y-%m-%d")
+        columns = ("Date", "Open", "High", "Low", "Close", "Volume")
         return [
             {
-                "date": row["Date"],
-                "open": round(float(row["Open"]), 2),
-                "high": round(float(row["High"]), 2),
-                "low": round(float(row["Low"]), 2),
-                "close": round(float(row["Close"]), 2),
-                "volume": int(row["Volume"]),
+                "date": day,
+                "open": round(float(open_), 2),
+                "high": round(float(high), 2),
+                "low": round(float(low), 2),
+                "close": round(float(close), 2),
+                "volume": int(volume),
             }
-            for _, row in frame.iterrows()
+            for day, open_, high, low, close, volume in zip(
+                *(frame[column].tolist() for column in columns)
+            )
         ]
 
     @staticmethod
