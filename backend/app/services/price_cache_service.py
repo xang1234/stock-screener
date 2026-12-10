@@ -167,6 +167,71 @@ def _raw_digest_or_nil(raw: Any) -> str:
     return _LUA_NIL if raw is None else _redis_value_digest(raw)
 
 
+# A volume read caches this many calendar days past the latest bound it was
+# asked for, so the entry still covers the bound as it moves on later days.
+_PRIOR_VOLUME_READ_SLACK = timedelta(days=7)
+
+
+def _volume_series(rows: list, before: date) -> Optional[pd.Series]:
+    """Volume of the ``(date, volume)`` rows dated before ``before``; None when there are none."""
+    rows = [row for row in rows if row[0] < before]
+    if not rows:
+        return None
+    # A NULL volume makes the column float, as in a period read.
+    volume = pd.to_numeric(pd.Series([row[1] for row in rows]), errors="coerce")
+    return pd.Series(
+        volume.to_numpy(),
+        index=pd.DatetimeIndex([row[0] for row in rows], name="Date"),
+        name="Volume",
+    )
+
+
+def _encode_volume_rows(rows: list, start: date, end: date) -> Optional[bytes]:
+    """Redis entry for a symbol's ``(date, volume)`` rows from ``start`` up to ``end``.
+
+    Volumes are stored as int64 with a NULL mask, so only integer volumes
+    (what the BIGINT column returns) round-trip exactly; None otherwise.
+    """
+    volumes = [row[1] for row in rows]
+    if any(value is not None and type(value) is not int for value in volumes):
+        return None
+    frame = pd.DataFrame(
+        {
+            "Volume": np.array([value or 0 for value in volumes], dtype=np.int64),
+            "Null": np.array([value is None for value in volumes], dtype=bool),
+        },
+        index=pd.DatetimeIndex([row[0] for row in rows], name="Date"),
+    )
+    frame.attrs = {"start": start, "end": end}
+    return encode_frame(frame)
+
+
+def _cached_volume_series(raw: Any, start: date, before: date) -> Optional[pd.Series]:
+    """Volume from ``start`` up to ``before`` in a Redis entry (empty when it holds no such
+    bars); None when the entry is absent, a tombstone, malformed, or does not cover that range."""
+    if not isinstance(raw, (bytes, bytearray)):
+        return None
+    try:
+        entry = decode_frame(raw)
+    except ValueError:
+        return None
+    if entry is None or not {"Volume", "Null"} <= set(entry.columns) or entry.index.tz is not None:
+        return None
+    cached_start, cached_end = entry.attrs.get("start"), entry.attrs.get("end")
+    if type(cached_start) is not date or type(cached_end) is not date:
+        return None
+    if cached_start > start or cached_end < before:
+        return None
+    # Rows are stored oldest first, one per date.
+    first, last = entry.index.searchsorted([pd.Timestamp(start), pd.Timestamp(before)])
+    volume = entry["Volume"].to_numpy()[first:last]
+    nulls = entry["Null"].to_numpy()[first:last]
+    if nulls.any():
+        volume = volume.astype("float64")
+        volume[nulls] = np.nan
+    return pd.Series(volume, index=entry.index[first:last], name="Volume")
+
+
 class PriceCacheService:
     """
     Service for caching stock price data with incremental updates.
@@ -182,6 +247,7 @@ class PriceCacheService:
     REDIS_KEY_PREFIX = "price:"
     REDIS_KEY_RECENT = "price:{symbol}:recent"
     REDIS_KEY_FETCH_META = "price:{symbol}:fetch_meta"
+    REDIS_KEY_PRIOR_VOLUME = "price:{symbol}:prior_volume"
 
     # TTL settings
     CACHE_TTL_SECONDS = 604800  # 7 days (aligned with config.cache_ttl_seconds)
@@ -327,6 +393,10 @@ class PriceCacheService:
     def _redis_fetch_meta_key(self, symbol: str) -> str:
         return self.REDIS_KEY_FETCH_META.format(symbol=str(symbol).strip().upper())
 
+    def _redis_prior_volume_key(self, symbol: str) -> str:
+        # Not normalized: the entry holds the rows an exact symbol match returned.
+        return self.REDIS_KEY_PRIOR_VOLUME.format(symbol=symbol)
+
     @staticmethod
     def _legacy_fetch_meta_keys(symbol: str, market: str | None) -> tuple[str, ...]:
         sym = str(symbol).strip().upper()
@@ -445,22 +515,72 @@ class PriceCacheService:
 
     def get_volume_before(
         self,
-        symbols: Iterable[str],
-        before: date,
+        before: Mapping[str, date],
         period: str = "5y",
     ) -> Dict[str, pd.Series]:
-        """Volume of each symbol's stored bars from the start of ``period`` up to ``before``.
+        """Volume of each symbol's stored bars from the start of ``period`` up to its ``before`` date.
 
         Lets a 2y scan frame see a longer volume history without loading the
         older OHLCV. It returns the bars a ``period`` read keeps. Symbols with
         no such bars are left out; database errors raise.
+
+        Each database read is kept in Redis (``price:{symbol}:prior_volume``)
+        for later bounds up to ``_PRIOR_VOLUME_READ_SLACK`` past it. Writes to
+        a symbol's rows replace the entry with a tombstone
+        (``retire_prior_volume``); a read-through writes back only if the key
+        still holds what it read, so a write landing mid-read wins.
         """
+        start_date = datetime.now().date() - timedelta(days=_period_days(period))
+        bounds = {symbol: bound for symbol, bound in before.items() if bound > start_date}
+        if not bounds:
+            return {}
+        volumes: Dict[str, pd.Series] = {}
+        observed = self._read_cached_volume(bounds, start_date, volumes)
+        misses = [symbol for symbol in bounds if symbol not in volumes]
+        if misses:
+            read_before = max(bounds[symbol] for symbol in misses) + _PRIOR_VOLUME_READ_SLACK
+            rows = self._read_volume_rows(misses, start_date, read_before)
+            if observed is not _UNOBSERVED:
+                self._cache_volume_rows(misses, rows, start_date, read_before, observed)
+            for symbol in misses:
+                series = _volume_series(rows.get(symbol, []), bounds[symbol])
+                if series is not None:
+                    volumes[symbol] = series
+        return {symbol: series for symbol, series in volumes.items() if len(series)}
+
+    def _read_cached_volume(
+        self, bounds: Mapping[str, date], start_date: date, volumes: Dict[str, pd.Series]
+    ) -> Any:
+        """Fill ``volumes`` with the symbols Redis covers; return the raw value read for
+        every other symbol, or ``_UNOBSERVED`` when Redis is off or the read failed."""
+        if not self._redis_client:
+            return _UNOBSERVED
+        symbols = list(bounds)
+        raws: list = []
+        try:
+            for chunk in self._pipeline_chunks(symbols):
+                pipeline = self._redis_client.pipeline(transaction=False)
+                for symbol in chunk:
+                    pipeline.get(self._redis_prior_volume_key(symbol))
+                raws.extend(pipeline.execute())
+        except Exception as exc:
+            logger.warning("Could not read cached prior volume for %d symbols: %s", len(symbols), exc)
+            return _UNOBSERVED
+        observed = {}
+        for symbol, raw in zip(symbols, raws):
+            series = _cached_volume_series(raw, start_date, bounds[symbol])
+            if series is None:
+                observed[symbol] = raw
+            else:
+                volumes[symbol] = series
+        return observed
+
+    def _read_volume_rows(
+        self, symbols: list[str], start_date: date, before: date
+    ) -> Dict[str, list]:
+        """Each symbol's ``(date, volume)`` rows from ``start_date`` up to ``before``, oldest first."""
         from sqlalchemy import func
 
-        symbols = list(symbols)
-        start_date = datetime.now().date() - timedelta(days=_period_days(period))
-        if not symbols or before <= start_date:
-            return {}
         # normalize_price_frame drops a bar whose open, high, low or close is
         # NULL, NaN or infinite; abs() < inf is false for exactly those, so the
         # same bars are dropped here and only Volume leaves the database.
@@ -469,7 +589,7 @@ class PriceCacheService:
             for column in ("open", "high", "low", "close")
         ]
         chunk_size = max(1, int(getattr(settings, "price_cache_db_chunk_size", 250) or 250))
-        volumes: Dict[str, pd.Series] = {}
+        rows_by_symbol: Dict[str, list] = {}
         db = self._session_factory()
         try:
             for start in range(0, len(symbols), chunk_size):
@@ -480,17 +600,92 @@ class PriceCacheService:
                     *finite_ohlc,
                 ).order_by(StockPrice.symbol, StockPrice.date.asc()).all()
                 for symbol, bars in itertools.groupby(rows, key=lambda row: row[0]):
-                    bars = list(bars)
-                    # A NULL volume makes the column float, as in a period read.
-                    volume = pd.to_numeric(pd.Series([bar[2] for bar in bars]), errors="coerce")
-                    volumes[symbol] = pd.Series(
-                        volume.to_numpy(),
-                        index=pd.DatetimeIndex([bar[1] for bar in bars], name="Date"),
-                        name="Volume",
-                    )
+                    rows_by_symbol[symbol] = [(bar[1], bar[2]) for bar in bars]
         finally:
             db.close()
-        return volumes
+        return rows_by_symbol
+
+    # Write each prior-volume entry only if its key still holds the value read
+    # before the database read (ARGV[2i], ``_LUA_NIL`` for absent).
+    _LUA_SET_PRIOR_VOLUME_IF_UNCHANGED = """
+    local ttl = tonumber(ARGV[1])
+    for i = 1, #KEYS do
+        local cur = redis.call('GET', KEYS[i])
+        local expected = ARGV[2 * i]
+        if (expected == '' and not cur) or (cur and redis.sha1hex(cur) == expected) then
+            redis.call('SETEX', KEYS[i], ttl, ARGV[2 * i + 1])
+        end
+    end
+    return 0
+    """
+
+    def _cache_volume_rows(
+        self,
+        symbols: list[str],
+        rows: Mapping[str, list],
+        start_date: date,
+        before: date,
+        observed: Mapping[str, Any],
+    ) -> None:
+        """Write back the rows just read, ``_DELTA_CAS_CHUNK`` symbols per script call.
+
+        Caching is best effort: the read already succeeded, so a symbol that
+        cannot be encoded or a failed call is logged and skipped.
+        """
+        entries: list[tuple[str, str, bytes]] = []
+        for symbol in symbols:
+            try:
+                entry = _encode_volume_rows(rows.get(symbol, []), start_date, before)
+            except (TypeError, ValueError, OverflowError) as exc:
+                logger.warning("Not caching prior volume for %s: %s", symbol, exc)
+                continue
+            if entry is not None:
+                entries.append(
+                    (self._redis_prior_volume_key(symbol), _raw_digest_or_nil(observed[symbol]), entry)
+                )
+        if not entries:
+            return
+        ttl = self._cache_policy.ttl_seconds("price")
+        for start in range(0, len(entries), _DELTA_CAS_CHUNK):
+            chunk = entries[start:start + _DELTA_CAS_CHUNK]
+            try:
+                self._redis_client.register_script(self._LUA_SET_PRIOR_VOLUME_IF_UNCHANGED)(
+                    keys=[key for key, _, _ in chunk],
+                    args=[ttl, *(value for _, digest, entry in chunk for value in (digest, entry))],
+                )
+            except Exception as exc:
+                logger.warning("Could not cache prior volume for %d symbols: %s", len(chunk), exc)
+
+    def retire_prior_volume(self, symbols: Iterable[str]) -> None:
+        """Replace the symbols' cached prior volume with a tombstone once their rows change.
+
+        A tombstone rather than a delete, so a read-through that saw the key
+        before this write cannot write its older rows back. Each symbol's
+        canonical spelling (stripped, upper case) is retired too, so a caller
+        naming ``" aapl "`` still retires the ``AAPL`` entry scans read.
+        """
+        if not self._redis_client:
+            return
+        keys = list(dict.fromkeys(
+            self._redis_prior_volume_key(spelling)
+            for symbol in symbols
+            for spelling in (symbol, str(symbol).strip().upper())
+        ))
+        tombstone = f"tombstone:{uuid.uuid4().hex}"
+        ttl = self._cache_policy.ttl_seconds("price")
+        for chunk in self._pipeline_chunks(keys):
+            try:
+                pipeline = self._redis_client.pipeline(transaction=False)
+                for key in chunk:
+                    pipeline.setex(key, ttl, tombstone)
+                pipeline.execute()
+            except Exception as exc:
+                logger.error(
+                    "Could not retire cached prior volume for %d keys: %s",
+                    len(chunk),
+                    exc,
+                    exc_info=True,
+                )
 
     def get_many_cached_only_fresh(
         self,
@@ -2248,6 +2443,7 @@ class PriceCacheService:
 
             db.commit()
             if rows_to_insert or rows_to_update:
+                self.retire_prior_volume([symbol])
                 logger.info(
                     "Persisted %s price rows for %s (%d inserts, %d latest-day updates)",
                     len(rows_to_insert) + len(rows_to_update),
@@ -3038,6 +3234,7 @@ class PriceCacheService:
             updated = result["updated"]
             if inserted or updated:
                 db.commit()
+                self.retire_prior_volume(price_rows_by_symbol)
                 logger.info(
                     "Batch persisted %d price rows for %d symbols (%d inserts, %d latest-day updates)",
                     inserted + updated,
@@ -3920,6 +4117,7 @@ class PriceCacheService:
         symbols = list(symbols)
         if not symbols:
             return 0
+        self.retire_prior_volume(symbols)
         cleared = 0
         try:
             for chunk in self._pipeline_chunks(symbols):

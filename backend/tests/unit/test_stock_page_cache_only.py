@@ -266,7 +266,7 @@ class _NoFx:
 
 
 class _Facts:
-    def resolve_for_payload(self, symbol, data, *, market=None, currency=None):
+    def resolve_for_payload(self, symbol, data, *, market=None, currency=None, fallback=None):
         from types import SimpleNamespace
 
         return SimpleNamespace(market=market or "HK", currency=currency or "HKD")

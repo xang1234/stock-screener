@@ -781,10 +781,12 @@ class TestBulkDataPreparation:
 
         # Mature frames stay bounded by the 2y window + slack; late-start frames
         # (like a young listing or truncated provider frame) get their own query
-        # up to their first bar so stored gap bars are not dropped.
+        # up to their first bar so stored gap bars are not dropped. Each symbol
+        # reads no further than the day after its own first bar.
+        mature_before = date.today() - timedelta(days=730 - 7)
         assert mock_price_cache.get_volume_before.call_args_list == [
-            call(["AAPL"], date.today() - timedelta(days=730 - 7), period="5y"),
-            call(["MSFT"], young.index[0].date(), period="5y"),
+            call({"AAPL": min(mature_before, aapl.index[0].date() + timedelta(days=1))}, period="5y"),
+            call({"MSFT": young.index[0].date()}, period="5y"),
         ]
         pd.testing.assert_series_equal(results["AAPL"].prior_volume, older)
         assert results["MSFT"].prior_volume is None
@@ -836,12 +838,11 @@ class TestBulkDataPreparation:
             name="Volume",
         )
 
-        def fake_get_volume_before(symbols, before, period="5y"):
-            bound = pd.Timestamp(before)
+        def fake_get_volume_before(before, period="5y"):
             out = {}
-            for sym in symbols:
+            for sym, bound in before.items():
                 series = stored_mature if sym == "MATURE" else stored_late
-                sliced = series[series.index < bound]
+                sliced = series[series.index < pd.Timestamp(bound)]
                 if not sliced.empty:
                     out[sym] = sliced
             return out
@@ -852,10 +853,9 @@ class TestBulkDataPreparation:
             ["MATURE", "LATE"], DataRequirements(needs_prior_5y_volume=True)
         )
 
-        expected_mature_before = date.today() - timedelta(days=730 - 7)
         assert mock_price_cache.get_volume_before.call_args_list == [
-            call(["MATURE"], expected_mature_before, period="5y"),
-            call(["LATE"], late_start.date(), period="5y"),
+            call({"MATURE": mature_frame.index[0].date() + timedelta(days=1)}, period="5y"),
+            call({"LATE": late_frame.index[0].date()}, period="5y"),
         ]
         pd.testing.assert_series_equal(results["MATURE"].prior_volume, stored_mature)
         pd.testing.assert_series_equal(results["LATE"].prior_volume, stored_late)

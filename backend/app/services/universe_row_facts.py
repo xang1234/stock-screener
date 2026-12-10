@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from sqlalchemy.orm import Session
 
@@ -26,6 +26,14 @@ class UniverseRowFacts:
     market: str | None = None
     currency: str | None = None
 
+    @property
+    def complete(self) -> bool:
+        return self.market is not None and self.currency is not None
+
+
+# Symbols bound per universe query, under SQLite's 999-variable limit.
+_SYMBOL_QUERY_CHUNK = 500
+
 
 class UniverseRowFactsResolver:
     """Resolve row-level market facts without coupling callers to StockUniverse."""
@@ -34,23 +42,32 @@ class UniverseRowFactsResolver:
         self._session_factory = session_factory
 
     def resolve(self, symbol: str) -> UniverseRowFacts:
+        return self.resolve_many([symbol])[symbol]
+
+    def resolve_many(self, symbols: Iterable[str]) -> dict[str, UniverseRowFacts]:
+        """Facts for each symbol, one query per 500 symbols; a symbol with no row gets empty facts."""
+        facts = dict.fromkeys(symbols, UniverseRowFacts())
+        if not facts:
+            return facts
+        symbols = list(facts)
         db = None
         try:
             db = self._session_factory()
-            row = (
-                db.query(StockUniverse.market, StockUniverse.currency)
-                .filter(StockUniverse.symbol == symbol)
-                .first()
-            )
-            if not row:
-                return UniverseRowFacts()
-            return UniverseRowFacts(
-                market=_row_text(row, 0, "market"),
-                currency=_row_text(row, 1, "currency"),
-            )
+            for start in range(0, len(symbols), _SYMBOL_QUERY_CHUNK):
+                rows = (
+                    db.query(StockUniverse.symbol, StockUniverse.market, StockUniverse.currency)
+                    .filter(StockUniverse.symbol.in_(symbols[start:start + _SYMBOL_QUERY_CHUNK]))
+                    .all()
+                )
+                for row in rows:
+                    facts[row.symbol] = UniverseRowFacts(
+                        market=_row_text(row, 1, "market"),
+                        currency=_row_text(row, 2, "currency"),
+                    )
+            return facts
         except Exception as exc:  # pragma: no cover - DB hiccup shouldn't block fetch
-            logger.warning("Universe row fact lookup failed for %s (%s)", symbol, exc)
-            return UniverseRowFacts()
+            logger.warning("Universe row fact lookup failed for %d symbols (%s)", len(facts), exc)
+            return dict.fromkeys(facts, UniverseRowFacts())
         finally:
             if db is not None:
                 db.close()
@@ -64,19 +81,28 @@ class UniverseRowFactsResolver:
         currency: str | None = None,
         fallback: UniverseRowFacts | None = None,
     ) -> UniverseRowFacts:
-        payload_market = normalize_universe_text(market) or normalize_universe_text(
-            payload.get("market")
-        )
-        payload_currency = normalize_universe_text(currency) or normalize_universe_text(
-            payload.get("currency")
-        )
-        if payload_market and payload_currency:
-            return UniverseRowFacts(market=payload_market, currency=payload_currency)
+        stated = self.stated_facts(payload, market=market, currency=currency)
+        if stated.complete:
+            return stated
 
-        row_facts = fallback or self.resolve(symbol)
+        row_facts = fallback if fallback is not None else self.resolve(symbol)
         return UniverseRowFacts(
-            market=payload_market or row_facts.market,
-            currency=payload_currency or row_facts.currency,
+            market=stated.market or row_facts.market,
+            currency=stated.currency or row_facts.currency,
+        )
+
+    @staticmethod
+    def stated_facts(
+        payload: Mapping[str, Any],
+        *,
+        market: str | None = None,
+        currency: str | None = None,
+    ) -> UniverseRowFacts:
+        """The market and currency the caller or the payload already gives."""
+        return UniverseRowFacts(
+            market=normalize_universe_text(market) or normalize_universe_text(payload.get("market")),
+            currency=normalize_universe_text(currency)
+            or normalize_universe_text(payload.get("currency")),
         )
 
 

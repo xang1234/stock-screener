@@ -1208,11 +1208,13 @@ def _adj_closes(session_factory, symbol: str) -> set[float]:
         }
 
 
-def _rrg_startup_service(session_factory, fetcher, stored: list[list[str]]):
+def _rrg_startup_service(session_factory, fetcher, stored: list[list[str]], retired=None):
+    retired = [] if retired is None else retired
     return StaticDailyPriceRefreshService(
         session_factory=session_factory,
         price_cache=SimpleNamespace(
-            store_batch_in_cache=_persisting_store(session_factory, stored)
+            store_batch_in_cache=_persisting_store(session_factory, stored),
+            retire_prior_volume=lambda symbols: retired.extend(symbols),
         ),
         fetcher=fetcher,
         batch_size_for_market=lambda _market: 25,
@@ -1272,12 +1274,15 @@ def test_static_daily_price_refresh_rebootstraps_symbols_whose_history_was_readj
                 for symbol in symbols
             }
 
-    result = _rrg_startup_service(session_factory, _FakeFetcher(), stored).refresh(
+    retired: list[str] = []
+    result = _rrg_startup_service(session_factory, _FakeFetcher(), stored, retired).refresh(
         as_of_date=date(2026, 6, 4),
         market="IN",
         ensure_static_history=True,
     )
 
+    # The replaced history retires any cached prior volume read from the old rows.
+    assert retired == ["SPLIT.NS"]
     assert fetch_calls == [
         (("^NSEI", "NIFTYBEES.NS"), STATIC_DAILY_PRICE_BOOTSTRAP_PERIOD),
         (("OLD.NS", "SPLIT.NS"), STATIC_DAILY_PRICE_REFRESH_PERIOD),
@@ -1379,7 +1384,8 @@ def test_static_daily_price_refresh_rebootstraps_readjusted_symbols_recovered_by
     service = StaticDailyPriceRefreshService(
         session_factory=session_factory,
         price_cache=SimpleNamespace(
-            store_batch_in_cache=_persisting_store(session_factory, stored)
+            store_batch_in_cache=_persisting_store(session_factory, stored),
+            retire_prior_volume=lambda _symbols: None,
         ),
         fetcher=_FakeFetcher(),
         batch_size_for_market=lambda _market: 25,
@@ -2293,7 +2299,10 @@ def test_static_daily_price_late_refetch_replaces_history_when_it_finds_drift() 
     stored: list[list[str]] = []
     service = StaticDailyPriceRefreshService(
         session_factory=session_factory,
-        price_cache=SimpleNamespace(store_batch_in_cache=_persisting_store(session_factory, stored)),
+        price_cache=SimpleNamespace(
+            store_batch_in_cache=_persisting_store(session_factory, stored),
+            retire_prior_volume=lambda _symbols: None,
+        ),
         fetcher=fetcher,
         batch_size_for_market=lambda _market: 25,
         sleep=lambda _seconds: None,

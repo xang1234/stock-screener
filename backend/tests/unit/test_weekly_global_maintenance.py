@@ -120,6 +120,14 @@ def test_symbol_keys_are_judged_by_the_symbols_universe_market():
     assert (cleaned, left) == (1, {"price:0700.HK:recent", "price:0700.HK:fetch_meta"})
 
 
+def test_a_delisted_symbols_cached_prior_volume_goes_with_its_frames():
+    keys = {"price:OLDCO:recent", "price:OLDCO:prior_volume", "price:AAPL:prior_volume"}
+
+    cleaned, left = _clean([("AAPL", True), ("OLDCO", False)], keys)
+
+    assert (cleaned, left) == (1, {"price:AAPL:prior_volume"})
+
+
 def test_symbol_keys_of_a_symbol_without_a_universe_row_are_left_to_expire():
     # A snapshot import dropped the row, so the symbol's market is unknown without fetch_meta.
     redis = _Redis({"price:9999.HK:recent"})
