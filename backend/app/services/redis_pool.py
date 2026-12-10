@@ -7,8 +7,8 @@ reducing connection overhead and preventing connection exhaustion.
 The cache pools serve CACHE_REDIS_DB on REDIS_CACHE_HOST/REDIS_CACHE_PORT,
 which default to the broker's REDIS_HOST/REDIS_PORT. A separate cache Redis may
 evict keys or restart empty, so locks, leases, cooldowns, rate budgets, circuit
-breakers and the worker roster go through get_coordination_redis_client(): the
-same DB on the persistent broker Redis.
+breakers, the worker roster and partial-bar markers go through
+get_coordination_redis_client(): the same DB on the persistent broker Redis.
 
 Benefits:
 - Single pool with max_connections limit (default: 10)

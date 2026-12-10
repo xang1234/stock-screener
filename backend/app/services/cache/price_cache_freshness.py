@@ -87,6 +87,7 @@ class PriceCacheFreshnessPolicy:
         get_expected_data_date: Callable[[str], Optional[date]],
         get_market_calendar: Callable[[], object],
         resolve_calendar_markets: Callable[[Mapping[str, str]], Dict[str, str]],
+        read_partial_bars: Callable[[], Mapping[str, Mapping]] = dict,
     ) -> None:
         self._logger = logger
         self._redis_client = redis_client
@@ -94,6 +95,7 @@ class PriceCacheFreshnessPolicy:
         self._get_expected_data_date = get_expected_data_date
         self._get_market_calendar = get_market_calendar
         self._resolve_calendar_markets = resolve_calendar_markets
+        self._read_partial_bars = read_partial_bars
         # Calendar calls cost ~1-2 ms and bulk paths judge thousands of symbols.
         # A session's settlement cutoff never changes once known; the last
         # completed session only moves at session boundaries.
@@ -222,14 +224,11 @@ class PriceCacheFreshnessPolicy:
                 ):
                     entries.append((symbol, key, legacy_market, False))
 
-            if not entries:
-                return []
-
             pipeline = self._redis_client.pipeline()
             for _symbol, key, _legacy_market, _is_canonical in entries:
                 pipeline.get(key)
             # One corrupted key must not blank the whole scan.
-            meta_values = pipeline.execute(raise_on_error=False)
+            meta_values = pipeline.execute(raise_on_error=False) if entries else []
 
             canonical_meta_by_symbol: Dict[str, Dict] = {}
             legacy_metas_by_symbol: Dict[str, list[Dict]] = {}
@@ -263,6 +262,11 @@ class PriceCacheFreshnessPolicy:
                     newest = latest_fetch_metadata(legacy_metas)
                     if newest is not None:
                         resolved_meta_by_symbol[symbol] = newest
+            # A cache restart or eviction drops fetch_meta; the partial-bar marker stays.
+            for symbol, meta in self._read_partial_bars().items():
+                if symbol not in resolved_meta_by_symbol:
+                    resolved_meta_by_symbol[symbol] = dict(meta)
+                    fallback_market_by_symbol[symbol] = str(meta.get("market") or US_MARKET).upper()
 
             if not resolved_meta_by_symbol:
                 return []

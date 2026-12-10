@@ -70,7 +70,7 @@ Redis is hot operational state:
 - Rate-limit/circuit-breaker state
 - Runtime activity and telemetry gauges
 
-Docker splits DB 2 by durability. Cache payloads go to `redis-cache` (`REDIS_CACHE_HOST`), which persists nothing and evicts keys with a TTL at `REDIS_CACHE_MAXMEMORY`. Keys that fail closed or coordinate processes (leases, cooldowns, rate budgets, circuit breakers, the worker roster) stay in DB 2 of the AOF Redis through `get_coordination_redis_client()`, and the data-fetch and market-workload locks stay in DB 0. With `REDIS_CACHE_HOST` unset, one Redis holds everything.
+Docker splits DB 2 by durability. Cache payloads go to `redis-cache` (`REDIS_CACHE_HOST`), which persists nothing and evicts keys with a TTL at `REDIS_CACHE_MAXMEMORY`. Keys that fail closed or coordinate processes (leases, cooldowns, rate budgets, circuit breakers, the worker roster, the markers for partial bars fetched mid-session) stay in DB 2 of the AOF Redis through `get_coordination_redis_client()`, and the data-fetch and market-workload locks stay in DB 0. With `REDIS_CACHE_HOST` unset, one Redis holds everything.
 
 The rule of thumb: **Postgres survives restarts; Redis makes work fast, coordinated, and observable.**
 

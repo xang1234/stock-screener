@@ -182,6 +182,10 @@ class PriceCacheService:
     REDIS_KEY_PREFIX = "price:"
     REDIS_KEY_RECENT = "price:{symbol}:recent"
     REDIS_KEY_FETCH_META = "price:{symbol}:fetch_meta"
+    # On the coordination Redis: a cache restart or eviction can drop fetch_meta
+    # while the partial bar it describes stays in PostgreSQL. Outside "price:*",
+    # which the cache-clearing scripts delete.
+    REDIS_KEY_PARTIAL_BAR = "partial_bar:{symbol}"
 
     # TTL settings
     CACHE_TTL_SECONDS = 604800  # 7 days (aligned with config.cache_ttl_seconds)
@@ -219,6 +223,7 @@ class PriceCacheService:
             resolve_calendar_markets=lambda key_markets: self._calendar_markets(
                 list(key_markets), fallback_by_symbol=key_markets
             ),
+            read_partial_bars=self._all_partial_bar_markers,
         )
         self._warmup_store = PriceCacheWarmupStore(
             logger=logger,
@@ -557,6 +562,9 @@ class PriceCacheService:
         # metadata is read after the row.
         meta_by_symbol.update(
             self._fetch_metadata_many(list(from_database), market_by_symbol=from_database)
+        )
+        meta_by_symbol.update(
+            self._partial_bar_markers(s for s in served if not meta_by_symbol.get(s))
         )
         return {
             symbol: (
@@ -1608,6 +1616,7 @@ class PriceCacheService:
                 bundle_revision=resolved_revision,
                 frame_sha1=frame_sha1,
             )
+            self._record_partial_bars({symbol: fetch_meta})
 
             meta_key = self._redis_fetch_meta_key(symbol)
             self._redis_client.setex(
@@ -1624,6 +1633,72 @@ class PriceCacheService:
 
         except Exception as e:
             logger.error(f"Error storing fetch metadata for {symbol}: {e}", exc_info=True)
+
+    def _partial_bar_key(self, symbol: str) -> str:
+        return self.REDIS_KEY_PARTIAL_BAR.format(symbol=str(symbol).strip().upper())
+
+    @staticmethod
+    def _coordination_redis():
+        from .redis_pool import get_coordination_redis_client
+
+        return get_coordination_redis_client()
+
+    def _record_partial_bars(self, meta_by_symbol: Mapping[str, Mapping[str, Any]]) -> None:
+        """Copy each mid-session fetch onto the persistent coordination Redis.
+
+        Readers use the copy when ``fetch_meta`` is gone. A fetch after the
+        session settles deletes it, so a cache restart marks nothing else stale.
+        """
+        client = self._coordination_redis() if meta_by_symbol else None
+        if client is None:
+            return
+        try:
+            pipeline = client.pipeline()
+            for symbol, meta in meta_by_symbol.items():
+                key = self._partial_bar_key(symbol)
+                if meta.get("needs_refresh_after_close"):
+                    marker = {
+                        field: meta.get(field)
+                        for field in ("fetch_timestamp", "market", "needs_refresh_after_close")
+                    }
+                    pipeline.setex(key, self._cache_policy.ttl_seconds("price"), json.dumps(marker))
+                else:
+                    pipeline.delete(key)
+            pipeline.execute()
+        except Exception as exc:
+            logger.warning(
+                "Could not record partial-bar markers for %d symbols: %s", len(meta_by_symbol), exc
+            )
+
+    def _partial_bar_markers(self, symbols: Iterable[str]) -> Dict[str, Dict]:
+        """The partial-bar marker of each of ``symbols`` that has one."""
+        symbols = list(symbols)
+        client = self._coordination_redis() if symbols else None
+        if client is None:
+            return {}
+        try:
+            raws = client.mget([self._partial_bar_key(symbol) for symbol in symbols])
+        except Exception as exc:
+            logger.warning("Could not read partial-bar markers for %d symbols: %s", len(symbols), exc)
+            return {}
+        return {
+            symbol: meta
+            for symbol, raw in zip(symbols, raws)
+            if (meta := self._parse_fetch_metadata(raw)) is not None
+        }
+
+    def _all_partial_bar_markers(self) -> Dict[str, Dict]:
+        client = self._coordination_redis()
+        if client is None:
+            return {}
+        try:
+            keys = list(client.scan_iter(match=self._partial_bar_key("*"), count=500))
+        except Exception as exc:
+            logger.warning("Could not scan partial-bar markers: %s", exc)
+            return {}
+        return self._partial_bar_markers(
+            (key.decode() if isinstance(key, bytes) else key).split(":")[1] for key in keys
+        )
 
     @staticmethod
     def _parse_fetch_metadata(raw: Any) -> Optional[Dict]:
@@ -1646,13 +1721,14 @@ class PriceCacheService:
         self, symbol: str, *, market: str | None = None
     ) -> Optional[Dict]:
         """
-        Get fetch metadata for a symbol, falling back to legacy 4-part keys during cutover.
+        Get fetch metadata for a symbol, falling back to legacy 4-part keys during
+        cutover, then to its partial-bar marker.
 
         Returns:
             Dict with fetch metadata or None if not found
         """
         if not self._redis_client:
-            return None
+            return self._partial_bar_markers([symbol]).get(symbol)
 
         try:
             meta_key = self._redis_fetch_meta_key(symbol)
@@ -1664,7 +1740,7 @@ class PriceCacheService:
                 for legacy_key in self._legacy_fetch_meta_keys(symbol, market)
                 if isinstance((parsed := self._parse_fetch_metadata(self._safe_redis_get(legacy_key))), dict)
             ]
-            return latest_fetch_metadata(legacy_metas)
+            return latest_fetch_metadata(legacy_metas) or self._partial_bar_markers([symbol]).get(symbol)
 
         except Exception as e:
             logger.error(f"Error getting fetch metadata for {symbol}: {e}", exc_info=True)
@@ -2418,13 +2494,15 @@ class PriceCacheService:
                 )
                 for calendar_market in set(calendar_markets.values())
             }
+            meta_payload_by_symbol = {
+                s: meta_payload_by_market[calendar_markets[s]] for s in batch_data
+            }
+            self._record_partial_bars(meta_payload_by_symbol)
             return self._pipeline_frames(
                 batch_data,
                 period=period,
                 from_database=from_database,
-                meta_payload_by_symbol={
-                    s: meta_payload_by_market[calendar_markets[s]] for s in batch_data
-                },
+                meta_payload_by_symbol=meta_payload_by_symbol,
                 calendar_markets=calendar_markets,
                 bundle_revisions_by_symbol={
                     s: bundle_revisions.get(calendar_markets[s]) for s in batch_data
@@ -2728,6 +2806,7 @@ class PriceCacheService:
         written = 0
         conflicted: list[str] = []
         queued: list[tuple[str, list[str], list[Any]]] = []
+        payloads: Dict[str, Dict[str, Any]] = {}
         for symbol, frame in frames.items():
             try:
                 calendar_market = calendar_markets[symbol]
@@ -2760,6 +2839,7 @@ class PriceCacheService:
                     bundle_revision=stamped_rev,
                     frame_sha1=_redis_value_digest(encoded),
                 )
+                payloads[symbol] = meta_payload
                 lineage = expected_lineage.get(symbol)
                 if lineage:
                     meta_payload["delta_lineage"] = lineage
@@ -2789,6 +2869,7 @@ class PriceCacheService:
             except Exception as exc:
                 logger.warning("Delta-merge CAS write failed for %s: %s", symbol, exc)
                 conflicted.append(symbol)
+        self._record_partial_bars(payloads)
         # Each pipeline carries up to _DELTA_CAS_CHUNK whole frames: use the
         # long-timeout bulk client, as the bulk reads do.
         client = (get_bulk_redis_client() or self._redis_client) if queued else None
@@ -3335,6 +3416,7 @@ class PriceCacheService:
 
                 chunk_hits = 0
                 offset = 0
+                partial_bars = self._partial_bar_markers(chunk_symbols)
                 for symbol, count in zip(chunk_symbols, key_counts):
                     sym_raws = chunk_results[offset:offset + count]
                     offset += count
@@ -3343,7 +3425,7 @@ class PriceCacheService:
                     if not isinstance(raw_recent, Exception) and not isinstance(raw_meta, Exception):
                         expected_redis_state[symbol] = (raw_recent, raw_meta)
                     raw_data = None if isinstance(raw_recent, Exception) else raw_recent
-                    meta = self._fetch_metadata_from_raws(sym_raws[1:])
+                    meta = self._fetch_metadata_from_raws(sym_raws[1:]) or partial_bars.get(symbol)
                     fetch_meta_by_symbol[symbol] = meta
                     if raw_data and not self._frame_matches_metadata(raw_data, meta):
                         raw_data = None  # frame and metadata came from different writes: fall back to DB
@@ -3481,7 +3563,11 @@ class PriceCacheService:
         if not symbols:
             return {}
 
-        fetch_meta_by_symbol = fetch_meta_by_symbol or {}
+        fetch_meta_by_symbol = dict(fetch_meta_by_symbol or {})
+        # Symbols get_many never read from Redis: no cache client, or a failed chunk.
+        fetch_meta_by_symbol.update(
+            self._partial_bar_markers(s for s in symbols if s not in fetch_meta_by_symbol)
+        )
         cached_data: Dict[str, Optional[pd.DataFrame]] = {}
 
         if cache_only:
