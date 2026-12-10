@@ -2925,3 +2925,76 @@ def test_conditional_db_warm_lua_cas_spares_concurrent_refresh_on_real_redis(
     assert decode_frame(real_redis.get("price:AAPL:recent"))["Close"].iloc[-1] == stale_aapl["Close"].iloc[-1]
     assert decode_frame(real_redis.get("price:MSFT:recent"))["Close"].iloc[-1] == final_msft["Close"].iloc[-1]
     assert "frame_sha1" in json.loads(real_redis.get("price:MSFT:fetch_meta"))
+
+
+def test_get_historical_data_rechecks_post_read_intraday_marker_written_during_db_read(
+    session_factory, monkeypatch
+):
+    _pin_service_clock(monkeypatch, 2026, 7, 2, 21, 0)
+    last_day = date(2026, 7, 2)
+    partial_df = _session_bars(last_day, 260, close_base=100.0)
+    partial_df.iloc[-1, partial_df.columns.get_loc("Close")] = 105.0
+    partial_df.iloc[-1, partial_df.columns.get_loc("Adj Close")] = 105.0
+    final_df = _session_bars(last_day, 260, close_base=100.0)
+    final_df.iloc[-1, final_df.columns.get_loc("Close")] = 95.0
+    final_df.iloc[-1, final_df.columns.get_loc("Adj Close")] = 95.0
+
+    with session_factory() as db:
+        db.add(StockUniverse(symbol="POST1", market="US", exchange="NASDAQ", is_active=True, status="active"))
+        db.commit()
+
+    redis = _DictRedis()
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 2, 21, 0)), redis)
+    service._store_batch_in_database({"POST1": partial_df})
+
+    real_db_read = service._get_from_database
+    refreshed: list[str] = []
+
+    def _interleaved_db_read(symbol, period):
+        # Pre-read snapshot had no marker; an intraday marker lands during the DB read.
+        redis.values["price:POST1:fetch_meta"] = _meta(_utc(2026, 7, 2, 15, 0), legacy_flag=True)
+        return real_db_read(symbol, period)
+
+    def _fake_incremental(symbol, period, cached_data, last_date, **kwargs):
+        refreshed.append((symbol, kwargs.get("force_same_day_refresh")))
+        return final_df
+
+    monkeypatch.setattr(service, "_get_from_database", _interleaved_db_read)
+    monkeypatch.setattr(service, "_fetch_incremental_and_merge", _fake_incremental)
+
+    got = service.get_historical_data("POST1", period="2y")
+    assert refreshed == [("POST1", True)]
+    assert float(got["Close"].iloc[-1]) == 95.0
+
+
+def test_db_warm_preserves_existing_frame_sha1_bound_provider_pair(session_factory, monkeypatch):
+    _pin_service_clock(monkeypatch, 2026, 7, 3, 21, 0)
+    last_day = date(2026, 7, 3)
+    one_year_df = _session_bars(last_day, 260, close_base=100.0)
+    two_year_df = _session_bars(last_day, 520, close_base=100.0)
+
+    with session_factory() as db:
+        db.add(StockUniverse(symbol="COV1", market="US", exchange="NASDAQ", is_active=True, status="active"))
+        db.commit()
+
+    redis = _DictRedis()
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 21, 0)), redis)
+    service._store_batch_in_database({"COV1": two_year_df})
+    # Publish a valid 1y provider frame + bound fetch_meta.frame_sha1.
+    service.store_batch_in_cache({"COV1": one_year_df}, also_store_db=False, market="US", period="1y")
+    original_recent = redis.values["price:COV1:recent"]
+
+    # A 2y read misses Redis on coverage and reads DB; DB warm must NOT replace
+    # `recent` with unbound 2y bytes that would invalidate the 1y `frame_sha1`.
+    got_2y = service.get_many(["COV1"], period="2y", cache_only=True)["COV1"]
+    assert len(got_2y) == len(two_year_df)
+    assert redis.values["price:COV1:recent"] == original_recent
+
+    # A subsequent 1y read still hits Redis cleanly without falling back to DB.
+    monkeypatch.setattr(
+        service,
+        "_resolve_bulk_fallback",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("expected Redis hit")),
+    )
+    got_1y = service.get_many(["COV1"], period="1y", cache_only=True)["COV1"]
+    assert len(got_1y) == len(one_year_df)

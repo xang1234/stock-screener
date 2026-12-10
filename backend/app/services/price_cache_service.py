@@ -269,9 +269,14 @@ class PriceCacheService:
         cached_data, last_date = self._get_from_database(symbol, period)
 
         if cached_data is not None and not cached_data.empty:
-            # Check if data is fresh against pre-read metadata
+            # Check freshness against both pre-read metadata (a concurrent closing
+            # refresh cannot certify rows read before it committed) and post-read
+            # metadata (a partial intraday bar committed during the DB read is still
+            # detected and refreshed).
             intraday_stale = self._is_fetch_metadata_stale(
                 pre_meta, market=calendar_market
+            ) or self._is_intraday_data_stale(
+                symbol, market=market, calendar_market=calendar_market
             )
             if self._is_data_fresh(last_date, market=calendar_market) and not intraday_stale:
                 logger.info(f"Cache HIT for {symbol} (Database, last: {last_date})")
@@ -1175,6 +1180,12 @@ class PriceCacheService:
     return 0
     """
 
+    @classmethod
+    def _meta_binds_frame(cls, raw_meta: Any) -> bool:
+        """True when ``raw_meta`` already binds a specific frame via ``frame_sha1``."""
+        parsed = cls._parse_fetch_metadata(raw_meta)
+        return bool(parsed and parsed.get("frame_sha1"))
+
     def _store_recent_in_redis(
         self,
         symbol: str,
@@ -1239,6 +1250,8 @@ class PriceCacheService:
             recent_key = self._redis_recent_key(symbol)
 
             if not stamp_fetch_metadata and expected_recent_raw is not _UNSET:
+                if expected_meta_raw is not _UNSET and self._meta_binds_frame(expected_meta_raw):
+                    return False
                 meta_key = self._redis_fetch_meta_key(symbol)
                 exp_recent = _raw_digest_or_nil(expected_recent_raw)
                 exp_meta = _raw_digest_or_nil(
@@ -1414,7 +1427,11 @@ class PriceCacheService:
                 if symbol not in expected_redis_state:
                     continue
                 expected_recent, expected_meta = expected_redis_state[symbol]
-                if expected_recent is _UNOBSERVED or expected_meta is _UNOBSERVED:
+                if (
+                    expected_recent is _UNOBSERVED
+                    or expected_meta is _UNOBSERVED
+                    or self._meta_binds_frame(expected_meta)
+                ):
                     continue
                 if hasattr(self._redis_client, "get"):
                     recent_key = self._redis_recent_key(symbol)
@@ -1436,7 +1453,11 @@ class PriceCacheService:
             if symbol not in expected_redis_state:
                 continue
             expected_recent, expected_meta = expected_redis_state[symbol]
-            if expected_recent is _UNOBSERVED or expected_meta is _UNOBSERVED:
+            if (
+                expected_recent is _UNOBSERVED
+                or expected_meta is _UNOBSERVED
+                or self._meta_binds_frame(expected_meta)
+            ):
                 continue
             try:
                 recent = self._recent_window(
