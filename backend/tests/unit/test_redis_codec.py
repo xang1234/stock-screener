@@ -291,6 +291,49 @@ def test_sscf2_rejects_a_body_larger_than_its_header():
         decode_frame(b"SSCF2\n" + struct.pack("<I", len(header)) + header + oversized)
 
 
+def _sscf2_payload(meta: dict, body: bytes = b"", compressed: bytes | None = None) -> bytes:
+    import json
+    import struct
+    import zlib
+
+    header = json.dumps(meta).encode()
+    return b"SSCF2\n" + struct.pack("<I", len(header)) + header + (compressed or zlib.compress(body))
+
+
+def _zeros_stream(size: int) -> bytes:
+    """A small zlib stream that inflates to ``size`` zero bytes."""
+    import zlib
+
+    deflater = zlib.compressobj()
+    chunk = b"\x00" * (1 << 20)
+    parts = [deflater.compress(chunk) for _ in range(size // len(chunk))]
+    return b"".join(parts) + deflater.flush()
+
+
+_ONE_F8_COLUMN = {"unit": "ns", "index": "stamps", "tz": None, "name": None, "columns": [["Close", "<f8"]]}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        # 65 MiB of zeros in ~65 kB: a header that matches it must still be refused.
+        _sscf2_payload({**_ONE_F8_COLUMN, "rows": (65 << 20) // 16}, compressed=_zeros_stream(65 << 20)),
+        _sscf2_payload({**_ONE_F8_COLUMN, "rows": 2**70}),
+        _sscf2_payload({**_ONE_F8_COLUMN, "rows": float("inf")}),  # json writes Infinity
+        # 2e9 days is a valid int32 but past the nanosecond range numpy would wrap.
+        _sscf2_payload(
+            {"rows": 1, "unit": "ns", "index": "days", "tz": None, "name": None, "columns": []},
+            np.array([2_000_000_000], dtype="<i4").tobytes(),
+        ),
+    ],
+    ids=["zip_bomb", "huge_rows", "infinite_rows", "day_out_of_range"],
+)
+def test_sscf2_refuses_headers_it_cannot_honor(payload):
+    # Callers treat ValueError as a cache miss.
+    with pytest.raises(ValueError):
+        decode_frame(payload)
+
+
 def test_frame_encoder_rejects_duplicate_column_labels():
     frame = _ohlcv(None)
     frame.columns = ["Open", "Open", "Low", "Close", "Adj Close", "Volume"]

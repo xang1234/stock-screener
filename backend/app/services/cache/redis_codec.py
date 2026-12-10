@@ -31,6 +31,9 @@ _NUMERIC_KINDS = frozenset("fiub")
 _UNITS_PER_DAY = {"s": 86_400, "ms": 86_400_000, "us": 86_400_000_000, "ns": 86_400_000_000_000}
 _INDEX_DTYPES = {"days": np.dtype("<i4"), "stamps": np.dtype("<i8")}
 _INT32 = np.iinfo(np.int32)
+# A cached frame is tens of kB; a header claiming more is malformed. Checked
+# before inflating, so a small payload cannot claim gigabytes.
+_MAX_FRAME_BYTES = 64 * 1024 * 1024
 _DATE_TAG = "$date"
 _DATETIME_TAG = "$datetime"
 
@@ -102,7 +105,7 @@ def decode_frame(data: bytes | None) -> pd.DataFrame | None:
         return None
     try:
         return _decode_frame(data, compressed=data.startswith(_FRAME_MAGIC))
-    except (struct.error, KeyError, TypeError, IndexError, zlib.error) as exc:
+    except (struct.error, KeyError, TypeError, IndexError, OverflowError, zlib.error) as exc:
         raise ValueError(f"malformed frame payload: {exc}") from exc
 
 
@@ -136,6 +139,8 @@ def _decode_frame(data: bytes, *, compressed: bool) -> pd.DataFrame:
         if dtype.kind not in _NUMERIC_KINDS:
             raise ValueError(f"unsupported column dtype {dtype.str!r}")
     size = rows * sum(dtype.itemsize for dtype in dtypes)
+    if size > _MAX_FRAME_BYTES:
+        raise ValueError(f"frame payload claims {size} bytes")
     body = _inflate(data[offset:], size) if compressed else data[offset:]
     if len(body) != size:
         raise ValueError("frame payload size does not match its header")
@@ -146,6 +151,10 @@ def _decode_frame(data: bytes, *, compressed: bool) -> pd.DataFrame:
 
     stamps = buffers[0]
     if index_encoding == "days":
+        # numpy wraps out-of-range days silently when it converts the unit.
+        limit = np.iinfo(np.int64).max // _UNITS_PER_DAY[unit]
+        if rows and (stamps.min() < -limit or stamps.max() > limit):
+            raise ValueError(f"day count out of range for unit {unit!r}")
         stamps = stamps.astype("datetime64[D]").astype(f"datetime64[{unit}]")
     else:
         stamps = stamps.view(f"datetime64[{unit}]")
