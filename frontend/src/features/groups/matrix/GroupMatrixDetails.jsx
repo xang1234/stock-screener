@@ -14,7 +14,8 @@ function ConstituentList({ stocks, onSelectStock }) {
       {virtual.getVirtualItems().map(item => {
         const stock = stocks[item.index];
         return <ListItemButton key={stock.symbol} role="button" aria-label={`Open ${stock.symbol} details`}
-          onClick={() => onSelectStock(stock)} sx={{ position: 'absolute', top: item.start, height: 56, width: '100%', display: 'flex', justifyContent: 'space-between' }}>
+          onClick={() => onSelectStock(stock)} sx={{ position: 'absolute', height: 56, width: '100%', display: 'flex', justifyContent: 'space-between' }}
+          style={{ top: item.start }}>
           <Box><Typography fontWeight={700}>{stock.symbol}</Typography><Typography variant="caption">{stock.company_name}</Typography></Box>
           <Typography variant="caption">{formatMatrixValue(stock.price_change_1d, 'price_change_1d')}</Typography>
         </ListItemButton>;

@@ -58,6 +58,7 @@ def _make_service(db_session, engine: _StubEmbeddingEngine) -> ThemeMergingServi
     service.embedding_engine = engine
     service.EMBEDDING_MODEL = "all-MiniLM-L6-v2"
     service.EMBEDDING_MODEL_VERSION = "embedding-v1"
+    service.EMBEDDING_DIM = 2
     return service
 
 
@@ -184,65 +185,56 @@ def test_update_theme_embedding_recomputes_when_marked_stale(db_session):
     assert engine.calls == 2
 
 
-def test_find_similar_themes_refreshes_stale_records_before_similarity(db_session):
+def _bare_theme(db_session, key: str) -> ThemeCluster:
+    theme = ThemeCluster(
+        canonical_key=key,
+        display_name=key,
+        name=key,
+        category="technology",
+        pipeline="technical",
+        is_active=True,
+        first_seen_at=datetime.utcnow(),
+        last_seen_at=datetime.utcnow(),
+    )
+    db_session.add(theme)
+    db_session.flush()
+    return theme
+
+
+def test_find_similar_themes_compares_stored_vectors_without_encoding(db_session):
+    """It serves API requests: stale vectors still compare, nothing is encoded or written."""
     engine = _StubEmbeddingEngine()
     service = _make_service(db_session, engine)
-
-    source = ThemeCluster(
-        canonical_key="ai_infrastructure",
-        display_name="AI Infrastructure",
-        name="AI Infrastructure",
-        aliases=["AI Infra"],
-        description="Compute + power infra",
-        category="technology",
-        pipeline="technical",
-        is_active=True,
-        first_seen_at=datetime.utcnow(),
-        last_seen_at=datetime.utcnow(),
+    source, peer, unembedded, other_model = (
+        _bare_theme(db_session, key) for key in ("source", "peer", "unembedded", "other_model")
     )
-    peer = ThemeCluster(
-        canonical_key="ai_datacenter_power",
-        display_name="AI Datacenter Power",
-        name="AI Datacenter Power",
-        aliases=["AI Power"],
-        description="Datacenter power demand",
-        category="technology",
-        pipeline="technical",
-        is_active=True,
-        first_seen_at=datetime.utcnow(),
-        last_seen_at=datetime.utcnow(),
-    )
-    db_session.add_all([source, peer])
-    db_session.flush()
     db_session.add_all(
         [
-            ThemeEmbedding(
-                theme_cluster_id=source.id,
-                embedding="[0.0, 1.0]",
-                embedding_model="all-MiniLM-L6-v2",
-                model_version="embedding-v1",
-                is_stale=True,
-            ),
-            ThemeEmbedding(
-                theme_cluster_id=peer.id,
-                embedding="[1.0, 0.0]",
-                embedding_model="all-MiniLM-L6-v2",
-                model_version="embedding-v1",
-                is_stale=True,
-            ),
+            ThemeEmbedding(theme_cluster_id=source.id, embedding="[0.0, 1.0]", embedding_model="all-MiniLM-L6-v2",
+                           model_version="embedding-v1", is_stale=True),
+            ThemeEmbedding(theme_cluster_id=peer.id, embedding="[0.6, 0.8]", embedding_model="all-MiniLM-L6-v2",
+                           model_version="embedding-v1", is_stale=True),
+            ThemeEmbedding(theme_cluster_id=other_model.id, embedding="[0.0, 1.0]", embedding_model="another-model",
+                           model_version="embedding-v1", is_stale=False),
         ]
     )
     db_session.commit()
 
     similar = service.find_similar_themes(source.id, threshold=0.0)
 
-    assert engine.calls >= 2
-    assert any(item["theme_id"] == peer.id for item in similar)
+    assert [(item["theme_id"], item["similarity"]) for item in similar] == [(peer.id, 0.8)]
+    assert (engine.calls, engine.batch_calls) == (0, 0)
+    assert service.embedding_repo.get_for_cluster(source.id).is_stale is True
 
-    refreshed_source = service.embedding_repo.get_for_cluster(source.id)
-    refreshed_peer = service.embedding_repo.get_for_cluster(peer.id)
-    assert refreshed_source is not None and refreshed_source.is_stale is False
-    assert refreshed_peer is not None and refreshed_peer.is_stale is False
+
+def test_find_similar_themes_is_none_without_a_stored_embedding(db_session):
+    engine = _StubEmbeddingEngine()
+    service = _make_service(db_session, engine)
+    source = _bare_theme(db_session, "source")
+    db_session.commit()
+
+    assert service.find_similar_themes(source.id, threshold=0.0) is None
+    assert engine.calls == 0
 
 
 def test_find_similar_themes_loads_peer_embeddings_in_one_query(db_session):
@@ -693,15 +685,6 @@ def test_find_all_similar_pairs_uses_blocking_and_top_k(db_session):
         vector="[0.01, 0.99]",
     )
 
-    calls = {"count": 0}
-    original_cosine = service._cosine_similarity
-
-    def _counting_cosine(a, b):
-        calls["count"] += 1
-        return original_cosine(a, b)
-
-    service._cosine_similarity = _counting_cosine
-
     pairs = service.find_all_similar_pairs(
         threshold=0.90,
         top_k=1,
@@ -719,3 +702,97 @@ def test_find_all_similar_pairs_uses_blocking_and_top_k(db_session):
     assert metrics["recall_sample_size"] == 5
     assert metrics["sampled_recall"] is not None
     assert 0.0 <= metrics["sampled_recall"] <= 1.0
+
+
+class _NoModelEngine(_StubEmbeddingEngine):
+    def get_encoder(self):
+        return None
+
+    def encode(self, text: str):
+        self.calls += 1
+        return None
+
+    def encode_many(self, texts: list[str], batch_size: int = 32, normalize_embeddings: bool = True):
+        self.batch_calls += 1
+        return None
+
+
+def _write_statements(db_session, run):
+    from sqlalchemy import event
+
+    writes: list[str] = []
+
+    def record(conn, cursor, statement, *_args):
+        if statement.lstrip().split(" ", 1)[0].upper() in {"INSERT", "UPDATE", "DELETE"}:
+            writes.append(statement)
+
+    bind = db_session.get_bind()
+    event.listen(bind, "before_cursor_execute", record)
+    try:
+        result = run()
+    finally:
+        event.remove(bind, "before_cursor_execute", record)
+    return result, writes
+
+
+def test_stale_recompute_without_a_model_writes_nothing(db_session):
+    service = _make_service(db_session, _NoModelEngine())
+    for key in ("ai_chips", "ai_power"):
+        theme = _bare_theme(db_session, key)
+        _make_embedding(db_session, theme.id, stale=True)
+
+    result, writes = _write_statements(db_session, lambda: service.recompute_stale_embeddings(batch_size=1))
+
+    assert writes == []
+    assert (result["processed"], result["failed"], result["stale_remaining_after"]) == (0, 0, 2)
+    assert result["encoder_available"] is False
+
+
+def test_refresh_campaign_without_a_model_runs_no_pass_and_writes_nothing(db_session):
+    service = _make_service(db_session, _NoModelEngine())
+    stale = _bare_theme(db_session, "ai_chips")
+    _make_embedding(db_session, stale.id, stale=True)
+    _bare_theme(db_session, "ai_power")  # no embedding at all
+    db_session.commit()
+
+    result, writes = _write_statements(db_session, lambda: service.run_embedding_refresh_campaign(max_passes=6))
+
+    assert writes == []
+    assert (result["passes_executed"], result["passes"]) == (0, [])
+    assert result["encoder_available"] is False
+    assert result["gates"]["ready_for_merge_waves"] is False
+
+
+def test_find_all_similar_pairs_skips_an_embedding_of_the_wrong_length(db_session):
+    service = _make_service(db_session, _StubEmbeddingEngine())
+    first = _make_theme_with_embedding(
+        db_session, canonical_key="ai_chips", name="AI Chips", category="technology", vector="[1.0, 0.0]"
+    )
+    second = _make_theme_with_embedding(
+        db_session, canonical_key="ai_compute", name="AI Compute", category="technology", vector="[0.99, 0.01]"
+    )
+    _make_theme_with_embedding(
+        db_session, canonical_key="ai_power", name="AI Power", category="technology", vector="[1.0, 0.0, 0.0]"
+    )
+
+    pairs = service.find_all_similar_pairs(threshold=0.9, pipeline="technical")
+
+    assert [(row["theme1_id"], row["theme2_id"]) for row in pairs] == [(first.id, second.id)]
+
+
+def test_find_all_similar_pairs_keeps_model_length_vectors_when_most_are_another_length(db_session):
+    service = _make_service(db_session, _StubEmbeddingEngine())
+    first = _make_theme_with_embedding(
+        db_session, canonical_key="ai_chips", name="AI Chips", category="technology", vector="[1.0, 0.0]"
+    )
+    second = _make_theme_with_embedding(
+        db_session, canonical_key="ai_compute", name="AI Compute", category="technology", vector="[0.99, 0.01]"
+    )
+    for key in ("ai_power", "ai_cooling", "ai_memory"):
+        _make_theme_with_embedding(
+            db_session, canonical_key=key, name=key, category="technology", vector="[1.0, 0.0, 0.0]"
+        )
+
+    pairs = service.find_all_similar_pairs(threshold=0.9, pipeline="technical")
+
+    assert [(row["theme1_id"], row["theme2_id"]) for row in pairs] == [(first.id, second.id)]

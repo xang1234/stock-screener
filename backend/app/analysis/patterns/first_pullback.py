@@ -7,6 +7,7 @@ Expected input orientation:
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 
 from app.analysis.patterns.config import SetupEngineParameters
@@ -59,9 +60,14 @@ class FirstPullbackDetector(PatternDetector):
             )
 
         frame = normalized.frame
-        ma_reference = _resolve_ma_reference(frame)
+        highs = frame["High"].to_numpy(dtype=float)
+        lows = frame["Low"].to_numpy(dtype=float)
+        closes = frame["Close"].to_numpy(dtype=float)
+        ma_reference = _resolve_ma_reference(frame).to_numpy(
+            dtype=float, na_value=np.nan
+        )
         touch_mask = _ma_touch_mask(
-            low=frame["Low"],
+            low=lows,
             ma_reference=ma_reference,
             band_pct=_MA_TOUCH_BAND_PCT,
         )
@@ -79,30 +85,28 @@ class FirstPullbackDetector(PatternDetector):
             )
 
         latest_test_idx = test_positions[-1]
-        latest_ma = float(ma_reference.iat[latest_test_idx])
-        latest_close = float(frame["Close"].iat[latest_test_idx])
-        latest_low = float(frame["Low"].iat[latest_test_idx])
+        latest_ma = float(ma_reference[latest_test_idx])
+        latest_close = float(closes[latest_test_idx])
+        latest_low = float(lows[latest_test_idx])
         ma_touch_distance_pct = (
             abs(latest_low - latest_ma) / max(abs(latest_ma), 1e-9)
         ) * 100.0
 
-        orderliness = _pullback_orderliness(frame, end_idx=latest_test_idx)
+        orderliness = _pullback_orderliness(
+            highs, lows, closes, end_idx=latest_test_idx
+        )
         is_first_test = tests_count == 1
         is_second_test = tests_count == 2
         first_test_idx = test_positions[0]
         pullback_high_start_idx = max(
             0, first_test_idx - _PULLBACK_HIGH_LOOKBACK_BARS
         )
-        pullback_high_idx = _argmax_index(
-            frame["High"],
-            start_idx=pullback_high_start_idx,
-            end_idx=latest_test_idx,
+        pullback_high_idx = pullback_high_start_idx + int(
+            highs[pullback_high_start_idx : latest_test_idx + 1].argmax()
         )
-        pullback_high_price = float(frame["High"].iat[pullback_high_idx])
+        pullback_high_price = float(highs[pullback_high_idx])
         pullback_high_date = frame.index[pullback_high_idx].date().isoformat()
-        pullback_span_low = float(
-            frame["Low"].iloc[first_test_idx : latest_test_idx + 1].min()
-        )
+        pullback_span_low = float(lows[first_test_idx : latest_test_idx + 1].min())
         pullback_depth_points = max(0.0, pullback_high_price - pullback_span_low)
         pullback_depth_pct_from_high = (
             pullback_depth_points / max(abs(pullback_high_price), 1e-9)
@@ -127,7 +131,7 @@ class FirstPullbackDetector(PatternDetector):
             chosen_mode = "resumption_high"
             alternate_mode = "pullback_high"
             chosen_reason = "resumption_trigger_confirmed"
-            pivot_price = float(frame["High"].iat[resumption_idx])
+            pivot_price = float(highs[resumption_idx])
             pivot_date = frame.index[resumption_idx].date().isoformat()
 
         resumption_bonus = 0.08 if chosen_mode == "resumption_high" else -0.02
@@ -281,32 +285,45 @@ def _resolve_ma_reference(frame: pd.DataFrame) -> pd.Series:
 
 def _ma_touch_mask(
     *,
-    low: pd.Series,
-    ma_reference: pd.Series,
+    low: np.ndarray,
+    ma_reference: np.ndarray,
     band_pct: float,
-) -> pd.Series:
-    ma_abs = ma_reference.abs().replace(0.0, float("nan"))
-    distance_pct = (low - ma_reference).abs() / ma_abs * 100.0
-    return distance_pct.le(band_pct) & ma_reference.notna()
+) -> np.ndarray:
+    ma_abs = np.abs(ma_reference)
+    ma_abs[ma_abs == 0.0] = np.nan
+    with np.errstate(invalid="ignore"):
+        distance_pct = np.abs(low - ma_reference) / ma_abs * 100.0
+        return (distance_pct <= band_pct) & ~np.isnan(ma_reference)
 
 
 def _distinct_touch_positions(
     *,
-    touch_mask: pd.Series,
+    touch_mask: np.ndarray,
     separation_bars: int,
 ) -> list[int]:
-    touch_indices = [idx for idx, touched in enumerate(touch_mask.tolist()) if touched]
     distinct: list[int] = []
-    for idx in touch_indices:
+    for idx in np.flatnonzero(touch_mask).tolist():
         if not distinct or idx - distinct[-1] > separation_bars:
             distinct.append(idx)
     return distinct
 
 
-def _pullback_orderliness(frame: pd.DataFrame, *, end_idx: int) -> dict[str, float]:
+def _without_nan(values: np.ndarray) -> np.ndarray:
+    return values[~np.isnan(values)]
+
+
+def _pullback_orderliness(
+    highs: np.ndarray,
+    lows: np.ndarray,
+    closes: np.ndarray,
+    *,
+    end_idx: int,
+) -> dict[str, float]:
     start_idx = max(0, end_idx - _ORDERLINESS_LOOKBACK_BARS + 1)
-    segment = frame.iloc[start_idx : end_idx + 1]
-    if len(segment) < 3:
+    high = highs[start_idx : end_idx + 1]
+    low = lows[start_idx : end_idx + 1]
+    close = closes[start_idx : end_idx + 1]
+    if len(high) < 3:
         return {
             "pullback_orderliness_score": 0.0,
             "pullback_avg_range_pct": 0.0,
@@ -314,25 +331,27 @@ def _pullback_orderliness(frame: pd.DataFrame, *, end_idx: int) -> dict[str, flo
             "pullback_lower_high_ratio": 0.0,
         }
 
-    high_diff = segment["High"].diff().dropna()
+    # Element for element the Series arithmetic this replaced: diff,
+    # abs().replace(0, nan), pct_change, each followed by dropna.
+    close_abs = np.abs(close)
+    close_abs[close_abs == 0.0] = np.nan
+    with np.errstate(divide="ignore", invalid="ignore"):
+        high_diff = _without_nan(np.diff(high))
+        range_pct = _without_nan((high - low) / close_abs * 100.0)
+        close_changes = _without_nan(close[1:] / close[:-1] - 1)
+
     lower_high_ratio = (
-        float(high_diff.le(0).sum()) / float(len(high_diff))
+        float((high_diff <= 0).sum()) / float(len(high_diff))
         if len(high_diff) > 0
         else 0.0
     )
-    range_pct = (
-        (segment["High"] - segment["Low"])
-        / segment["Close"].abs().replace(0.0, float("nan"))
-        * 100.0
-    ).dropna()
-    avg_range_pct = float(range_pct.mean()) if not range_pct.empty else 0.0
-
-    close_changes = segment["Close"].pct_change(fill_method=None).dropna()
-    close_volatility_pct = (
-        float(close_changes.std(ddof=0) * 100.0)
-        if not close_changes.empty
-        else 0.0
-    )
+    # ndarray.mean and .std(ddof=0) sum pairwise in the same order as
+    # Series.mean and Series.std(ddof=0), so the values are bit-identical.
+    avg_range_pct = float(range_pct.mean()) if range_pct.size else 0.0
+    with np.errstate(invalid="ignore"):
+        close_volatility_pct = (
+            float(close_changes.std() * 100.0) if close_changes.size else 0.0
+        )
 
     range_component = max(0.0, 1.0 - (avg_range_pct / 6.0))
     volatility_component = max(0.0, 1.0 - (close_volatility_pct / 2.0))
@@ -370,11 +389,6 @@ def _confidence_from_tests(*, tests_count: int, orderliness_score: float) -> flo
     )
 
 
-def _argmax_index(series: pd.Series, *, start_idx: int, end_idx: int) -> int:
-    segment = series.iloc[start_idx : end_idx + 1].to_numpy(dtype=float)
-    return start_idx + int(segment.argmax())
-
-
 def _find_resumption_candidate(
     frame: pd.DataFrame,
     *,
@@ -394,19 +408,22 @@ def _find_resumption_candidate(
         }
 
     close = frame["Close"]
-    high = frame["High"]
     volume = frame["Volume"]
-    ema10 = close.ewm(span=_RESUMPTION_EMA_SPAN, adjust=False).mean()
-    volume20 = volume.rolling(window=20, min_periods=5).mean()
+    # The EWM and rolling mean depend on the whole history, so they stay pandas.
+    ema10 = close.ewm(span=_RESUMPTION_EMA_SPAN, adjust=False).mean().to_numpy()
+    volume20 = volume.rolling(window=20, min_periods=5).mean().to_numpy()
+    closes = close.to_numpy(dtype=float)
+    highs = frame["High"].to_numpy(dtype=float)
+    volumes = volume.to_numpy(dtype=float)
 
     for idx in range(start_idx, min(end_idx, len(frame) - 1) + 1):
         prev_idx = idx - 1
         if prev_idx < 0:
             continue
 
-        close_now = float(close.iat[idx])
-        close_prev = float(close.iat[prev_idx])
-        ema_now = float(ema10.iat[idx])
+        close_now = float(closes[idx])
+        close_prev = float(closes[prev_idx])
+        ema_now = float(ema10[idx])
         if pd.isna(ema_now):
             continue
 
@@ -415,11 +432,11 @@ def _find_resumption_candidate(
         if not (price_above_ema10 and price_up_day):
             continue
 
-        rolling_vol = float(volume20.iat[idx])
+        rolling_vol = float(volume20[idx])
         if rolling_vol <= 0.0 or pd.isna(rolling_vol):
             volume_ratio = 1.0
         else:
-            volume_ratio = float(volume.iat[idx]) / rolling_vol
+            volume_ratio = float(volumes[idx]) / rolling_vol
         volume_supportive = volume_ratio >= _RESUMPTION_MIN_VOLUME_RATIO
         if not volume_supportive:
             continue
@@ -427,7 +444,7 @@ def _find_resumption_candidate(
         return {
             "index": idx,
             "date": frame.index[idx].date().isoformat(),
-            "high_price": float(high.iat[idx]),
+            "high_price": float(highs[idx]),
             "close": close_now,
             "ema10": ema_now,
             "volume_ratio": volume_ratio,

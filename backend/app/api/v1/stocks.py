@@ -1010,13 +1010,14 @@ def get_stock_fundamentals_batch(payload: FundamentalsBatchRequest):
     """Return cached fundamentals for many symbols in a single round-trip.
 
     Read-only batch (Redis pipeline with DB fallback — never an upstream
-    fetch), used by the chart viewer to prefetch adjacent symbols. Partial
-    success: symbols with no cached data are reported in `missing` rather
-    than triggering a 404.
+    fetch), used by the chart viewers to prefetch adjacent symbols. Partial
+    success: symbols with no servable data (none cached, stale, or awaiting
+    on-demand enrichment) are reported in `missing`, so the single-symbol
+    request still runs for them.
     """
     normalized = _normalize_batch_symbols(payload.symbols)
 
-    results = get_fundamentals_cache().get_many(normalized)
+    results = get_fundamentals_cache().get_many_servable(normalized)
     data: dict[str, dict] = {}
     for sym in normalized:
         value = results.get(sym)

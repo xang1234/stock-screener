@@ -71,6 +71,88 @@ class _FakeInspect:
         return {}
 
 
+class _ConcurrentOnlyInspect:
+    """Answers only once all five broadcasts are in flight at the same time."""
+
+    def __init__(self) -> None:
+        self._all_in_flight = threading.Barrier(5, timeout=5)
+
+    def _reply(self):
+        self._all_in_flight.wait()
+        return {}
+
+    def stats(self):
+        return self._reply()
+
+    def active(self):
+        return self._reply()
+
+    def reserved(self):
+        return self._reply()
+
+    def scheduled(self):
+        return self._reply()
+
+    def active_queues(self):
+        return self._reply()
+
+
+def test_inspect_jobs_broadcasts_its_five_commands_together():
+    # Each broadcast waits out its whole timeout; one after another, five of
+    # them made every Operations poll take five timeouts.
+    service = OperationsJobService()
+    inspect = _ConcurrentOnlyInspect()
+    service._inspect = lambda connection=None: inspect
+
+    assert service._inspect_jobs() == ([], [], set())
+
+
+def test_concurrent_job_listings_cannot_deadlock_the_broker_pool(monkeypatch):
+    # Control.broadcast holds the connection it broadcasts on while
+    # Mailbox._publish takes another from the broker pool for its producer. On
+    # Redis, ten broadcasts can hold every pooled connection before any reaches
+    # its producer; the gate makes that interleaving happen every time.
+    from contextlib import contextmanager
+
+    from celery import Celery
+    from kombu.pidbox import Mailbox
+
+    pool_limit = 10
+    app = Celery("inspect-pool-check", broker="memory://", set_as_current=False)
+    app.conf.broker_pool_limit = pool_limit
+    monkeypatch.setattr(operations_job_service, "celery_app", app)
+
+    arrived = []
+    all_waiting = threading.Event()
+    lock = threading.Lock()
+    acquire_producer = Mailbox.producer_or_acquire
+
+    @contextmanager
+    def gated_producer(self, producer=None, channel=None):
+        with lock:
+            arrived.append(1)
+            if len(arrived) >= pool_limit:
+                all_waiting.set()
+        all_waiting.wait(timeout=5)
+        with acquire_producer(self, producer, channel) as acquired:
+            yield acquired
+
+    monkeypatch.setattr(Mailbox, "producer_or_acquire", gated_producer)
+    service = OperationsJobService()
+    listings = []
+    threads = [
+        threading.Thread(target=lambda: listings.append(service._inspect_jobs()), daemon=True)
+        for _ in range(3)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=15)
+
+    assert len(arrived) == 15
+    assert listings == [([], [], set())] * 3
+
+
 def _lease_snapshot(*, external_holder=None, market_holders=None):
     return {
         "external_fetch_global": external_holder,
@@ -91,7 +173,7 @@ def test_list_jobs_marks_data_fetch_queue_as_waiting_for_global_external_lease()
             ]
         }
     )
-    service._inspect = lambda: _FakeInspect()
+    service._inspect = lambda connection=None: _FakeInspect()
     service._runtime_activity_records = lambda _db: []
     service._job_backend.get_status = MagicMock(return_value=None)
 
@@ -124,7 +206,7 @@ def test_list_jobs_marks_data_fetch_queue_as_waiting_for_global_external_lease()
 def test_list_jobs_surfaces_stuck_lock_holder_without_worker_inspect():
     service = OperationsJobService()
     service._broker = lambda: _FakeBroker({})
-    service._inspect = lambda: _FakeInspect()
+    service._inspect = lambda connection=None: _FakeInspect()
     service._runtime_activity_records = lambda _db: []
     service._job_backend.get_status = MagicMock(return_value=None)
 
@@ -181,7 +263,7 @@ def test_lock_holder_without_price_heartbeat_is_judged_by_its_activity_progress(
 ):
     service = OperationsJobService()
     service._broker = lambda: _FakeBroker({})
-    service._inspect = lambda: _FakeInspect()
+    service._inspect = lambda connection=None: _FakeInspect()
     service._runtime_activity_records = lambda _db: [
         {
             "market": "US",
@@ -254,7 +336,7 @@ def test_orphaned_market_job_stage_lists_on_its_market_jobs_queue(stage_key, tas
     sending the operator to the wrong worker."""
     service = OperationsJobService()
     service._broker = lambda: _FakeBroker({})
-    service._inspect = lambda: _FakeInspect()
+    service._inspect = lambda connection=None: _FakeInspect()
     service._runtime_activity_records = lambda _db: [
         {
             "market": "US",
@@ -308,7 +390,7 @@ def test_orphaned_market_job_stage_lists_on_its_market_jobs_queue(stage_key, tas
 def test_list_jobs_reports_market_lease_holders(market, task_id, task_name, minutes_ago, ttl_seconds, expected):
     service = OperationsJobService()
     service._broker = lambda: _FakeBroker({})
-    service._inspect = lambda: _FakeInspect()
+    service._inspect = lambda connection=None: _FakeInspect()
     service._runtime_activity_records = lambda _db: []
     service._job_backend.get_status = MagicMock(return_value=None)
 
@@ -331,7 +413,7 @@ def test_list_jobs_reports_market_lease_holders(market, task_id, task_name, minu
 def test_list_jobs_surfaces_runtime_activity_progress_fields():
     service = OperationsJobService()
     service._broker = lambda: _FakeBroker({})
-    service._inspect = lambda: _FakeInspect()
+    service._inspect = lambda connection=None: _FakeInspect()
     service._runtime_activity_records = lambda _db: [
         {
             "market": "US",
@@ -449,7 +531,7 @@ _BACKEND_PRICE_PROGRESS = SimpleNamespace(
 def test_list_jobs_resolves_active_worker_task_progress(runtime_progress, backend_status, expected):
     service = OperationsJobService()
     service._broker = lambda: _FakeBroker({})
-    service._inspect = lambda: _InspectWithRunningTask()
+    service._inspect = lambda connection=None: _InspectWithRunningTask()
     runtime_records = []
     if runtime_progress is not None:
         runtime_records.append(
@@ -684,7 +766,7 @@ def test_find_job_record_asks_workers_about_one_task_only():
             "other@host": {},
         }
     )
-    service._inspect = lambda: inspect
+    service._inspect = lambda connection=None: inspect
 
     with patch("app.services.operations_job_service.get_workload_coordination") as mock_get_coordination:
         mock_get_coordination.return_value.get_external_fetch_holder.return_value = None
@@ -703,7 +785,7 @@ def test_find_job_record_prefers_the_worker_state_over_a_broker_duplicate():
     service = OperationsJobService()
     raw = _queued_message(task_id="task-1", task_name="app.tasks.cache_tasks.smart_refresh_cache")
     service._broker = lambda: _FakeBroker({"celery": [raw]})
-    service._inspect = lambda: _QueryOnlyInspect(
+    service._inspect = lambda connection=None: _QueryOnlyInspect(
         {"general@host": {"task-1": ["reserved", {
             "id": "task-1", "name": "app.tasks.cache_tasks.smart_refresh_cache",
             "args": [], "kwargs": {}, "delivery_info": {"routing_key": "celery"},
@@ -729,7 +811,7 @@ def test_list_jobs_marks_rows_with_an_accepted_cancel_request():
         kwargs={"market": "US"},
     )
     service._broker = lambda: _FakeBroker({"user_scans_us": [raw]})
-    service._inspect = lambda: _FakeInspect()
+    service._inspect = lambda connection=None: _FakeInspect()
     service._runtime_activity_records = lambda _db: []
 
     def _action(task_id, outcome, timestamp, strategy="scan_cancel"):
@@ -793,7 +875,7 @@ def test_eta_scheduled_job_lists_and_resolves_as_revoke():
 
     service = OperationsJobService()
     service._broker = lambda: _FakeBroker({})
-    service._inspect = lambda: _EtaInspect()
+    service._inspect = lambda connection=None: _EtaInspect()
     service._runtime_activity_records = lambda _db: []
     lock = MagicMock()
     lock.get_current_task.return_value = None
@@ -1045,7 +1127,7 @@ def _list_with_workers(messages_by_queue, active_queues, market_holders=None, *,
         def active_queues(self):
             return active_queues
 
-    service._inspect = lambda: _Inspect()
+    service._inspect = lambda connection=None: _Inspect()
     service._runtime_activity_records = lambda _db: []
     service._job_backend.get_status = MagicMock(return_value=None)
     lock = MagicMock()

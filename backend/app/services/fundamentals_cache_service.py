@@ -1104,6 +1104,29 @@ class FundamentalsCacheService:
             return market_by_symbol[symbol]
         return market
 
+    def get_many_servable(self, symbols: list[str]) -> dict[str, dict]:
+        """Cached fundamentals a single-symbol lookup would serve without a
+        fetch: fresh and complete. Read-only, for client-side prefetch, which
+        treats every returned payload as fresh.
+        """
+        if self._redis_client:
+            cached = self.get_many(symbols)
+        else:
+            # get_many's no-Redis fallback returns rows of any age, which
+            # offline builds rely on; a prefetch must not.
+            cached = {
+                symbol: data
+                for symbol, (data, updated) in self._get_many_from_database(symbols).items()
+                if data is not None and self._is_data_fresh(updated)
+            }
+            for symbol, data in cached.items():
+                self._ensure_field_availability_metadata(symbol, data, None)
+        return {
+            symbol: data
+            for symbol, data in cached.items()
+            if data and not self._needs_on_demand_enrichment(data)
+        }
+
     def get_many(
         self,
         symbols: list[str],

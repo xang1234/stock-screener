@@ -615,7 +615,7 @@ def test_cup_with_handle_validates_beyond_first_five_cup_structures(monkeypatch)
 
     call_index = {"value": 0}
 
-    def _mock_find_handle(_frame, *, structure):
+    def _mock_find_handle(*_columns, structure):
         call_index["value"] += 1
         if call_index["value"] < 7:
             return None, ("handle_depth_rejected",)
@@ -668,7 +668,9 @@ def test_cup_with_handle_rejects_invalid_volume_baseline():
     )
 
     candidate, rejected = cup_module._find_best_handle_candidate(
-        frame,
+        frame["High"].to_numpy(),
+        frame["Low"].to_numpy(),
+        frame["Volume"].to_numpy(),
         structure=structure,
     )
 
@@ -707,7 +709,7 @@ def test_cup_with_handle_emits_confidence_penalties_for_weak_structure(
     def _mock_find_cups(_frame):
         return cup_module._CupParseResult(candidates=structures, capped=False)
 
-    def _mock_find_handle(_frame, *, structure):
+    def _mock_find_handle(*_columns, structure):
         return (
             cup_module._HandleCandidate(
                 structure=structure,

@@ -90,6 +90,28 @@ def test_daemon_publisher_can_remain_blocked_without_lifespan_owning_it(monkeypa
         release_dispatch.set()
 
 
+def test_lifespan_serves_with_live_theme_encoding_off(monkeypatch):
+    from app import main as module
+    from app.services.theme_embedding_service import is_live_encoding_enabled
+
+    monkeypatch.setattr(module, "initialize_runtime", Mock())
+    monkeypatch.setattr(module, "initialize_process_runtime_services", Mock(return_value=object()))
+    monkeypatch.setattr(module, "trigger_group_history_reconciliation_on_startup", Mock())
+    monkeypatch.setattr(module, "clear_runtime_services", Mock())
+    monkeypatch.setattr(module.settings, "mcp_http_enabled", False)
+    monkeypatch.setattr(module.engine, "dispose", Mock())
+    while_serving = []
+
+    async def serve():
+        async with module.lifespan(SimpleNamespace(state=SimpleNamespace())):
+            while_serving.append(is_live_encoding_enabled())
+
+    asyncio.run(serve())
+
+    assert while_serving == [False]
+    assert is_live_encoding_enabled() is True
+
+
 def _sqlite_sessions(monkeypatch, tmp_path):
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Iterator
 
+from sqlalchemy import delete, insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, object_session, selectinload
 
@@ -157,8 +158,7 @@ class MarketRsRunRepository:
             db.delete(old_run)
             db.flush()
 
-        run.rows.clear()
-        run.placements.clear()
+        self._delete_rows(db, run)
         run.placed_symbol_count = None
         run.status = "running"
         run.benchmark_symbol = benchmark_symbol
@@ -185,48 +185,67 @@ class MarketRsRunRepository:
         was not computed for this run."""
         if run.status == "completed":
             raise ValueError("completed Market RS runs are immutable")
-        run.rows.clear()
-        run.rows.extend(
-            StockRsSnapshot(
-                symbol=symbol,
-                overall_rs=score.overall_rs,
-                rs_1d=score.rs_1d,
-                rs_1w=score.rs_1w,
-                rs_1m=score.rs_1m,
-                rs_3m=score.rs_3m,
-                rs_6m=score.rs_6m,
-                rs_9m=score.rs_9m,
-                rs_12m=score.rs_12m,
-                weighted_composite=score.weighted_composite,
-                excess_return_1d=score.excess_return_1d,
-                excess_return_1w=score.excess_return_1w,
-                excess_return_1m=score.excess_return_1m,
-                excess_return_3m=score.excess_return_3m,
-                excess_return_6m=score.excess_return_6m,
-                excess_return_9m=score.excess_return_9m,
-                excess_return_12m=score.excess_return_12m,
+        self._delete_rows(db, run)
+        if scores:
+            db.execute(
+                insert(StockRsSnapshot.__table__),
+                [
+                    {
+                        "run_id": run.id,
+                        "symbol": symbol,
+                        "overall_rs": score.overall_rs,
+                        "rs_1d": score.rs_1d,
+                        "rs_1w": score.rs_1w,
+                        "rs_1m": score.rs_1m,
+                        "rs_3m": score.rs_3m,
+                        "rs_6m": score.rs_6m,
+                        "rs_9m": score.rs_9m,
+                        "rs_12m": score.rs_12m,
+                        "weighted_composite": score.weighted_composite,
+                        "excess_return_1d": score.excess_return_1d,
+                        "excess_return_1w": score.excess_return_1w,
+                        "excess_return_1m": score.excess_return_1m,
+                        "excess_return_3m": score.excess_return_3m,
+                        "excess_return_6m": score.excess_return_6m,
+                        "excess_return_9m": score.excess_return_9m,
+                        "excess_return_12m": score.excess_return_12m,
+                    }
+                    for symbol, score in sorted(scores.items())
+                ],
             )
-            for symbol, score in sorted(scores.items())
-        )
         run.eligible_symbol_count = len(scores)
-        run.placements.clear()
-        if placements is not None:
-            run.placements.extend(
-                StockRsPlacementSnapshot(
-                    symbol=symbol,
-                    **{
-                        STOCK_RS_RATING_ATTR_BY_HORIZON[horizon]: placement.ratings.get(horizon)
-                        for horizon in HORIZONS
-                    },
-                    **{
-                        f"excess_return_{horizon}": placement.excess_returns.get(horizon)
-                        for horizon in HORIZONS
-                    },
-                )
-                for symbol, placement in sorted(placements.items())
+        if placements:
+            db.execute(
+                insert(StockRsPlacementSnapshot.__table__),
+                [
+                    {
+                        "run_id": run.id,
+                        "symbol": symbol,
+                        **{
+                            STOCK_RS_RATING_ATTR_BY_HORIZON[horizon]: placement.ratings.get(horizon)
+                            for horizon in HORIZONS
+                        },
+                        **{
+                            f"excess_return_{horizon}": placement.excess_returns.get(horizon)
+                            for horizon in HORIZONS
+                        },
+                    }
+                    for symbol, placement in sorted(placements.items())
+                ],
             )
         run.placed_symbol_count = None if placements is None else len(placements)
         db.flush()
+
+    @staticmethod
+    def _delete_rows(db: Session, run: MarketRsRun) -> None:
+        """Delete a run's rows in two statements; its collections reload from the DB."""
+        db.execute(delete(StockRsSnapshot).where(StockRsSnapshot.run_id == run.id))
+        db.execute(
+            delete(StockRsPlacementSnapshot).where(
+                StockRsPlacementSnapshot.run_id == run.id
+            )
+        )
+        db.expire(run, ["rows", "placements"])
 
     @staticmethod
     def _flush(run: MarketRsRun) -> None:

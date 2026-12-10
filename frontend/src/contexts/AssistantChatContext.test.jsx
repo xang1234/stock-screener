@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AssistantChatProvider, useAssistantChat } from './AssistantChatContext';
 import { renderWithProviders } from '../test/renderWithProviders';
 
@@ -357,5 +357,86 @@ describe('AssistantChatContext', () => {
     unmount();
 
     expect(controller.signal.aborted).toBe(true);
+  });
+
+  describe('token batching', () => {
+    let frames;
+    let emit;
+    const flushFrame = () => act(() => {
+      const pending = [...frames.values()];
+      frames.clear();
+      pending.forEach((callback) => callback(0));
+    });
+    const startStream = async () => {
+      const view = renderWithProviders(
+        <AssistantChatProvider>
+          <AssistantConsumer />
+        </AssistantChatProvider>,
+      );
+      await waitFor(() => expect(screen.getByTestId('assistant-health')).toHaveTextContent('online'));
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+      await waitFor(() => expect(emit).toBeDefined());
+      return view;
+    };
+
+    beforeEach(() => {
+      frames = new Map();
+      emit = undefined;
+      let lastId = 0;
+      vi.stubGlobal('requestAnimationFrame', (callback) => {
+        lastId += 1;
+        frames.set(lastId, callback);
+        return lastId;
+      });
+      vi.stubGlobal('cancelAnimationFrame', (id) => frames.delete(id));
+      sendMessageStream.mockImplementation((_conversationId, _content, onChunk) => {
+        emit = onChunk;
+        return vi.fn();
+      });
+    });
+
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('renders the tokens of a frame together and keeps every token at the end', async () => {
+      await startStream();
+      expect(screen.getByTestId('message-log')).toHaveTextContent(/user:What do you think about NVDA\?\|assistant:$/);
+
+      act(() => emit({ type: 'content', content: 'NVDA ' }));
+      act(() => emit({ type: 'content', content: 'leads ' }));
+      act(() => emit({ type: 'content', content: 'AI.' }));
+      expect(frames.size).toBe(1);
+      expect(screen.getByTestId('message-log')).toHaveTextContent(/assistant:$/);
+
+      flushFrame();
+      expect(screen.getByTestId('message-log')).toHaveTextContent(/assistant:NVDA leads AI\.$/);
+
+      // `done` lands before the next frame: the reply keeps the unflushed token.
+      act(() => emit({ type: 'content', content: ' More.' }));
+      act(() => emit({ type: 'done' }));
+      expect(frames.size).toBe(0);
+      expect(screen.getByTestId('message-log')).toHaveTextContent(/assistant:NVDA leads AI\. More\.$/);
+      expect(screen.getByTestId('streaming-state')).toHaveTextContent('idle');
+    });
+
+    it('keeps unflushed tokens when the stream ends unexpectedly', async () => {
+      await startStream();
+      const onEof = sendMessageStream.mock.calls[0][4];
+
+      act(() => emit({ type: 'content', content: 'Partial answer' }));
+      act(() => onEof());
+
+      expect(frames.size).toBe(0);
+      expect(screen.getByTestId('message-log')).toHaveTextContent('assistant:Partial answer Stream ended unexpectedly');
+    });
+
+    it('drops the pending frame when the provider unmounts', async () => {
+      const { unmount } = await startStream();
+      act(() => emit({ type: 'content', content: 'Streaming reply' }));
+      expect(frames.size).toBe(1);
+
+      unmount();
+
+      expect(frames.size).toBe(0);
+    });
   });
 });

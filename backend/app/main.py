@@ -297,9 +297,14 @@ async def lifespan(app: FastAPI):
 
         app.state.mcp_server = create_mcp_http_server(session_factory=SessionLocal)
 
+    from .services.theme_embedding_service import set_live_encoding
+
+    # Requests compare stored theme embeddings; Celery computes them.
+    set_live_encoding(False)
     try:
         yield
     finally:
+        set_live_encoding(True)
         # Shutdown
         logger.info("Shutting down Stock Scanner API")
         clear_runtime_services()

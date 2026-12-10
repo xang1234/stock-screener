@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import numpy as np
 import pandas as pd
 
 from app.analysis.patterns.config import SetupEngineParameters
@@ -112,40 +113,38 @@ class CupHandleDetector(PatternDetector):
         if parse_result.capped:
             warnings.append("cup_search_capped_for_deterministic_runtime")
 
-        high = normalized.frame["High"]
-        low = normalized.frame["Low"]
-        volume = normalized.frame["Volume"]
+        dates = normalized.frame.index
+        highs = normalized.frame["High"].to_numpy(dtype=float)
+        lows = normalized.frame["Low"].to_numpy(dtype=float)
+        volumes = normalized.frame["Volume"].to_numpy(dtype=float)
         candidates: list[PatternCandidateModel] = []
         failed_reasons: list[str] = []
 
         for cup_rank, structure in enumerate(parse_result.candidates, start=1):
             handle_candidate, rejected = _find_best_handle_candidate(
-                normalized.frame,
+                highs,
+                lows,
+                volumes,
                 structure=structure,
             )
             failed_reasons.extend(rejected)
             if handle_candidate is None:
                 continue
 
-            left_date = high.index[structure.left_idx].date().isoformat()
-            low_date = low.index[structure.low_idx].date().isoformat()
-            right_date = high.index[structure.right_idx].date().isoformat()
-            handle_start_date = high.index[
-                handle_candidate.start_idx
-            ].date().isoformat()
-            handle_end_date = high.index[
-                handle_candidate.end_idx
-            ].date().isoformat()
-            left_lip_price = float(high.iat[structure.left_idx])
-            low_price = float(low.iat[structure.low_idx])
-            right_lip_price = float(high.iat[structure.right_idx])
+            left_date = dates[structure.left_idx].date().isoformat()
+            low_date = dates[structure.low_idx].date().isoformat()
+            right_date = dates[structure.right_idx].date().isoformat()
+            handle_start_date = dates[handle_candidate.start_idx].date().isoformat()
+            handle_end_date = dates[handle_candidate.end_idx].date().isoformat()
+            left_lip_price = float(highs[structure.left_idx])
+            low_price = float(lows[structure.low_idx])
+            right_lip_price = float(highs[structure.right_idx])
+            # ndarray.mean sums pairwise like Series.mean, so values match it.
             right_side_volume_mean = float(
-                volume.iloc[structure.low_idx : structure.right_idx + 1].mean()
+                volumes[structure.low_idx : structure.right_idx + 1].mean()
             )
             handle_volume_mean = float(
-                volume.iloc[
-                    handle_candidate.start_idx : handle_candidate.end_idx + 1
-                ].mean()
+                volumes[handle_candidate.start_idx : handle_candidate.end_idx + 1].mean()
             )
             depth_component = max(
                 0.0,
@@ -210,9 +209,7 @@ class CupHandleDetector(PatternDetector):
                     source_detector=self.name,
                     pivot_price=handle_candidate.handle_high,
                     pivot_type="handle_high",
-                    pivot_date=high.index[handle_candidate.pivot_idx]
-                    .date()
-                    .isoformat(),
+                    pivot_date=dates[handle_candidate.pivot_idx].date().isoformat(),
                     confidence=confidence,
                     quality_score=quality_score,
                     readiness_score=readiness_score,
@@ -430,31 +427,31 @@ def _find_cup_structures(frame: pd.DataFrame) -> _CupParseResult:
 
 
 def _find_best_handle_candidate(
-    frame: pd.DataFrame,
+    highs: np.ndarray,
+    lows: np.ndarray,
+    volumes: np.ndarray,
     *,
     structure: _CupStructure,
 ) -> tuple[_HandleCandidate | None, tuple[str, ...]]:
+    """Best handle after ``structure`` in NaN-free weekly High/Low/Volume arrays."""
+    n = len(highs)
     start_idx = structure.right_idx + 1
-    if start_idx >= len(frame):
+    if start_idx >= n:
         return None, ("handle_missing_structure",)
 
-    highs = frame["High"].to_numpy(dtype=float)
-    lows = frame["Low"].to_numpy(dtype=float)
-    volumes = frame["Volume"].to_numpy(dtype=float)
     left_lip_price = float(highs[structure.left_idx])
     cup_low_price = float(lows[structure.low_idx])
     cup_range = max(left_lip_price - cup_low_price, 1e-9)
     upper_half_floor = cup_low_price + (cup_range * 0.5)
 
     right_side_volume_mean = float(
-        frame["Volume"].iloc[structure.low_idx : structure.right_idx + 1].mean()
+        volumes[structure.low_idx : structure.right_idx + 1].mean()
     )
     if right_side_volume_mean <= 0.0 or pd.isna(right_side_volume_mean):
         return None, ("handle_volume_baseline_invalid",)
 
     rejected: list[str] = []
     valid_candidates: list[_HandleCandidate] = []
-    n = len(frame)
 
     for duration_weeks in range(_HANDLE_MIN_WEEKS, _HANDLE_MAX_WEEKS + 1):
         end_idx = start_idx + duration_weeks - 1
