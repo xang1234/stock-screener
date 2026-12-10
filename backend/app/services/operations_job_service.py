@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import base64
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
@@ -147,6 +148,17 @@ def run_worker_queue_heartbeat(worker: str, queues: list[str], stop: threading.E
             return
 
 
+def _inspect_replies(inspect: Any, *commands: str) -> list[Any]:
+    """Raw replies to each inspect command, broadcast on threads.
+
+    Each broadcast waits out its whole timeout, so on threads they wait
+    together. kombu names a broadcast's reply queue from its thread, so
+    replies cannot cross between them.
+    """
+    with ThreadPoolExecutor(max_workers=len(commands)) as pool:
+        return list(pool.map(lambda command: getattr(inspect, command)(), commands))
+
+
 def held_task_ids(
     queues: Iterable[str] | None = None,
     *,
@@ -174,7 +186,7 @@ def held_task_ids(
     wanted = None if queues is None else set(queues)
     ignored = {worker for worker in (ignore_workers or ()) if worker}
     inspect = celery_app.control.inspect(timeout=timeout)
-    active, reserved, scheduled = inspect.active(), inspect.reserved(), inspect.scheduled()
+    active, reserved, scheduled = _inspect_replies(inspect, "active", "reserved", "scheduled")
     if not ignored and (not active or reserved is None or scheduled is None):
         return None
     if ignored and active and (reserved is None or scheduled is None):
@@ -614,12 +626,12 @@ class OperationsJobService:
     def _inspect_jobs(self) -> tuple[list[_JobRecord], list[dict[str, Any]], set[str]]:
         """Live jobs, the worker roster, and the workers that answered
         active_queues (an empty queue list there is a known zero)."""
-        inspect = self._inspect()
-        stats = inspect.stats() or {}
-        active = inspect.active() or {}
-        reserved = inspect.reserved() or {}
-        scheduled = inspect.scheduled() or {}
-        active_queues = inspect.active_queues() or {}
+        stats, active, reserved, scheduled, active_queues = (
+            reply or {}
+            for reply in _inspect_replies(
+                self._inspect(), "stats", "active", "reserved", "scheduled", "active_queues"
+            )
+        )
         queue_map = self._worker_queue_map(active_queues)
 
         workers: list[dict[str, Any]] = []

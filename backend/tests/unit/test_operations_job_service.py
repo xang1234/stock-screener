@@ -71,6 +71,41 @@ class _FakeInspect:
         return {}
 
 
+class _ConcurrentOnlyInspect:
+    """Answers only once all five broadcasts are in flight at the same time."""
+
+    def __init__(self) -> None:
+        self._all_in_flight = threading.Barrier(5, timeout=5)
+
+    def _reply(self):
+        self._all_in_flight.wait()
+        return {}
+
+    def stats(self):
+        return self._reply()
+
+    def active(self):
+        return self._reply()
+
+    def reserved(self):
+        return self._reply()
+
+    def scheduled(self):
+        return self._reply()
+
+    def active_queues(self):
+        return self._reply()
+
+
+def test_inspect_jobs_broadcasts_its_five_commands_together():
+    # Each broadcast waits out its whole timeout; one after another, five of
+    # them made every Operations poll take five timeouts.
+    service = OperationsJobService()
+    service._inspect = lambda: _ConcurrentOnlyInspect()
+
+    assert service._inspect_jobs() == ([], [], set())
+
+
 def _lease_snapshot(*, external_holder=None, market_holders=None):
     return {
         "external_fetch_global": external_holder,
