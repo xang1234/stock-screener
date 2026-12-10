@@ -182,6 +182,115 @@ def test_malformed_frame_payload_raises_value_error(payload):
         decode_frame(payload)
 
 
+def _legacy_v1_payload(frame: pd.DataFrame) -> bytes:
+    """An SSCF1 payload as trunk wrote it before SSCF2: raw int64 stamps and buffers."""
+    columns = [(name, np.ascontiguousarray(frame[name].to_numpy())) for name in frame.columns]
+    meta = {
+        "rows": len(frame),
+        "unit": frame.index.unit,
+        "tz": None,
+        "freq": None,
+        "name": frame.index.name,
+        "columns": [[name, values.dtype.str] for name, values in columns],
+        "attrs": frame.attrs,
+    }
+    body = frame.index.asi8.tobytes() + b"".join(values.tobytes() for _, values in columns)
+    return _frame_payload(meta, body)
+
+
+def _daily_frame(rows: int) -> pd.DataFrame:
+    rng = np.random.default_rng(7)
+    close = np.round(40 * np.exp(np.cumsum(rng.normal(0, 0.02, rows))), 2)
+    frame = pd.DataFrame(
+        {
+            "Open": np.round(close * 1.01, 2),
+            "High": np.round(close * 1.02, 2),
+            "Low": np.round(close * 0.98, 2),
+            "Close": close,
+            "Volume": rng.integers(100_000, 50_000_000, rows).astype("int64"),
+        },
+        index=pd.DatetimeIndex(pd.bdate_range(end="2026-12-09", periods=rows), name="Date", freq=None),
+    )
+    frame.attrs = {"price_cache_period_days": 760, "price_cache_bundle_revision": "rev-1"}
+    return frame
+
+
+def _float_bits(frame: pd.DataFrame) -> dict[str, bytes]:
+    return {name: np.ascontiguousarray(frame[name].to_numpy()).tobytes() for name in frame.columns}
+
+
+def test_frames_are_written_as_compressed_sscf2():
+    blob = encode_frame(_daily_frame(504))
+
+    assert blob.startswith(b"SSCF2\n")
+    assert len(blob) < 0.6 * len(_legacy_v1_payload(_daily_frame(504)))
+
+
+@pytest.mark.parametrize(
+    "index",
+    [
+        pd.DatetimeIndex(["1960-01-04", "2000-02-29", "2026-12-09"], name="Date"),  # daily: int32 days
+        pd.DatetimeIndex(["2026-12-09 09:30", "2026-12-09 16:00", "2026-12-10"], name="Date"),  # intraday
+        pd.DatetimeIndex(["2026-12-07", "2026-12-08", "2026-12-09"]).as_unit("s"),  # second-unit days
+        pd.DatetimeIndex(["2026-12-07", "2026-12-08", "2026-12-09"], tz="Asia/Tokyo"),
+    ],
+    ids=["daily", "intraday", "second_unit", "tz_aware"],
+)
+def test_sscf2_round_trip_is_bit_exact(index):
+    frame = pd.DataFrame(
+        {
+            # -0.0, NaN, infinities, a subnormal and a full-mantissa value must survive bit for bit.
+            "Close": np.array([-0.0, np.nan, 5e-324], dtype="float64"),
+            "Adj Close": np.array([np.inf, -np.inf, 0.1 + 0.2], dtype="float64"),
+            "Volume": np.array([0, 2**62, -1], dtype="int64"),
+        },
+        index=index,
+    )
+    frame.attrs = {"price_cache_period_days": 730}
+
+    decoded = decode_frame(encode_frame(frame))
+
+    pd.testing.assert_frame_equal(decoded, frame)
+    assert decoded.index.dtype == frame.index.dtype
+    assert _float_bits(decoded) == _float_bits(frame)
+    assert decoded.attrs == frame.attrs
+
+
+@pytest.mark.parametrize("rows", [0, 504, 1260])
+def test_sscf2_round_trips_realistic_frames(rows):
+    frame = _daily_frame(rows)
+
+    decoded = decode_frame(encode_frame(frame))
+
+    pd.testing.assert_frame_equal(decoded, frame)
+    assert _float_bits(decoded) == _float_bits(frame)
+    assert decoded.attrs == frame.attrs
+
+
+def test_legacy_sscf1_frames_still_decode():
+    # Frames cached before the SSCF2 upgrade stay hits until their TTL.
+    frame = _daily_frame(504)
+
+    decoded = decode_frame(_legacy_v1_payload(frame))
+
+    pd.testing.assert_frame_equal(decoded, frame)
+    assert decoded.attrs == frame.attrs
+
+
+def test_sscf2_rejects_a_body_larger_than_its_header():
+    import json
+    import struct
+    import zlib
+
+    header = json.dumps(
+        {"rows": 1, "unit": "ns", "index": "stamps", "tz": None, "name": None, "columns": [["Close", "<f8"]]}
+    ).encode()
+    oversized = zlib.compress(b"\x00" * 1_000_000)  # inflates far past the 16 bytes one row needs
+
+    with pytest.raises(ValueError):
+        decode_frame(b"SSCF2\n" + struct.pack("<I", len(header)) + header + oversized)
+
+
 def test_frame_encoder_rejects_duplicate_column_labels():
     frame = _ohlcv(None)
     frame.columns = ["Open", "Open", "Low", "Close", "Adj Close", "Volume"]

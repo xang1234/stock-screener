@@ -13,22 +13,29 @@ from __future__ import annotations
 
 import json
 import struct
+import zlib
 from datetime import date, datetime
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
-_FRAME_MAGIC = b"SSCF1\n"
+# SSCF2 zlib-compresses the buffers and stores a midnight tz-naive index as
+# int32 days. SSCF1 (raw buffers) still decodes, so frames cached before an
+# upgrade stay hits until their TTL.
+_FRAME_MAGIC = b"SSCF2\n"
+_FRAME_MAGIC_V1 = b"SSCF1\n"
 _DICT_MAGIC = b"SSCD1\n"
 _HEADER_LEN = struct.Struct("<I")
 _NUMERIC_KINDS = frozenset("fiub")
-_INDEX_UNITS = frozenset({"s", "ms", "us", "ns"})
+_UNITS_PER_DAY = {"s": 86_400, "ms": 86_400_000, "us": 86_400_000_000, "ns": 86_400_000_000_000}
+_INDEX_DTYPES = {"days": np.dtype("<i4"), "stamps": np.dtype("<i8")}
+_INT32 = np.iinfo(np.int32)
 _DATE_TAG = "$date"
 _DATETIME_TAG = "$datetime"
 
 
-# ── Price frames: JSON header + raw numpy column buffers ─────────────────
+# ── Price frames: JSON header + numpy column buffers ─────────────────────
 
 
 def _numeric_column(frame: pd.DataFrame, name: Any) -> np.ndarray:
@@ -39,6 +46,18 @@ def _numeric_column(frame: pd.DataFrame, name: Any) -> np.ndarray:
         except (TypeError, ValueError) as exc:
             raise TypeError(f"column {name!r} is not numeric") from exc
     return np.ascontiguousarray(values)
+
+
+def _index_buffer(index: pd.DatetimeIndex) -> tuple[str, np.ndarray]:
+    """Whole days since the epoch when that is lossless, else the raw stamps."""
+    stamps = index.asi8
+    if index.tz is None:
+        days, remainder = np.divmod(stamps, _UNITS_PER_DAY[index.unit])
+        if not remainder.any() and (
+            not len(days) or (days.min() >= _INT32.min and days.max() <= _INT32.max)
+        ):
+            return "days", days.astype(_INDEX_DTYPES["days"])
+    return "stamps", stamps
 
 
 def encode_frame(frame: pd.DataFrame) -> bytes:
@@ -53,39 +72,51 @@ def encode_frame(frame: pd.DataFrame) -> bytes:
     if index.name is not None and not isinstance(index.name, str):
         raise TypeError("index name must be a string")
     columns = [(name, _numeric_column(frame, name)) for name in frame.columns]
+    index_encoding, index_values = _index_buffer(index)
     header = json.dumps({
         "rows": len(frame),
         "unit": index.unit,
+        "index": index_encoding,
         "tz": str(index.tz) if index.tz is not None else None,
         "freq": index.freqstr,
         "name": index.name,
         "columns": [[name, values.dtype.str] for name, values in columns],
         "attrs": _to_json(frame.attrs),  # e.g. the price cache's coverage stamp
     }).encode()
+    body = b"".join([index_values.tobytes(), *(values.tobytes() for _, values in columns)])
     return b"".join([
         _FRAME_MAGIC,
         _HEADER_LEN.pack(len(header)),
         header,
-        index.asi8.tobytes(),
-        *(values.tobytes() for _, values in columns),
+        zlib.compress(body, 1),
     ])
 
 
 def decode_frame(data: bytes | None) -> pd.DataFrame | None:
-    """Decode a frame; ``None`` for payloads in any other format (a cache miss).
+    """Decode an SSCF2 or SSCF1 frame; ``None`` for any other format (a cache miss).
 
-    A payload in this format that is malformed raises ValueError, which the
+    A payload in either format that is malformed raises ValueError, which the
     cache readers also treat as a miss.
     """
-    if not data or not data.startswith(_FRAME_MAGIC):
+    if not data or not data.startswith((_FRAME_MAGIC, _FRAME_MAGIC_V1)):
         return None
     try:
-        return _decode_frame(data)
-    except (struct.error, KeyError, TypeError, IndexError) as exc:
+        return _decode_frame(data, compressed=data.startswith(_FRAME_MAGIC))
+    except (struct.error, KeyError, TypeError, IndexError, zlib.error) as exc:
         raise ValueError(f"malformed frame payload: {exc}") from exc
 
 
-def _decode_frame(data: bytes) -> pd.DataFrame:
+def _inflate(payload: bytes, size: int) -> bytes:
+    """Decompress exactly ``size`` bytes; more or less is a malformed payload."""
+    # The header fixes the size, so a crafted payload cannot inflate past it.
+    inflater = zlib.decompressobj()
+    body = inflater.decompress(payload, size or 1)  # 0 would mean no limit
+    if len(body) != size or not inflater.eof or inflater.unconsumed_tail or inflater.unused_data:
+        raise ValueError("frame payload size does not match its header")
+    return body
+
+
+def _decode_frame(data: bytes, *, compressed: bool) -> pd.DataFrame:
     offset = len(_FRAME_MAGIC)
     (header_len,) = _HEADER_LEN.unpack_from(data, offset)
     offset += _HEADER_LEN.size
@@ -95,24 +126,30 @@ def _decode_frame(data: bytes) -> pd.DataFrame:
     if rows < 0:
         raise ValueError("negative row count in frame payload")
     unit = meta["unit"]
-    if unit not in _INDEX_UNITS:
+    if unit not in _UNITS_PER_DAY:
         raise ValueError(f"unsupported index unit {unit!r}")
-
-    def take(dtype: np.dtype) -> np.ndarray:
-        nonlocal offset
+    index_encoding = meta.get("index", "stamps")
+    if index_encoding not in _INDEX_DTYPES:
+        raise ValueError(f"unsupported index encoding {index_encoding!r}")
+    dtypes = [_INDEX_DTYPES[index_encoding]] + [np.dtype(dtype) for _, dtype in meta["columns"]]
+    for dtype in dtypes:
         if dtype.kind not in _NUMERIC_KINDS:
             raise ValueError(f"unsupported column dtype {dtype.str!r}")
-        size = dtype.itemsize * rows
-        if offset + size > len(data):
-            raise ValueError("truncated frame payload")
-        values = np.frombuffer(data, dtype=dtype, count=rows, offset=offset)
-        offset += size
-        return values
+    size = rows * sum(dtype.itemsize for dtype in dtypes)
+    body = _inflate(data[offset:], size) if compressed else data[offset:]
+    if len(body) != size:
+        raise ValueError("frame payload size does not match its header")
+    buffers, position = [], 0
+    for dtype in dtypes:
+        buffers.append(np.frombuffer(body, dtype=dtype, count=rows, offset=position))
+        position += dtype.itemsize * rows
 
-    stamps = take(np.dtype("<i8")).view(f"datetime64[{unit}]")
-    columns = {name: take(np.dtype(dtype)) for name, dtype in meta["columns"]}
-    if offset != len(data):
-        raise ValueError("unexpected trailing bytes in frame payload")
+    stamps = buffers[0]
+    if index_encoding == "days":
+        stamps = stamps.astype("datetime64[D]").astype(f"datetime64[{unit}]")
+    else:
+        stamps = stamps.view(f"datetime64[{unit}]")
+    columns = {name: values for (name, _), values in zip(meta["columns"], buffers[1:])}
     index = pd.DatetimeIndex(stamps, name=meta["name"])
     if meta["tz"] is not None:
         index = index.tz_localize("UTC").tz_convert(meta["tz"])
