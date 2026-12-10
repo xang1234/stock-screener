@@ -7,7 +7,7 @@ calculates composite scores.
 """
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Dict, List, Optional
 
 from app.analysis.patterns.config import (
@@ -234,14 +234,7 @@ def _requirements_with_opportunity_state_fields(
     """Opportunity rows need benchmark leadership and event-calendar context."""
     if requirements.needs_benchmark and requirements.needs_event_calendar:
         return requirements
-    return DataRequirements(
-        price_period=requirements.price_period,
-        needs_fundamentals=requirements.needs_fundamentals,
-        needs_quarterly_growth=requirements.needs_quarterly_growth,
-        needs_benchmark=True,
-        needs_earnings_history=requirements.needs_earnings_history,
-        needs_event_calendar=True,
-    )
+    return replace(requirements, needs_benchmark=True, needs_event_calendar=True)
 
 
 def _compute_ipo_bonus(ipo_score: float | None, history_bars: int) -> float:

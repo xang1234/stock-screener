@@ -10,7 +10,7 @@ import logging
 import random
 import time
 from datetime import date
-from typing import Dict, List, Optional
+from typing import Dict, Iterable, List, Optional
 
 import pandas as pd
 
@@ -239,6 +239,35 @@ class DataPreparationLayer:
         if not bundle.data.empty:
             memo[(market, period)] = (now, bundle)
         return bundle
+
+    def _attach_prior_volume(self, items: Iterable[StockData]) -> str | None:
+        """Give each item the stored volume older than its price_data, back to 5y.
+
+        Returns the error when the read fails; each item records it and keeps
+        only its price_data history.
+        """
+        items = [item for item in items if not item.price_data.empty]
+        if not items:
+            return None
+        # Every frame was read with the same window and holds each stored bar
+        # from its start, so the earliest first bar bounds every symbol's older
+        # bars: one range scan, where per-symbol bounds cost twice as much.
+        before = min(pd.Timestamp(item.price_data.index[0]).date() for item in items)
+        try:
+            volumes = self.price_cache.get_volume_before(
+                [item.symbol for item in items], before, period="5y"
+            )
+        except Exception as exc:
+            logger.warning("Could not read prior volume for %d symbols: %s", len(items), exc)
+            for item in items:
+                item.fetch_errors["prior_volume"] = str(exc)
+            return str(exc)
+        for item in items:
+            prior = volumes.get(item.symbol)
+            if prior is not None and item.price_data.index.tz is not None:
+                prior = prior.tz_localize(item.price_data.index.tz)
+            item.prior_volume = prior
+        return None
 
     def _detect_and_set_mixed_market_flag(
         self,
@@ -471,6 +500,8 @@ class DataPreparationLayer:
             local_code=identity.local_code,
             fetch_errors=fetch_errors
         )
+        if requirements.needs_prior_5y_volume:
+            self._attach_prior_volume([stock_data])
 
         if not allow_partial and fetch_errors:
             raise DataFetchError(canonical_symbol, fetch_errors, partial_data=stock_data)
@@ -705,6 +736,11 @@ class DataPreparationLayer:
             # Collect per-symbol errors into namespaced dict for bulk error reporting
             for key, msg in fetch_errors.items():
                 all_errors[f"{requested_key}/{key}"] = msg
+
+        if requirements.needs_prior_5y_volume:
+            prior_volume_error = self._attach_prior_volume(results.values())
+            if prior_volume_error:
+                all_errors["<bulk>/prior_volume"] = prior_volume_error
 
         logger.info(f"Bulk data preparation completed for {len(results)} symbols")
 

@@ -753,6 +753,46 @@ class TestBulkDataPreparation:
 
         assert mock_benchmark_cache.get_benchmark_data.call_count == 2
 
+    def test_bulk_attaches_older_volume_when_a_screener_needs_it(
+        self, data_layer, mock_price_cache
+    ):
+        aapl, young = _make_price_df(days=504), _make_price_df(days=100)
+        older = pd.Series([5.0, 6.0], index=pd.to_datetime(["2022-01-03", "2022-01-04"]), name="Volume")
+        mock_price_cache.get_many.return_value = {"AAPL": aapl, "MSFT": young}
+        mock_price_cache.get_volume_before.return_value = {"AAPL": older}
+
+        results = data_layer.prepare_data_bulk(
+            ["AAPL", "MSFT"], DataRequirements(needs_prior_5y_volume=True)
+        )
+
+        # The earliest first bar bounds every symbol's older bars.
+        mock_price_cache.get_volume_before.assert_called_once_with(
+            ["AAPL", "MSFT"], aapl.index[0].date(), period="5y"
+        )
+        assert results["AAPL"].prior_volume is older
+        assert results["MSFT"].prior_volume is None
+
+    def test_bulk_records_a_failed_older_volume_read(self, data_layer, mock_price_cache):
+        mock_price_cache.get_many.return_value = {"AAPL": _make_price_df(days=504)}
+        mock_price_cache.get_volume_before.side_effect = RuntimeError("database unavailable")
+        requirements = DataRequirements(needs_prior_5y_volume=True)
+
+        result = data_layer.prepare_data_bulk(["AAPL"], requirements)["AAPL"]
+
+        assert result.prior_volume is None
+        assert result.fetch_errors["prior_volume"] == "database unavailable"
+        with pytest.raises(DataFetchError):
+            data_layer.prepare_data_bulk(["AAPL"], requirements, allow_partial=False)
+
+    def test_prepare_data_attaches_older_volume(self, data_layer, mock_price_cache):
+        mock_price_cache.get_historical_data.return_value = _make_price_df(days=504)
+        older = pd.Series([5.0], index=pd.to_datetime(["2022-01-03"]), name="Volume")
+        mock_price_cache.get_volume_before.return_value = {"AAPL": older}
+
+        result = data_layer.prepare_data("AAPL", DataRequirements(needs_prior_5y_volume=True))
+
+        assert result.prior_volume is older
+
     def test_bulk_does_not_reuse_a_missing_benchmark(
         self, data_layer, mock_price_cache, mock_benchmark_cache
     ):

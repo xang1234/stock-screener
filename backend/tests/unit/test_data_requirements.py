@@ -50,6 +50,12 @@ class TestMergeRequirements:
         assert merged.needs_fundamentals is True
         assert merged.needs_benchmark is True
 
+    def test_merge_keeps_the_prior_volume_need(self):
+        merged = self.data_layer.merge_requirements(
+            [DataRequirements(), DataRequirements(needs_prior_5y_volume=True), DataRequirements()]
+        )
+        assert merged.needs_prior_5y_volume is True
+
     def test_merge_takes_longest_period(self):
         short = DataRequirements(price_period="1y")
         long = DataRequirements(price_period="5y")
@@ -88,10 +94,26 @@ class TestScreenerRequirements:
         assert req.needs_benchmark is True
         assert req.needs_quarterly_growth is False  # Informational only, not used in scoring
 
-    def test_volume_breakthrough_needs_long_history(self):
+    def test_volume_breakthrough_needs_long_volume_history_only(self):
         from app.scanners.volume_breakthrough_scanner import VolumeBreakthroughScanner
 
         req = VolumeBreakthroughScanner().get_data_requirements()
-        assert req.price_period == "5y"
+        assert req.price_period == "2y"
+        assert req.needs_prior_5y_volume is True
         assert req.needs_fundamentals is True
         assert req.needs_benchmark is False
+
+
+def test_scan_requirements_keep_the_prior_volume_need():
+    # Scans add benchmark and event-calendar needs; they must not drop the others.
+    from app.scanners.scan_orchestrator import ScanOrchestrator
+
+    requirements = ScanOrchestrator._scan_requirements(
+        symbol="AAPL",
+        screeners={},
+        criteria=None,
+        pre_merged_requirements=DataRequirements(needs_prior_5y_volume=True),
+    )
+
+    assert requirements.needs_prior_5y_volume is True
+    assert requirements.needs_benchmark is True

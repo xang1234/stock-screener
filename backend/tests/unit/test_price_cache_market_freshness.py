@@ -2599,3 +2599,19 @@ def test_store_batch_pipeline_failure_fallback_preserves_symbol_market_and_count
     assert meta["market"] == "HK"
     assert meta["needs_refresh_after_close"] is True
 
+
+def test_volume_before_joins_a_two_year_read_into_the_five_year_read(session_factory):
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), _DictRedis())
+    history = _bars(pd.Timestamp.today().normalize(), 1600)  # past the 5y window
+    history["Volume"] = range(len(history))
+    history.iloc[-900, history.columns.get_loc("Close")] = float("nan")  # a 5y read drops this row
+    _store_bars(session_factory, "AAPL", history)
+    five_year = service._get_many_from_database(["AAPL"], "5y")["AAPL"][0]
+    two_year = service._get_many_from_database(["AAPL"], "2y")["AAPL"][0]
+
+    older = service.get_volume_before(["AAPL", "MSFT"], two_year.index[0].date(), period="5y")
+
+    pd.testing.assert_series_equal(
+        pd.concat([older["AAPL"], two_year["Volume"]]), five_year["Volume"]
+    )
+    assert "MSFT" not in older

@@ -393,6 +393,44 @@ class PriceCacheService:
         results = self._get_many_from_database(symbols, period, minimum_rows=minimum_rows)
         return {symbol: data for symbol, (data, _) in results.items()}
 
+    def get_volume_before(
+        self,
+        symbols: Iterable[str],
+        before: date,
+        period: str = "5y",
+    ) -> Dict[str, pd.Series]:
+        """Volume of each symbol's stored bars from the start of ``period`` up to ``before``.
+
+        Lets a 2y scan frame see a longer volume history without loading the
+        older OHLCV. The rows are normalized as a ``period`` read normalizes
+        them. Symbols with no such bars are left out; database errors raise.
+        """
+        symbols = list(symbols)
+        start_date = datetime.now().date() - timedelta(days=_period_days(period))
+        if not symbols or before <= start_date:
+            return {}
+        chunk_size = max(1, int(getattr(settings, "price_cache_db_chunk_size", 250) or 250))
+        volumes: Dict[str, pd.Series] = {}
+        db = self._session_factory()
+        try:
+            for start in range(0, len(symbols), chunk_size):
+                rows = db.query(
+                    *(getattr(StockPrice, column) for column in STOCK_PRICE_ROW_COLUMNS)
+                ).filter(
+                    StockPrice.symbol.in_(symbols[start:start + chunk_size]),
+                    StockPrice.date >= start_date,
+                    StockPrice.date < before,
+                ).order_by(StockPrice.symbol, StockPrice.date.asc()).all()
+                frames = stock_price_frames_by_symbol(rows, include_adj_close=False)
+                for symbol, frame in frames.items():
+                    frame = normalize_price_frame(frame)
+                    if frame is not None:
+                        # An all-NULL volume column comes back as objects.
+                        volumes[symbol] = pd.to_numeric(frame["Volume"], errors="coerce")
+        finally:
+            db.close()
+        return volumes
+
     def get_many_cached_only_fresh(
         self,
         symbols: List[str],
