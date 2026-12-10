@@ -26,10 +26,10 @@ import ArrowDownwardIcon from '@mui/icons-material/ArrowDownward';
 import ArrowUpwardIcon from '@mui/icons-material/ArrowUpward';
 import RSSparkline from './RSSparkline';
 import PriceSparkline from './PriceSparkline';
-import FieldAvailabilityChip from './FieldAvailabilityChip';
+import FieldAvailabilityChip, { FieldAvailabilityDialog } from './FieldAvailabilityChip';
 import MarketBadge from './MarketBadge';
-import MarketThemesList from '../Stock/MarketThemesList';
-import AddToWatchlistMenu from '../common/AddToWatchlistMenu';
+import MarketThemesList, { MarketThemesPopover } from '../Stock/MarketThemesList';
+import AddToWatchlistMenu, { AddToWatchlistButton } from '../common/AddToWatchlistMenu';
 import OpportunityEvidenceDrawer from '../shared/OpportunityEvidenceDrawer';
 import ActionStateBadge from '../shared/ActionStateBadge';
 import StockRowCard from '../shared/StockRowCard';
@@ -186,16 +186,18 @@ const MCAP_DISPLAY = Object.freeze({
   LOCAL: 'local',
 });
 
+const groupRankDateFormat = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+  timeZone: 'UTC',
+});
+
 const formatGroupRankDate = (value) => {
   if (!value) return null;
   const [year, month, day] = String(value).split('-').map((part) => Number(part));
   if (year && month && day) {
-    return new Intl.DateTimeFormat('en-US', {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-      timeZone: 'UTC',
-    }).format(new Date(Date.UTC(year, month - 1, day)));
+    return groupRankDateFormat.format(new Date(Date.UTC(year, month - 1, day)));
   }
   return String(value);
 };
@@ -306,6 +308,23 @@ const resolvePaletteColor = (palette, path) => (
   path.split('.').reduce((value, key) => value?.[key], palette)
 );
 const stopPropagation = (event) => event.stopPropagation();
+// Click handler that opens the table's shared popup of `kind` for `row`.
+const popupOpener = (openPopup, kind, row) => (event) => {
+  event.stopPropagation();
+  openPopup(kind, row, event.currentTarget);
+};
+// Static styles for a phone card; its row offset goes in `style`, because a
+// per-offset `sx` value would inject a new Emotion rule for every scroll step.
+const MOBILE_CARD_SX = {
+  position: 'absolute',
+  top: 0,
+  left: 0,
+  right: 0,
+  height: MOBILE_CARD_HEIGHT,
+  borderBottom: 1,
+  borderColor: 'divider',
+  overflow: 'hidden',
+};
 // Screener scores: 0 means "could not score" (insufficient data, error, no
 // breakthrough; see VolumeBreakthroughScanner._insufficient_data_result), not a
 // weak score, so it stays untinted.
@@ -398,6 +417,7 @@ const VirtualTableRow = memo(function VirtualTableRow({
   showOpportunityState,
   onOpenOpportunity,
   renderSocialCell,
+  onOpenPopup,
 }) {
   const statusChip = getStatusChipProps(row);
   const handleRowClick = useCallback(() => {
@@ -443,7 +463,9 @@ const VirtualTableRow = memo(function VirtualTableRow({
               <ShowChartIcon className="rt-icon" />
             </IconButton>
           ) : null}
-          {showWatchlistMenu ? <AddToWatchlistMenu symbols={row.symbol} size="small" /> : null}
+          {showWatchlistMenu ? (
+            <AddToWatchlistButton size="small" onClick={popupOpener(onOpenPopup, 'watchlist', row)} />
+          ) : null}
         </TableCell>
       )}
 
@@ -457,6 +479,7 @@ const VirtualTableRow = memo(function VirtualTableRow({
             <FieldAvailabilityChip
               fieldAvailability={row.field_availability}
               growthMetricBasis={row.growth_metric_basis}
+              onOpen={popupOpener(onOpenPopup, 'availability', row)}
             />
           </div>
           {row.company_name || statusChip || row.matched_groups?.length ? (
@@ -533,7 +556,11 @@ const VirtualTableRow = memo(function VirtualTableRow({
       </TableCell>
 
       <TableCell align="left" className="rt-c-text-secondary rt-w180 rt-py4">
-        <MarketThemesList themes={row.market_themes} variant="compact" />
+        <MarketThemesList
+          themes={row.market_themes}
+          variant="compact"
+          onShowAll={popupOpener(onOpenPopup, 'themes', row)}
+        />
       </TableCell>
 
       <TableCell
@@ -802,6 +829,25 @@ function ResultsTable({
     onOpenChart?.(symbol);
   }, [onOpenChart]);
 
+  // One watchlist menu, availability dialog and themes popover per table,
+  // opened for the clicked row, instead of a closed one mounted in every
+  // virtual row. Closing keeps kind and row so the exit transition plays.
+  const [popup, setPopup] = useState(null);
+  const openPopup = useCallback((kind, row, anchorEl) => {
+    setPopup({ kind, row, anchorEl, open: true });
+  }, []);
+  const closePopup = useCallback(() => {
+    setPopup((current) => current && { ...current, open: false, anchorEl: null });
+  }, []);
+  // Open only while the clicked trigger is still in the page. A new page, a
+  // loading cycle, a layout switch or a hidden action column unmounts it; a
+  // refetch that keeps the row keeps the popup. The layout effect catches the
+  // commit that removes the trigger, since that render still saw it attached.
+  const popupOpen = Boolean(popup?.open && popup.anchorEl?.isConnected);
+  useLayoutEffect(() => {
+    if (popup?.open && !popup.anchorEl?.isConnected) closePopup();
+  });
+
   // Virtualize rows - only render visible rows plus overscan
   const rowVirtualizer = useVirtualizer({
     count: results?.length || 0,
@@ -857,6 +903,30 @@ function ResultsTable({
       opportunityTelemetrySurface={opportunityTelemetrySurface}
     />
   );
+  const popupAnchor = popupOpen ? popup.anchorEl : null;
+  // The open popup follows the current row, so a background refresh shows
+  // through; the clicked row is kept only for the exit transition.
+  const popupRow = popup
+    && ((popupOpen && results.find((row) => row.symbol === popup.row.symbol)) || popup.row);
+  const rowPopup = popup?.kind === 'watchlist' ? (
+    // Keyed by symbol: a creation still pending for one row must not clear
+    // or report into the menu reopened for another.
+    <AddToWatchlistMenu
+      key={popupRow.symbol}
+      symbols={popupRow.symbol}
+      anchorEl={popupAnchor}
+      onClose={closePopup}
+    />
+  ) : popup?.kind === 'themes' ? (
+    <MarketThemesPopover themes={popupRow.market_themes} anchorEl={popupAnchor} onClose={closePopup} />
+  ) : popup?.kind === 'availability' ? (
+    <FieldAvailabilityDialog
+      open={popupOpen}
+      onClose={closePopup}
+      fieldAvailability={popupRow.field_availability}
+      growthMetricBasis={popupRow.growth_metric_basis}
+    />
+  ) : null;
 
   // One badge per card, most explanatory first: the scan status says why a
   // card can't open (e.g. "New IPO"), then the action state, then the rating
@@ -932,17 +1002,8 @@ function ResultsTable({
                   role="listitem"
                   aria-setsize={results.length}
                   aria-posinset={virtualRow.index + 1}
-                  sx={{
-                    position: 'absolute',
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    height: MOBILE_CARD_HEIGHT,
-                    transform: `translateY(${virtualRow.start}px)`,
-                    borderBottom: 1,
-                    borderColor: 'divider',
-                    overflow: 'hidden',
-                  }}
+                  sx={MOBILE_CARD_SX}
+                  style={{ transform: `translateY(${virtualRow.start}px)` }}
                 >
                   <StockRowCard
                     row={row}
@@ -959,8 +1020,11 @@ function ResultsTable({
                         <FieldAvailabilityChip
                           fieldAvailability={row.field_availability}
                           growthMetricBasis={row.growth_metric_basis}
+                          onOpen={popupOpener(openPopup, 'availability', row)}
                         />
-                        {showActions && showWatchlistMenu ? <AddToWatchlistMenu symbols={row.symbol} size="small" /> : null}
+                        {showActions && showWatchlistMenu ? (
+                          <AddToWatchlistButton size="small" onClick={popupOpener(openPopup, 'watchlist', row)} />
+                        ) : null}
                       </>
                     )}
                     onOpen={chartEnabled ? () => handleRowClick(row.symbol) : null}
@@ -972,6 +1036,7 @@ function ResultsTable({
         </Box>
         {pagination}
         {opportunityDrawer}
+        {rowPopup}
       </Paper>
     );
   }
@@ -1061,6 +1126,7 @@ function ResultsTable({
                   showOpportunityState={showOpportunityState}
                   onOpenOpportunity={handleOpenOpportunity}
                   renderSocialCell={renderSocialCell}
+                  onOpenPopup={openPopup}
                 />
               );
             })}
@@ -1075,6 +1141,7 @@ function ResultsTable({
       {pagination}
 
       {opportunityDrawer}
+      {rowPopup}
     </Paper>
   );
 }

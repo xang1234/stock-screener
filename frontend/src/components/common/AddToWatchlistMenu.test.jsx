@@ -169,6 +169,51 @@ describe('AddToWatchlistMenu', () => {
       .toBeInTheDocument();
   });
 
+  it('runs from an outside anchor without its own trigger and reports close', async () => {
+    const onClose = vi.fn();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 300_000 } },
+    });
+    queryClient.setQueryData(['userWatchlistMemberships', ['MSFT']], { memberships: { MSFT: [] } });
+    renderWithProviders(
+      <AddToWatchlistMenu symbols="MSFT" anchorEl={document.body} onClose={onClose} />,
+      { queryClient },
+    );
+
+    expect(screen.queryByRole('button', { name: 'Add to watchlist' })).not.toBeInTheDocument();
+    expect(await screen.findByRole('menuitem', { name: /Portfolio Already added/i }))
+      .toHaveAttribute('aria-disabled', 'true');
+    // Cached memberships are refetched on open, as with the built-in trigger.
+    expect(api.getWatchlistMemberships).toHaveBeenCalledWith(['MSFT']);
+
+    fireEvent.click(document.querySelector('.MuiBackdrop-root'));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not carry a failed add or a typed name to the next symbol it opens for', async () => {
+    api.addItem.mockRejectedValueOnce({ response: { data: { detail: 'MSFT add failed' } } });
+    api.getWatchlistMemberships.mockImplementation(async ([symbol]) => ({
+      memberships: { [symbol]: [] },
+    }));
+    const menu = (symbols, anchorEl) => (
+      <AddToWatchlistMenu symbols={symbols} anchorEl={anchorEl} onClose={vi.fn()} />
+    );
+    const { rerender } = renderWithProviders(menu('MSFT', document.body));
+
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Portfolio' }));
+    expect(await screen.findByText('MSFT add failed')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Create new watchlist' }));
+    fireEvent.change(screen.getByPlaceholderText('Watchlist name'), { target: { value: 'Half typed' } });
+
+    rerender(menu('MSFT', null));
+    rerender(menu('AAPL', document.body));
+
+    expect(await screen.findByText('Add AAPL to:')).toBeInTheDocument();
+    expect(await screen.findByRole('menuitem', { name: 'Portfolio' })).toBeEnabled();
+    expect(screen.queryByText('MSFT add failed')).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('Watchlist name')).not.toBeInTheDocument();
+  });
+
   it('refreshes membership whenever the menu reopens despite the app cache window', async () => {
     const queryClient = new QueryClient({
       defaultOptions: {

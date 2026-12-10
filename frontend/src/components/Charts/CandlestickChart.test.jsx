@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { Profiler } from 'react';
+import { act, screen } from '@testing-library/react';
 import { ThemeProvider, createTheme } from '@mui/material';
 import { renderWithProviders } from '../../test/renderWithProviders';
 import { getDesignTokens } from '../../theme';
@@ -43,7 +45,7 @@ vi.mock('./createPriceChartSeries', () => ({
     };
     const chart = {
       timeScale: () => timeScale,
-      subscribeCrosshairMove: () => {},
+      subscribeCrosshairMove: (h) => { record.crosshair = h; },
       applyOptions: () => {},
       resize: () => {},
       remove: () => { removed = true; },
@@ -144,5 +146,45 @@ describe('CandlestickChart rebuild on a theme toggle', () => {
     rerender(inTheme('light'));
 
     expect(charts[1].range).not.toEqual({ from: 1, to: 2 });
+  });
+});
+
+describe('CandlestickChart OHLC legend', () => {
+  const bars = [
+    { date: '2026-01-05', open: 10, high: 12, low: 9, close: 11, volume: 1000 },
+    { date: '2026-01-06', open: 11, high: 14, low: 10, close: 13.2, volume: 1000 },
+  ];
+
+  beforeEach(() => {
+    charts.length = 0;
+  });
+
+  it('re-renders on hover only when the crosshair reaches another bar', () => {
+    let commits = 0;
+    renderWithProviders(
+      <Profiler id="chart" onRender={() => { commits += 1; }}>
+        {chart({ symbol: 'AAA', priceData: bars })}
+      </Profiler>,
+    );
+    const { crosshair, candles } = charts[0];
+    const hover = (bar) => act(() => crosshair({
+      time: bar.date,
+      seriesData: new Map([[candles, { ...bar, time: bar.date }]]),
+    }));
+    // Latest bar is the default legend: C 13.20, +20.00% on the 11.00 close.
+    expect(screen.getByText('13.20')).toBeInTheDocument();
+    expect(screen.getByText('+20.00%')).toBeInTheDocument();
+
+    hover(bars[0]);
+    expect(screen.getByText('11.00')).toBeInTheDocument();
+    const afterFirstHover = commits;
+
+    hover(bars[0]);
+    hover(bars[0]);
+    expect(commits).toBe(afterFirstHover);
+
+    hover(bars[1]);
+    expect(commits).toBe(afterFirstHover + 1);
+    expect(screen.getByText('13.20')).toBeInTheDocument();
   });
 });

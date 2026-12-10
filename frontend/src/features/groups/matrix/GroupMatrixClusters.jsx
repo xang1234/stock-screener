@@ -17,7 +17,8 @@ function ClusterColumn({ cards, tier, metric, onSelectStock, onSelectStocks }) {
       <Box sx={{ height: virtual.getTotalSize(), position: 'relative' }}>
         {virtual.getVirtualItems().map(item => {
           const card = cards[item.index];
-          return <Box key={item.key} sx={{ position: 'absolute', top: 0, left: 0, width: '100%', height: item.size, p: 0.5, transform: `translateY(${item.start}px)` }}>
+          return <Box key={item.key} sx={{ position: 'absolute', top: 0, left: 0, width: '100%', p: 0.5 }}
+            style={{ height: item.size, transform: `translateY(${item.start}px)` }}>
             {card.kind === 'sector' ? <Typography sx={{ bgcolor: 'action.hover', p: 0.75, fontSize: 12, fontWeight: 800 }}>{sectorLabel(card.sector)}</Typography>
               : <Box sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 1, p: 0.5 }}>
                 <Button size="small" title={groupLabel(card.group)} sx={{ height: 36, maxWidth: '100%', display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', textTransform: 'none', fontSize: 11, textAlign: 'left' }}

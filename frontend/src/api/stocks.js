@@ -13,6 +13,10 @@ export const getStockInfo = async (symbol) => {
   return response.data;
 };
 
+// Symbols with a batch request in flight, per query client, so an
+// overlapping batch does not request them again.
+const pendingFundamentals = new WeakMap();
+
 /**
  * Prefetch fundamentals for many symbols in one round-trip and seed the
  * per-symbol ['fundamentals', symbol] query cache entries. The backend batch
@@ -22,10 +26,14 @@ export const getStockInfo = async (symbol) => {
  * @param {Array<string>} symbols - Symbols to warm
  */
 export const prefetchFundamentalsBatch = async (queryClient, symbols) => {
+  if (!pendingFundamentals.has(queryClient)) pendingFundamentals.set(queryClient, new Set());
+  const pending = pendingFundamentals.get(queryClient);
   const missing = (symbols || []).filter(
-    (sym) => sym && queryClient.getQueryData(['fundamentals', sym]) === undefined
+    (sym) => sym && !pending.has(sym)
+      && queryClient.getQueryData(['fundamentals', sym]) === undefined
   );
   if (missing.length === 0) return;
+  missing.forEach((sym) => pending.add(sym));
   try {
     const response = await apiClient.post('/v1/stocks/fundamentals/batch', {
       symbols: missing,
@@ -37,6 +45,8 @@ export const prefetchFundamentalsBatch = async (queryClient, symbols) => {
     });
   } catch {
     // Per-symbol queries fetch on demand as before.
+  } finally {
+    missing.forEach((sym) => pending.delete(sym));
   }
 };
 

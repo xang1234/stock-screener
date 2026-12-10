@@ -27,7 +27,6 @@ import {
   ToggleButton,
   ToggleButtonGroup,
   Tooltip,
-  useTheme,
 } from '@mui/material';
 import TrendingUpIcon from '@mui/icons-material/TrendingUp';
 import TrendingDownIcon from '@mui/icons-material/TrendingDown';
@@ -42,20 +41,9 @@ import {
   triggerCalculation,
   getCalculationStatus,
 } from '../api/groups';
-import RRGChart from '../components/Charts/RRGChart';
 import GroupViewTabs from '../features/groups/GroupViewTabs';
 import { DEFAULT_MATRIX_PREFERENCES } from '../features/groups/matrix/groupMatrixModel';
 import { useRRGScopeSelection } from '../components/Charts/useRRGScopeSelection';
-import {
-  LineChart,
-  Line,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip as RechartsTooltip,
-  ResponsiveContainer,
-  ReferenceLine,
-} from 'recharts';
 import { useRuntime } from '../contexts/RuntimeContext';
 import { useMarketForCapability } from '../contexts/MarketContext';
 import {
@@ -64,7 +52,6 @@ import {
 } from '../pageBootstrapQueries';
 import PriceSparkline from '../components/Scan/PriceSparkline';
 import RSSparkline from '../components/Scan/RSSparkline';
-import GroupChartsGrid from '../components/Charts/GroupChartsGrid';
 import { rrgScopesForMarket } from '../utils/rrgScopes';
 import LiveGroupRankingsTable from '../features/groups/LiveGroupRankingsTable';
 import { getLiveGroupRankingSortValue } from '../features/groups/groupRankingFields';
@@ -72,6 +59,16 @@ import { sortGroupRankings } from '../features/groups/groupRankingSort';
 import { PageSkeleton, TableSkeleton } from '../components/common/LoadingSkeletons';
 
 const GroupMatrixPanel = lazy(() => import('../features/groups/matrix/GroupMatrixPanel'));
+// Charts load on demand so recharts and lightweight-charts (price-charts-vendor)
+// stay out of this page's chunk.
+const RRGChart = lazy(() => import('../components/Charts/RRGChart'));
+const GroupChartsGrid = lazy(() => import('../components/Charts/GroupChartsGrid'));
+const GroupRankHistoryChart = lazy(() => import('../features/groups/GroupRankHistoryChart'));
+const CHART_FALLBACK = (
+  <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
+    <CircularProgress />
+  </Box>
+);
 
 const EMPTY_AS_OF_ARGS = [];
 const REASON_HINTS = {
@@ -155,7 +152,6 @@ const MoversCard = ({ title, groups, isGainers, period }) => {
 
 // Group Detail Modal
 const GroupDetailModal = ({ group, market, open, onClose }) => {
-  const { palette } = useTheme();
   const [activeTab, setActiveTab] = useState('overview');
 
   useEffect(() => {
@@ -210,7 +206,9 @@ const GroupDetailModal = ({ group, market, open, onClose }) => {
               <Tab value="charts" label={`Charts${chartSymbols.length ? ` (${chartSymbols.length})` : ''}`} />
             </Tabs>
             {activeTab === 'charts' && (
-              <GroupChartsGrid symbols={chartSymbols} period="6mo" height={200} />
+              <Suspense fallback={CHART_FALLBACK}>
+                <GroupChartsGrid symbols={chartSymbols} period="6mo" height={200} />
+              </Suspense>
             )}
             {activeTab === 'overview' && (
             <Box>
@@ -257,49 +255,9 @@ const GroupDetailModal = ({ group, market, open, onClose }) => {
                   Rank History (1 Year)
                 </Typography>
                 <Box sx={{ width: '100%', height: 220, bgcolor: 'background.paper', borderRadius: 1, p: 1 }}>
-                  <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={chartData} margin={{ top: 5, right: 20, left: 10, bottom: 25 }}>
-                      <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
-                      <XAxis
-                        dataKey="displayDate"
-                        tick={{ fontSize: 11 }}
-                        interval={Math.floor(chartData.length / 6)}
-                        angle={-45}
-                        textAnchor="end"
-                        height={50}
-                      />
-                      <YAxis
-                        scale="log"
-                        domain={[1, 200]}
-                        reversed
-                        tick={{ fontSize: 10 }}
-                        tickFormatter={(value) => value}
-                        ticks={[1, 5, 10, 20, 50, 100, 197]}
-                      />
-                      <RechartsTooltip
-                        contentStyle={{
-                          backgroundColor: 'rgba(0, 0, 0, 0.8)',
-                          border: 'none',
-                          borderRadius: 4,
-                          fontSize: 12,
-                        }}
-                        labelStyle={{ color: '#fff' }}
-                        itemStyle={{ color: '#fff' }}
-                        formatter={(value) => [`Rank: ${value}`, '']}
-                        labelFormatter={(label, payload) => payload?.[0]?.payload?.date || label}
-                      />
-                      <ReferenceLine y={20} stroke={palette.success.main} strokeDasharray="3 3" opacity={0.5} />
-                      <ReferenceLine y={177} stroke={palette.error.main} strokeDasharray="3 3" opacity={0.5} />
-                      <Line
-                        type="monotone"
-                        dataKey="rank"
-                        stroke={palette.primary.main}
-                        strokeWidth={2}
-                        dot={false}
-                        activeDot={{ r: 4 }}
-                      />
-                    </LineChart>
-                  </ResponsiveContainer>
+                  <Suspense fallback={CHART_FALLBACK}>
+                    <GroupRankHistoryChart data={chartData} />
+                  </Suspense>
                 </Box>
               </Box>
             )}
@@ -755,12 +713,14 @@ function GroupRankingsPage() {
             preferences={matrixPreferences} onPreferencesChange={setMatrixPreferences} />
         </Suspense>
       ) : view === 'rrg' ? (
-        <RRGChart
-          data={rrgData}
-          isLoading={isLoadingRRG}
-          error={errorRRG}
-          onSelectGroup={(name) => rrgScope === 'groups' && setSelectedGroup(name)}
-        />
+        <Suspense fallback={CHART_FALLBACK}>
+          <RRGChart
+            data={rrgData}
+            isLoading={isLoadingRRG}
+            error={errorRRG}
+            onSelectGroup={(name) => rrgScope === 'groups' && setSelectedGroup(name)}
+          />
+        </Suspense>
       ) : errorRankings ? (
         <Alert severity="error">Error loading rankings: {errorRankings.message}</Alert>
       ) : isLoadingRankings ? (

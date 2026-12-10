@@ -229,16 +229,22 @@ function ChartViewerModal({
   const groupMarket = finalStockData?.market || inferMarketFromSymbol(currentSymbol);
   const marketThemes = finalStockData?.market_themes || [];
   const adrValue = finalStockData?.adr_percent ?? fundamentals?.adr_percent ?? null;
+  // Scan rows carry the group rank; the group detail is only a fallback.
+  const rowGroupRank = finalStockData?.ibd_group_rank;
   const {
     data: groupRankData,
     isLoading: isGroupRankLoading,
   } = useQuery({
     queryKey: ['groupRank', groupMarket, industryGroup],
     queryFn: () => getGroupDetail(industryGroup, 1, groupMarket),
-    enabled: open && !!industryGroup,
+    enabled: open && !!industryGroup && rowGroupRank == null,
     staleTime: 300000, // 5 minutes
     retry: false,
   });
+  const groupRank = rowGroupRank ?? groupRankData?.current_rank;
+  // A neighbour's prefetch of the same group also flags this (disabled)
+  // observer as loading, so only a row that needs the fallback waits on it.
+  const groupRankPending = rowGroupRank == null && isGroupRankLoading;
 
   // Handle keyboard events
   useEffect(() => {
@@ -288,10 +294,10 @@ function ChartViewerModal({
   }, [currentSymbol]);
 
   // Prefetch adjacent stocks (next 5 / prev 5) for smooth navigation.
-  // Price history and fundamentals each fetch in a single batch; the
-  // remaining per-symbol calls are the lean single-row scan result and the
-  // group rank (derivable up front from current-page rows, and shared across
-  // symbols in the same group).
+  // Price history and fundamentals each fetch in a single batch. Neighbours
+  // on the current page already have their full row (group rank included),
+  // so only off-page symbols need the single-row scan result, and only rows
+  // without a rank need the group detail.
   useEffect(() => {
     if (!open || !currentSymbol || !navigationSymbols) return;
 
@@ -303,8 +309,13 @@ function ChartViewerModal({
     prefetchPriceHistoryBatch(queryClient, adjacent, '6mo');
     prefetchFundamentalsBatch(queryClient, adjacent);
 
+    const pageRows = new Map();
+    (currentPageResults || []).forEach((row) => {
+      if (row?.symbol && !pageRows.has(row.symbol)) pageRows.set(row.symbol, row);
+    });
+
     if (scanId) {
-      adjacent.forEach((symbol) => {
+      adjacent.filter((symbol) => !pageRows.has(symbol)).forEach((symbol) => {
         queryClient.prefetchQuery({
           queryKey: ['stockResult', scanId, symbol],
           queryFn: () => getSingleResult(scanId, symbol),
@@ -313,12 +324,10 @@ function ChartViewerModal({
       });
     }
 
-    // Adjacent symbols on the current page expose their industry group, so
-    // their group-rank lookups (the chart header's slowest dependent fetch)
-    // can warm before the user lands on them.
     const adjacentGroups = new Map();
-    (currentPageResults || []).forEach((row) => {
-      if (row?.symbol && row?.ibd_industry_group && adjacent.includes(row.symbol)) {
+    adjacent.forEach((symbol) => {
+      const row = pageRows.get(symbol);
+      if (row?.ibd_industry_group && row.ibd_group_rank == null) {
         const market = row.market || inferMarketFromSymbol(row.symbol);
         adjacentGroups.set(`${market}:${row.ibd_industry_group}`, {
           market,
@@ -389,13 +398,13 @@ function ChartViewerModal({
                       py: 0.5,
                       textAlign: 'center',
                       minWidth: 36,
-                      ...onPalette(isGroupRankLoading ? 'grey.400' : getGroupRankColor(groupRankData?.current_rank)),
+                      ...onPalette(groupRankPending ? 'grey.400' : getGroupRankColor(groupRank)),
                     }}>
-                      {isGroupRankLoading ? (
+                      {groupRankPending ? (
                         <CircularProgress size={14} sx={{ color: 'inherit' }} />
                       ) : (
                         <Typography variant="body2" noWrap sx={{ fontSize: '0.8rem', color: 'inherit', fontWeight: 'bold' }}>
-                          {groupRankData?.current_rank ?? '-'}
+                          {groupRank ?? '-'}
                         </Typography>
                       )}
                     </Box>

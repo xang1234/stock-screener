@@ -50,6 +50,7 @@ export function AssistantChatProvider({ children }) {
   const [isStreaming, setIsStreaming] = useState(false);
   const abortRef = useRef(null);
   const draftRef = useRef(null);
+  const draftFrameRef = useRef(0);
   const sendingRef = useRef(false);
   const mountedRef = useRef(true);
   const initialConversationIdRef = useRef(conversationId);
@@ -71,6 +72,8 @@ export function AssistantChatProvider({ children }) {
     return () => {
       mountedRef.current = false;
       abortRef.current?.();
+      cancelAnimationFrame(draftFrameRef.current);
+      draftFrameRef.current = 0;
     };
   }, []);
 
@@ -84,17 +87,25 @@ export function AssistantChatProvider({ children }) {
   }, [conversationId]);
 
   const resetDraft = useCallback(() => {
+    cancelAnimationFrame(draftFrameRef.current);
+    draftFrameRef.current = 0;
     draftRef.current = null;
     setDraftMessage(null);
     setIsStreaming(false);
     abortRef.current = null;
   }, []);
 
+  // draftRef takes every chunk at once, so the done/error/EOF handlers always
+  // read the full reply; the rendered draft catches up once per frame
+  // instead of re-rendering every consumer per token.
   const updateDraft = useCallback((updater) => {
     const current = draftRef.current || buildStreamingDraft();
-    const nextValue = typeof updater === 'function' ? updater(current) : updater;
-    draftRef.current = nextValue;
-    setDraftMessage(nextValue);
+    draftRef.current = typeof updater === 'function' ? updater(current) : updater;
+    if (draftFrameRef.current) return;
+    draftFrameRef.current = requestAnimationFrame(() => {
+      draftFrameRef.current = 0;
+      if (mountedRef.current) setDraftMessage(draftRef.current);
+    });
   }, []);
 
   const loadConversation = useCallback(async (targetConversationId) => {
@@ -215,7 +226,9 @@ export function AssistantChatProvider({ children }) {
         : current
     ));
     setIsStreaming(true);
-    updateDraft(buildStreamingDraft());
+    // The empty draft shows with the user's message, not a frame later.
+    draftRef.current = buildStreamingDraft();
+    setDraftMessage(draftRef.current);
 
     abortRef.current = sendMessageStream(
       targetConversationId,

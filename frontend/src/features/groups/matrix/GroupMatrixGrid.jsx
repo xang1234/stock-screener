@@ -24,8 +24,9 @@ export default function GroupMatrixGrid({ model, tiers, metric, onSelectStock, o
       <Box sx={{ height: virtual.getTotalSize(), position: 'relative' }}>
         {virtual.getVirtualItems().map(item => {
           const row = rows[item.index];
-          return <Box key={item.key} sx={{ position: 'absolute', top: 0, left: 0, width: '100%', height: item.size,
-            transform: `translateY(${item.start - 38}px)`, display: 'grid', gridTemplateColumns: columns, borderBottom: '1px solid', borderColor: 'divider' }}>
+          return <Box key={item.key} sx={{ position: 'absolute', top: 0, left: 0, width: '100%',
+            display: 'grid', gridTemplateColumns: columns, borderBottom: '1px solid', borderColor: 'divider' }}
+            style={{ height: item.size, transform: `translateY(${item.start - 38}px)` }}>
             {row.kind === 'sector' ? <Box sx={{ gridColumn: '1 / -1', bgcolor: 'action.hover', px: 1, py: 1 }}>
               <Typography sx={{ position: 'sticky', left: 8, width: 'fit-content', fontSize: 12, fontWeight: 800 }}>{sectorLabel(row.sector)}</Typography>
             </Box> : <>

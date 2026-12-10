@@ -63,6 +63,11 @@ export const priceHistoryKeys = {
  */
 export const PRICE_HISTORY_STALE_TIME = 300000;
 
+// Symbols with a batch request in flight, per query client, keyed
+// `${period}:${symbol}`. Batches land in the cache only when they finish,
+// so this keeps an overlapping batch from requesting them again.
+const pendingBatchKeys = new WeakMap();
+
 /**
  * Fetch a batch of symbols and hydrate React Query's per-symbol caches.
  *
@@ -80,6 +85,8 @@ export const prefetchPriceHistoryBatch = async (
     return { data: {}, missing: [] };
   }
 
+  if (!pendingBatchKeys.has(queryClient)) pendingBatchKeys.set(queryClient, new Set());
+  const pending = pendingBatchKeys.get(queryClient);
   const seen = new Set();
   const toFetch = [];
   symbols.forEach((raw) => {
@@ -94,7 +101,7 @@ export const prefetchPriceHistoryBatch = async (
       state?.data
       && state.dataUpdatedAt
       && Date.now() - state.dataUpdatedAt < staleTime;
-    if (!isFresh) {
+    if (!isFresh && !pending.has(`${period}:${sym}`)) {
       toFetch.push(sym);
     }
   });
@@ -103,6 +110,8 @@ export const prefetchPriceHistoryBatch = async (
     return { data: {}, missing: [] };
   }
 
+  const pendingKeys = toFetch.map((sym) => `${period}:${sym}`);
+  pendingKeys.forEach((key) => pending.add(key));
   try {
     const batch = await fetchPriceHistoryBatch(toFetch, period);
     const data = batch?.data || {};
@@ -112,5 +121,7 @@ export const prefetchPriceHistoryBatch = async (
     return batch;
   } catch (error) {
     return { data: {}, missing: toFetch, error };
+  } finally {
+    pendingKeys.forEach((key) => pending.delete(key));
   }
 };

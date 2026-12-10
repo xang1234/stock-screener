@@ -22,8 +22,8 @@ import CloseIcon from '@mui/icons-material/Close';
 import KeyboardIcon from '@mui/icons-material/Keyboard';
 import PeopleIcon from '@mui/icons-material/People';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { fetchPriceHistory, priceHistoryKeys } from '../../api/priceHistory';
-import { getChartData, getStockFundamentals } from '../../api/stocks';
+import { prefetchPriceHistoryBatch } from '../../api/priceHistory';
+import { getChartData, getStockFundamentals, prefetchFundamentalsBatch } from '../../api/stocks';
 import { getGroupDetail } from '../../api/groups';
 import { useChartNavigation } from '../../hooks/useChartNavigation';
 import CandlestickChart from '../Charts/CandlestickChart';
@@ -139,57 +139,27 @@ function WatchlistChartModal({ open, onClose, initialSymbol, symbols = [] }) {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [open, goNext, goPrevious, onClose]);
 
-  // Prefetch adjacent stocks for smooth navigation with staggered timing
+  // Prefetch adjacent stocks for smooth navigation. Price history and
+  // fundamentals for the next 5 / previous 5 go out as one batch request
+  // each. Chart data has no batch endpoint, so only the nearest neighbours
+  // (next 3, previous 1) are warmed one by one.
   useEffect(() => {
     if (!open || !currentSymbol || !symbols || symbols.length === 0) return;
 
-    const prefetchSymbol = (symbol) => {
-      // Prefetch price history
-      queryClient.prefetchQuery({
-        queryKey: priceHistoryKeys.symbol(symbol, '6mo'),
-        queryFn: () => fetchPriceHistory(symbol, '6mo'),
-      });
-      // Prefetch chart data (consolidated endpoint)
+    const nextSymbols = symbols.slice(currentIndex + 1, currentIndex + 6);
+    const prevSymbols = symbols.slice(Math.max(0, currentIndex - 5), currentIndex);
+    const adjacent = [...nextSymbols, ...prevSymbols];
+    if (adjacent.length === 0) return;
+
+    prefetchPriceHistoryBatch(queryClient, adjacent, '6mo');
+    prefetchFundamentalsBatch(queryClient, adjacent);
+    [...nextSymbols.slice(0, 3), ...prevSymbols.slice(-1)].forEach((symbol) => {
       queryClient.prefetchQuery({
         queryKey: ['chartData', symbol],
         queryFn: () => getChartData(symbol),
         staleTime: 300000,
       });
-      // Prefetch fundamentals
-      queryClient.prefetchQuery({
-        queryKey: ['fundamentals', symbol],
-        queryFn: () => getStockFundamentals(symbol),
-        staleTime: 300000,
-      });
-    };
-
-    // Clear any pending timeouts from previous renders
-    const timeouts = [];
-
-    // Get next 5 and previous 5 stocks
-    const nextSymbols = symbols.slice(currentIndex + 1, currentIndex + 6);
-    const prevSymbols = symbols.slice(Math.max(0, currentIndex - 5), currentIndex).reverse();
-
-    // High priority: Immediate next/prev (fetch now)
-    if (nextSymbols[0]) prefetchSymbol(nextSymbols[0]);
-    if (prevSymbols[0]) prefetchSymbol(prevSymbols[0]);
-
-    // Medium priority: Next 2-5 stocks (staggered 100ms apart)
-    nextSymbols.slice(1).forEach((symbol, idx) => {
-      const timeout = setTimeout(() => prefetchSymbol(symbol), (idx + 1) * 100);
-      timeouts.push(timeout);
     });
-
-    // Low priority: Previous 2-5 stocks (staggered after next, starting at 500ms)
-    prevSymbols.slice(1).forEach((symbol, idx) => {
-      const timeout = setTimeout(() => prefetchSymbol(symbol), 500 + (idx + 1) * 100);
-      timeouts.push(timeout);
-    });
-
-    // Cleanup timeouts on unmount or dependency change
-    return () => {
-      timeouts.forEach(clearTimeout);
-    };
   }, [open, currentSymbol, currentIndex, symbols, queryClient]);
 
   const chartHeight = window.innerHeight - 60; // Full height minus header
@@ -243,7 +213,7 @@ function WatchlistChartModal({ open, onClose, initialSymbol, symbols = [] }) {
                     py: 0.5,
                     textAlign: 'center',
                     minWidth: 36,
-                    ...onPalette((isChartDataLoading || isGroupRankLoading) ? 'grey.400' : getGroupRankColor(chartData?.ibd_group_rank ?? groupRankData?.current_rank)),
+                    ...onPalette((isChartDataLoading || (needsGroupRankFetch && isGroupRankLoading)) ? 'grey.400' : getGroupRankColor(chartData?.ibd_group_rank ?? groupRankData?.current_rank)),
                   }}>
                     {(isChartDataLoading || (needsGroupRankFetch && isGroupRankLoading)) ? (
                       <CircularProgress size={14} sx={{ color: 'inherit' }} />
