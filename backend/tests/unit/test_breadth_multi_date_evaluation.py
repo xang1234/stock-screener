@@ -20,6 +20,8 @@ from app.services.breadth.formulas import (
     DOWN_FROM_HIGH_RATIO,
     NEAR_HIGH_RATIO,
     evaluate_symbol_dates,
+    feature_row_at,
+    feature_rows,
     prepare_feature_frame,
 )
 from app.services.breadth.market_policy import get_breadth_market_policy
@@ -467,3 +469,34 @@ def test_engine_totals_equal_the_sum_of_scalar_evaluations(market, seed):
             for symbol, evaluation in sorted(evaluations.items())
             if evaluation.qualifying_values
         ]
+
+
+@pytest.mark.parametrize(
+    ("seed", "periods", "gaps", "variant"),
+    [
+        (3, 300, 0.0, "plain"),
+        (5, 300, 0.03, "plain"),
+        (8, 40, 0.0, "plain"),
+        (13, 280, 0.0, "shuffled"),
+        (21, 280, 0.02, "new_york_tz"),
+        (34, 280, 0.0, "bad_ohlc"),
+    ],
+)
+def test_single_date_feature_row_matches_the_full_feature_frame(seed, periods, gaps, variant):
+    prices = _walk_prices(seed, periods, gaps=gaps)
+    if variant == "shuffled":
+        prices = prices.sample(frac=1.0, random_state=seed)
+    if variant == "new_york_tz":
+        prices.index = prices.index.tz_localize("America/New_York")
+    if variant == "bad_ohlc":
+        prices.iloc[::17, prices.columns.get_loc("Volume")] = -1.0
+        prices.iloc[::23, prices.columns.get_loc("Close")] = 0.0
+        prices.iloc[::29, prices.columns.get_loc("High")] = np.nan
+    features = prepare_feature_frame(prices)
+
+    for session in _requested_dates(features):
+        np.testing.assert_array_equal(
+            feature_row_at(prices, session),
+            feature_rows(features, (session,)),
+            err_msg=str(session),
+        )

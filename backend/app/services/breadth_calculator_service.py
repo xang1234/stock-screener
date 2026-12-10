@@ -18,8 +18,8 @@ from .breadth.contributor_metadata import BreadthContributorMetadataLoader
 from .breadth.engine import BreadthEngine
 from .breadth.formulas import (
     BREADTH_FEATURE_WARMUP_SESSIONS,
+    is_usable_session,
     prices_for_feature_window,
-    usable_target_sessions,
     validate_price_frame,
 )
 from .breadth.market_policy import get_breadth_market_policy
@@ -163,7 +163,7 @@ class BreadthCalculatorService:
                 except ValueError:
                     outcomes.record_error()
                     continue
-                if calculation_date not in usable_target_sessions(history):
+                if not is_usable_session(history, calculation_date):
                     outcomes.record_insufficient()
                     continue
                 usable[symbol] = history
@@ -177,18 +177,19 @@ class BreadthCalculatorService:
 
         seeds = self._load_ratio_seed_counts(calculation_date, limit=9)
         contributor_metadata_available = True
+        contributors = accumulator.qualifying_symbols(calculation_date)
         try:
             if policy.target_kind is DerivedDataTargetKind.HISTORICAL:
                 contributor_metadata = BreadthContributorMetadataLoader.historical(
                     self.db,
                     self.market,
-                    {calculation_date: symbols},
+                    {calculation_date: contributors},
                 )[calculation_date]
             else:
                 contributor_metadata = BreadthContributorMetadataLoader.current(
                     self.db,
                     self.market,
-                    symbols,
+                    contributors,
                 )
         except Exception as exc:  # noqa: BLE001 - metadata is optional for aggregate breadth.
             self.db.rollback()

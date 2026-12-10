@@ -36,6 +36,10 @@ _TEMPLATE_INPUTS = (
 
 
 def _normalized_session_index(values: object) -> pd.DatetimeIndex:
+    # Returning an already normalized index as-is keeps pandas' cached
+    # uniqueness checks, so validating the same frame again is nearly free.
+    if isinstance(values, pd.DatetimeIndex) and values.tz is None and values.is_normalized:
+        return values
     index = pd.DatetimeIndex(pd.to_datetime(values))
     if index.tz is not None:
         index = index.tz_localize(None)
@@ -70,7 +74,7 @@ def prices_for_feature_window(
     last_session = pd.Timestamp(last_date)
     result: dict[str, pd.DataFrame] = {}
     for symbol, history in prices_by_symbol.items():
-        ordered = history.sort_index()
+        ordered = history if history.index.is_monotonic_increasing else history.sort_index()
         sessions = _normalized_session_index(ordered.index)
         in_scope = np.flatnonzero((sessions >= first_session) & (sessions <= last_session))
         if not len(in_scope):
@@ -80,13 +84,24 @@ def prices_for_feature_window(
     return result
 
 
+def _numeric(values: pd.Series) -> np.ndarray:
+    return pd.to_numeric(values, errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+
+
 def usable_target_sessions(history: pd.DataFrame) -> frozenset[date]:
     """Sessions whose adjusted close is a finite, positive price."""
-    adjusted_close = pd.to_numeric(history["Adj Close"], errors="coerce").to_numpy(
-        dtype=float, na_value=np.nan
-    )
+    adjusted_close = _numeric(history["Adj Close"])
     usable = np.isfinite(adjusted_close) & (adjusted_close > 0)
     return frozenset(_normalized_session_index(history.index[usable]).date)
+
+
+def is_usable_session(history: pd.DataFrame, session: date) -> bool:
+    """``session in usable_target_sessions(history)`` for a validated frame."""
+    position = _normalized_session_index(history.index).get_indexer([pd.Timestamp(session)])[0]
+    if position < 0:
+        return False
+    adjusted_close = _numeric(history["Adj Close"].iloc[position : position + 1])[0]
+    return bool(np.isfinite(adjusted_close) and adjusted_close > 0)
 
 
 def _wilder_average(values: pd.Series, period: int) -> pd.Series:
@@ -115,28 +130,30 @@ def _wilder_average(values: pd.Series, period: int) -> pd.Series:
     return pd.Series(output, index=values.index, dtype=float)
 
 
-def _reaches(values: pd.Series, limit: pd.Series) -> pd.Series:
+def _reaches(values: np.ndarray, limit: np.ndarray) -> np.ndarray:
     return (values >= limit) | np.isclose(values, limit, rtol=1e-12, atol=1e-12)
 
 
-def trend_template(features: pd.DataFrame) -> pd.Series:
+def trend_template(features: Mapping[str, object]) -> np.ndarray:
     """Minervini's trend template on price alone: 1.0 pass, 0.0 fail, NaN unknown.
 
-    The RS-rank criterion is left out: breadth sees one symbol at a time, with
-    no cross-section to rank it against.
+    ``features`` maps each template input to aligned values (frame columns or
+    arrays). The RS-rank criterion is left out: breadth sees one symbol at a
+    time, with no cross-section to rank it against.
     """
-    close = features["adjusted_close"]
+    inputs = {name: np.asarray(features[name], dtype=float) for name in _TEMPLATE_INPUTS}
+    close = inputs["adjusted_close"]
     # close > 50-day > 150-day > 200-day covers every moving-average ordering.
     passed = (
-        (close > features["sma50"])
-        & (features["sma50"] > features["sma150"])
-        & (features["sma150"] > features["sma200"])
-        & _reaches(features["sma200"], TEMPLATE_SMA200_RISE_RATIO * features["sma200_month_ago"])
-        & _reaches(close, TEMPLATE_ABOVE_LOW_RATIO * features["low_252"])
-        & _reaches(close, TEMPLATE_NEAR_HIGH_RATIO * features["high_252"])
+        (close > inputs["sma50"])
+        & (inputs["sma50"] > inputs["sma150"])
+        & (inputs["sma150"] > inputs["sma200"])
+        & _reaches(inputs["sma200"], TEMPLATE_SMA200_RISE_RATIO * inputs["sma200_month_ago"])
+        & _reaches(close, TEMPLATE_ABOVE_LOW_RATIO * inputs["low_252"])
+        & _reaches(close, TEMPLATE_NEAR_HIGH_RATIO * inputs["high_252"])
     )
-    known = np.isfinite(features[list(_TEMPLATE_INPUTS)]).all(axis=1)
-    return passed.astype(float).where(known)
+    known = np.logical_and.reduce([np.isfinite(values) for values in inputs.values()])
+    return np.where(known, passed.astype(float), np.nan)
 
 
 def prepare_feature_frame(
@@ -227,6 +244,121 @@ def prepare_feature_frame(
     return result
 
 
+def _rolling_mean(values: np.ndarray, window: int) -> np.ndarray:
+    # pandas' running mean depends on every earlier value, so the single-date
+    # path uses the same kernel on the same history as prepare_feature_frame.
+    return pd.Series(values).rolling(window, min_periods=window).mean().to_numpy()
+
+
+def _shifted(values: np.ndarray, position: int, periods: int) -> float:
+    return values[position - periods] if position >= periods else np.nan
+
+
+def _full_window(values: np.ndarray, end: int, window: int, reduce) -> float:
+    """``rolling(window, min_periods=window)`` reduced at ``end``."""
+    start = end - window + 1
+    if start < 0:
+        return np.nan
+    part = values[start : end + 1]
+    return np.nan if np.isnan(part).any() else float(reduce(part))
+
+
+def _gap_free_year(values: np.ndarray, end: int, reduce) -> float:
+    """high_252/low_252 at ``end``: up to 252 sessions, unknown across a gap."""
+    part = values[max(0, end - 251) : end + 1]
+    return np.nan if np.isnan(part).any() else float(reduce(part))
+
+
+def feature_row_at(
+    prices: pd.DataFrame,
+    session: date,
+    *,
+    atr_period: int = 14,
+) -> np.ndarray:
+    """``prepare_feature_frame(prices)`` at one session, as a ``feature_rows`` row.
+
+    Evaluates only that session (and the previous one for the template's prior
+    value) with the same arithmetic and rolling kernels on the same history,
+    so every value matches the full frame. A missing session is all NaN.
+    """
+    validate_price_frame(prices)
+    row = np.full((1, len(_EVALUATED_COLUMNS)), np.nan)
+    sessions = _normalized_session_index(prices.index)
+    if not sessions.is_monotonic_increasing:
+        order = np.argsort(sessions)
+        prices, sessions = prices.iloc[order], sessions[order]
+    t = int(sessions.get_indexer([pd.Timestamp(session)])[0])
+    if t < 0:
+        return row
+
+    history = prices.iloc[: t + 1]  # later sessions never feed session t
+    high, low, close, adjusted, volume_raw = (
+        _numeric(history[name]) for name in ("High", "Low", "Close", "Adj Close", "Volume")
+    )
+    with np.errstate(divide="ignore", invalid="ignore"):
+        raw_close = np.where(close > 0, close, np.nan)
+        adjusted_close = np.where(adjusted > 0, adjusted, np.nan)
+        adjustment_factor = adjusted_close / raw_close
+        adjusted_high = high * adjustment_factor
+        adjusted_low = low * adjustment_factor
+        volume = np.where(volume_raw >= 0, volume_raw, np.nan)
+        previous_close = np.concatenate(([np.nan], adjusted_close[:-1]))
+        true_range = np.fmax(
+            np.fmax(adjusted_high - adjusted_low, np.abs(adjusted_high - previous_close)),
+            np.abs(adjusted_low - previous_close),
+        )
+    true_range[np.isnan(adjusted_high) | np.isnan(adjusted_low) | np.isnan(adjusted_close)] = np.nan
+
+    sma = {window: _rolling_mean(adjusted_close, window) for window in (20, 40, 50, 150, 200)}
+    template_positions = [position for position in (t - 1, t) if position >= 0]
+    template = trend_template(
+        {
+            "adjusted_close": adjusted_close[template_positions],
+            "sma50": sma[50][template_positions],
+            "sma150": sma[150][template_positions],
+            "sma200": sma[200][template_positions],
+            "sma200_month_ago": [
+                _shifted(sma[200], p, TEMPLATE_SMA200_LOOKBACK_SESSIONS) for p in template_positions
+            ],
+            "low_252": [_gap_free_year(adjusted_low, p, np.min) for p in template_positions],
+            "high_252": [_gap_free_year(adjusted_high, p, np.max) for p in template_positions],
+        }
+    )
+
+    close_t = adjusted_close[t]
+    prior_close = _shifted(adjusted_close, t, 1)
+    close_20 = _shifted(adjusted_close, t, 20)
+    values = {
+        "adjusted_close": close_t,
+        "prior_adjusted_close": prior_close,
+        "daily_return": close_t / prior_close - 1.0,
+        "volume": volume[t],
+        "prior_volume": _shifted(volume, t, 1),
+        "adtv20_local": _rolling_mean(raw_close * volume, 20)[t],
+        "adjusted_close_20": close_20,
+        "raw_close_local_20": _shifted(raw_close, t, 20),
+        "month_return": close_t / close_20 - 1.0,
+        "low_34": _full_window(adjusted_close, t, 34, np.min),
+        "high_34": _full_window(adjusted_close, t, 34, np.max),
+        "low_65": _full_window(adjusted_close, t, 65, np.min),
+        "high_65": _full_window(adjusted_close, t, 65, np.max),
+        "sma20": sma[20][t],
+        "sma40": sma[40][t],
+        "sma50": sma[50][t],
+        "sma200": sma[200][t],
+        "atr14": _wilder_average(pd.Series(true_range), atr_period).iat[t],
+        "adjusted_high": adjusted_high[t],
+        "adjusted_low": adjusted_low[t],
+        "previous_251_high": _full_window(adjusted_high, t - 1, 251, np.max),
+        "previous_251_low": _full_window(adjusted_low, t - 1, 251, np.min),
+        "high_252": _gap_free_year(adjusted_high, t, np.max),
+        "trend_template": template[-1],
+        "prior_trend_template": template[0] if t > 0 else np.nan,
+    }
+    row[0] = [values[name] for name in _EVALUATED_COLUMNS]
+    return row
+
+
 _EVALUATED_COLUMNS = (
     "adjusted_close",
     "prior_adjusted_close",
@@ -303,6 +435,22 @@ class SymbolBreadthDates:
         )
 
 
+def feature_rows(
+    feature_frame: pd.DataFrame,
+    calculation_dates: Sequence[date],
+) -> np.ndarray:
+    """``_EVALUATED_COLUMNS`` values per requested date; a date with no session is NaN."""
+    if feature_frame.index.has_duplicates:
+        raise ValueError("Feature frame index must contain unique sessions")
+    positions = feature_frame.index.get_indexer(pd.DatetimeIndex(calculation_dates))
+    if (positions >= 0).any():
+        table = feature_frame.loc[:, _EVALUATED_COLUMNS].to_numpy(dtype=float, na_value=np.nan)
+    else:
+        table = np.empty((0, len(_EVALUATED_COLUMNS)))
+    # Position -1 (no session that day) selects the appended all-NaN row.
+    return np.vstack((table, np.full((1, len(_EVALUATED_COLUMNS)), np.nan)))[positions]
+
+
 def evaluate_symbol_dates(
     feature_frame: pd.DataFrame,
     calculation_dates: Sequence[date],
@@ -312,15 +460,22 @@ def evaluate_symbol_dates(
     stockbee_currency_matches: bool = True,
 ) -> SymbolBreadthDates:
     """Evaluate every requested date at once; a date with no session is ineligible."""
-    if feature_frame.index.has_duplicates:
-        raise ValueError("Feature frame index must contain unique sessions")
-    positions = feature_frame.index.get_indexer(pd.DatetimeIndex(calculation_dates))
-    if (positions >= 0).any():
-        table = feature_frame.loc[:, _EVALUATED_COLUMNS].to_numpy(dtype=float, na_value=np.nan)
-    else:
-        table = np.empty((0, len(_EVALUATED_COLUMNS)))
-    # Position -1 (no session that day) selects the appended all-NaN row.
-    rows = np.vstack((table, np.full((1, len(_EVALUATED_COLUMNS)), np.nan)))[positions]
+    return evaluate_feature_rows(
+        feature_rows(feature_frame, calculation_dates),
+        policy,
+        market_policy,
+        stockbee_currency_matches=stockbee_currency_matches,
+    )
+
+
+def evaluate_feature_rows(
+    rows: np.ndarray,
+    policy: BreadthFormulaPolicy,
+    market_policy: BreadthMarketPolicy,
+    *,
+    stockbee_currency_matches: bool = True,
+) -> SymbolBreadthDates:
+    """Evaluate ``feature_rows`` output, one row per requested date."""
     column = dict(zip(_EVALUATED_COLUMNS, rows.T, strict=True))
     finite = {name: np.isfinite(values) for name, values in column.items()}
     close = column["adjusted_close"]
@@ -331,7 +486,7 @@ def evaluate_symbol_dates(
     with np.errstate(divide="ignore", invalid="ignore"):
         advance_decline = all_finite("adjusted_close", "prior_adjusted_close")
         liquid = (
-            np.full(len(positions), stockbee_currency_matches)
+            np.full(len(rows), stockbee_currency_matches)
             & finite["adtv20_local"]
             & (column["adtv20_local"] >= market_policy.min_adtv_local)
         )

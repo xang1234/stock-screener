@@ -1265,6 +1265,8 @@ def test_fill_gaps_propagates_cache_only_to_backfill_range(monkeypatch):
 
 
 def test_backfill_range_cache_sample_is_sorted_across_batches(monkeypatch):
+    from app.services.breadth_backfill import PRICE_BATCH_SIZE
+
     db = _make_db_session()
     active_stocks = [
         StockUniverse(
@@ -1273,8 +1275,10 @@ def test_backfill_range_cache_sample_is_sorted_across_batches(monkeypatch):
             is_active=True,
             status=UNIVERSE_STATUS_ACTIVE,
         )
-        for index in range(501)
+        for index in range(PRICE_BATCH_SIZE + 1)
     ]
+    last_of_first_batch = f"S{PRICE_BATCH_SIZE - 1:03d}"
+    second_batch = f"S{PRICE_BATCH_SIZE:03d}"
     db.add_all(active_stocks)
     db.commit()
     service = BreadthCalculatorService(db, MagicMock())
@@ -1283,14 +1287,14 @@ def test_backfill_range_cache_sample_is_sorted_across_batches(monkeypatch):
     responses = [
         (
             {
-                stock.symbol: (None if stock.symbol == "S499" else full_history)
-                for stock in active_stocks[:500]
+                stock.symbol: (None if stock.symbol == last_of_first_batch else full_history)
+                for stock in active_stocks[:PRICE_BATCH_SIZE]
             },
-            {"S499"},
+            {last_of_first_batch},
         ),
         (
-            {"S500": None},
-            {"S500"},
+            {second_batch: None},
+            {second_batch},
         ),
     ]
     monkeypatch.setattr(
@@ -1306,7 +1310,7 @@ def test_backfill_range_cache_sample_is_sorted_across_batches(monkeypatch):
         policy=_policy("refresh_guarded", date(2026, 3, 20)),
     )
 
-    assert result["cache_miss_symbols_sample"] == ["S499", "S500"]
+    assert result["cache_miss_symbols_sample"] == [last_of_first_batch, second_batch]
 
 
 def test_fill_gaps_refreshes_stale_cached_prices_before_counting():
@@ -1809,3 +1813,43 @@ def test_refresh_ratios_between_repairs_rows_written_across_a_gap():
     # The target date itself is excluded: it is calculated next, with the
     # repaired rows as its seeds.
     assert stored[date(2026, 3, 17)] == (None, None)
+
+
+def test_daily_breadth_loads_metadata_for_contributors_only(monkeypatch):
+    calculation_date = date(2026, 3, 20)
+    db = _make_db_session()
+    for symbol in ("AAA", "FLAT"):
+        db.add(
+            StockUniverse(
+                symbol=symbol,
+                market="US",
+                currency="USD",
+                is_active=True,
+                status=UNIVERSE_STATUS_ACTIVE,
+                is_common_stock=True,
+            )
+        )
+    db.commit()
+    jumped = _flat_price_df(calculation_date)
+    jumped.loc[jumped.index[-2], ["Close", "Adj Close"]] = 90.0
+    jumped.loc[jumped.index[-1], "Volume"] = 1_100_000
+    price_cache = MagicMock()
+    price_cache.get_many_cached_only_fresh.return_value = {
+        "AAA": jumped,
+        "FLAT": _flat_price_df(calculation_date),
+    }
+    current = MagicMock(return_value={})
+    monkeypatch.setattr(
+        breadth_calculator_module.BreadthContributorMetadataLoader, "current", current
+    )
+
+    result = BreadthCalculatorService(db, price_cache).calculate_daily_breadth(
+        calculation_date,
+        policy=DerivedDataExecutionPolicy(
+            mode=DerivedDataExecutionMode.STRICT_CACHE_ONLY,
+            target_kind=DerivedDataTargetKind.SAME_DAY,
+        ),
+    )
+
+    assert [row.symbol for row in result.contributor_snapshot.contributors] == ["AAA"]
+    current.assert_called_once_with(db, "US", ["AAA"])

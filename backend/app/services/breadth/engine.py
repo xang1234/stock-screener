@@ -21,7 +21,13 @@ from .contributors import (
     NO_GROUP_LABEL,
     reconcile_contributor_counts,
 )
-from .formulas import evaluate_symbol_dates, prepare_feature_frame, validate_price_frame
+from .formulas import (
+    evaluate_feature_rows,
+    feature_row_at,
+    feature_rows,
+    prepare_feature_frame,
+    validate_price_frame,
+)
 from .ratios import calculate_inclusive_ratios
 from .types import (
     BREADTH_SHARE_FIELDS,
@@ -239,9 +245,16 @@ class BreadthAccumulator:
             )
             if not member_dates:
                 continue
-            evaluated = evaluate_symbol_dates(
-                prepare_feature_frame(prices, atr_period=self._policy.atr_period),
-                member_dates,
+            rows = (
+                feature_row_at(prices, member_dates[0], atr_period=self._policy.atr_period)
+                if len(member_dates) == 1
+                else feature_rows(
+                    prepare_feature_frame(prices, atr_period=self._policy.atr_period),
+                    member_dates,
+                )
+            )
+            evaluated = evaluate_feature_rows(
+                rows,
                 self._policy,
                 self._market_policy,
                 stockbee_currency_matches=(
@@ -265,6 +278,10 @@ class BreadthAccumulator:
                 self._stockbee_symbols[positions[index]].append(symbol)
             for index in np.flatnonzero(evaluated.qualifying):
                 self._qualifying[positions[index]][symbol] = evaluated.evaluation_at(index)
+
+    def qualifying_symbols(self, calculation_date: date) -> list[str]:
+        """Symbols with a contributor signal on the date: the only ones ``finish`` names."""
+        return sorted(self._qualifying[self._date_positions[calculation_date]])
 
     def finish(
         self,
