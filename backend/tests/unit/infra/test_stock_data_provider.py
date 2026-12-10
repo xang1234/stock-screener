@@ -397,7 +397,7 @@ class TestRetryWithBackoff:
 
         result = data_layer.prepare_data("700.HK", REQUIREMENTS)
 
-        assert result.benchmark_data is benchmark_df
+        pd.testing.assert_frame_equal(result.benchmark_data, benchmark_df[["Close"]])
         assert result.benchmark_symbol == "2800.HK"
         assert result.benchmark_role == "fallback"
         assert result.benchmark_kind == "etf"
@@ -726,8 +726,44 @@ class TestBulkDataPreparation:
         results = data_layer.prepare_data_bulk(["AAPL", "0700.HK"], REQUIREMENTS)
 
         assert mock_benchmark_cache.get_benchmark_data.call_count == 2
-        assert results["AAPL"].benchmark_data is us_df
-        assert results["0700.HK"].benchmark_data is hk_df
+        pd.testing.assert_frame_equal(results["AAPL"].benchmark_data, us_df[["Close"]])
+        pd.testing.assert_frame_equal(results["0700.HK"].benchmark_data, hk_df[["Close"]])
+
+    def test_bulk_ships_a_close_only_benchmark_and_no_adj_close(
+        self, data_layer, mock_price_cache
+    ):
+        priced = _make_price_df().assign(**{"Adj Close": 99.0})
+        mock_price_cache.get_many.return_value = {"AAPL": priced, "MSFT": priced.copy()}
+
+        results = data_layer.prepare_data_bulk(["AAPL", "MSFT"], REQUIREMENTS)
+
+        assert list(results["AAPL"].benchmark_data.columns) == ["Close"]
+        # One frame per market, so a compute batch pickles it once.
+        assert results["AAPL"].benchmark_data is results["MSFT"].benchmark_data
+        pd.testing.assert_frame_equal(results["AAPL"].price_data, priced.drop(columns="Adj Close"))
+
+    def test_bulk_chunks_reuse_the_benchmark_for_a_minute(
+        self, data_layer, mock_price_cache, mock_benchmark_cache
+    ):
+        mock_price_cache.get_many.return_value = {"AAPL": _make_price_df()}
+        now = [0.0]
+        with patch("app.scanners.data_preparation.time.monotonic", lambda: now[0]):
+            for now[0] in (0.0, 30.0, 59.0, 61.0):
+                data_layer.prepare_data_bulk(["AAPL"], REQUIREMENTS)
+
+        assert mock_benchmark_cache.get_benchmark_data.call_count == 2
+
+    def test_bulk_does_not_reuse_a_missing_benchmark(
+        self, data_layer, mock_price_cache, mock_benchmark_cache
+    ):
+        mock_price_cache.get_many.return_value = {"AAPL": _make_price_df()}
+        mock_benchmark_cache.get_benchmark_data.side_effect = [pd.DataFrame(), _make_price_df()]
+
+        first = data_layer.prepare_data_bulk(["AAPL"], REQUIREMENTS)["AAPL"]
+        second = data_layer.prepare_data_bulk(["AAPL"], REQUIREMENTS)["AAPL"]
+
+        assert "benchmark_data" in first.fetch_errors
+        assert list(second.benchmark_data.columns) == ["Close"]
 
     def test_bulk_propagates_resolved_benchmark_metadata_per_market(
         self, data_layer, mock_price_cache, mock_benchmark_cache

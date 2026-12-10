@@ -5,6 +5,7 @@ Centralizes data fetching so that data is fetched once and shared
 across all screeners. This eliminates redundant API calls and improves
 performance when running multiple screeners on the same stock.
 """
+import dataclasses
 import logging
 import random
 import time
@@ -34,6 +35,20 @@ from .base_screener import DataRequirements, StockData
 logger = logging.getLogger(__name__)
 
 _TRANSIENT_TYPES = (ConnectionError, TimeoutError, RateLimitTimeoutError)
+# A scan prepares its chunks seconds apart; they share one benchmark read.
+_BENCHMARK_MEMO_SECONDS = 60.0
+
+
+def _scan_price_frame(price_data: pd.DataFrame | None) -> pd.DataFrame:
+    """Price history without Adj Close, which no screener reads.
+
+    Scans copy every frame to their compute workers, so the unread column costs.
+    """
+    if price_data is None:
+        return pd.DataFrame()
+    if "Adj Close" in price_data.columns:
+        return price_data.drop(columns="Adj Close")
+    return price_data
 
 
 def _quarterly_growth(fundamentals: dict) -> dict:
@@ -204,6 +219,27 @@ class DataPreparationLayer:
             data=benchmark_data,
         )
 
+    def _scan_benchmark_bundle(
+        self,
+        *,
+        market: str,
+        period: str,
+    ) -> BenchmarkDataBundle | None:
+        """The benchmark cut to Close, the only column screeners read, reused for a minute."""
+        # Tests build the layer without __init__, so the memo is created on first use.
+        memo = self.__dict__.setdefault("_benchmark_memo", {})
+        now = time.monotonic()
+        cached = memo.get((market, period))
+        if cached is not None and now - cached[0] < _BENCHMARK_MEMO_SECONDS:
+            return cached[1]
+        bundle = self._fetch_benchmark_bundle(market=market, period=period)
+        if bundle is None or bundle.data is None or "Close" not in bundle.data.columns:
+            return bundle
+        bundle = dataclasses.replace(bundle, data=bundle.data[["Close"]])
+        if not bundle.data.empty:
+            memo[(market, period)] = (now, bundle)
+        return bundle
+
     def _detect_and_set_mixed_market_flag(
         self,
         results: dict[str, StockData],
@@ -353,7 +389,7 @@ class DataPreparationLayer:
         benchmark_data = None
         if requirements.needs_benchmark:
             try:
-                benchmark_bundle = self._fetch_benchmark_bundle(
+                benchmark_bundle = self._scan_benchmark_bundle(
                     market=normalized_market,
                     period=requirements.price_period,
                 )
@@ -401,7 +437,7 @@ class DataPreparationLayer:
         # Create StockData container
         stock_data = StockData(
             symbol=canonical_symbol,
-            price_data=price_data if price_data is not None else pd.DataFrame(),
+            price_data=_scan_price_frame(price_data),
             benchmark_data=benchmark_data if benchmark_data is not None else pd.DataFrame(),
             fundamentals=fundamentals,
             quarterly_growth=quarterly_growth,
@@ -518,7 +554,7 @@ class DataPreparationLayer:
             unique_markets = sorted({identity.market or "US" for identity in identities})
             for market in unique_markets:
                 try:
-                    benchmark_bundle = self._fetch_benchmark_bundle(
+                    benchmark_bundle = self._scan_benchmark_bundle(
                         market=market,
                         period=requirements.price_period,
                     )
@@ -627,7 +663,7 @@ class DataPreparationLayer:
                 )
             results[requested_key] = StockData(
                 symbol=symbol,
-                price_data=price_data if price_data is not None else pd.DataFrame(),
+                price_data=_scan_price_frame(price_data),
                 benchmark_data=(
                     market_benchmark_data
                     if market_benchmark_data is not None
