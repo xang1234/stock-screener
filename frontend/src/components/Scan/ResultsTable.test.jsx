@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '../../test/renderWithProviders';
 import {
@@ -15,7 +15,8 @@ import ResultsTable from './ResultsTable';
  * - @tanstack/react-virtual: useVirtualizer depends on DOM layout measurements
  *   (getBoundingClientRect, scrollHeight) that jsdom doesn't implement -> zero rows render
  * - RSSparkline/PriceSparkline: Recharts ResponsiveContainer requires real DOM dimensions
- * - AddToWatchlistMenu: uses React Query (QueryClientProvider) which is not needed here
+ * - AddToWatchlistMenu: a stand-in per mounted menu, so tests can count them;
+ *   the row trigger (AddToWatchlistButton) stays real
  */
 vi.mock('@tanstack/react-virtual', () => ({
   useVirtualizer: ({ count }) => ({
@@ -41,8 +42,13 @@ vi.mock('./PriceSparkline', () => ({
     <span data-testid="price-sparkline">Price:{data?.length ?? 'none'}:{trend}:{change1d}</span>
   ),
 }));
-vi.mock('../common/AddToWatchlistMenu', () => ({
-  default: ({ symbols }) => <span data-testid={`watchlist-${symbols}`} />,
+vi.mock('../common/AddToWatchlistMenu', async (importOriginal) => ({
+  ...(await importOriginal()),
+  default: ({ symbols, anchorEl, onClose }) => (
+    <div data-testid="watchlist-menu" data-symbol={symbols} data-open={String(Boolean(anchorEl))}>
+      <button type="button" onClick={onClose}>Close watchlist menu</button>
+    </div>
+  ),
 }));
 
 /** Default props for a basic render — 1 row, page 1. */
@@ -549,6 +555,57 @@ describe('ResultsTable', () => {
       // Since current is asc, clicking again should flip to desc
       expect(onSortChange).toHaveBeenCalledWith('se_setup_score', 'desc');
     });
+
+    it('mounts one watchlist menu for the table, opened for the clicked row', () => {
+      const onOpenChart = vi.fn();
+      const rows = ['FULL', 'SECOND', 'THIRD'].map((symbol) => ({ ...fullSeRow, symbol }));
+      renderWithProviders(
+        <ResultsTable {...defaultProps} results={rows} total={3} onOpenChart={onOpenChart} />
+      );
+      expect(screen.queryAllByTestId('watchlist-menu')).toHaveLength(0);
+
+      const buttons = screen.getAllByRole('button', { name: 'Add to watchlist' });
+      fireEvent.click(buttons[1]);
+      expect(screen.getAllByTestId('watchlist-menu')).toHaveLength(1);
+      expect(screen.getByTestId('watchlist-menu')).toHaveAttribute('data-symbol', 'SECOND');
+      expect(screen.getByTestId('watchlist-menu')).toHaveAttribute('data-open', 'true');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Close watchlist menu' }));
+      expect(screen.getByTestId('watchlist-menu')).toHaveAttribute('data-open', 'false');
+
+      fireEvent.click(buttons[2]);
+      expect(screen.getAllByTestId('watchlist-menu')).toHaveLength(1);
+      expect(screen.getByTestId('watchlist-menu')).toHaveAttribute('data-symbol', 'THIRD');
+      expect(onOpenChart).not.toHaveBeenCalled();
+    });
+
+    it('opens the clicked row\'s availability dialog and theme list without opening its chart', async () => {
+      const onOpenChart = vi.fn();
+      const rows = [
+        { ...fullSeRow, market_themes: ['AI', 'Cloud'] },
+        {
+          ...fullSeRow,
+          symbol: 'HKROW',
+          market_themes: ['5G', 'Buyback', 'Telecom'],
+          field_availability: { short_interest: { status: 'unsupported', reason_code: 'policy' } },
+        },
+      ];
+      renderWithProviders(
+        <ResultsTable {...defaultProps} results={rows} total={2} onOpenChart={onOpenChart} />
+      );
+
+      fireEvent.click(screen.getByTestId('field-availability-chip'));
+      expect(await screen.findByText('Data Availability')).toBeInTheDocument();
+      expect(screen.getByText('short_interest')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      await waitFor(() => expect(screen.queryByText('Data Availability')).not.toBeInTheDocument());
+
+      fireEvent.click(screen.getByText('+2'));
+      const popover = within(await screen.findByRole('presentation'));
+      expect(popover.getByText('Market Themes (3)')).toBeInTheDocument();
+      expect(popover.getByText('Telecom')).toBeInTheDocument();
+      expect(onOpenChart).not.toHaveBeenCalled();
+    });
   });
 
   it('fills the stage badge from the theme, overriding the neutral default', () => {
@@ -752,10 +809,11 @@ describe('ResultsTable', () => {
     it('keeps the watchlist action on cards, including rows that cannot open a chart', () => {
       const row = { ...fullSeRow, is_scannable: false };
       const { rerender } = renderWithProviders(<ResultsTable {...defaultProps} results={[row]} />);
-      expect(within(screen.getByRole('listitem')).getByTestId(`watchlist-${row.symbol}`)).toBeInTheDocument();
+      fireEvent.click(within(screen.getByRole('listitem')).getByRole('button', { name: 'Add to watchlist' }));
+      expect(screen.getByTestId('watchlist-menu')).toHaveAttribute('data-symbol', row.symbol);
 
       rerender(<ResultsTable {...defaultProps} results={[row]} showWatchlistMenu={false} />);
-      expect(screen.queryByTestId(`watchlist-${row.symbol}`)).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Add to watchlist' })).not.toBeInTheDocument();
     });
 
     it('keeps an active sort that the picker does not list', () => {

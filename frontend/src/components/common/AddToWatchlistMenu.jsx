@@ -9,6 +9,8 @@
  * - trigger: ReactNode - Optional custom trigger element (default: PlaylistAddIcon button)
  * - onSuccess: () => void - Callback after successful add
  * - size: 'small' | 'medium' - Button size
+ * - anchorEl, onClose: pass both to drive the menu from outside (no trigger is
+ *   rendered), e.g. one menu per table opened by each row's AddToWatchlistButton
  */
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -39,12 +41,35 @@ import {
 import { invalidateWatchlistItems } from '../../api/userWatchlistQueries';
 import { getErrorMessage } from '../../utils/errorMessage';
 
-function AddToWatchlistMenu({ symbols, trigger, onSuccess, size = 'small' }) {
-  const [anchorEl, setAnchorEl] = useState(null);
+export function AddToWatchlistButton({ size = 'small', onClick }) {
+  return (
+    <Tooltip title="Add to watchlist">
+      <IconButton
+        size={size}
+        onClick={onClick}
+        sx={{ p: size === 'small' ? 0.25 : undefined }}
+      >
+        <PlaylistAddIcon fontSize={size} />
+      </IconButton>
+    </Tooltip>
+  );
+}
+
+function AddToWatchlistMenu({
+  symbols,
+  trigger,
+  onSuccess,
+  size = 'small',
+  anchorEl: controlledAnchorEl,
+  onClose,
+}) {
+  const [ownAnchorEl, setAnchorEl] = useState(null);
   const [newWatchlistName, setNewWatchlistName] = useState('');
   const [showNewInput, setShowNewInput] = useState(false);
   const queryClient = useQueryClient();
 
+  const controlled = controlledAnchorEl !== undefined;
+  const anchorEl = controlled ? controlledAnchorEl : ownAnchorEl;
   const open = Boolean(anchorEl);
 
   // Normalize symbols to array
@@ -73,6 +98,8 @@ function AddToWatchlistMenu({ symbols, trigger, onSuccess, size = 'small' }) {
     queryKey: membershipQueryKey,
     queryFn: () => getWatchlistMemberships(normalizedSymbols),
     enabled: open && normalizedSymbols.length > 0,
+    // Always stale, so every open refetches, however the menu was opened.
+    staleTime: 0,
   });
 
   const watchlists = watchlistsData?.watchlists || [];
@@ -128,10 +155,6 @@ function AddToWatchlistMenu({ symbols, trigger, onSuccess, size = 'small' }) {
 
   const handleClick = (event) => {
     event.stopPropagation();
-    queryClient.invalidateQueries({
-      queryKey: membershipQueryKey,
-      refetchType: 'none',
-    });
     setAnchorEl(event.currentTarget);
   };
 
@@ -139,6 +162,7 @@ function AddToWatchlistMenu({ symbols, trigger, onSuccess, size = 'small' }) {
     setAnchorEl(null);
     setShowNewInput(false);
     setNewWatchlistName('');
+    onClose?.();
   };
 
   const handleAddToWatchlist = async (watchlistId) => {
@@ -171,18 +195,10 @@ function AddToWatchlistMenu({ symbols, trigger, onSuccess, size = 'small' }) {
 
   return (
     <>
-      {trigger ? (
+      {controlled ? null : trigger ? (
         <Box onClick={handleClick}>{trigger}</Box>
       ) : (
-        <Tooltip title="Add to watchlist">
-          <IconButton
-            size={size}
-            onClick={handleClick}
-            sx={{ p: size === 'small' ? 0.25 : undefined }}
-          >
-            <PlaylistAddIcon fontSize={size} />
-          </IconButton>
-        </Tooltip>
+        <AddToWatchlistButton size={size} onClick={handleClick} />
       )}
 
       <Menu

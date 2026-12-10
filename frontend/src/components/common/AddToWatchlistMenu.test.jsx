@@ -169,6 +169,27 @@ describe('AddToWatchlistMenu', () => {
       .toBeInTheDocument();
   });
 
+  it('runs from an outside anchor without its own trigger and reports close', async () => {
+    const onClose = vi.fn();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 300_000 } },
+    });
+    queryClient.setQueryData(['userWatchlistMemberships', ['MSFT']], { memberships: { MSFT: [] } });
+    renderWithProviders(
+      <AddToWatchlistMenu symbols="MSFT" anchorEl={document.body} onClose={onClose} />,
+      { queryClient },
+    );
+
+    expect(screen.queryByRole('button', { name: 'Add to watchlist' })).not.toBeInTheDocument();
+    expect(await screen.findByRole('menuitem', { name: /Portfolio Already added/i }))
+      .toHaveAttribute('aria-disabled', 'true');
+    // Cached memberships are refetched on open, as with the built-in trigger.
+    expect(api.getWatchlistMemberships).toHaveBeenCalledWith(['MSFT']);
+
+    fireEvent.click(document.querySelector('.MuiBackdrop-root'));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it('refreshes membership whenever the menu reopens despite the app cache window', async () => {
     const queryClient = new QueryClient({
       defaultOptions: {

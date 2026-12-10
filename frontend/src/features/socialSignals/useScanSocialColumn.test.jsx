@@ -17,7 +17,10 @@ vi.mock('@tanstack/react-virtual', () => ({
 }));
 vi.mock('../../components/Scan/RSSparkline', () => ({ default: () => null }));
 vi.mock('../../components/Scan/PriceSparkline', () => ({ default: () => null }));
-vi.mock('../../components/common/AddToWatchlistMenu', () => ({ default: () => null }));
+vi.mock('../../components/common/AddToWatchlistMenu', async (importOriginal) => ({
+  ...(await importOriginal()),
+  default: () => null,
+}));
 vi.mock('../../api/socialSignals', () => ({ getSocialSymbols: vi.fn(), getSocialEvidence: vi.fn() }));
 
 const row = (symbol, market) => ({ ...fullSeRow, symbol, market, company_name: `${symbol} Inc` });

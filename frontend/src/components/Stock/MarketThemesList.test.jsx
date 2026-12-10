@@ -1,7 +1,7 @@
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '../../test/renderWithProviders';
-import MarketThemesList from './MarketThemesList';
+import MarketThemesList, { MarketThemesPopover } from './MarketThemesList';
 
 const HK_THEMES = [
   '5G',
@@ -32,30 +32,23 @@ describe('MarketThemesList', () => {
       expect(screen.queryByText('Telecom Equipment')).not.toBeInTheDocument();
     });
 
-    it('opens a popover with every theme when the "+N" chip is clicked', async () => {
-      const user = userEvent.setup();
-      renderWithProviders(<MarketThemesList themes={HK_THEMES} variant="compact" />);
-
-      await user.click(screen.getByText('+4'));
-
-      const dialog = await screen.findByRole('presentation');
-      const scope = within(dialog);
-      HK_THEMES.forEach((theme) => {
-        expect(scope.getByText(theme)).toBeInTheDocument();
-      });
-      expect(scope.getByText('Market Themes (5)')).toBeInTheDocument();
-    });
-
-    it('does not propagate "+N" clicks to parent click handlers', async () => {
+    it('asks for the full list from the "+N" chip without bubbling to the row', async () => {
       const onRowClick = vi.fn();
+      const anchors = [];
       const user = userEvent.setup();
       renderWithProviders(
         <div onClick={onRowClick}>
-          <MarketThemesList themes={HK_THEMES} variant="compact" />
+          <MarketThemesList
+            themes={HK_THEMES}
+            variant="compact"
+            onShowAll={(event) => anchors.push(event.currentTarget)}
+          />
         </div>
       );
 
       await user.click(screen.getByText('+4'));
+      expect(anchors).toHaveLength(1);
+      expect(anchors[0]).toHaveTextContent('+4');
       expect(onRowClick).not.toHaveBeenCalled();
     });
 
@@ -72,18 +65,31 @@ describe('MarketThemesList', () => {
       expect(onRowClick).toHaveBeenCalledTimes(1);
     });
 
+  });
+
+  describe('MarketThemesPopover', () => {
+    it('lists every theme while anchored', async () => {
+      renderWithProviders(
+        <MarketThemesPopover themes={HK_THEMES} anchorEl={document.body} onClose={vi.fn()} />
+      );
+
+      const scope = within(await screen.findByRole('presentation'));
+      HK_THEMES.forEach((theme) => {
+        expect(scope.getByText(theme)).toBeInTheDocument();
+      });
+      expect(scope.getByText('Market Themes (5)')).toBeInTheDocument();
+    });
+
     it('does not propagate clicks from inside the popover to parent', async () => {
       const onRowClick = vi.fn();
       const user = userEvent.setup();
       renderWithProviders(
         <div onClick={onRowClick}>
-          <MarketThemesList themes={HK_THEMES} variant="compact" />
+          <MarketThemesPopover themes={HK_THEMES} anchorEl={document.body} onClose={vi.fn()} />
         </div>
       );
 
-      await user.click(screen.getByText('+4'));
       const dialog = await screen.findByRole('presentation');
-      // Click a chip rendered inside the popover.
       await user.click(within(dialog).getByText('Telecom Equipment'));
       expect(onRowClick).not.toHaveBeenCalled();
     });

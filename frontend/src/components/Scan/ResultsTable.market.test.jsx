@@ -28,7 +28,10 @@ vi.mock('@tanstack/react-virtual', () => ({
 }));
 vi.mock('./RSSparkline', () => ({ default: () => <span data-testid="rs-sparkline" /> }));
 vi.mock('./PriceSparkline', () => ({ default: () => <span data-testid="price-sparkline" /> }));
-vi.mock('../common/AddToWatchlistMenu', () => ({ default: () => null }));
+vi.mock('../common/AddToWatchlistMenu', async (importOriginal) => ({
+  ...(await importOriginal()),
+  default: () => null,
+}));
 
 const tencentHk = {
   symbol: '0700.HK',
