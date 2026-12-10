@@ -88,7 +88,7 @@ x-celery-env: &celery-env
 
 x-worker-common: &worker-common
   build: *backend-build
-  environment:
+  environment: &worker-env
     <<: *celery-env
     HOME: /app/data
   volumes:
@@ -121,7 +121,27 @@ services:
     image: postgres:16-alpine
     # lz4 compresses new TOAST values (large JSON documents) faster and with
     # less CPU than the default pglz. Values already stored keep their method.
-    command: ["postgres", "-c", "default_toast_compression=lz4"]
+    # The memory settings fit the prod overlay's 1G limit; random_page_cost
+    # assumes SSD storage.
+    command:
+      - postgres
+      - -c
+      - default_toast_compression=lz4
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - effective_cache_size=640MB
+      - -c
+      - work_mem=16MB
+      - -c
+      - maintenance_work_mem=128MB
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - max_connections=120
+    # Parallel hash joins live in /dev/shm: three participants at 2x work_mem
+    # outgrow Docker's 64MB default.
+    shm_size: 256m
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-stockscanner}
       POSTGRES_USER: ${POSTGRES_USER:-stockscanner}
@@ -201,13 +221,25 @@ services:
 
   celery-general:
     <<: *worker-common
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=2 --without-mingle --without-gossip -Q celery -n general@%h
+    environment:
+      <<: *worker-env
+      CELERY_TASK_PROFILE: general
+    command: >
+      celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=2
+      --max-tasks-per-child=${CELERY_GENERAL_MAX_TASKS_PER_CHILD:-20}
+      --max-memory-per-child=${CELERY_GENERAL_MAX_MEMORY_PER_CHILD_KB:-700000}
+      --without-mingle --without-gossip -Q celery -n general@%h
 
   celery-datafetch:
     <<: *worker-common
+    environment:
+      <<: *worker-env
+      CELERY_TASK_PROFILE: datafetch
     command: >
       sh -c 'QUEUES="$$(python scripts/compose_enabled_markets.py queues --markets "$${ENABLED_MARKETS:-US}")" &&
       exec celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1
+      --max-tasks-per-child=${CELERY_DATAFETCH_MAX_TASKS_PER_CHILD:-10}
+      --max-memory-per-child=${CELERY_DATAFETCH_MAX_MEMORY_PER_CHILD_KB:-400000}
       --without-mingle --without-gossip -Q "$$QUEUES" -n datafetch-global@%h'
 
   celery-social:
@@ -218,7 +250,10 @@ services:
       target: public
     profiles: ["social"]
     user: "1000:1000"
-    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --without-mingle --without-gossip -Q social_ingestion -n social@%h
+    environment:
+      <<: *worker-env
+      CELERY_TASK_PROFILE: social
+    command: celery -A app.celery_app worker --pool=prefork --loglevel=info --concurrency=1 --max-tasks-per-child=${CELERY_SOCIAL_MAX_TASKS_PER_CHILD:-10} --max-memory-per-child=${CELERY_SOCIAL_MAX_MEMORY_PER_CHILD_KB:-700000} --without-mingle --without-gossip -Q social_ingestion -n social@%h
 
   # One worker per family serves every enabled market. Neither has a Compose
   # profile, so a plain `docker compose up -d` always gives each
@@ -228,6 +263,9 @@ services:
   # before the new compose_enabled_markets subcommands are published.
   celery-marketjobs:
     <<: *worker-common
+    environment:
+      <<: *worker-env
+      CELERY_TASK_PROFILE: marketjobs
     command: >
       sh -c 'QUEUES="$$(python scripts/compose_enabled_markets.py market-job-queues --markets "$${ENABLED_MARKETS:-US}" 2>/dev/null ||
       python -c "import sys; from app.deployment.enabled_markets import normalize_deployment_enabled_markets as n; from app.tasks.market_queues import all_market_job_queues as q; print(*q(n(sys.argv[1])), sep=chr(44))" "$${ENABLED_MARKETS:-US}")" &&
@@ -237,6 +275,9 @@ services:
 
   celery-userscans:
     <<: *worker-common
+    environment:
+      <<: *worker-env
+      CELERY_TASK_PROFILE: userscans
     command: >
       sh -c 'QUEUES="$$(python scripts/compose_enabled_markets.py user-scan-queues --markets "$${ENABLED_MARKETS:-US}" 2>/dev/null ||
       python -c "import sys; from app.deployment.enabled_markets import normalize_deployment_enabled_markets as n; from app.tasks.market_queues import SHARED_USER_SCANS_QUEUE as s, user_scans_queue_for_market as u; print(s, *(u(m) for m in n(sys.argv[1])), sep=chr(44))" "$${ENABLED_MARKETS:-US}")" &&
@@ -249,6 +290,7 @@ services:
     command: sh -c "rm -f /app/data/celerybeat-schedule && celery -A app.celery_app beat --loglevel=info --schedule=/app/data/celerybeat-schedule"
     environment:
       <<: *celery-env
+      CELERY_TASK_PROFILE: beat
     volumes:
       - ./data:/app/data
     depends_on:

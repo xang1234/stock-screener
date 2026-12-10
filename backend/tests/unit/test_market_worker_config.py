@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 from app.tasks.market_queues import (
@@ -41,7 +42,11 @@ def _interpolate(command: str) -> str:
 
 
 def _consumed_queues(tmp_path: Path, enabled_markets: str) -> set[str]:
-    """Run each always-on worker command against a fake celery; collect its -Q queues."""
+    return set().union(*_worker_queues(tmp_path, enabled_markets, _always_on_workers()).values())
+
+
+def _worker_queues(tmp_path: Path, enabled_markets: str, workers: dict[str, dict]) -> dict[str, set[str]]:
+    """Run each worker command against a fake celery; collect its -Q queues."""
     bin_dir = tmp_path / "worker-bin"
     bin_dir.mkdir()
     (bin_dir / "celery").write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n', encoding="utf-8")
@@ -56,15 +61,15 @@ def _consumed_queues(tmp_path: Path, enabled_markets: str) -> set[str]:
         "ENABLED_MARKETS": enabled_markets,
     }
 
-    queues: set[str] = set()
-    for name, service in _always_on_workers().items():
+    queues: dict[str, set[str]] = {}
+    for name, service in workers.items():
         argv = shlex.split(_interpolate(service["command"]))
         result = subprocess.run(
             argv, cwd=ROOT / "backend", env=env, capture_output=True, text=True, timeout=60
         )
         assert result.returncode == 0, f"{name}: {result.stderr}"
         args = result.stdout.splitlines()
-        queues.update(args[args.index("-Q") + 1].split(","))
+        queues[name] = set(args[args.index("-Q") + 1].split(","))
     return queues
 
 
@@ -405,3 +410,72 @@ def test_dynamic_worker_commands_fall_back_when_helper_lacks_new_subcommands(tmp
     )
     assert bad.returncode != 0
     assert "Unsupported market" in bad.stderr
+
+
+@pytest.fixture
+def full_beat_schedule(monkeypatch):
+    """Every market and every opt-in entry, so each Beat route is checked."""
+    from app.celery_app import _build_cache_warmup_beat_schedule, settings
+    from app.tasks import opt_in_features
+
+    for flag in (
+        "exposure_research_enabled",
+        "live_attachment_preparation_enabled",
+        "theme_development_tracking_enabled",
+    ):
+        monkeypatch.setattr(opt_in_features, flag, lambda: True)
+    monkeypatch.setattr(settings, "static_export_enabled", True)
+    return _build_cache_warmup_beat_schedule(list(SUPPORTED_MARKETS))
+
+
+def test_each_worker_profile_registers_every_task_its_queues_receive(tmp_path, full_beat_schedule):
+    """A worker that consumes a message for a task it never imported drops it as unregistered."""
+    from app.celery_app import _TASK_PROFILES, _task_modules_for_profile, celery_app
+    from app.services.task_registry_service import SCHEDULED_TASKS
+
+    celery_app.loader.import_default_modules()
+    routes = celery_app.conf.task_routes
+    sent_to: dict[str, set[str]] = {}
+    for entry in full_beat_schedule.values():
+        queue = (entry.get("options") or {}).get("queue") or routes.get(entry["task"], {}).get("queue", "celery")
+        sent_to.setdefault(entry["task"], set()).add(queue)
+    for entry in SCHEDULED_TASKS.values():
+        if queue := (entry.get("manual_dispatch_options") or {}).get("queue"):
+            sent_to.setdefault(entry["task_function"], set()).add(queue)
+    for name, task in celery_app.tasks.items():
+        own = {q for q in (getattr(task, "queue", None), routes.get(name, {}).get("queue")) if q}
+        sent_to.setdefault(name, set()).update(own or {"celery"})
+
+    workers = {
+        name: service
+        for name, service in BASE["services"].items()
+        if name.startswith("celery-") and " worker " in str(service.get("command", ""))
+    }
+    worker_queues = _worker_queues(tmp_path, ",".join(SUPPORTED_MARKETS), workers)
+    for worker, queues in worker_queues.items():
+        modules = set(_TASK_PROFILES[workers[worker]["environment"]["CELERY_TASK_PROFILE"]])
+        missing = sorted(
+            name
+            for name, reach in sent_to.items()
+            if not name.startswith("celery.") and reach & queues and name.rsplit(".", 1)[0] not in modules
+        )
+        assert not missing, f"{worker} consumes {sorted(queues)} but does not import {missing}"
+
+    with pytest.raises(ValueError, match="CELERY_TASK_PROFILE"):
+        _task_modules_for_profile("genral")
+
+
+def test_beat_routes_each_entry_the_same_without_importing_its_task(full_beat_schedule):
+    """Beat imports no task module, so it sends by name; a decorator queue must not matter."""
+    from app.celery_app import _TASK_PROFILES, celery_app
+
+    assert BASE["services"]["celery-beat"]["environment"]["CELERY_TASK_PROFILE"] == "beat"
+    assert _TASK_PROFILES["beat"] == []
+    celery_app.loader.import_default_modules()
+    router = celery_app.amqp.router
+    for key, entry in full_beat_schedule.items():
+        options = entry.get("options") or {}
+        task = celery_app.tasks[entry["task"]]
+        by_object = router.route({**task._get_exec_options(), **options}, entry["task"])
+        by_name = router.route(dict(options), entry["task"])
+        assert by_name["queue"].name == by_object["queue"].name, key
