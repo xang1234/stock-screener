@@ -105,6 +105,11 @@ class _DictRedis:
         return _Pipeline()
 
 
+def _frame_keys(redis: "_DictRedis") -> set[str]:
+    """Keys the price cache wrote, other than prior-volume tombstones."""
+    return {key for key in redis.values if not key.endswith(":prior_volume")}
+
+
 def _meta(fetched_at: datetime, *, legacy_flag: bool) -> str:
     """Metadata as the old US-clock writer stored it."""
     eastern = fetched_at.astimezone(pd.Timestamp.now(tz="America/New_York").tz)
@@ -895,7 +900,7 @@ def test_non_us_symbol_is_cached_once_and_served_from_redis_for_any_market(
 
     write(service, frame)
 
-    assert set(redis.values) == {
+    assert _frame_keys(redis) == {
         "price:0700.HK:recent", "price:0700.HK:fetch_meta",
     }
 
@@ -1144,7 +1149,8 @@ def test_dropped_latest_bar_does_not_vouch_for_the_stored_partial_row(session_fa
 
     write(service, frame)
 
-    assert redis.values == {}
+    # The committed rows retire any cached prior volume; nothing vouches for them.
+    assert _frame_keys(redis) == set()
 
 
 @pytest.mark.parametrize("write", _PRICE_WRITERS.values(), ids=_PRICE_WRITERS.keys())
@@ -2613,7 +2619,8 @@ def test_volume_before_joins_a_two_year_read_into_the_five_year_read(session_fac
     five_year = service._get_many_from_database(["AAPL"], "5y")["AAPL"][0]
     two_year = service._get_many_from_database(["AAPL"], "2y")["AAPL"][0]
 
-    older = service.get_volume_before(["AAPL", "MSFT"], two_year.index[0].date(), period="5y")
+    first_bar = two_year.index[0].date()
+    older = service.get_volume_before({"AAPL": first_bar, "MSFT": first_bar}, period="5y")
 
     pd.testing.assert_series_equal(
         pd.concat([older["AAPL"], two_year["Volume"]]), five_year["Volume"]
