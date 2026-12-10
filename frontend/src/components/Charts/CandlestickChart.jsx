@@ -1,4 +1,4 @@
-import { useRef, useEffect, useLayoutEffect, useState, useMemo } from 'react';
+import { memo, useCallback, useRef, useEffect, useLayoutEffect, useState, useMemo } from 'react';
 import { Box, CircularProgress, Alert, AlertTitle, Button, ToggleButtonGroup, ToggleButton, useTheme, Typography } from '@mui/material';
 import { createPriceChartSeries } from './createPriceChartSeries';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -6,6 +6,21 @@ import { fetchPriceHistory, fetchRSLine, priceHistoryKeys, PRICE_HISTORY_STALE_T
 import { rsBandForRange } from './rsBand';
 import ChartSkeleton from './ChartSkeleton';
 import { transformToCandlestickData } from './candlestickData';
+
+// OHLC legend for a candle, keyed by its time so hover can skip repeats.
+const legendFor = (candle, prevClose) => ({
+  time: candle.time,
+  open: candle.open,
+  high: candle.high,
+  low: candle.low,
+  close: candle.close,
+  changePercent: prevClose ? ((candle.close - prevClose) / prevClose) * 100 : null,
+});
+const sameLegend = (a, b) => (
+  a === b
+  || (a && b && a.time === b.time && a.open === b.open && a.high === b.high
+    && a.low === b.low && a.close === b.close && a.changePercent === b.changePercent)
+);
 
 // Debounce utility
 const debounce = (fn, ms) => {
@@ -68,6 +83,13 @@ function CandlestickChart({
   const [timeframe, setTimeframe] = useState('daily');
   const [showRSLine, setShowRSLine] = useState(true); // RS line overlay toggle
   const [legendData, setLegendData] = useState(null); // OHLC legend data on hover
+  const legendRef = useRef(null);
+  // The crosshair fires on every mousemove; re-render only when the bar changes.
+  const showLegend = useCallback((next) => {
+    if (sameLegend(legendRef.current, next)) return;
+    legendRef.current = next;
+    setLegendData(next);
+  }, []);
   const [rsBandTop, setRsBandTop] = useState(0.66); // top margin of the live RS band
   const theme = useTheme();
   const isDarkMode = theme.palette.mode === 'dark';
@@ -212,25 +234,14 @@ function CandlestickChart({
       if (!param.time || !param.seriesData || !candlestickSeriesRef.current) {
         // Mouse left the chart or no data - fall back to latest candle
         if (latestCandleRef.current) {
-          setLegendData(latestCandleRef.current);
+          showLegend(latestCandleRef.current);
         }
         return;
       }
 
       const candleData = param.seriesData.get(candlestickSeriesRef.current);
       if (candleData) {
-        const prevClose = prevCloseMapRef.current.get(candleData.time);
-        let changePercent = null;
-        if (prevClose !== undefined && prevClose !== null && prevClose !== 0) {
-          changePercent = ((candleData.close - prevClose) / prevClose) * 100;
-        }
-        setLegendData({
-          open: candleData.open,
-          high: candleData.high,
-          low: candleData.low,
-          close: candleData.close,
-          changePercent,
-        });
+        showLegend(legendFor(candleData, prevCloseMapRef.current.get(candleData.time)));
       }
     });
 
@@ -380,20 +391,9 @@ function CandlestickChart({
     // Set latest candle as default legend data
     if (chartData.candlesticks.length > 0) {
       const latestCandle = chartData.candlesticks[chartData.candlesticks.length - 1];
-      const prevClose = newPrevCloseMap.get(latestCandle.time);
-      let changePercent = null;
-      if (prevClose !== undefined && prevClose !== null && prevClose !== 0) {
-        changePercent = ((latestCandle.close - prevClose) / prevClose) * 100;
-      }
-      const latestLegend = {
-        open: latestCandle.open,
-        high: latestCandle.high,
-        low: latestCandle.low,
-        close: latestCandle.close,
-        changePercent,
-      };
+      const latestLegend = legendFor(latestCandle, newPrevCloseMap.get(latestCandle.time));
       latestCandleRef.current = latestLegend;
-      setLegendData(latestLegend);
+      showLegend(latestLegend);
     }
 
     // Check if we should restore the range (symbol changed and new data loaded)
@@ -420,7 +420,7 @@ function CandlestickChart({
       chartRef.current.timeScale().fitContent();
     }
     // Otherwise, don't touch the zoom - let user adjust freely
-  }, [chartData, visibleRange, chartBuild]);
+  }, [chartData, visibleRange, chartBuild, showLegend]);
 
   // Update the RS line overlay + blue-dot markers.
   // Only rendered on the daily timeframe (the RS series is daily); cleared
@@ -765,4 +765,4 @@ function CandlestickChart({
   );
 }
 
-export default CandlestickChart;
+export default memo(CandlestickChart);
