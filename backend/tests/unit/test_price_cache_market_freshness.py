@@ -3101,15 +3101,20 @@ def test_a_cache_restart_after_a_mid_session_fetch_still_reads_the_bar_as_partia
     assert fetched == ["AAPL"]
 
 
+@pytest.mark.parametrize("writer_cache", [_DictRedis, lambda: None], ids=["cache_up", "no_cache_client"])
 @pytest.mark.parametrize("write", _PRICE_WRITERS.values(), ids=_PRICE_WRITERS.keys())
-def test_a_fetch_after_the_close_clears_the_partial_bar_marker(session_factory, monkeypatch, write):
+def test_a_fetch_after_the_close_clears_the_partial_bar_marker(
+    session_factory, monkeypatch, write, writer_cache
+):
     # Otherwise every cache restart would mark each symbol ever fetched mid-session stale.
-    cache, frame = _session_with_broker(session_factory, monkeypatch)
+    _, frame = _session_with_broker(session_factory, monkeypatch)
+    cache = writer_cache()
     _write_at(monkeypatch, session_factory, cache, _MID_SESSION, write, frame)
     _write_at(monkeypatch, session_factory, cache, _AFTER_CLOSE, write, frame)
-    cache.values.clear()
 
-    reader = _reader_at(monkeypatch, session_factory, cache, _AFTER_CLOSE + timedelta(minutes=30))
+    reader = _reader_at(
+        monkeypatch, session_factory, _DictRedis(), _AFTER_CLOSE + timedelta(minutes=30)
+    )
 
     assert reader.get_cached_only_fresh("AAPL", period="2y") is not None
     assert reader.get_stale_intraday_symbols() == []
@@ -3145,6 +3150,25 @@ def test_a_cache_redis_that_is_down_still_reads_the_bar_as_partial(
     fetched = _provider_requests(monkeypatch)
 
     assert reader.get_cached_only_fresh("AAPL", period="2y") is None
+    reader.get_many(["AAPL"], period="2y")
+    assert fetched == ["AAPL"]
+
+
+@pytest.mark.parametrize("reader_cache", [lambda: None, _DictRedis], ids=["no_cache_client", "cache_back"])
+@pytest.mark.parametrize("write", _PRICE_WRITERS.values(), ids=_PRICE_WRITERS.keys())
+def test_a_mid_session_write_without_a_cache_client_still_marks_the_bar_partial(
+    session_factory, monkeypatch, write, reader_cache
+):
+    # redis-cache down at the writer's init, broker up: the rows still reach PostgreSQL.
+    _, frame = _session_with_broker(session_factory, monkeypatch)
+    _write_at(monkeypatch, session_factory, None, _MID_SESSION, write, frame)
+
+    reader = _reader_at(monkeypatch, session_factory, reader_cache(), _AFTER_CLOSE)
+    fetched = _provider_requests(monkeypatch)
+
+    assert reader.get_cached_only_fresh("AAPL", period="2y") is None
+    assert reader.get_many_cached_only_fresh(["AAPL"], period="2y")["AAPL"] is None
+    assert reader.get_stale_intraday_symbols() == ["AAPL"]
     reader.get_many(["AAPL"], period="2y")
     assert fetched == ["AAPL"]
 
