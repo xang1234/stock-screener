@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import date
-from typing import Any, Iterable, Mapping
+from datetime import date, datetime
+from typing import Any, Iterable, Iterator, Mapping
 
 import numpy as np
 import pandas as pd
@@ -123,6 +123,27 @@ def stock_price_row_from_ohlcv(
     }
 
 
+_OHLCV_ROW_COLUMNS = ("Open", "High", "Low", "Close", "Adj Close", "Volume")
+
+
+def ohlcv_row_mappings(frame: pd.DataFrame) -> Iterator[tuple[Any, dict[str, Any]]]:
+    """(session date, {column: value}) per row, for ``stock_price_row_from_ohlcv``.
+
+    The session comes from a ``Date`` column, else the index, as
+    ``reset_index()`` exposes it. Columns are read once as lists instead of
+    building a Series per row (``iterrows``); the values feed float()/int()
+    conversions, so the stored rows are the same.
+    """
+    sessions = frame["Date"] if "Date" in frame.columns else frame.index
+    names = [name for name in _OHLCV_ROW_COLUMNS if name in frame.columns]
+    columns = [frame[name].tolist() for name in names]
+    for session, values in zip(sessions.tolist(), zip(*columns)):
+        yield (
+            session.date() if isinstance(session, datetime) else session,
+            dict(zip(names, values)),
+        )
+
+
 def stock_price_frame(rows: Iterable[Any], *, include_adj_close: bool) -> pd.DataFrame:
     """Turn StockPrice rows (oldest first) into an OHLCV frame indexed by ``Date``.
 
@@ -153,6 +174,8 @@ _FRAME_COLUMN_NAMES = {
     "date": "Date", "open": "Open", "high": "High", "low": "Low",
     "close": "Close", "adj_close": "Adj Close", "volume": "Volume",
 }
+# Columns of a frame read with ``include_adj_close=True``.
+STOCK_PRICE_FRAME_COLUMNS = tuple(_FRAME_COLUMN_NAMES[name] for name in STOCK_PRICE_ROW_COLUMNS[2:])
 
 
 def stock_price_frames_by_symbol(

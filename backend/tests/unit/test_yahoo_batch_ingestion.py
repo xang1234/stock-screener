@@ -1769,7 +1769,7 @@ def test_get_many_cached_only_fresh_always_forwards_minimum_rows(monkeypatch):
 
     service.get_many_cached_only_fresh(["AAPL"])
 
-    bulk_db_lookup.assert_called_once_with(["AAPL"], "2y", minimum_rows=50)
+    bulk_db_lookup.assert_called_once_with(["AAPL"], "2y", since=None, minimum_rows=50)
 
 
 def test_get_many_cached_only_forwards_minimum_rows(monkeypatch):

@@ -34,7 +34,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 # Price histories are loaded, evaluated and released this many symbols at a
 # time; holding a whole US universe of frames at once exhausted worker memory.
-PRICE_BATCH_SIZE = 500
+# 250 frames per batch bounds the peak a 512M breadth worker holds.
+PRICE_BATCH_SIZE = 250
 
 
 @dataclass(frozen=True, slots=True)
@@ -504,7 +505,7 @@ class BreadthBackfillExecutor:
                 calculator.db,
                 calculator.market,
                 {
-                    calculation_date: symbols_by_date[calculation_date]
+                    calculation_date: accumulator.qualifying_symbols(calculation_date)
                     for calculation_date in processed_dates
                     if calculation_date in retained_dates
                 },

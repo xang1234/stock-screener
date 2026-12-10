@@ -185,6 +185,8 @@ class SetupEngineScanner(BaseStockScreener):
         }
         if data.market:
             features["market"] = data.market
+        if data.precomputed_scan_context is not None:
+            features["scan_context"] = data.precomputed_scan_context
         detector_input = PatternDetectorInput(
             symbol=symbol,
             timeframe="daily",
@@ -235,10 +237,14 @@ class SetupEngineScanner(BaseStockScreener):
         pivot_price = agg_output.pivot_price
 
         # 12. Compute readiness features
+        precomputed = data.precomputed_scan_context
         readiness_features = compute_breakout_readiness_features(
             price_data,
             pivot_price=pivot_price,
             benchmark_close=spy_close,
+            rs_line_leadership=(
+                precomputed.rs_line_leadership if precomputed is not None else None
+            ),
         )
 
         # 13. Compute operational invalidation flags
@@ -331,7 +337,14 @@ class SetupEngineScanner(BaseStockScreener):
             else price_data["Close"].reset_index(drop=True)
         )
 
-        ma_200_series = prices_chrono.rolling(200, min_periods=200).mean()
+        # The context's MAs make the 200-day series unnecessary.
+        ma_200_series = (
+            None
+            if precomputed_context is not None
+            and precomputed_context.ma_200 is not None
+            and precomputed_context.ma_200_month_ago is not None
+            else prices_chrono.rolling(200, min_periods=200).mean()
+        )
         ma_50 = (
             float(precomputed_context.ma_50)
             if precomputed_context is not None and precomputed_context.ma_50 is not None

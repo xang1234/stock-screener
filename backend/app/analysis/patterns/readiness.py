@@ -11,12 +11,16 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from app.analysis.patterns.rs_line import rs_line_leadership_series
+from app.analysis.patterns.rs_line import (
+    RsLineLeadershipSnapshot,
+    rs_line_leadership_series,
+)
 from app.analysis.patterns.technicals import (
-    average_true_range,
+    atr_from_true_range,
     bollinger_bands,
-    rolling_percentile_rank,
-    rolling_slope,
+    last_ols_slope,
+    last_percentile_rank,
+    true_range_from_ohlc,
 )
 
 
@@ -75,15 +79,33 @@ def _resolve_series(frame: pd.DataFrame, column: str) -> pd.Series:
     raise KeyError(f"Missing required column '{column}'")
 
 
-def _last_valid(series: pd.Series) -> float | None:
-    valid = series.dropna()
-    if valid.empty:
+def _last_valid(values: np.ndarray) -> float | None:
+    valid = np.flatnonzero(~np.isnan(values))
+    if valid.size == 0:
         return None
-    return float(valid.iloc[-1])
+    return float(values[valid[-1]])
 
 
-def _safe_divide(numerator: pd.Series, denominator: pd.Series) -> pd.Series:
-    return numerator / denominator.replace(0.0, np.nan)
+def _floats(series: pd.Series) -> np.ndarray:
+    # Nullable (Float64/Int64) columns hold pd.NA, which needs an explicit NaN.
+    return series.to_numpy(dtype=float, na_value=np.nan)
+
+
+def _safe_divide(numerator: np.ndarray, denominator: np.ndarray) -> np.ndarray:
+    return numerator / np.where(denominator == 0.0, np.nan, denominator)
+
+
+def _shift(values: np.ndarray, periods: int) -> np.ndarray:
+    """``Series.shift(periods)`` for a float array."""
+    shifted = np.full(len(values), np.nan)
+    if periods < len(values):
+        shifted[periods:] = values[: len(values) - periods]
+    return shifted
+
+
+def _rolling_sum(values: np.ndarray, window: int) -> np.ndarray:
+    # pandas' running sum depends on the whole history, so it stays pandas.
+    return pd.Series(values).rolling(window=window, min_periods=window).sum().to_numpy()
 
 
 def _compute_readiness_core(
@@ -102,20 +124,24 @@ def _compute_readiness_core(
     quiet_volume_threshold: float = 0.8,
     rs_lookback: int = 252,
     rs_vs_spy_window: int = 65,
+    rs_line_leadership: RsLineLeadershipSnapshot | None = None,
+    collect_trace: bool = False,
 ) -> tuple[BreakoutReadinessFeatures, BreakoutReadinessTraceInputs]:
     """Compute readiness features and capture raw trace inputs.
 
     Returns both the canonical features and the raw intermediates needed
-    by ``build_score_trace()`` for formula auditability.
+    by ``build_score_trace()`` for formula auditability. ``rs_252_max`` and
+    ``rs_65d_ago`` are filled only when ``collect_trace`` is set.
     """
 
     if not isinstance(price_frame, pd.DataFrame):
         raise ValueError("price_frame must be a pandas DataFrame")
 
-    close = _resolve_series(price_frame, "Close").astype(float)
-    high = _resolve_series(price_frame, "High").astype(float)
-    low = _resolve_series(price_frame, "Low").astype(float)
-    volume = _resolve_series(price_frame, "Volume").astype(float)
+    close_series = _resolve_series(price_frame, "Close").astype(float)
+    close = close_series.to_numpy()
+    high = _floats(_resolve_series(price_frame, "High"))
+    low = _floats(_resolve_series(price_frame, "Low"))
+    volume = _floats(_resolve_series(price_frame, "Volume"))
     latest_close = _last_valid(close)
 
     distance_to_pivot_pct: float | None = None
@@ -128,74 +154,66 @@ def _compute_readiness_core(
             (latest_close - float(pivot_price)) / float(pivot_price)
         )
 
-    atr14 = average_true_range(
-        price_frame,
-        period=atr_period,
-        method="wilder",
-    )
+    true_range = true_range_from_ohlc(price_frame)
+    atr14 = _floats(atr_from_true_range(true_range, period=atr_period, method="wilder"))
     atr14_latest = _last_valid(atr14)
 
     atr14_pct: float | None = None
     if atr14_latest is not None and latest_close is not None and latest_close != 0.0:
         atr14_pct = 100.0 * (atr14_latest / latest_close)
 
-    atr14_pct_series = _safe_divide(atr14, close.abs()) * 100.0
-    atr14_pct_trend = _last_valid(rolling_slope(atr14_pct_series, window=trend_lookback))
+    close_abs = np.abs(close)
+    atr14_pct_series = _safe_divide(atr14, close_abs) * 100.0
+    atr14_pct_trend = last_ols_slope(pd.Series(atr14_pct_series), window=trend_lookback)
 
-    bands = bollinger_bands(close, window=bb_window, stddev=2.0)
-    bb_mid = bands["middle"]
-    bb_width_pct_series = (
-        _safe_divide((bands["upper"] - bands["lower"]), bb_mid.abs()) * 100.0
-    )
+    bands = bollinger_bands(close_series, window=bb_window, stddev=2.0)
+    bb_upper = bands["upper"].to_numpy()
+    bb_lower = bands["lower"].to_numpy()
+    bb_mid = bands["middle"].to_numpy()
+    bb_width_pct_series = _safe_divide(bb_upper - bb_lower, np.abs(bb_mid)) * 100.0
     bb_width_pct = _last_valid(bb_width_pct_series)
-    bb_width_pctile_252 = _last_valid(
-        rolling_percentile_rank(bb_width_pct_series, window=bb_pctile_window)
+    bb_width_pctile_252 = last_percentile_rank(
+        pd.Series(bb_width_pct_series), window=bb_pctile_window
     )
     bb_squeeze = bool(
         bb_width_pctile_252 is not None
         and bb_width_pctile_252 <= float(bb_squeeze_threshold_pctile)
     )
 
-    volume_sma = volume.rolling(window=volume_sma_window, min_periods=volume_sma_window).mean()
+    volume_sma = (
+        pd.Series(volume)
+        .rolling(window=volume_sma_window, min_periods=volume_sma_window)
+        .mean()
+        .to_numpy()
+    )
     volume_vs_50d = _last_valid(_safe_divide(volume, volume_sma))
-    prev_close = close.shift(1)
-    up_volume_10d = volume.where(close > prev_close, 0.0).rolling(
-        window=volume_ratio_window,
-        min_periods=volume_ratio_window,
-    ).sum()
-    down_volume_10d = volume.where(close < prev_close, 0.0).rolling(
-        window=volume_ratio_window,
-        min_periods=volume_ratio_window,
-    ).sum()
-    down_volume_10d_safe = down_volume_10d.where(down_volume_10d > 0.0, 1e-9)
+    prev_close = _shift(close, 1)
+    up_volume_10d = _rolling_sum(np.where(close > prev_close, volume, 0.0), volume_ratio_window)
+    down_volume_10d = _rolling_sum(np.where(close < prev_close, volume, 0.0), volume_ratio_window)
+    down_volume_10d_safe = np.where(down_volume_10d > 0.0, down_volume_10d, 1e-9)
     up_down_volume_ratio_10d = _last_valid(up_volume_10d / down_volume_10d_safe)
 
-    true_range = pd.concat(
-        [
-            (high - low).abs(),
-            (high - prev_close).abs(),
-            (low - prev_close).abs(),
-        ],
-        axis=1,
-    ).max(axis=1)
-    true_range_pct = _safe_divide(true_range, close.abs()) * 100.0
-    quiet_day_mask = (
-        volume < (volume_sma * float(quiet_volume_threshold))
-    ) & (true_range_pct < atr14_pct_series.abs())
-    quiet_days_10d_raw = quiet_day_mask.rolling(
-        window=quiet_days_window,
-        min_periods=quiet_days_window,
-    ).sum()
-    quiet_days_10d_val = _last_valid(quiet_days_10d_raw)
-    quiet_days_10d = int(quiet_days_10d_val) if quiet_days_10d_val is not None else None
+    # Readiness measures the range as |high - low|, which the shared True
+    # Range (signed high - low) understates only on bars with high < low.
+    true_range_pct = (
+        _safe_divide(np.fmax(_floats(true_range), np.abs(high - low)), close_abs) * 100.0
+    )
+    # The window counts booleans, so only the last one matters.
+    quiet_days_10d: int | None = None
+    if len(close) >= quiet_days_window:
+        tail = slice(len(close) - quiet_days_window, None)
+        quiet_day_mask = (
+            volume[tail] < volume_sma[tail] * float(quiet_volume_threshold)
+        ) & (true_range_pct[tail] < np.abs(atr14_pct_series[tail]))
+        quiet_days_10d = int(quiet_day_mask.sum())
 
     # Capture raw trace intermediates for volume.
     latest_volume = _last_valid(volume)
     volume_sma_50_val = _last_valid(volume_sma)
 
     # Capture raw BB intermediates.
-    latest_bb_upper = _last_valid(bands["upper"])
-    latest_bb_lower = _last_valid(bands["lower"])
+    latest_bb_upper = _last_valid(bb_upper)
+    latest_bb_lower = _last_valid(bb_lower)
     latest_bb_mid = _last_valid(bb_mid)
 
     rs: float | None = None
@@ -211,36 +229,32 @@ def _compute_readiness_core(
     rs_65d_ago: float | None = None
 
     if benchmark_close is not None:
-        aligned_benchmark = benchmark_close.astype(float).reindex(close.index)
+        aligned_benchmark_series = benchmark_close.astype(float).reindex(close_series.index)
+        aligned_benchmark = aligned_benchmark_series.to_numpy()
         rs_series = _safe_divide(close, aligned_benchmark)
 
         rs = _last_valid(rs_series)
         rs_current = rs
         latest_benchmark_close = _last_valid(aligned_benchmark)
 
-        rs_vs_spy_65d = _last_valid(
-            (_safe_divide(rs_series, rs_series.shift(rs_vs_spy_window)) - 1.0) * 100.0
-        )
-        rs_vs_spy_trend_20d = _last_valid(
-            rolling_slope(rs_series, window=trend_lookback)
-        )
+        rs_shifted = _shift(rs_series, rs_vs_spy_window)
+        rs_vs_spy_65d = _last_valid((_safe_divide(rs_series, rs_shifted) - 1.0) * 100.0)
+        rs_vs_spy_trend_20d = last_ols_slope(pd.Series(rs_series), window=trend_lookback)
 
-        leadership = rs_line_leadership_series(
-            close,
-            aligned_benchmark,
-            lookback=rs_lookback,
-        )
-        rs_tail = leadership.rs.tail(rs_lookback)
-        if not leadership.rs.empty:
-            snapshot = leadership.to_snapshot(recent_days=1)
-            rs_line_new_high = snapshot.rs_line_new_high
-            rs_line_blue_dot = snapshot.rs_line_new_high_before_price
-            rs_252_max = float(rs_tail.max())
+        if rs_line_leadership is None:
+            rs_line_leadership = rs_line_leadership_series(
+                close_series,
+                aligned_benchmark_series,
+                lookback=rs_lookback,
+            ).to_snapshot(recent_days=1)
+        rs_line_new_high = rs_line_leadership.rs_line_new_high
+        rs_line_blue_dot = rs_line_leadership.rs_line_new_high_before_price
 
-        # Capture rs value from 65 days ago for trace.
-        rs_shifted = rs_series.shift(rs_vs_spy_window).dropna()
-        if not rs_shifted.empty:
-            rs_65d_ago = float(rs_shifted.iloc[-1])
+        if collect_trace:
+            rs_valid = rs_series[~np.isnan(rs_series)]
+            if rs_valid.size:
+                rs_252_max = float(rs_valid[-rs_lookback:].max())
+            rs_65d_ago = _last_valid(rs_shifted)
 
     features = BreakoutReadinessFeatures(
         distance_to_pivot_pct=distance_to_pivot_pct,
@@ -294,6 +308,7 @@ def compute_breakout_readiness_features(
     quiet_volume_threshold: float = 0.8,
     rs_lookback: int = 252,
     rs_vs_spy_window: int = 65,
+    rs_line_leadership: RsLineLeadershipSnapshot | None = None,
 ) -> BreakoutReadinessFeatures:
     """Compute canonical breakout-readiness fields from OHLCV and benchmark series.
 
@@ -308,6 +323,9 @@ def compute_breakout_readiness_features(
     - up_down_volume_ratio_10d = sum(up_volume,10) / max(sum(down_volume,10), epsilon)
     - quiet_days_10d = count(last 10 where volume dry-up && true range < ATR14%)
     - rs = close/spy_close
+
+    ``rs_line_leadership`` is the scan's RS line snapshot for the same close,
+    benchmark and ``rs_lookback``; it skips recomputing the RS line here.
     """
     features, _trace = _compute_readiness_core(
         price_frame,
@@ -324,6 +342,7 @@ def compute_breakout_readiness_features(
         quiet_volume_threshold=quiet_volume_threshold,
         rs_lookback=rs_lookback,
         rs_vs_spy_window=rs_vs_spy_window,
+        rs_line_leadership=rs_line_leadership,
     )
     return features
 
@@ -344,6 +363,7 @@ def compute_breakout_readiness_features_with_trace(
     quiet_volume_threshold: float = 0.8,
     rs_lookback: int = 252,
     rs_vs_spy_window: int = 65,
+    rs_line_leadership: RsLineLeadershipSnapshot | None = None,
 ) -> tuple[BreakoutReadinessFeatures, BreakoutReadinessTraceInputs]:
     """Compute readiness features and return raw trace inputs for auditability.
 
@@ -366,6 +386,8 @@ def compute_breakout_readiness_features_with_trace(
         quiet_volume_threshold=quiet_volume_threshold,
         rs_lookback=rs_lookback,
         rs_vs_spy_window=rs_vs_spy_window,
+        rs_line_leadership=rs_line_leadership,
+        collect_trace=True,
     )
 
 

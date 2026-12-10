@@ -94,7 +94,8 @@ def _recall_warnings(
         or tuple(frame.dtypes) != entry[6]
     ):
         return None
-    if any(frame[col].isna().any() for col in required):
+    # In-place edits can add NaN, so rescan; on the raw arrays this is cheap.
+    if any(pd.isna(frame[col].to_numpy()).any() for col in required):
         return None
     return entry[2]
 
@@ -214,7 +215,8 @@ def normalize_ohlcv_frame(
     checks["required_columns"] = True
 
     for col in required:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
+        if not pd.api.types.is_numeric_dtype(df[col]):
+            df[col] = pd.to_numeric(df[col], errors="coerce")
 
     nan_rows = int(df[list(required)].isna().any(axis=1).sum())
     if nan_rows > 0:

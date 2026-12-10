@@ -38,6 +38,7 @@ from .cache.redis_codec import decode_frame, encode_frame
 from .price_cache_service import DEFAULT_PERIOD_DAYS, PERIOD_DAYS
 from .price_row_normalization import (
     normalize_price_frame,
+    ohlcv_row_mappings,
     stock_price_frame,
     stock_price_row_from_ohlcv,
 )
@@ -626,8 +627,6 @@ class BenchmarkCacheService:
             if data is None:
                 logger.warning("No finite benchmark %s close rows to persist", benchmark_symbol)
                 return
-            df = data.reset_index()
-
             # Fetch all existing dates for benchmark upfront (avoid N+1 queries)
             existing_dates_query = db.query(StockPrice.date).filter(
                 StockPrice.symbol == benchmark_symbol
@@ -637,15 +636,7 @@ class BenchmarkCacheService:
             # Prepare bulk insert data - only for dates that don't exist
             rows_to_insert = []
 
-            for _, row in df.iterrows():
-                row_date = row['Date']
-
-                # Convert pd.Timestamp to date for proper comparison
-                if isinstance(row_date, pd.Timestamp):
-                    row_date = row_date.date()
-                elif isinstance(row_date, datetime):
-                    row_date = row_date.date()
-
+            for row_date, row in ohlcv_row_mappings(data):
                 # Skip if already exists
                 if row_date in existing_dates:
                     continue
@@ -662,7 +653,7 @@ class BenchmarkCacheService:
                     rows_to_insert.append(price_dict)
 
                 except Exception as e:
-                    logger.warning("Error preparing benchmark %s row for %s: %s", benchmark_symbol, row.get("Date"), e)
+                    logger.warning("Error preparing benchmark %s row for %s: %s", benchmark_symbol, row_date, e)
                     continue
 
             # Bulk insert all new rows in one operation

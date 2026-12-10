@@ -68,15 +68,16 @@ class VCPDetector:
 
         window = prices.iloc[-self.lookback_days:]
         peaks = self._find_peaks(window)
+        values = window.to_numpy()
         bases = []
 
         for start_idx, end_idx in zip(peaks, peaks[1:]):
-            segment = window.iloc[start_idx:end_idx + 1]
-            if len(segment) < min_duration:
+            if end_idx - start_idx + 1 < min_duration:
                 continue
 
-            high_price = window.iloc[start_idx]
-            low_price = segment.min()
+            high_price = values[start_idx]
+            # Peaks are never NaN, so the segment holds at least two numbers.
+            low_price = np.nanmin(values[start_idx:end_idx + 1])
             if high_price <= 0:
                 continue
             depth_pct = ((high_price - low_price) / high_price) * 100
@@ -90,7 +91,7 @@ class VCPDetector:
                     "end_idx": end_idx,
                     "duration": end_idx - start_idx,
                     "high_price": high_price,
-                    "end_price": window.iloc[end_idx],
+                    "end_price": values[end_idx],
                     "low_price": low_price,
                     "depth_pct": depth_pct,
                 })
@@ -113,19 +114,16 @@ class VCPDetector:
         Returns:
             List of indices where peaks occur
         """
-        peaks = []
-        prices_array = prices.values
-
-        for i in range(order, len(prices_array) - order):
-            # Check if this point is higher than surrounding points
-            left_window = prices_array[i - order:i]
-            right_window = prices_array[i + 1:i + order + 1]
-
-            if (prices_array[i] > np.max(left_window) and
-                prices_array[i] > np.max(right_window)):
-                peaks.append(i)
-
-        return peaks
+        values = prices.to_numpy()
+        if len(values) < 2 * order + 1:
+            return []
+        windows = np.lib.stride_tricks.sliding_window_view(values, 2 * order + 1)
+        center = windows[:, order]
+        # A NaN neighbour makes the max NaN, and NaN comparisons are False.
+        is_peak = (center > windows[:, :order].max(axis=1)) & (
+            center > windows[:, order + 1:].max(axis=1)
+        )
+        return (np.flatnonzero(is_peak) + order).tolist()
 
     def check_contracting_volatility(
         self,
@@ -396,10 +394,10 @@ class VCPDetector:
         Returns:
             Dict with VCP detection results and score
         """
-        # Callers pass newest first; the analysis runs oldest first.
-        prices = prices.iloc[::-1].reset_index(drop=True)
+        # Callers pass newest first; the analysis runs oldest first (a view, no copy).
+        prices = pd.Series(prices.to_numpy()[::-1])
         if volumes is not None:
-            volumes = volumes.iloc[::-1].reset_index(drop=True)
+            volumes = pd.Series(volumes.to_numpy()[::-1])
 
         bases = self.find_consolidation_bases(prices)
 

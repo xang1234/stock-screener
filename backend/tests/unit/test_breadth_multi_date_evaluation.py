@@ -20,6 +20,8 @@ from app.services.breadth.formulas import (
     DOWN_FROM_HIGH_RATIO,
     NEAR_HIGH_RATIO,
     evaluate_symbol_dates,
+    feature_row_at,
+    feature_rows,
     prepare_feature_frame,
 )
 from app.services.breadth.market_policy import get_breadth_market_policy
@@ -467,3 +469,52 @@ def test_engine_totals_equal_the_sum_of_scalar_evaluations(market, seed):
             for symbol, evaluation in sorted(evaluations.items())
             if evaluation.qualifying_values
         ]
+
+
+@pytest.mark.parametrize(
+    ("seed", "periods", "gaps", "variant"),
+    [
+        (3, 300, 0.0, "plain"),
+        (5, 300, 0.03, "plain"),
+        (8, 40, 0.0, "plain"),
+        (13, 280, 0.0, "shuffled"),
+        (21, 280, 0.02, "new_york_tz"),
+        (34, 280, 0.0, "bad_ohlc"),
+        (55, 300, 0.0, "nullable"),
+        (89, 300, 0.0, "infinite"),
+        (144, 300, 0.0, "nullable_infinite_ratio"),
+    ],
+)
+def test_single_date_feature_row_matches_the_full_feature_frame(seed, periods, gaps, variant):
+    prices = _walk_prices(seed, periods, gaps=gaps)
+    if variant == "shuffled":
+        prices = prices.sample(frac=1.0, random_state=seed)
+    if variant == "new_york_tz":
+        prices.index = prices.index.tz_localize("America/New_York")
+    if variant == "nullable":
+        prices = prices.astype("Float64")
+        prices.iloc[::31, prices.columns.get_loc("Adj Close")] = pd.NA
+        prices.iloc[::37, prices.columns.get_loc("High")] = pd.NA
+    if variant == "infinite":
+        # pandas rolling reads ±inf as missing; the single-date windows must too.
+        prices.iloc[-30, prices.columns.get_loc("Adj Close")] = np.inf
+        prices.iloc[-60, prices.columns.get_loc("High")] = np.inf
+        prices.iloc[-90, prices.columns.get_loc("Low")] = -np.inf
+    if variant == "nullable_infinite_ratio":
+        prices = prices.astype("Float64")
+        prices.iloc[-30, prices.columns.get_loc("Close")] = np.inf
+        prices.iloc[-30, prices.columns.get_loc("Adj Close")] = np.inf
+    if variant == "bad_ohlc":
+        prices.iloc[::17, prices.columns.get_loc("Volume")] = -1.0
+        prices.iloc[::23, prices.columns.get_loc("Close")] = 0.0
+        prices.iloc[::29, prices.columns.get_loc("High")] = np.nan
+    features = prepare_feature_frame(prices)
+    if variant == "nullable_infinite_ratio":
+        assert pd.isna(features["high_252"].iloc[-1])
+
+    for session in _requested_dates(features):
+        np.testing.assert_array_equal(
+            feature_row_at(prices, session),
+            feature_rows(features, (session,)),
+            err_msg=str(session),
+        )

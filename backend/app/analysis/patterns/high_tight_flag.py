@@ -301,11 +301,7 @@ def _find_pole_windows(frame: pd.DataFrame) -> list[_PoleCandidateWindow]:
         valid_end_indices = end_indices[valid]
         valid_returns = pole_returns[valid]
         recencies = last_idx - valid_end_indices
-        recency_weights = np.array(
-            [_recency_weight(int(value)) for value in recencies],
-            dtype=float,
-        )
-        weighted_scores = valid_returns * (1.0 + recency_weights)
+        weighted_scores = valid_returns * (1.0 + _recency_weights(recencies))
 
         for start_idx, end_idx, pole_return, recency_bars, weighted_score in zip(
             valid_start_indices,
@@ -338,12 +334,17 @@ def _find_pole_windows(frame: pd.DataFrame) -> list[_PoleCandidateWindow]:
     return candidates
 
 
+def _recency_weights(recency_bars: np.ndarray) -> np.ndarray:
+    weights = np.where(
+        recency_bars >= _RECENT_POLE_BARS,
+        0.0,
+        0.35 * (_RECENT_POLE_BARS - recency_bars) / _RECENT_POLE_BARS,
+    )
+    return np.where(recency_bars <= 0, 0.35, weights)
+
+
 def _recency_weight(recency_bars: int) -> float:
-    if recency_bars <= 0:
-        return 0.35
-    if recency_bars >= _RECENT_POLE_BARS:
-        return 0.0
-    return 0.35 * (_RECENT_POLE_BARS - recency_bars) / _RECENT_POLE_BARS
+    return float(_recency_weights(np.asarray(recency_bars)))
 
 
 def _confidence_from_window(window: _PoleCandidateWindow) -> float:
@@ -455,11 +456,7 @@ def _find_best_flag_candidate(
         depth_components * 0.50
         + np.minimum(np.maximum(upper_half_margin_pct, 0.0), 12.0) / 12.0 * 0.25
         + volume_components * 0.15
-        + np.array(
-            [_recency_weight(int(value)) for value in recency_bars_values],
-            dtype=float,
-        )
-        * 0.10
+        + _recency_weights(recency_bars_values) * 0.10
     )
 
     def _candidate_sort_key(position: int) -> tuple[float, float, int, int, int]:

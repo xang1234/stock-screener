@@ -18,8 +18,8 @@ from .breadth.contributor_metadata import BreadthContributorMetadataLoader
 from .breadth.engine import BreadthEngine
 from .breadth.formulas import (
     BREADTH_FEATURE_WARMUP_SESSIONS,
+    is_usable_session,
     prices_for_feature_window,
-    usable_target_sessions,
     validate_price_frame,
 )
 from .breadth.market_policy import get_breadth_market_policy
@@ -54,6 +54,31 @@ from .price_cache_service import PriceCacheService
 
 logger = logging.getLogger(__name__)
 DEFAULT_BREADTH_EXECUTION_POLICY = DerivedDataExecutionPolicy.provider_allowed()
+# Calendar days read before the warm-up start, so most listings with a few
+# missing sessions still hold the full warm-up without a second read.
+_SINCE_SLACK_DAYS = 30
+
+
+def _sessions_through(history: pd.DataFrame, day: pd.Timestamp | None) -> int:
+    if day is None:
+        return len(history)
+    try:
+        index = pd.DatetimeIndex(history.index)
+    except (TypeError, ValueError, OverflowError):
+        return 0  # validate_price_frame rejects it after the full read
+    if index.tz is not None:
+        index = index.tz_localize(None)
+    return int((index.normalize() <= day).sum())
+
+
+def _period_covering(start: date, *, cache_anchor_date: date) -> str:
+    """The shortest cache period that reaches back from ``cache_anchor_date`` to ``start``."""
+    required_calendar_days = (cache_anchor_date - start).days
+    if required_calendar_days <= 730:
+        return "2y"
+    if required_calendar_days <= 1825:
+        return "5y"
+    return "max"
 
 
 class BreadthCalculatorService:
@@ -126,13 +151,18 @@ class BreadthCalculatorService:
         )[calculation_date]
         members = snapshot.members
         symbols = [member.symbol for member in members]
+        warmup_start = self._warmup_start((calculation_date,)) if symbols else None
         history_period = (
-            self._history_period_for_dates(
-                (calculation_date,),
-                cache_anchor_date=datetime.now(UTC).date(),
-            )
-            if symbols
+            _period_covering(warmup_start, cache_anchor_date=datetime.now(UTC).date())
+            if warmup_start is not None
             else "2y"
+        )
+        # Read only the warm-up window (with slack for missing sessions);
+        # _load_price_data_for_batch re-reads any symbol it leaves short.
+        since = (
+            warmup_start - timedelta(days=_SINCE_SLACK_DAYS)
+            if warmup_start is not None
+            else None
         )
 
         accumulator = self.engine.accumulator(
@@ -150,6 +180,8 @@ class BreadthCalculatorService:
                 cache_only=policy.cache_only,
                 required_as_of_date=(calculation_date if policy.cache_only else None),
                 period=history_period,
+                since=since,
+                warmup_through=calculation_date,
             )
             price_coverage.record_batch(batch_symbols, cache_misses)
             usable: dict[str, pd.DataFrame] = {}
@@ -163,7 +195,7 @@ class BreadthCalculatorService:
                 except ValueError:
                     outcomes.record_error()
                     continue
-                if calculation_date not in usable_target_sessions(history):
+                if not is_usable_session(history, calculation_date):
                     outcomes.record_insufficient()
                     continue
                 usable[symbol] = history
@@ -177,18 +209,19 @@ class BreadthCalculatorService:
 
         seeds = self._load_ratio_seed_counts(calculation_date, limit=9)
         contributor_metadata_available = True
+        contributors = accumulator.qualifying_symbols(calculation_date)
         try:
             if policy.target_kind is DerivedDataTargetKind.HISTORICAL:
                 contributor_metadata = BreadthContributorMetadataLoader.historical(
                     self.db,
                     self.market,
-                    {calculation_date: symbols},
+                    {calculation_date: contributors},
                 )[calculation_date]
             else:
                 contributor_metadata = BreadthContributorMetadataLoader.current(
                     self.db,
                     self.market,
-                    symbols,
+                    contributors,
                 )
         except Exception as exc:  # noqa: BLE001 - metadata is optional for aggregate breadth.
             self.db.rollback()
@@ -230,6 +263,12 @@ class BreadthCalculatorService:
     ) -> str:
         if not calculation_dates:
             return "2y"
+        return _period_covering(
+            self._warmup_start(calculation_dates), cache_anchor_date=cache_anchor_date
+        )
+
+    def _warmup_start(self, calculation_dates: tuple[date, ...]) -> date:
+        """The session ``BREADTH_FEATURE_WARMUP_SESSIONS`` before the first date's session."""
         from ..wiring.bootstrap import get_market_calendar_service
 
         calendar = get_market_calendar_service()
@@ -251,17 +290,11 @@ class BreadthCalculatorService:
                     f"{anchor_date.isoformat()}"
                 )
             anchor_date = sessions[-1]
-        warmup_start = calendar.session_anchors(
+        return calendar.session_anchors(
             self.market,
             anchor_date,
             offsets=(BREADTH_FEATURE_WARMUP_SESSIONS,),
         )[BREADTH_FEATURE_WARMUP_SESSIONS]
-        required_calendar_days = (cache_anchor_date - warmup_start).days
-        if required_calendar_days <= 730:
-            return "2y"
-        if required_calendar_days <= 1825:
-            return "5y"
-        return "max"
 
     @staticmethod
     def _prices_for_feature_window(
@@ -459,8 +492,18 @@ class BreadthCalculatorService:
         *,
         required_as_of_date: date | None = None,
         period: str = "2y",
+        since: date | None = None,
+        warmup_through: date | None = None,
     ) -> tuple[dict[str, pd.DataFrame | None], list[str]]:
-        """Load batch price histories once, with optional cache misses fetched a single time."""
+        """Load batch price histories once, with optional cache misses fetched a single time.
+
+        With ``since``, a symbol that comes back with no more than the warm-up
+        sessions through ``warmup_through`` (a listing with missing sessions),
+        or without a frame when no session was required, is read again over
+        the whole ``period``, so its feature window is the one the full read
+        gives. A required session lies after ``since``, so a symbol missing it
+        there cannot have it in the longer read either.
+        """
         cache_kwargs = {"period": period}
         if required_as_of_date is not None:
             cache_kwargs["required_as_of_date"] = required_as_of_date
@@ -469,7 +512,23 @@ class BreadthCalculatorService:
         price_data_by_symbol = self.price_cache.get_many_cached_only_fresh(
             batch_symbols,
             **cache_kwargs,
+            **({"since": since} if since is not None else {}),
         )
+        if since is not None:
+            through = pd.Timestamp(warmup_through) if warmup_through is not None else None
+            short = [
+                symbol
+                for symbol in batch_symbols
+                if (
+                    required_as_of_date is None
+                    if (history := price_data_by_symbol.get(symbol)) is None
+                    else _sessions_through(history, through) <= BREADTH_FEATURE_WARMUP_SESSIONS
+                )
+            ]
+            if short:
+                price_data_by_symbol.update(
+                    self.price_cache.get_many_cached_only_fresh(short, **cache_kwargs)
+                )
         cache_miss_symbols: list[str] = []
 
         if cache_only:

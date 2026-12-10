@@ -280,9 +280,29 @@ def _as_float(value: float | int | None) -> float | None:
     return float(value)
 
 
+def _is_json_tree(value: Any) -> bool:
+    """Whether ``_validate_json_primitives`` finds no error, without building paths."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return True
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if not isinstance(key, str) or not _is_json_tree(item):
+                return False
+        return True
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        for item in value:
+            if not _is_json_tree(item):
+                return False
+        return True
+    return False
+
+
 def _validate_json_primitives(value: Any, path: str = "$", errors: list[str] | None = None) -> list[str]:
     if errors is None:
         errors = []
+        # Valid payloads are the norm: walk again with paths only to report errors.
+        if _is_json_tree(value):
+            return errors
 
     if value is None or isinstance(value, (str, int, float, bool)):
         return errors

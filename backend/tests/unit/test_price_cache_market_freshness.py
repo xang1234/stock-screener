@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pandas as pd
 import pytest
@@ -410,7 +410,8 @@ def test_many_cached_only_fresh_reads_metadata_in_one_pipeline(session_factory):
     assert result["9988.HK"] is not None
     assert result["AAPL"] is not None
     assert redis.direct_gets == 0
-    assert redis.pipeline_executes == 1
+    # Frames with their metadata, then the database rows' metadata after the rows.
+    assert redis.pipeline_executes == 2
 
 
 def test_many_cached_only_fresh_keeps_redis_failure_behaviour(session_factory):
@@ -465,7 +466,8 @@ def test_many_cached_only_fresh_uses_chunked_bulk_client(session_factory, monkey
     def _first_chunk_times_out():
         pipeline = original_pipeline()
         calls["n"] += 1
-        if calls["n"] == 1:
+        # Calls 1-3 read frames; 4-6 read the database rows' metadata after the rows.
+        if calls["n"] == 4:
             def _timeout(raise_on_error=True):
                 raise TimeoutError("socket timeout")
             pipeline.execute = _timeout
@@ -476,7 +478,7 @@ def test_many_cached_only_fresh_uses_chunked_bulk_client(session_factory, monkey
     result = service.get_many_cached_only_fresh(["0700.HK", "9988.HK", "AAPL"], period="2y")
 
     assert own_client.pipeline_executes == 0 and own_client.direct_gets == 0
-    assert calls["n"] == 3                  # one pipeline per symbol with chunk size 1
+    assert calls["n"] == 6                  # one pipeline per symbol per read, chunk size 1
     assert result["9988.HK"] is None        # a later chunk's partial marker still honoured
 
 
@@ -2617,3 +2619,382 @@ def test_volume_before_joins_a_two_year_read_into_the_five_year_read(session_fac
         pd.concat([older["AAPL"], two_year["Volume"]]), five_year["Volume"]
     )
     assert "MSFT" not in older
+
+
+# ── Redis-first fresh bulk read ────────────────────────────────────────
+# Dates are relative to today and required_as_of_date pins the session, so
+# these tests need no market calendar for a fixed date.
+
+
+def _last_weekday() -> date:
+    return (pd.Timestamp.today().normalize() - pd.offsets.BDay(1)).date()
+
+
+def _session_bars(last_day: date, periods: int, *, close_base: float) -> pd.DataFrame:
+    days = pd.bdate_range(end=pd.Timestamp(last_day), periods=periods)
+    close = [close_base + index for index in range(len(days))]
+    return pd.DataFrame(
+        {"Open": close, "High": close, "Low": close, "Close": close, "Adj Close": close, "Volume": 1_000_000},
+        index=pd.DatetimeIndex(days, name="Date"),
+    )
+
+
+def _warm_frame(frame: pd.DataFrame, *, coverage: int = 760) -> bytes:
+    frame = frame.copy()
+    frame.attrs[_COVERAGE] = coverage
+    return encode_frame(frame)
+
+
+def _redis_first_read(session_factory, monkeypatch, recent: bytes | None, *, since_days: int = 120):
+    """AAPL with 300 database bars (closes 100..399); Redis may hold another frame."""
+    import app.services.price_cache_service as price_cache_module
+
+    monkeypatch.setattr(price_cache_module, "get_bulk_redis_client", lambda: None)
+    last_day = _last_weekday()
+    _store_bars(session_factory, "AAPL", _session_bars(last_day, 300, close_base=100.0))
+    redis = _CountingRedis({"price:AAPL:recent": recent} if recent else {})
+    service = _service(session_factory, _FrozenCalendar(datetime.now(timezone.utc)), redis)
+    since = last_day - timedelta(days=since_days)
+    frame = service.get_many_cached_only_fresh(
+        ["AAPL"], period="2y", since=since, required_as_of_date=last_day
+    )["AAPL"]
+    return frame, since
+
+
+def test_fresh_bulk_read_serves_a_matching_redis_frame_cut_at_since(session_factory, monkeypatch):
+    warm = _session_bars(_last_weekday(), 300, close_base=900.0)
+
+    frame, since = _redis_first_read(session_factory, monkeypatch, _warm_frame(warm))
+
+    assert frame["Close"].iloc[-1] == 1199.0  # the Redis frame, not the database rows
+    assert frame.index[0] == warm.index[warm.index.searchsorted(pd.Timestamp(since))]
+    # The cut frame claims only the window it now covers.
+    assert frame.attrs[_COVERAGE] == min(760, (date.today() - since).days)
+
+
+def _gap(frame: pd.DataFrame, column: str, value: float) -> pd.DataFrame:
+    frame = frame.copy()
+    frame[column] = frame[column].astype(float)
+    frame.iloc[-40, frame.columns.get_loc(column)] = value
+    return frame
+
+
+_FALLBACK_FRAMES = {
+    "no_adj_close": lambda bars: _warm_frame(bars.drop(columns="Adj Close")),
+    "short_coverage": lambda bars: _warm_frame(bars, coverage=30),
+    "missing_session": lambda bars: _warm_frame(bars.iloc[:-1]),
+    "nan_adj_close": lambda bars: _warm_frame(_gap(bars, "Adj Close", float("nan"))),
+    "inf_adj_close": lambda bars: _warm_frame(_gap(bars, "Adj Close", float("inf"))),
+    "nan_volume": lambda bars: _warm_frame(_gap(bars, "Volume", float("nan"))),
+    "fractional_volume": lambda bars: _warm_frame(_gap(bars, "Volume", 1_000.5)),
+    "short_frame": lambda bars: _warm_frame(bars.iloc[-150:]),
+    "unsorted_index": lambda bars: _warm_frame(bars.iloc[::-1]),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_FALLBACK_FRAMES))
+def test_fresh_bulk_read_falls_back_to_the_database(session_factory, monkeypatch, case):
+    warm = _session_bars(_last_weekday(), 300, close_base=900.0)
+
+    frame, _ = _redis_first_read(session_factory, monkeypatch, _FALLBACK_FRAMES[case](warm))
+
+    assert frame["Close"].iloc[-1] == 399.0
+
+
+def test_fresh_bulk_read_skips_redis_for_a_window_longer_than_it_keeps(session_factory, monkeypatch):
+    warm = _session_bars(_last_weekday(), 300, close_base=900.0)
+
+    frame, _ = _redis_first_read(
+        session_factory, monkeypatch, _warm_frame(warm, coverage=5000), since_days=800
+    )
+
+    assert frame["Close"].iloc[-1] == 399.0
+
+
+def test_fresh_bulk_read_reads_database_metadata_after_the_rows(session_factory, monkeypatch):
+    import app.services.price_cache_service as price_cache_module
+
+    monkeypatch.setattr(price_cache_module, "get_bulk_redis_client", lambda: None)
+    last_day = _last_weekday()
+    _store_bars(session_factory, "AAPL", _session_bars(last_day, 300, close_base=100.0))
+    events: list = []
+
+    class _OrderedRedis(_DictRedis):
+        def pipeline(self):
+            inner = super().pipeline()
+            execute = inner.execute
+
+            def logged(raise_on_error=True):
+                events.append(("redis", tuple(key for _, key, _ in inner.calls)))
+                return execute(raise_on_error)
+
+            inner.execute = logged
+            return inner
+
+    service = _service(session_factory, _FrozenCalendar(datetime.now(timezone.utc)), _OrderedRedis())
+    read_database = service._get_many_from_database
+
+    def logged_database(*args, **kwargs):
+        events.append(("database",))
+        return read_database(*args, **kwargs)
+
+    service._get_many_from_database = logged_database
+
+    service.get_many_cached_only_fresh(["AAPL"], period="2y", required_as_of_date=last_day)
+
+    database_at = events.index(("database",))
+    assert any(
+        "price:AAPL:fetch_meta" in event[1] for event in events[database_at + 1:] if event[0] == "redis"
+    )
+
+
+def test_fresh_bulk_read_rejects_a_redis_frame_fetched_mid_session(session_factory):
+    _store_hk_prices(session_factory, "0700.HK", date(2026, 7, 3))
+    redis = _DictRedis({
+        "price:0700.HK:recent": _warm_frame(_session_bars(date(2026, 7, 3), 300, close_base=900.0)),
+        "price:0700.HK:fetch_meta": _meta(_utc(2026, 7, 3, 3, 0), legacy_flag=False),
+    })
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 10, 0)), redis)
+
+    assert service.get_many_cached_only_fresh(["0700.HK"], period="2y")["0700.HK"] is None
+
+
+def test_required_session_check_reads_wall_dates_of_any_index():
+    index = pd.DatetimeIndex(["2026-07-02 16:00", "2026-07-03 09:30"]).tz_localize("Asia/Hong_Kong")
+    frame = pd.DataFrame({"Close": [1.0, 2.0]}, index=index)
+
+    assert PriceCacheService._contains_required_as_of_date(frame, date(2026, 7, 3))
+    assert not PriceCacheService._contains_required_as_of_date(frame, date(2026, 7, 4))
+
+
+# ── Pipelined digest compare-and-set for delta-merged frames ────────────
+
+
+@pytest.fixture
+def real_redis():
+    import shutil
+    import socket
+    import subprocess
+    import time
+    import redis as redis_pkg
+
+    if shutil.which("redis-server") is None:
+        pytest.skip("redis-server binary is not installed")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    server = subprocess.Popen(
+        ["redis-server", "--port", str(port), "--save", "", "--appendonly", "no"],
+        stdout=subprocess.DEVNULL,
+    )
+    try:
+        client = redis_pkg.Redis(port=port)
+        for _ in range(50):
+            try:
+                client.ping()
+                break
+            except redis_pkg.ConnectionError:
+                time.sleep(0.1)
+        yield client
+    finally:
+        server.terminate()
+        server.wait()
+
+
+def _merged_frame(close_base: float) -> pd.DataFrame:
+    days = pd.bdate_range(end=pd.Timestamp.now().normalize(), periods=300)
+    close = [close_base + index for index in range(len(days))]
+    return pd.DataFrame(
+        {"Open": close, "High": close, "Low": close, "Close": close, "Adj Close": close, "Volume": 1_000_000},
+        index=pd.DatetimeIndex(days, name="Date"),
+    )
+
+
+def test_delta_cas_pipeline_matches_frames_by_content(session_factory, real_redis, monkeypatch):
+    import app.services.price_cache_service as price_cache_module
+
+    monkeypatch.setattr(price_cache_module, "_DELTA_CAS_CHUNK", 1)  # one pipeline per symbol
+    monkeypatch.setattr(price_cache_module, "get_bulk_redis_client", lambda: real_redis)
+    service = _service(session_factory, _FrozenCalendar(datetime.now(timezone.utc)), real_redis)
+    # Frames as any earlier writer left them: plain values with no stored token.
+    before = {symbol: encode_frame(_merged_frame(base)) for symbol, base in (("AAPL", 10.0), ("MSFT", 20.0), ("0700.HK", 30.0))}
+    for symbol, raw in before.items():
+        real_redis.set(f"price:{symbol}:recent", raw)
+    real_redis.set("price:MSFT:recent", encode_frame(_merged_frame(99.0)))  # replaced meanwhile
+    real_redis.delete("price:0700.HK:recent")  # invalidated meanwhile
+
+    written, conflicted = service._write_delta_merged_frames(
+        {symbol: _merged_frame(500.0) for symbol in before},
+        expected_raw=before,
+        expected_lineage={symbol: f"lineage-{symbol}" for symbol in before},
+    )
+
+    assert (written, sorted(conflicted)) == (1, ["0700.HK", "MSFT"])
+    assert decode_frame(real_redis.get("price:AAPL:recent"))["Close"].iloc[-1] == 799.0
+    assert json.loads(real_redis.get("price:AAPL:fetch_meta"))["delta_lineage"] == "lineage-AAPL"
+    assert decode_frame(real_redis.get("price:MSFT:recent"))["Close"].iloc[-1] == 398.0
+    assert real_redis.get("price:MSFT:fetch_meta") is None
+    assert real_redis.get("price:0700.HK:recent") is None
+
+
+def test_conditional_invalidation_sends_digests_and_spares_changed_keys(session_factory, real_redis):
+    service = _service(session_factory, _FrozenCalendar(datetime.now(timezone.utc)), real_redis)
+    for symbol, base in (("AAPL", 10.0), ("MSFT", 20.0)):
+        real_redis.set(f"price:{symbol}:recent", encode_frame(_merged_frame(base)))
+    snapshot = service.snapshot_symbol_keys(["AAPL", "MSFT"])
+    real_redis.set("price:MSFT:recent", encode_frame(_merged_frame(99.0)))
+
+    cleared = service.invalidate_symbols_if_unchanged(["AAPL", "MSFT"], snapshot)
+
+    assert cleared == 1
+    assert real_redis.get("price:AAPL:recent") is None
+    assert real_redis.get("price:MSFT:recent") is not None
+
+
+def test_stale_db_warm_cannot_clobber_concurrent_refresh_or_certify_partial_frame(
+    session_factory, monkeypatch
+):
+    _pin_service_clock(monkeypatch, 2026, 7, 3, 21, 0)
+    last_day = date(2026, 7, 3)
+    partial_df = _session_bars(last_day, 260, close_base=100.0)
+    partial_df.iloc[-1, partial_df.columns.get_loc("Close")] = 105.0
+    partial_df.iloc[-1, partial_df.columns.get_loc("Adj Close")] = 105.0
+    final_df = _session_bars(last_day, 260, close_base=100.0)
+    final_df.iloc[-1, final_df.columns.get_loc("Close")] = 95.0
+    final_df.iloc[-1, final_df.columns.get_loc("Adj Close")] = 95.0
+
+    with session_factory() as db:
+        db.add(StockUniverse(symbol="RACE1", market="US", exchange="NASDAQ", is_active=True, status="active"))
+        db.commit()
+
+    redis = _DictRedis()
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 21, 0)), redis)
+    service._store_batch_in_database({"RACE1": partial_df})
+
+    real_db_read = service._get_from_database
+
+    def _interleaved_db_read(symbol, period):
+        # Reader observes the partial DB frame, then a concurrent refresh commits
+        # final rows + closing fetch_meta before the reader finishes warming Redis.
+        result = real_db_read(symbol, period)
+        service.store_batch_in_cache({"RACE1": final_df}, also_store_db=True, market="US", period="2y")
+        return result
+
+    monkeypatch.setattr(service, "_get_from_database", _interleaved_db_read)
+    service.get_historical_data("RACE1", period="2y")
+
+    # 1. Conditional DB warm spared the newer Redis frame from the concurrent refresh.
+    assert float(decode_frame(redis.values["price:RACE1:recent"])["Close"].iloc[-1]) == 95.0
+    fresh = service.get_many_cached_only_fresh(["RACE1"], period="2y", required_as_of_date=last_day)
+    assert float(fresh["RACE1"]["Close"].iloc[-1]) == 95.0
+
+    # 2. Even if an unguarded DB warm overwrites `recent` without updating `fetch_meta`,
+    # frame_sha1 detects the mismatched pair and falls back to the final DB rows.
+    service._store_recent_in_redis(
+        "RACE1", partial_df, market="US", stamp_fetch_metadata=False, period="2y", from_database=True
+    )
+    assert float(decode_frame(redis.values["price:RACE1:recent"])["Close"].iloc[-1]) == 105.0
+    healed = service.get_many_cached_only_fresh(["RACE1"], period="2y", required_as_of_date=last_day)
+    assert float(healed["RACE1"]["Close"].iloc[-1]) == 95.0
+
+
+def test_conditional_db_warm_lua_cas_spares_concurrent_refresh_on_real_redis(
+    session_factory, real_redis, monkeypatch
+):
+    import app.services.price_cache_service as price_cache_module
+
+    monkeypatch.setattr(price_cache_module, "get_bulk_redis_client", lambda: real_redis)
+    service = _service(session_factory, _FrozenCalendar(datetime.now(timezone.utc)), real_redis)
+
+    stale_aapl = _merged_frame(10.0)
+    stale_msft = _merged_frame(20.0)
+    final_msft = _merged_frame(99.0)
+
+    # Pre-DB state: neither symbol was cached yet.
+    expected = {"AAPL": (None, None), "MSFT": (None, None)}
+    # Concurrent refresh publishes MSFT (frame + fetch_meta) before the DB warm runs.
+    service.store_batch_in_cache({"MSFT": final_msft}, also_store_db=False, market="US", period="2y")
+
+    written = service._warm_frames_if_unchanged(
+        {"AAPL": stale_aapl, "MSFT": stale_msft},
+        period="2y",
+        expected_redis_state=expected,
+    )
+
+    assert written == 1
+    assert decode_frame(real_redis.get("price:AAPL:recent"))["Close"].iloc[-1] == stale_aapl["Close"].iloc[-1]
+    assert decode_frame(real_redis.get("price:MSFT:recent"))["Close"].iloc[-1] == final_msft["Close"].iloc[-1]
+    assert "frame_sha1" in json.loads(real_redis.get("price:MSFT:fetch_meta"))
+
+
+def test_get_historical_data_rechecks_post_read_intraday_marker_written_during_db_read(
+    session_factory, monkeypatch
+):
+    _pin_service_clock(monkeypatch, 2026, 7, 2, 21, 0)
+    last_day = date(2026, 7, 2)
+    partial_df = _session_bars(last_day, 260, close_base=100.0)
+    partial_df.iloc[-1, partial_df.columns.get_loc("Close")] = 105.0
+    partial_df.iloc[-1, partial_df.columns.get_loc("Adj Close")] = 105.0
+    final_df = _session_bars(last_day, 260, close_base=100.0)
+    final_df.iloc[-1, final_df.columns.get_loc("Close")] = 95.0
+    final_df.iloc[-1, final_df.columns.get_loc("Adj Close")] = 95.0
+
+    with session_factory() as db:
+        db.add(StockUniverse(symbol="POST1", market="US", exchange="NASDAQ", is_active=True, status="active"))
+        db.commit()
+
+    redis = _DictRedis()
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 2, 21, 0)), redis)
+    service._store_batch_in_database({"POST1": partial_df})
+
+    real_db_read = service._get_from_database
+    refreshed: list[str] = []
+
+    def _interleaved_db_read(symbol, period):
+        # Pre-read snapshot had no marker; an intraday marker lands during the DB read.
+        redis.values["price:POST1:fetch_meta"] = _meta(_utc(2026, 7, 2, 15, 0), legacy_flag=True)
+        return real_db_read(symbol, period)
+
+    def _fake_incremental(symbol, period, cached_data, last_date, **kwargs):
+        refreshed.append((symbol, kwargs.get("force_same_day_refresh")))
+        return final_df
+
+    monkeypatch.setattr(service, "_get_from_database", _interleaved_db_read)
+    monkeypatch.setattr(service, "_fetch_incremental_and_merge", _fake_incremental)
+
+    got = service.get_historical_data("POST1", period="2y")
+    assert refreshed == [("POST1", True)]
+    assert float(got["Close"].iloc[-1]) == 95.0
+
+
+def test_db_warm_preserves_existing_frame_sha1_bound_provider_pair(session_factory, monkeypatch):
+    _pin_service_clock(monkeypatch, 2026, 7, 3, 21, 0)
+    last_day = date(2026, 7, 3)
+    one_year_df = _session_bars(last_day, 260, close_base=100.0)
+    two_year_df = _session_bars(last_day, 520, close_base=100.0)
+
+    with session_factory() as db:
+        db.add(StockUniverse(symbol="COV1", market="US", exchange="NASDAQ", is_active=True, status="active"))
+        db.commit()
+
+    redis = _DictRedis()
+    service = _service(session_factory, _FrozenCalendar(_utc(2026, 7, 3, 21, 0)), redis)
+    service._store_batch_in_database({"COV1": two_year_df})
+    # Publish a valid 1y provider frame + bound fetch_meta.frame_sha1.
+    service.store_batch_in_cache({"COV1": one_year_df}, also_store_db=False, market="US", period="1y")
+    original_recent = redis.values["price:COV1:recent"]
+
+    # A 2y read misses Redis on coverage and reads DB; DB warm must NOT replace
+    # `recent` with unbound 2y bytes that would invalidate the 1y `frame_sha1`.
+    got_2y = service.get_many(["COV1"], period="2y", cache_only=True)["COV1"]
+    assert len(got_2y) == len(two_year_df)
+    assert redis.values["price:COV1:recent"] == original_recent
+
+    # A subsequent 1y read still hits Redis cleanly without falling back to DB.
+    monkeypatch.setattr(
+        service,
+        "_resolve_bulk_fallback",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("expected Redis hit")),
+    )
+    got_1y = service.get_many(["COV1"], period="1y", cache_only=True)["COV1"]
+    assert len(got_1y) == len(one_year_df)

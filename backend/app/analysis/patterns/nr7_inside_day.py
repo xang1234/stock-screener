@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -51,23 +50,6 @@ class _TriggerSignal:
     close_above_ema21: bool
     recency_bars: int
     score: float
-
-
-class _TriggerRow(NamedTuple):
-    """Per-trigger values gathered from the vectorized window pass."""
-
-    idx: int
-    is_nr7: bool
-    is_inside: bool
-    high: float
-    low: float
-    close: float
-    range_points: float
-    range_min: float
-    range_rank: int
-    volume: float
-    volume_mean: float
-    ema21: float
 
 
 class NR7InsideDayDetector(PatternDetector):
@@ -245,65 +227,55 @@ def _top_trigger_signals(frame: pd.DataFrame) -> list[_TriggerSignal]:
     range_rank = (windows <= (trigger_ranges + 1e-9)[:, None]).sum(axis=1)
     volume_mean = _prior_volume_means(volume, idx)
 
-    # .tolist() yields native Python bool/int/float, as the loop's float()/int() did.
-    rows = map(
-        _TriggerRow._make,
-        zip(
-            idx.tolist(),
-            is_nr7.tolist(),
-            is_inside.tolist(),
-            high[idx].tolist(),
-            low[idx].tolist(),
-            close[idx].tolist(),
-            trigger_ranges.tolist(),
-            range_min.tolist(),
-            range_rank.tolist(),
-            volume[idx].tolist(),
-            volume_mean.tolist(),
-            ema21[idx].tolist(),
-        ),
+    trigger_high = high[idx]
+    trigger_close = close[idx]
+    trigger_volume = volume[idx]
+    trigger_ema21 = ema21[idx]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        range_pct = (trigger_ranges / np.maximum(np.abs(trigger_high), 1e-9)) * 100.0
+        ratio = np.where(
+            (volume_mean <= 0.0) | np.isnan(volume_mean), 1.0, trigger_volume / volume_mean
+        )
+        above = ~np.isnan(trigger_ema21) & (trigger_close >= trigger_ema21)
+    recency = (bar_count - 1) - idx
+    is_combo = is_nr7 & is_inside
+    score = _signal_scores(
+        is_combo=is_combo,
+        is_nr7=is_nr7,
+        trigger_range_pct=range_pct,
+        volume_ratio_20d=ratio,
+        close_above_ema21=above,
+        recency_bars=recency,
     )
-    ranked = []
-    for row in rows:
-        subtype = _trigger_subtype(trigger_is_nr7=row.is_nr7, trigger_is_inside_day=row.is_inside)
-        range_pct = (row.range_points / max(abs(row.high), 1e-9)) * 100.0
-        mean = row.volume_mean
-        ratio = 1.0 if mean <= 0.0 or math.isnan(mean) else row.volume / mean
-        above = False if math.isnan(row.ema21) else row.close >= row.ema21
-        recency = (bar_count - 1) - row.idx
-        score = _signal_score(
-            trigger_subtype=subtype,
-            trigger_range_pct=range_pct,
-            volume_ratio_20d=ratio,
-            close_above_ema21=above,
-            recency_bars=recency,
-        )
-        sort_key = (-score, recency, subtype != "nr7_inside_day", -row.idx)
-        ranked.append((sort_key, row, subtype, range_pct, ratio, above, recency, score))
-    ranked.sort(key=lambda entry: entry[0])
+    # Same order as sorting by (-score, recency, subtype != "nr7_inside_day", -idx).
+    top = np.lexsort((-idx, ~is_combo, recency, -score))[:_MAX_TRIGGER_CANDIDATES]
 
-    return [
-        _TriggerSignal(
-            idx=row.idx,
-            trigger_subtype=subtype,
-            trigger_is_nr7=row.is_nr7,
-            trigger_is_inside_day=row.is_inside,
-            trigger_high=row.high,
-            trigger_low=row.low,
-            trigger_range_points=row.range_points,
-            trigger_range_pct=range_pct,
-            range_min_7d_points=row.range_min,
-            range_rank_7d=row.range_rank,
-            trigger_volume=row.volume,
-            volume_mean_20d=row.volume_mean,
-            volume_ratio_20d=ratio,
-            ema21_trigger=None if math.isnan(row.ema21) else row.ema21,
-            close_above_ema21=above,
-            recency_bars=recency,
-            score=score,
-        )
-        for _, row, subtype, range_pct, ratio, above, recency, score in ranked[:_MAX_TRIGGER_CANDIDATES]
-    ]
+    is_nr7_top = is_nr7[top].tolist()
+    is_inside_top = is_inside[top].tolist()
+    # .tolist() yields native Python bool/int/float, as the loop's float()/int() did.
+    columns = zip(
+        idx[top].tolist(),
+        [
+            _trigger_subtype(trigger_is_nr7=nr7, trigger_is_inside_day=inside)
+            for nr7, inside in zip(is_nr7_top, is_inside_top)
+        ],
+        is_nr7_top,
+        is_inside_top,
+        trigger_high[top].tolist(),
+        low[idx][top].tolist(),
+        trigger_ranges[top].tolist(),
+        range_pct[top].tolist(),
+        range_min[top].tolist(),
+        range_rank[top].tolist(),
+        trigger_volume[top].tolist(),
+        volume_mean[top].tolist(),
+        ratio[top].tolist(),
+        [None if math.isnan(value) else value for value in trigger_ema21[top].tolist()],
+        above[top].tolist(),
+        recency[top].tolist(),
+        score[top].tolist(),
+    )
+    return [_TriggerSignal(*fields) for fields in columns]
 
 
 def _prior_volume_means(volume: np.ndarray, idx: np.ndarray) -> np.ndarray:
@@ -339,32 +311,34 @@ def _trigger_subtype(*, trigger_is_nr7: bool, trigger_is_inside_day: bool) -> st
     return "inside_day"
 
 
-def _signal_score(
+def _signal_scores(
     *,
-    trigger_subtype: str,
-    trigger_range_pct: float,
-    volume_ratio_20d: float,
-    close_above_ema21: bool,
-    recency_bars: int,
-) -> float:
-    subtype_bonus = {
-        "nr7_inside_day": 0.18,
-        "nr7": 0.10,
-        "inside_day": 0.08,
-    }.get(trigger_subtype, 0.05)
-    range_tight_component = max(
+    is_combo: np.ndarray,
+    is_nr7: np.ndarray,
+    trigger_range_pct: np.ndarray,
+    volume_ratio_20d: np.ndarray,
+    close_above_ema21: np.ndarray,
+    recency_bars: np.ndarray,
+) -> np.ndarray:
+    """Trigger scores, term for term the scalar formula's float arithmetic.
+
+    ``fmax(0, x)`` keeps max(0.0, x)'s 0.0 for NaN; np.maximum/np.minimum keep
+    the NaN that max(ratio, 0.0) and min(x, 2.0) pass through.
+    """
+    subtype_bonus = np.where(is_combo, 0.18, np.where(is_nr7, 0.10, 0.08))
+    range_tight_component = np.fmax(
         0.0, 1.0 - (trigger_range_pct / _TRIGGER_RANGE_REFERENCE_PCT)
     )
-    volume_dry_component = max(
-        0.0, 1.0 - min(max(volume_ratio_20d, 0.0), 2.0)
+    volume_dry_component = np.fmax(
+        0.0, 1.0 - np.minimum(np.maximum(volume_ratio_20d, 0.0), 2.0)
     )
-    recency_component = max(0.0, 1.0 - (recency_bars / _RECENT_TRIGGER_BARS))
+    recency_component = np.fmax(0.0, 1.0 - (recency_bars / _RECENT_TRIGGER_BARS))
 
     return (
         0.20
         + subtype_bonus
         + (range_tight_component * 0.28)
         + (volume_dry_component * 0.12)
-        + (0.08 if close_above_ema21 else 0.0)
+        + np.where(close_above_ema21, 0.08, 0.0)
         + (recency_component * 0.14)
     )

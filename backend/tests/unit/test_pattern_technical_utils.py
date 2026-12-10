@@ -175,3 +175,68 @@ def test_detect_swings_identifies_local_extrema():
 
     assert high_idx == [1, 3]
     assert low_idx == [2]
+
+
+def _last_valid(series: pd.Series) -> float | None:
+    valid = series.dropna()
+    return None if valid.empty else float(valid.iloc[-1])
+
+
+@pytest.mark.parametrize("window", [2, 20, 252])
+@pytest.mark.parametrize("nan_tail", [0, 1, 25])
+@pytest.mark.parametrize("gap_rate", [0.0, 0.01])
+def test_last_window_helpers_match_the_full_rolling_series(window, nan_tail, gap_rate):
+    rng = np.random.default_rng(window * 31 + nan_tail)
+    values = 100.0 + np.cumsum(rng.normal(0.0, 1.0, 500))
+    values[rng.random(500) < gap_rate] = np.nan
+    if nan_tail:
+        values[-nan_tail:] = np.nan
+    series = pd.Series(values)
+
+    assert technicals.last_ols_slope(series, window=window) == _last_valid(
+        technicals.rolling_slope(series, window=window)
+    )
+    assert technicals.last_percentile_rank(series, window=window) == _last_valid(
+        rolling_percentile_rank(series, window=window)
+    )
+
+
+def test_last_window_helpers_are_none_without_a_full_window():
+    series = pd.Series([1.0, 2.0, np.nan, 3.0])
+    assert technicals.last_ols_slope(series, window=3) is None
+    assert technicals.last_percentile_rank(series, window=3) is None
+
+
+def test_last_ols_slope_skips_windows_an_infinity_poisons():
+    values = np.arange(60, dtype=float)
+    values[-3] = np.inf
+    series = pd.Series(values)
+
+    assert _last_valid(technicals.rolling_slope(series, window=20)) == 1.0
+    assert technicals.last_ols_slope(series, window=20) == 1.0
+
+
+def test_true_range_takes_high_minus_low_on_the_first_bar():
+    frame = _sample_ohlcv()
+    tr = technicals.true_range_from_ohlc(frame)
+    assert tr.iloc[0] == frame["High"].iloc[0] - frame["Low"].iloc[0]
+    assert tr.index.equals(frame.index)
+
+
+def test_true_range_skips_missing_previous_close_for_nullable_columns():
+    index = pd.bdate_range("2025-01-02", periods=3)
+    frame = pd.DataFrame(
+        {
+            "High": pd.Series([11.0, 12.0, 13.0], index=index, dtype="Float64"),
+            "Low": pd.Series([9.0, 10.0, 11.0], index=index, dtype="Float64"),
+            "Close": pd.Series([10.0, 11.0, 12.0], index=index, dtype="Float64"),
+        }
+    )
+
+    tr = technicals.true_range_from_ohlc(frame)
+    assert tr.index.equals(index)
+    np.testing.assert_allclose(tr.to_numpy(), [2.0, 2.0, 2.0])
+
+    atr = technicals.average_true_range(frame, period=2, method="sma")
+    assert pd.isna(atr.iloc[0])
+    np.testing.assert_allclose(atr.iloc[1:].to_numpy(), [2.0, 2.0])

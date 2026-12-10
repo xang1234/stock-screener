@@ -52,6 +52,8 @@ from .errors import CacheRefreshError
 from .price_row_normalization import (
     normalize_price_batch,
     normalize_price_frame,
+    ohlcv_row_mappings,
+    STOCK_PRICE_FRAME_COLUMNS,
     STOCK_PRICE_ROW_COLUMNS,
     stock_price_frame,
     stock_price_frames_by_symbol,
@@ -126,6 +128,28 @@ def _with_wall_dates(frame: pd.DataFrame) -> pd.DataFrame:
 # A 5y read that returns 250 bars is complete for 5y; a 2y read of 500 bars is not,
 # and row counts cannot tell the two apart.
 _COVERAGE_ATTR = "price_cache_period_days"
+
+
+def _float_values(values: pd.Series) -> np.ndarray:
+    return pd.to_numeric(values, errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+
+
+def _redis_value_digest(value: Any) -> str:
+    """SHA-1 hex of a value as Redis stores it: what Lua's ``redis.sha1hex`` returns.
+
+    Compare-and-set scripts send this instead of the whole frame they read.
+    It is computed from the value itself, so entries from any writer match.
+    """
+    raw = value if isinstance(value, bytes) else str(value).encode("utf-8")
+    return hashlib.sha1(raw).hexdigest()
+
+
+# Missing-key marker for the compare scripts; a digest or lineage is never empty.
+_LUA_NIL = ""
+# Fewest rows a Redis frame needs before a read trusts it over the database.
+_REDIS_FRAME_MIN_ROWS = 200
+# Delta-merge compare-and-set writes queued per Redis round trip.
+_DELTA_CAS_CHUNK = 200
 # DataFrame.attrs key binding the durable bundle revision directly to the encoded
 # frame so a DB-only warmup (which writes `recent` without touching `fetch_meta`)
 # cannot inherit a newer writer's `fetch_meta.bundle_revision`.
@@ -133,6 +157,14 @@ _BUNDLE_REVISION_ATTR = "price_cache_bundle_revision"
 # Sentinel distinguishing an unsupplied `bundle_revision` argument from an
 # explicitly observed absent revision (`None`).
 _UNSET: Any = object()
+# Sentinel for a Redis pre-read snapshot that failed; skip DB warming rather
+# than risk overwriting a concurrent refresh.
+_UNOBSERVED: Any = object()
+
+
+def _raw_digest_or_nil(raw: Any) -> str:
+    """Digest for a present Redis value, or ``_LUA_NIL`` for an absent key."""
+    return _LUA_NIL if raw is None else _redis_value_digest(raw)
 
 
 class PriceCacheService:
@@ -225,19 +257,32 @@ class PriceCacheService:
             logger.info(f"Force refresh requested for {symbol}")
             return self._fetch_full_and_cache(symbol, period, market=market)
 
+        # Snapshot Redis frame + freshness metadata before reading the database
+        # so a concurrent refresh cannot certify rows read before it committed,
+        # and a slow DB warm cannot clobber a newer Redis entry.
+        calendar_market = self._calendar_markets([symbol], market=market)[symbol]
+        pre_recent_raw, pre_meta_raw, pre_meta = self._snapshot_recent_and_meta(
+            symbol, calendar_market=calendar_market
+        )
+
         # Try to get cached data from database
         cached_data, last_date = self._get_from_database(symbol, period)
 
         if cached_data is not None and not cached_data.empty:
-            # Check if data is fresh
-            calendar_market = self._calendar_markets([symbol], market=market)[symbol]
-            intraday_stale = self._is_intraday_data_stale(
+            # Check freshness against both pre-read metadata (a concurrent closing
+            # refresh cannot certify rows read before it committed) and post-read
+            # metadata (a partial intraday bar committed during the DB read is still
+            # detected and refreshed).
+            intraday_stale = self._is_fetch_metadata_stale(
+                pre_meta, market=calendar_market
+            ) or self._is_intraday_data_stale(
                 symbol, market=market, calendar_market=calendar_market
             )
             if self._is_data_fresh(last_date, market=calendar_market) and not intraday_stale:
                 logger.info(f"Cache HIT for {symbol} (Database, last: {last_date})")
 
-                # Also store in Redis for faster next access
+                # Also store in Redis for faster next access, only if neither
+                # key changed since before the DB read.
                 self._store_recent_in_redis(
                     symbol,
                     cached_data,
@@ -245,6 +290,8 @@ class PriceCacheService:
                     stamp_fetch_metadata=False,
                     period=period,
                     from_database=True,
+                    expected_recent_raw=pre_recent_raw,
+                    expected_meta_raw=pre_meta_raw,
                 )
 
                 return cached_data
@@ -323,10 +370,12 @@ class PriceCacheService:
             return True
         if data is None or data.empty:
             return False
-        return any(
-            pd.Timestamp(index_value).date() == required_as_of_date
-            for index_value in data.index
-        )
+        # Compare wall-clock dates, as Timestamp(value).date() does per row.
+        index = pd.DatetimeIndex(data.index)
+        if index.tz is not None:
+            index = index.tz_localize(None)
+        day = pd.Timestamp(required_as_of_date)
+        return bool(((index >= day) & (index < day + pd.Timedelta(days=1))).any())
 
     def get_cached_only_fresh(
         self,
@@ -450,49 +499,240 @@ class PriceCacheService:
         *,
         required_as_of_date: date | None = None,
         minimum_rows: int = 50,
+        since: date | None = None,
     ) -> Dict[str, Optional[pd.DataFrame]]:
         """
         Get fresh-enough cached price data for multiple symbols without Yahoo fetches.
 
-        Symbols with stale or missing database rows return None so callers can
+        Symbols with stale or missing cached rows return None so callers can
         distinguish safe cached-only reads from symbols that still lack current
         technical input data. ``minimum_rows`` lets formula-specific consumers
-        admit shorter but structurally valid histories.
+        admit shorter but structurally valid histories. ``since`` replaces the
+        period's first date.
+
+        A warm Redis frame that matches what the database would return (see
+        ``_recent_frame_since``) and is fresh by date is served without a
+        database read; everything else reads the database. Either way the
+        frame must hold ``required_as_of_date`` and pass the market-calendar
+        and fetch-metadata (intraday) freshness checks.
         """
-        results = self._get_many_from_database(
-            symbols,
+        start_date = since or datetime.now().date() - timedelta(days=_period_days(period))
+        minimum_rows = max(1, int(minimum_rows))
+        calendar_markets = self._calendar_markets(list(symbols))
+        redis_frames, redis_meta = self._recent_frames_and_metadata(
+            symbols, calendar_markets, start_date=start_date, minimum_rows=minimum_rows
+        )
+
+        def fresh_by_date(symbol: str, data: Optional[pd.DataFrame], last_date: Optional[date]) -> bool:
+            return (
+                data is not None
+                and not data.empty
+                and (
+                    required_as_of_date is not None
+                    or self._is_data_fresh(last_date, market=calendar_markets[symbol])
+                )
+                and self._contains_required_as_of_date(data, required_as_of_date)
+            )
+
+        served = {
+            symbol: frame
+            for symbol, (frame, last_date) in redis_frames.items()
+            if fresh_by_date(symbol, frame, last_date)
+        }
+        # A Redis frame and its metadata come from one pipeline snapshot.
+        meta_by_symbol = {symbol: redis_meta.get(symbol) for symbol in served}
+        database = self._get_many_from_database(
+            [symbol for symbol in symbols if symbol not in served],
             period,
+            since=since,
             minimum_rows=minimum_rows,
         )
-        fresh_results: Dict[str, Optional[pd.DataFrame]] = {}
-        calendar_markets = self._calendar_markets(list(results))
-
-        # Date checks first; only survivors need their fetch metadata.
-        candidates = {
+        from_database = {
             symbol: calendar_markets[symbol]
-            for symbol, (data, last_date) in results.items()
-            if data is not None
-            and not data.empty
-            and (
-                required_as_of_date is not None
-                or self._is_data_fresh(last_date, market=calendar_markets[symbol])
-            )
-            and self._contains_required_as_of_date(data, required_as_of_date)
+            for symbol, (frame, last_date) in database.items()
+            if fresh_by_date(symbol, frame, last_date)
         }
-        meta_by_symbol = self._fetch_metadata_many(
-            list(candidates), market_by_symbol=candidates
+        served.update((symbol, database[symbol][0]) for symbol in from_database)
+        # Writers commit rows before they mark them, so a database row's
+        # metadata is read after the row.
+        meta_by_symbol.update(
+            self._fetch_metadata_many(list(from_database), market_by_symbol=from_database)
         )
+        return {
+            symbol: (
+                served[symbol]
+                if symbol in served
+                and not self._is_fetch_metadata_stale(
+                    meta_by_symbol.get(symbol), market=calendar_markets[symbol]
+                )
+                else None
+            )
+            for symbol in symbols
+        }
 
-        for symbol, (data, _last_date) in results.items():
-            calendar_market = candidates.get(symbol)
-            if calendar_market is not None and not self._is_fetch_metadata_stale(
-                meta_by_symbol.get(symbol), market=calendar_market
-            ):
-                fresh_results[symbol] = data
+    def _recent_frames_and_metadata(
+        self,
+        symbols: list[str],
+        calendar_markets: Mapping[str, str | None],
+        *,
+        start_date: date,
+        minimum_rows: int,
+    ) -> tuple[
+        Dict[str, tuple[pd.DataFrame, date]],
+        Dict[str, Optional[Dict]],
+    ]:
+        """Read each symbol's recent frame and fetch metadata in one pipeline per chunk.
+
+        Frames come back cut to start at ``start_date`` (``_recent_frame_since``).
+        A window longer than Redis keeps reads nothing. A Redis error reads as no
+        frame and no metadata, as a failed metadata read always did.
+        """
+        window_days = (datetime.now().date() - start_date).days
+        if not self._redis_client or not symbols or window_days > self.RECENT_DAYS:
+            return {}, {}
+        client = get_bulk_redis_client() or self._redis_client
+        frames: Dict[str, tuple[pd.DataFrame, date]] = {}
+        meta_by_symbol: Dict[str, Optional[Dict]] = {}
+        for chunk in self._pipeline_chunks(symbols):
+            key_counts: list[int] = []
+            try:
+                pipeline = client.pipeline()
+                for symbol in chunk:
+                    keys = (
+                        self._redis_recent_key(symbol),
+                        self._redis_fetch_meta_key(symbol),
+                        *self._legacy_fetch_meta_keys(symbol, calendar_markets.get(symbol)),
+                    )
+                    key_counts.append(len(keys))
+                    for key in keys:
+                        pipeline.get(key)
+                raw_results = pipeline.execute(raise_on_error=False)
+            except Exception as exc:
+                logger.error("Error batch-reading recent frames: %s", exc, exc_info=True)
+                continue
+            offset = 0
+            for symbol, count in zip(chunk, key_counts):
+                sym_raws = raw_results[offset:offset + count]
+                offset += count
+                meta = self._fetch_metadata_from_raws(sym_raws[1:])
+                meta_by_symbol[symbol] = meta
+                if not self._frame_matches_metadata(sym_raws[0], meta):
+                    continue
+                frame = self._recent_frame_since(
+                    sym_raws[0], start_date, window_days=window_days, minimum_rows=minimum_rows
+                )
+                if frame is not None:
+                    frames[symbol] = (frame, frame.index[-1].date())
+        return frames, meta_by_symbol
+
+    @staticmethod
+    def _frame_matches_metadata(raw_frame: Any, meta: Optional[Dict[str, Any]]) -> bool:
+        """True unless ``meta`` binds a frame digest that ``raw_frame`` does not match."""
+        expected_sha1 = meta.get("frame_sha1") if isinstance(meta, dict) else None
+        if not expected_sha1 or not raw_frame or isinstance(raw_frame, Exception):
+            return True
+        return _redis_value_digest(raw_frame) == expected_sha1
+
+    def _snapshot_recent_and_meta(
+        self, symbol: str, *, calendar_market: str | None
+    ) -> tuple[Any, Any, Optional[Dict[str, Any]]]:
+        """Observe ``(recent_raw, meta_raw, parsed_meta)`` before a DB read."""
+        if not self._redis_client:
+            return _UNOBSERVED, _UNOBSERVED, None
+        keys = (
+            self._redis_recent_key(symbol),
+            self._redis_fetch_meta_key(symbol),
+            *self._legacy_fetch_meta_keys(symbol, calendar_market),
+        )
+        try:
+            if hasattr(self._redis_client, "pipeline"):
+                pipeline = self._redis_client.pipeline()
+                if hasattr(pipeline, "get"):
+                    for key in keys:
+                        pipeline.get(key)
+                    try:
+                        raws = pipeline.execute(raise_on_error=False)
+                    except TypeError:
+                        raws = pipeline.execute()
+                elif hasattr(self._redis_client, "get"):
+                    raws = [self._redis_client.get(key) for key in keys]
+                else:
+                    return _UNOBSERVED, _UNOBSERVED, None
+            elif hasattr(self._redis_client, "get"):
+                raws = [self._redis_client.get(key) for key in keys]
             else:
-                fresh_results[symbol] = None
+                return _UNOBSERVED, _UNOBSERVED, None
+        except Exception as exc:
+            logger.debug("Could not snapshot Redis keys for %s before DB read: %s", symbol, exc)
+            return _UNOBSERVED, _UNOBSERVED, None
+        if not raws or isinstance(raws[0], Exception) or (len(raws) > 1 and isinstance(raws[1], Exception)):
+            meta = self._fetch_metadata_from_raws(raws[1:]) if len(raws) > 1 else None
+            return _UNOBSERVED, _UNOBSERVED, meta
+        return raws[0], (raws[1] if len(raws) > 1 else None), self._fetch_metadata_from_raws(raws[1:])
 
-        return fresh_results
+    @staticmethod
+    def _recent_frame_since(
+        raw: Any,
+        start_date: date,
+        *,
+        window_days: int,
+        minimum_rows: int,
+    ) -> Optional[pd.DataFrame]:
+        """A Redis frame cut at ``start_date``, when it holds what the database would.
+
+        The frame must be a full history (``_REDIS_FRAME_MIN_ROWS``, as
+        ``get_many`` requires) in date order, cut from a window reaching back
+        to ``start_date``, with every database column. The database stores
+        Close for a missing Adj Close and an integer Volume (0 when missing),
+        so a frame without finite Adj Close and finite whole Volume is left to
+        the database.
+        """
+        if not raw or isinstance(raw, Exception):
+            return None
+        try:
+            frame = normalize_price_frame(decode_frame(raw))
+        except ValueError:  # a malformed payload is a miss
+            return None
+        if (
+            frame is None
+            or len(frame) < _REDIS_FRAME_MIN_ROWS
+            or not frame.index.is_monotonic_increasing
+            or not set(STOCK_PRICE_FRAME_COLUMNS) <= set(frame.columns)
+            or frame.attrs.get(_COVERAGE_ATTR, DEFAULT_PERIOD_DAYS) < window_days
+        ):
+            return None
+        adjusted_close = _float_values(frame["Adj Close"])
+        volume = _float_values(frame["Volume"])
+        if not (
+            np.isfinite(adjusted_close).all()
+            and np.isfinite(volume).all()
+            and (volume == np.trunc(volume)).all()
+        ):
+            return None
+        start = frame.index.searchsorted(
+            pd.Timestamp(start_date, tz=getattr(frame.index, "tz", None))
+        )
+        if start:
+            frame = frame.iloc[start:].copy()
+            # The cut frame covers only this window, whatever the full one claimed.
+            frame.attrs = {
+                **frame.attrs,
+                _COVERAGE_ATTR: min(
+                    frame.attrs.get(_COVERAGE_ATTR, DEFAULT_PERIOD_DAYS), window_days
+                ),
+            }
+        return frame if len(frame) >= minimum_rows else None
+
+    def _fetch_metadata_from_raws(self, raws: list) -> Optional[Dict]:
+        """The canonical metadata, else the latest of the legacy (pre-cutover) keys."""
+        canonical = self._parse_fetch_metadata(raws[0]) if raws else None
+        if canonical is not None:
+            return canonical
+        return latest_fetch_metadata([
+            parsed
+            for raw in raws[1:]
+            if isinstance((parsed := self._parse_fetch_metadata(raw)), dict)
+        ])
 
     def _fetch_metadata_many(
         self,
@@ -530,18 +770,10 @@ class PriceCacheService:
                 continue
             offset = 0
             for symbol, count in zip(chunk, key_counts):
-                sym_raws = raw_results[offset:offset + count]
+                meta_by_symbol[symbol] = self._fetch_metadata_from_raws(
+                    raw_results[offset:offset + count]
+                )
                 offset += count
-                canonical = self._parse_fetch_metadata(sym_raws[0]) if sym_raws else None
-                if canonical is not None:
-                    meta_by_symbol[symbol] = canonical
-                else:
-                    legacy_metas = [
-                        parsed
-                        for raw in sym_raws[1:]
-                        if isinstance((parsed := self._parse_fetch_metadata(raw)), dict)
-                    ]
-                    meta_by_symbol[symbol] = latest_fetch_metadata(legacy_metas)
         return meta_by_symbol
 
     @staticmethod
@@ -934,6 +1166,26 @@ class PriceCacheService:
             )
             return cached_data  # Return stale cache as fallback
 
+    _LUA_WARM_RECENT_IF_UNCHANGED = """
+    local cur_recent = redis.call('GET', KEYS[1])
+    local cur_meta = redis.call('GET', KEYS[2])
+    local exp_recent = ARGV[1]
+    local exp_meta = ARGV[2]
+    local recent_ok = (exp_recent == '' and cur_recent == false) or (exp_recent ~= '' and cur_recent ~= false and redis.sha1hex(cur_recent) == exp_recent)
+    local meta_ok = (exp_meta == '' and cur_meta == false) or (exp_meta ~= '' and cur_meta ~= false and redis.sha1hex(cur_meta) == exp_meta)
+    if recent_ok and meta_ok then
+        redis.call('SETEX', KEYS[1], tonumber(ARGV[3]), ARGV[4])
+        return 1
+    end
+    return 0
+    """
+
+    @classmethod
+    def _meta_binds_frame(cls, raw_meta: Any) -> bool:
+        """True when ``raw_meta`` already binds a specific frame via ``frame_sha1``."""
+        parsed = cls._parse_fetch_metadata(raw_meta)
+        return bool(parsed and parsed.get("frame_sha1"))
+
     def _store_recent_in_redis(
         self,
         symbol: str,
@@ -945,6 +1197,8 @@ class PriceCacheService:
         from_database: bool = False,
         fetch_time: datetime | None = None,
         bundle_revision: Any = _UNSET,
+        expected_recent_raw: Any = _UNSET,
+        expected_meta_raw: Any = _UNSET,
     ) -> bool:
         """
         Store the last ``RECENT_DAYS`` of ``data`` in Redis for fast access.
@@ -958,12 +1212,18 @@ class PriceCacheService:
 
         Also stores fetch metadata for intraday staleness detection, unless the
         frame is a warm copy of DB rows (``stamp_fetch_metadata=False``): that is
-        not a provider fetch, so it must not vouch for the DB row later.
+        not a provider fetch, so it must not vouch for the DB row later. When
+        ``expected_recent_raw`` / ``expected_meta_raw`` are supplied (pre-DB
+        snapshot), the warm write is skipped unless both keys are still unchanged.
         """
         if not self._redis_client:
             return False
 
         try:
+            if not stamp_fetch_metadata and (
+                expected_recent_raw is _UNOBSERVED or expected_meta_raw is _UNOBSERVED
+            ):
+                return False
             data = normalize_price_frame(data)
             if data is None:
                 return False
@@ -986,7 +1246,40 @@ class PriceCacheService:
                 return False
 
             ttl = self._cache_policy.ttl_seconds("price")
-            self._redis_client.setex(self._redis_recent_key(symbol), ttl, encode_frame(recent_data))
+            encoded = encode_frame(recent_data)
+            recent_key = self._redis_recent_key(symbol)
+
+            if not stamp_fetch_metadata and expected_recent_raw is not _UNSET:
+                if expected_meta_raw is not _UNSET and self._meta_binds_frame(expected_meta_raw):
+                    return False
+                meta_key = self._redis_fetch_meta_key(symbol)
+                exp_recent = _raw_digest_or_nil(expected_recent_raw)
+                exp_meta = _raw_digest_or_nil(
+                    None if expected_meta_raw is _UNSET else expected_meta_raw
+                )
+                if hasattr(self._redis_client, "register_script"):
+                    script = self._redis_client.register_script(self._LUA_WARM_RECENT_IF_UNCHANGED)
+                    ok = int(
+                        script(
+                            keys=[recent_key, meta_key],
+                            args=[exp_recent, exp_meta, ttl, encoded],
+                        )
+                        or 0
+                    )
+                    if not ok:
+                        return False
+                elif hasattr(self._redis_client, "get"):
+                    cur_recent = _raw_digest_or_nil(self._redis_client.get(recent_key))
+                    cur_meta = _raw_digest_or_nil(self._redis_client.get(meta_key))
+                    if cur_recent != exp_recent or cur_meta != exp_meta:
+                        return False
+                    self._redis_client.setex(recent_key, ttl, encoded)
+                else:
+                    return False
+                logger.debug(f"Warmed {symbol} recent data in Redis ({len(recent_data)} rows)")
+                return True
+
+            self._redis_client.setex(recent_key, ttl, encoded)
 
             # Store fetch metadata for intraday staleness detection
             if stamp_fetch_metadata:
@@ -995,6 +1288,7 @@ class PriceCacheService:
                     market=market,
                     fetch_time=fetch_time,
                     bundle_revision=resolved_revision,
+                    frame_sha1=_redis_value_digest(encoded),
                 )
 
             logger.debug(f"Cached {symbol} recent data in Redis ({len(recent_data)} rows)")
@@ -1044,6 +1338,7 @@ class PriceCacheService:
         period: str | None,
         from_database: bool,
         meta_json_by_symbol: Mapping[str, str] | None = None,
+        meta_payload_by_symbol: Mapping[str, Mapping[str, Any]] | None = None,
         calendar_markets: Mapping[str, str] | None = None,
         bundle_revisions_by_symbol: Mapping[str, Optional[str]] | None = None,
         acknowledged: set[str] | None = None,
@@ -1051,10 +1346,11 @@ class PriceCacheService:
     ) -> int:
         """Cache normalized frames in one pipeline per chunk; returns symbols written.
 
-        With ``meta_json_by_symbol`` each symbol's fetch metadata goes in the same
-        pipeline as its frame. Redis errors raise. When ``acknowledged`` /
-        ``uncertain`` sets are supplied, callers know which chunks Redis already
-        committed versus which chunk failed mid-execute.
+        With ``meta_payload_by_symbol`` (preferred, binding ``frame_sha1`` to each
+        encoded frame) or ``meta_json_by_symbol``, each symbol's fetch metadata
+        goes in the same pipeline as its frame. Redis errors raise. When
+        ``acknowledged`` / ``uncertain`` sets are supplied, callers know which
+        chunks Redis already committed versus which chunk failed mid-execute.
         """
         ttl = self._cache_policy.ttl_seconds("price")
         written = 0
@@ -1075,9 +1371,20 @@ class PriceCacheService:
                     )
                     if recent is None:
                         continue
-                    pipeline.setex(self._redis_recent_key(symbol), ttl, encode_frame(recent))
-                    if meta_json_by_symbol is not None:
-                        pipeline.setex(self._redis_fetch_meta_key(symbol), ttl, meta_json_by_symbol[symbol])
+                    encoded = encode_frame(recent)
+                    pipeline.setex(self._redis_recent_key(symbol), ttl, encoded)
+                    meta_json: str | None = None
+                    if meta_payload_by_symbol is not None:
+                        meta_json = json.dumps(
+                            {
+                                **meta_payload_by_symbol[symbol],
+                                "frame_sha1": _redis_value_digest(encoded),
+                            }
+                        )
+                    elif meta_json_by_symbol is not None:
+                        meta_json = meta_json_by_symbol[symbol]
+                    if meta_json is not None:
+                        pipeline.setex(self._redis_fetch_meta_key(symbol), ttl, meta_json)
                         legacy_keys = self._legacy_fetch_meta_keys(
                             symbol,
                             calendar_markets.get(symbol) if calendar_markets is not None else None,
@@ -1096,6 +1403,96 @@ class PriceCacheService:
             written += len(queued_symbols)
             if acknowledged is not None:
                 acknowledged.update(queued_symbols)
+        return written
+
+    def _warm_frames_if_unchanged(
+        self,
+        frames: Mapping[str, pd.DataFrame],
+        *,
+        period: str | None,
+        expected_redis_state: Mapping[str, tuple[Any, Any]],
+    ) -> int:
+        """Warm Redis with DB hits only when neither ``recent`` nor ``fetch_meta`` changed."""
+        if not self._redis_client or not frames:
+            return 0
+        ttl = self._cache_policy.ttl_seconds("price")
+        script = (
+            self._redis_client.register_script(self._LUA_WARM_RECENT_IF_UNCHANGED)
+            if hasattr(self._redis_client, "register_script")
+            else None
+        )
+        if script is None:
+            unchanged: Dict[str, pd.DataFrame] = {}
+            for symbol, frame in frames.items():
+                if symbol not in expected_redis_state:
+                    continue
+                expected_recent, expected_meta = expected_redis_state[symbol]
+                if (
+                    expected_recent is _UNOBSERVED
+                    or expected_meta is _UNOBSERVED
+                    or self._meta_binds_frame(expected_meta)
+                ):
+                    continue
+                if hasattr(self._redis_client, "get"):
+                    recent_key = self._redis_recent_key(symbol)
+                    meta_key = self._redis_fetch_meta_key(symbol)
+                    if (
+                        _raw_digest_or_nil(self._redis_client.get(recent_key))
+                        != _raw_digest_or_nil(expected_recent)
+                        or _raw_digest_or_nil(self._redis_client.get(meta_key))
+                        != _raw_digest_or_nil(expected_meta)
+                    ):
+                        continue
+                unchanged[symbol] = frame
+            if not unchanged:
+                return 0
+            return self._pipeline_frames(unchanged, period=period, from_database=True)
+
+        queued: list[tuple[list[str], list[Any]]] = []
+        for symbol, frame in frames.items():
+            if symbol not in expected_redis_state:
+                continue
+            expected_recent, expected_meta = expected_redis_state[symbol]
+            if (
+                expected_recent is _UNOBSERVED
+                or expected_meta is _UNOBSERVED
+                or self._meta_binds_frame(expected_meta)
+            ):
+                continue
+            try:
+                recent = self._recent_window(
+                    frame,
+                    period,
+                    from_database=True,
+                    bundle_revision=None,
+                )
+                if recent is None:
+                    continue
+                encoded = encode_frame(recent)
+                queued.append((
+                    [self._redis_recent_key(symbol), self._redis_fetch_meta_key(symbol)],
+                    [
+                        _raw_digest_or_nil(expected_recent),
+                        _raw_digest_or_nil(expected_meta),
+                        ttl,
+                        encoded,
+                    ],
+                ))
+            except Exception as exc:
+                logger.warning("Error preparing conditional Redis warm for %s: %s", symbol, exc)
+        if not queued:
+            return 0
+        written = 0
+        client = get_bulk_redis_client() or self._redis_client
+        for start in range(0, len(queued), _DELTA_CAS_CHUNK):
+            chunk = queued[start:start + _DELTA_CAS_CHUNK]
+            pipeline = client.pipeline(transaction=False)
+            for keys, args in chunk:
+                script(keys=keys, args=args, client=pipeline)
+            results = pipeline.execute(raise_on_error=False)
+            written += sum(
+                1 for res in results if not isinstance(res, Exception) and int(res or 0)
+            )
         return written
 
     def _current_bundle_revisions(
@@ -1149,6 +1546,7 @@ class PriceCacheService:
         now_et: datetime,
         *,
         bundle_revision: str | None = None,
+        frame_sha1: str | None = None,
     ) -> Dict[str, Any]:
         """Fetch metadata for a fetch at ``now_et``, judged by ``calendar_market``'s session.
 
@@ -1171,6 +1569,8 @@ class PriceCacheService:
         }
         if bundle_revision:
             payload["bundle_revision"] = bundle_revision
+        if frame_sha1:
+            payload["frame_sha1"] = frame_sha1
         return payload
 
     def _store_fetch_metadata(
@@ -1180,6 +1580,7 @@ class PriceCacheService:
         *,
         fetch_time: datetime | None = None,
         bundle_revision: Any = _UNSET,
+        frame_sha1: str | None = None,
     ) -> None:
         """
         Store metadata about when data was fetched for staleness detection.
@@ -1205,6 +1606,7 @@ class PriceCacheService:
                 calendar_market,
                 fetch_time or get_eastern_now(),
                 bundle_revision=resolved_revision,
+                frame_sha1=frame_sha1,
             )
 
             meta_key = self._redis_fetch_meta_key(symbol)
@@ -1802,22 +2204,11 @@ class PriceCacheService:
             data = normalize_price_frame(data)
             if data is None:
                 return False
-            # Reset index to get Date as a column
-            df = data.reset_index()
-            if 'Date' not in df.columns and len(df.columns) > 0:
-                df = df.rename(columns={df.columns[0]: 'Date'})
-            if df.empty:
+            rows = list(ohlcv_row_mappings(data))
+            if not rows:
                 return False
 
-            normalized_dates = []
-            for _, row in df.iterrows():
-                row_date = row["Date"]
-                if isinstance(row_date, pd.Timestamp):
-                    row_date = row_date.date()
-                elif isinstance(row_date, datetime):
-                    row_date = row_date.date()
-                normalized_dates.append(row_date)
-
+            normalized_dates = [row_date for row_date, _ in rows]
             latest_row_date = max(normalized_dates)
             existing_dates = {
                 record.date
@@ -1830,15 +2221,7 @@ class PriceCacheService:
             rows_to_insert = []
             rows_to_update = []
 
-            for _, row in df.iterrows():
-                row_date = row['Date']
-
-                # Convert pd.Timestamp to date for proper comparison with existing_dates
-                if isinstance(row_date, pd.Timestamp):
-                    row_date = row_date.date()
-                elif isinstance(row_date, datetime):
-                    row_date = row_date.date()
-
+            for row_date, row in rows:
                 # Prepare row for bulk insert
                 try:
                     price_dict = stock_price_row_from_ohlcv(
@@ -1854,7 +2237,7 @@ class PriceCacheService:
                         rows_to_update.append(price_dict)
 
                 except Exception as e:
-                    logger.warning(f"Error preparing row for {symbol} on {row.get('Date')}: {e}")
+                    logger.warning(f"Error preparing row for {symbol} on {row_date}: {e}")
                     continue
 
             # Bulk insert historical rows, overwrite the latest day if it already exists.
@@ -2027,13 +2410,11 @@ class PriceCacheService:
         acknowledged: set[str] = set()
         uncertain: set[str] = set()
         try:
-            meta_json_by_market = {
-                calendar_market: json.dumps(
-                    self._fetch_metadata_payload(
-                        calendar_market,
-                        now_et,
-                        bundle_revision=bundle_revisions.get(calendar_market),
-                    )
+            meta_payload_by_market = {
+                calendar_market: self._fetch_metadata_payload(
+                    calendar_market,
+                    now_et,
+                    bundle_revision=bundle_revisions.get(calendar_market),
                 )
                 for calendar_market in set(calendar_markets.values())
             }
@@ -2041,7 +2422,9 @@ class PriceCacheService:
                 batch_data,
                 period=period,
                 from_database=from_database,
-                meta_json_by_symbol={s: meta_json_by_market[calendar_markets[s]] for s in batch_data},
+                meta_payload_by_symbol={
+                    s: meta_payload_by_market[calendar_markets[s]] for s in batch_data
+                },
                 calendar_markets=calendar_markets,
                 bundle_revisions_by_symbol={
                     s: bundle_revisions.get(calendar_markets[s]) for s in batch_data
@@ -2093,6 +2476,7 @@ class PriceCacheService:
                                     sym_market or "US",
                                     now_et,
                                     bundle_revision=sym_rev,
+                                    frame_sha1=_redis_value_digest(encoded),
                                 )
                             )
                             use_bytes = isinstance(raw_existing, bytes)
@@ -2258,7 +2642,7 @@ class PriceCacheService:
 
     _LUA_SET_IF_RECENT_UNCHANGED = """
     local cur = redis.call('GET', KEYS[1])
-    if cur == ARGV[1] then
+    if cur and redis.sha1hex(cur) == ARGV[1] then
         local ttl = tonumber(ARGV[2])
         redis.call('SETEX', KEYS[1], ttl, ARGV[3])
         if ARGV[4] ~= '' then
@@ -2343,6 +2727,7 @@ class PriceCacheService:
         )
         written = 0
         conflicted: list[str] = []
+        queued: list[tuple[str, list[str], list[Any]]] = []
         for symbol, frame in frames.items():
             try:
                 calendar_market = calendar_markets[symbol]
@@ -2373,6 +2758,7 @@ class PriceCacheService:
                     calendar_market,
                     now_et,
                     bundle_revision=stamped_rev,
+                    frame_sha1=_redis_value_digest(encoded),
                 )
                 lineage = expected_lineage.get(symbol)
                 if lineage:
@@ -2386,18 +2772,11 @@ class PriceCacheService:
                     conflicted.append(symbol)
                     continue
                 if script is not None:
-                    keys = [recent_key, meta_key, *legacy_meta_keys]
-                    ok = int(
-                        script(
-                            keys=keys,
-                            args=[expected, ttl, encoded, meta_json],
-                        )
-                        or 0
-                    )
-                    if ok:
-                        written += 1
-                    else:
-                        conflicted.append(symbol)
+                    queued.append((
+                        symbol,
+                        [recent_key, meta_key, *legacy_meta_keys],
+                        [_redis_value_digest(expected), ttl, encoded, meta_json],
+                    ))
                 else:
                     if self._redis_client.get(recent_key) == expected:
                         self._redis_client.setex(recent_key, ttl, encoded)
@@ -2410,6 +2789,35 @@ class PriceCacheService:
             except Exception as exc:
                 logger.warning("Delta-merge CAS write failed for %s: %s", symbol, exc)
                 conflicted.append(symbol)
+        # Each pipeline carries up to _DELTA_CAS_CHUNK whole frames: use the
+        # long-timeout bulk client, as the bulk reads do.
+        client = (get_bulk_redis_client() or self._redis_client) if queued else None
+        for start in range(0, len(queued), _DELTA_CAS_CHUNK):
+            chunk = queued[start:start + _DELTA_CAS_CHUNK]
+            try:
+                pipeline = client.pipeline(transaction=False)
+                for _, keys, args in chunk:
+                    script(keys=keys, args=args, client=pipeline)
+                results = pipeline.execute(raise_on_error=False)
+            except Exception as exc:
+                logger.warning(
+                    "Delta-merge CAS pipeline failed for %d symbols: %s", len(chunk), exc
+                )
+                conflicted.extend(symbol for symbol, _, _ in chunk)
+                continue
+            failures = [result for result in results if isinstance(result, Exception)]
+            if failures:
+                logger.warning(
+                    "Delta-merge CAS: %d of %d writes in a pipeline failed (first: %s)",
+                    len(failures),
+                    len(chunk),
+                    failures[0],
+                )
+            for (symbol, _, _), result in zip(chunk, results):
+                if not isinstance(result, Exception) and int(result or 0):
+                    written += 1
+                else:
+                    conflicted.append(symbol)
         return written, conflicted
 
     def _prefix_row_counts(
@@ -2612,16 +3020,7 @@ class PriceCacheService:
                 if data is None or data.empty:
                     continue
 
-                df = data.reset_index()
-                if 'Date' not in df.columns and len(df.columns) > 0:
-                    df = df.rename(columns={df.columns[0]: 'Date'})
-                for _, row in df.iterrows():
-                    row_date = row['Date']
-                    if isinstance(row_date, pd.Timestamp):
-                        row_date = row_date.date()
-                    elif isinstance(row_date, datetime):
-                        row_date = row_date.date()
-
+                for row_date, row in ohlcv_row_mappings(data):
                     try:
                         price_dict = stock_price_row_from_ohlcv(
                             symbol=symbol,
@@ -2634,7 +3033,7 @@ class PriceCacheService:
                     except (KeyError, TypeError, ValueError, OverflowError) as e:
                         logger.warning(f"Error preparing row for {symbol}: {e}")
 
-            result = persist_stock_price_mappings(db, price_rows_by_symbol, chunk_size=100)
+            result = persist_stock_price_mappings(db, price_rows_by_symbol)
             inserted = result["inserted"]
             updated = result["updated"]
             if inserted or updated:
@@ -2898,6 +3297,7 @@ class PriceCacheService:
             stale_data = []
             stale_intraday_data = []
             fetch_meta_by_symbol: Dict[str, Optional[Dict]] = {}
+            expected_redis_state: Dict[str, tuple[Any, Any]] = {}
 
             # Chunked pipeline: process symbols in batches to avoid timeout on huge responses
             total_chunks = (len(symbols) + chunk_size - 1) // chunk_size
@@ -2938,22 +3338,15 @@ class PriceCacheService:
                 for symbol, count in zip(chunk_symbols, key_counts):
                     sym_raws = chunk_results[offset:offset + count]
                     offset += count
-                    raw_data = sym_raws[0] if sym_raws else None
-                    if isinstance(raw_data, Exception):
-                        raw_data = None  # per-key error: treat as a cache miss
-                    canonical_meta = (
-                        self._parse_fetch_metadata(sym_raws[1]) if len(sym_raws) > 1 else None
-                    )
-                    if canonical_meta is not None:
-                        meta = canonical_meta
-                    else:
-                        legacy_metas = [
-                            parsed
-                            for raw in sym_raws[2:]
-                            if isinstance((parsed := self._parse_fetch_metadata(raw)), dict)
-                        ]
-                        meta = latest_fetch_metadata(legacy_metas)
+                    raw_recent = sym_raws[0] if sym_raws else None
+                    raw_meta = sym_raws[1] if len(sym_raws) > 1 else None
+                    if not isinstance(raw_recent, Exception) and not isinstance(raw_meta, Exception):
+                        expected_redis_state[symbol] = (raw_recent, raw_meta)
+                    raw_data = None if isinstance(raw_recent, Exception) else raw_recent
+                    meta = self._fetch_metadata_from_raws(sym_raws[1:])
                     fetch_meta_by_symbol[symbol] = meta
+                    if raw_data and not self._frame_matches_metadata(raw_data, meta):
+                        raw_data = None  # frame and metadata came from different writes: fall back to DB
                     if raw_data:
                         try:
                             # A legacy (pickled) payload decodes to None: a miss.
@@ -2965,7 +3358,7 @@ class PriceCacheService:
 
                             # Check if Redis data is sufficient for requested period:
                             # at least 200 days, cut from a window no shorter than the request
-                            if len(df) >= 200 and self._covers_period(df, period):
+                            if len(df) >= _REDIS_FRAME_MIN_ROWS and self._covers_period(df, period):
                                 # Check freshness using the pre-computed per-market expected session (B2 optimization)
                                 last_date = df.index[-1]
                                 if hasattr(last_date, 'date'):
@@ -3038,6 +3431,7 @@ class PriceCacheService:
                         expected_by_market=expected_by_market,
                         now_et=now_et,
                         fetch_meta_by_symbol=fetch_meta_by_symbol,
+                        expected_redis_state=expected_redis_state,
                         market=market,
                         market_by_symbol=market_by_symbol,
                         active_markets=active_markets,
@@ -3070,6 +3464,7 @@ class PriceCacheService:
         expected_by_market: Dict[str, Optional[date]],
         now_et: datetime,
         fetch_meta_by_symbol: Optional[Dict[str, Optional[Dict[str, Any]]]] = None,
+        expected_redis_state: Optional[Mapping[str, tuple[Any, Any]]] = None,
         market: str | None = None,
         market_by_symbol: Dict[str, str | None] | None = None,
         active_markets: Mapping[str, str | None] | None = None,
@@ -3117,7 +3512,12 @@ class PriceCacheService:
             # A warm copy of committed rows, not a provider fetch: no fetch metadata.
             # A read path, so a failed warm only costs the next read a DB query.
             try:
-                self._pipeline_frames(db_hits, period=period, from_database=True)
+                if expected_redis_state is not None:
+                    self._warm_frames_if_unchanged(
+                        db_hits, period=period, expected_redis_state=expected_redis_state
+                    )
+                else:
+                    self._pipeline_frames(db_hits, period=period, from_database=True)
             except Exception as exc:
                 logger.error("Could not warm Redis with %d database hits: %s", len(db_hits), exc)
 
@@ -3249,7 +3649,7 @@ class PriceCacheService:
                     unchanged = false
                     break
                 end
-            elseif cur ~= exp then
+            elseif not cur or redis.sha1hex(cur) ~= exp then
                 unchanged = false
                 break
             end
@@ -3285,7 +3685,8 @@ class PriceCacheService:
         local exp_recent = ARGV[2 + sym_idx * 2]
         local exp_lineage = ARGV[3 + sym_idx * 2]
         local evict = false
-        if exp_recent ~= nil_sentinel and redis.call('GET', KEYS[i]) == exp_recent then
+        local cur = redis.call('GET', KEYS[i])
+        if exp_recent ~= nil_sentinel and cur and redis.sha1hex(cur) == exp_recent then
             evict = true
         elseif exp_lineage ~= nil_sentinel then
             local cur_meta = redis.call('GET', KEYS[i + 1])
@@ -3384,26 +3785,19 @@ class PriceCacheService:
         try:
             if hasattr(self._redis_client, "register_script"):
                 script = self._redis_client.register_script(self._LUA_DELETE_SYMBOLS_IF_UNCHANGED)
-                nil_token = f"__nil__:{uuid.uuid4().hex}"
-                # Match bytes vs str encoding used by the client's responses.
-                use_bytes = any(isinstance(v, bytes) for v in snapshot.values())
-                nil_sentinel: Any = nil_token.encode() if use_bytes else nil_token
                 for chunk in self._pipeline_chunks(symbols_list):
                     keys: list[str] = []
-                    args: list[Any] = [per_symbol, nil_sentinel]
+                    args: list[Any] = [per_symbol, _LUA_NIL]
                     for symbol in chunk:
                         sym_keys = self._invalidation_keys_for_symbol(symbol, market=market)
                         keys.extend(sym_keys)
                         for key in sym_keys:
                             val = snapshot.get(key)
-                            args.append(nil_sentinel if val is None else val)
+                            args.append(_LUA_NIL if val is None else _redis_value_digest(val))
                         lineage = self._frame_lineage_token(
                             snapshot.get(sym_keys[0]), snapshot.get(sym_keys[1])
                         )
-                        if lineage is None:
-                            args.append(nil_sentinel)
-                        else:
-                            args.append(lineage.encode() if use_bytes else lineage)
+                        args.append(lineage or _LUA_NIL)
                     cleared += int(script(keys=keys, args=args) or 0)
             else:
                 for symbol in symbols_list:
@@ -3464,16 +3858,13 @@ class PriceCacheService:
                 script = self._redis_client.register_script(
                     self._LUA_DELETE_RECENT_IF_DELTA_LINEAGE
                 )
-                nil_token = f"__nil__:{uuid.uuid4().hex}"
-                use_bytes = any(isinstance(v, bytes) for v in snapshot.values())
-                nil_sentinel: Any = nil_token.encode() if use_bytes else nil_token
                 candidate_by_symbol = {
                     symbol: (exp_recent, lineage)
                     for symbol, exp_recent, lineage in candidates
                 }
                 for chunk in self._pipeline_chunks([s for s, _, _ in candidates]):
                     keys: list[str] = []
-                    args: list[Any] = [nil_sentinel]
+                    args: list[Any] = [_LUA_NIL]
                     for symbol in chunk:
                         exp_recent, lineage = candidate_by_symbol[symbol]
                         keys.extend(
@@ -3482,11 +3873,10 @@ class PriceCacheService:
                                 self._redis_fetch_meta_key(symbol),
                             )
                         )
-                        args.append(nil_sentinel if exp_recent is None else exp_recent)
-                        if lineage is None:
-                            args.append(nil_sentinel)
-                        else:
-                            args.append(lineage.encode() if use_bytes else lineage)
+                        args.append(
+                            _LUA_NIL if exp_recent is None else _redis_value_digest(exp_recent)
+                        )
+                        args.append(lineage or _LUA_NIL)
                     cleared += int(script(keys=keys, args=args) or 0)
             else:
                 for symbol, exp_recent, lineage in candidates:

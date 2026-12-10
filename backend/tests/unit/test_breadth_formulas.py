@@ -554,7 +554,7 @@ _TEMPLATE_ROW = {
 
 
 def _template(**overrides):
-    return trend_template(pd.DataFrame([{**_TEMPLATE_ROW, **overrides}])).iloc[0]
+    return trend_template(pd.DataFrame([{**_TEMPLATE_ROW, **overrides}]))[0]
 
 
 @pytest.mark.parametrize(

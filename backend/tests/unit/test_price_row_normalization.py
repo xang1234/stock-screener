@@ -13,6 +13,7 @@ from app.services.price_row_normalization import (
     drop_non_finite_close_rows,
     normalize_price_batch,
     normalize_price_frame,
+    ohlcv_row_mappings,
     stock_price_frame,
     stock_price_frames_by_symbol,
     stock_price_row_from_ohlcv,
@@ -261,3 +262,46 @@ def test_frames_by_symbol_are_independent_copies():
 
 def test_frames_by_symbol_of_no_rows_is_empty():
     assert stock_price_frames_by_symbol([], include_adj_close=True) == {}
+
+
+def _iterrows_reference(symbol, frame):
+    """The writers' former per-row build: reset_index().iterrows()."""
+    df = frame.reset_index()
+    if "Date" not in df.columns:
+        df = df.rename(columns={df.columns[0]: "Date"})
+    rows = []
+    for _, row in df.iterrows():
+        row_date = row["Date"]
+        if isinstance(row_date, pd.Timestamp):
+            row_date = row_date.date()
+        rows.append(stock_price_row_from_ohlcv(symbol=symbol, row_date=row_date, row=row))
+    return rows
+
+
+@pytest.mark.parametrize("variant", ["naive", "tz_aware", "no_adj_close", "date_column"])
+def test_ohlcv_row_mappings_build_the_rows_iterrows_built(variant):
+    index = pd.bdate_range("2026-03-02", periods=6, name="Date")
+    frame = pd.DataFrame(
+        {
+            "Open": [10.0, 11.0, np.nan, 13.0, 14.0, 15.0],
+            "High": [10.5, 11.5, 12.5, 13.5, 14.5, 15.5],
+            "Low": [9.5, 10.5, 11.5, 12.5, 13.5, 14.5],
+            "Close": [10.2, 11.2, 12.2, 13.2, 14.2, 15.2],
+            "Adj Close": [10.1, np.nan, 12.1, 13.1, 14.1, 15.1],
+            "Volume": [1_000, 2_000, 3_000, 4_000, 5_000, 6_000],
+        },
+        index=index,
+    )
+    if variant == "tz_aware":
+        frame.index = frame.index.tz_localize("America/New_York")
+    if variant == "no_adj_close":
+        frame = frame.drop(columns="Adj Close")
+    if variant == "date_column":
+        frame = frame.reset_index()
+
+    rows = [
+        stock_price_row_from_ohlcv(symbol="AAA", row_date=row_date, row=row)
+        for row_date, row in ohlcv_row_mappings(frame)
+    ]
+
+    assert rows == _iterrows_reference("AAA", frame)

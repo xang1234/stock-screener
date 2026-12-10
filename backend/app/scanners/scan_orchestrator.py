@@ -110,16 +110,12 @@ def _build_precomputed_scan_context(
         volume_rev = volume_chrono[::-1].reset_index(drop=True)
 
     benchmark_close_indexed = None
-    benchmark_close_chrono = None
-    benchmark_close_rev = None
     if (
         stock_data.benchmark_data is not None
         and not stock_data.benchmark_data.empty
         and "Close" in stock_data.benchmark_data.columns
     ):
         benchmark_close_indexed = stock_data.benchmark_data["Close"]
-        benchmark_close_chrono = benchmark_close_indexed.reset_index(drop=True)
-        benchmark_close_rev = benchmark_close_chrono[::-1].reset_index(drop=True)
 
     ma_50_series = close_chrono.rolling(window=50, min_periods=50).mean()
     ma_150_series = close_chrono.rolling(window=150, min_periods=150).mean()
@@ -164,8 +160,6 @@ def _build_precomputed_scan_context(
         close_rev=close_rev,
         volume_chrono=volume_chrono,
         volume_rev=volume_rev,
-        benchmark_close_chrono=benchmark_close_chrono,
-        benchmark_close_rev=benchmark_close_rev,
         current_price=_series_last_float(close_chrono),
         ma_50=_series_last_float(ma_50_series),
         ma_150=_series_last_float(ma_150_series),

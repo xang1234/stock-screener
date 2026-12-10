@@ -36,6 +36,7 @@ from ..services.market_activity_service import (
 )
 from ..config import settings
 from .date_resolution import resolve_task_target_date
+from .process_memory import release_process_memory
 from .workload_coordination import serialized_market_workload
 from ..wiring.bootstrap import get_market_calendar_service, get_price_cache
 
@@ -243,6 +244,7 @@ def calculate_daily_breadth(
 
     finally:
         db.close()
+        release_process_memory()
 
 
 @celery_app.task(
@@ -755,3 +757,4 @@ def calculate_daily_breadth_with_gapfill(
 
     finally:
         db.close()
+        release_process_memory()

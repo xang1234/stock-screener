@@ -6,8 +6,10 @@ import pytest
 
 from app.analysis.patterns.readiness import (
     compute_breakout_readiness_features,
+    compute_breakout_readiness_features_with_trace,
     readiness_features_to_payload_fields,
 )
+from app.analysis.patterns.rs_line import rs_line_leadership_snapshot
 from app.analysis.patterns.technicals import (
     average_true_range,
     bollinger_bands,
@@ -176,3 +178,140 @@ def test_readiness_features_to_payload_fields_exports_expected_keys():
         "rs_vs_spy_trend_20d",
     }
 
+
+
+def _last_valid(series: pd.Series) -> float | None:
+    valid = series.dropna()
+    return None if valid.empty else float(valid.iloc[-1])
+
+
+def _reference_readiness(frame: pd.DataFrame, benchmark: pd.Series | None, pivot: float) -> dict:
+    """The full-series pandas formulas readiness must reproduce bit for bit."""
+    close = frame["Close"].astype(float)
+    high = frame["High"].astype(float)
+    low = frame["Low"].astype(float)
+    volume = frame["Volume"].astype(float)
+    latest_close = _last_valid(close)
+    atr14 = average_true_range(frame, period=14, method="wilder")
+    atr14_latest = _last_valid(atr14)
+    atr14_pct_series = atr14 / close.abs().replace(0.0, np.nan) * 100.0
+    bands = bollinger_bands(close, window=20, stddev=2.0)
+    bb_width = (bands["upper"] - bands["lower"]) / bands["middle"].abs().replace(0.0, np.nan) * 100.0
+    pctile = _last_valid(rolling_percentile_rank(bb_width, window=252))
+    volume_sma = volume.rolling(window=50, min_periods=50).mean()
+    prev_close = close.shift(1)
+    up = volume.where(close > prev_close, 0.0).rolling(10, min_periods=10).sum()
+    down = volume.where(close < prev_close, 0.0).rolling(10, min_periods=10).sum()
+    true_range = pd.concat(
+        [(high - low).abs(), (high - prev_close).abs(), (low - prev_close).abs()], axis=1
+    ).max(axis=1)
+    true_range_pct = true_range / close.abs().replace(0.0, np.nan) * 100.0
+    quiet = ((volume < volume_sma * 0.8) & (true_range_pct < atr14_pct_series.abs())).rolling(
+        10, min_periods=10
+    ).sum()
+    quiet_last = _last_valid(quiet)
+    expected = {
+        "distance_to_pivot_pct": 100.0 * ((latest_close - pivot) / pivot) if latest_close is not None else None,
+        "atr14_pct": 100.0 * (atr14_latest / latest_close) if atr14_latest is not None and latest_close else None,
+        "atr14_pct_trend": _last_valid(rolling_slope(atr14_pct_series, window=20)),
+        "bb_width_pct": _last_valid(bb_width),
+        "bb_width_pctile_252": pctile,
+        "bb_squeeze": bool(pctile is not None and pctile <= 20.0),
+        "volume_vs_50d": _last_valid(volume / volume_sma.replace(0.0, np.nan)),
+        "up_down_volume_ratio_10d": _last_valid(up / down.where(down > 0.0, 1e-9)),
+        "quiet_days_10d": int(quiet_last) if quiet_last is not None else None,
+        "rs": None,
+        "rs_vs_spy_65d": None,
+        "rs_vs_spy_trend_20d": None,
+    }
+    if benchmark is not None:
+        rs = close / benchmark.astype(float).reindex(close.index).replace(0.0, np.nan)
+        expected["rs"] = _last_valid(rs)
+        expected["rs_vs_spy_65d"] = _last_valid((rs / rs.shift(65).replace(0.0, np.nan) - 1.0) * 100.0)
+        expected["rs_vs_spy_trend_20d"] = _last_valid(rolling_slope(rs, window=20))
+    return expected
+
+
+def _random_walk_frame(periods: int, seed: int) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    close = 50.0 * np.exp(np.cumsum(rng.normal(0.0, 0.02, periods)))
+    spread = np.abs(rng.normal(0.0, 0.015, periods)) * close
+    return pd.DataFrame(
+        {
+            "Open": close,
+            "High": close + spread,
+            "Low": close - spread,
+            "Close": close,
+            "Volume": rng.uniform(2e5, 3e6, periods),
+        },
+        index=pd.bdate_range("2024-06-03", periods=periods),
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "finite",
+        "trailing_nan_close",
+        "scattered_nan",
+        "high_below_low",
+        "short_history",
+        "no_benchmark",
+        "nullable_float64",
+    ],
+)
+def test_readiness_matches_full_series_reference_exactly(case):
+    frame = _random_walk_frame(40 if case == "short_history" else 504, seed=len(case))
+    if case == "trailing_nan_close":
+        frame.iloc[-3:, frame.columns.get_loc("Close")] = np.nan
+    if case == "scattered_nan":
+        for column in ("Close", "Volume", "High"):
+            frame.iloc[::37, frame.columns.get_loc(column)] = np.nan
+    if case == "high_below_low":
+        # Flat, dry closes whose inverted bars span 1.4x ATR: quiet by the
+        # signed high - low, not quiet by |high - low|.
+        atr = float(average_true_range(frame.iloc[:-10]).iloc[-1])
+        tail = frame.index[-10:]
+        close = float(frame["Close"].iloc[-11])
+        frame.loc[tail, ["Open", "Close"]] = close
+        frame.loc[tail, "High"] = close - 0.7 * atr
+        frame.loc[tail, "Low"] = close + 0.7 * atr
+        frame.loc[tail, "Volume"] = 1.0
+    if case == "nullable_float64":
+        frame = frame.astype({column: "Float64" for column in ("High", "Low", "Close", "Volume")})
+        frame.iloc[100, frame.columns.get_loc("High")] = pd.NA
+        frame.iloc[-5, frame.columns.get_loc("Volume")] = pd.NA
+    benchmark = None if case == "no_benchmark" else _random_walk_frame(504, seed=99)["Close"]
+
+    computed = compute_breakout_readiness_features(frame, pivot_price=55.0, benchmark_close=benchmark)
+
+    expected = _reference_readiness(frame, benchmark, 55.0)
+    assert {key: getattr(computed, key) for key in expected} == expected
+
+
+def test_readiness_takes_rs_line_flags_from_the_scan_snapshot():
+    frame = _random_walk_frame(504, seed=7)
+    benchmark = _random_walk_frame(504, seed=8)["Close"]
+    snapshot = rs_line_leadership_snapshot(frame["Close"], benchmark)
+
+    reused = compute_breakout_readiness_features(
+        frame, pivot_price=55.0, benchmark_close=benchmark, rs_line_leadership=snapshot
+    )
+
+    assert reused == compute_breakout_readiness_features(frame, pivot_price=55.0, benchmark_close=benchmark)
+
+
+def test_readiness_trace_keeps_rs_trace_inputs():
+    frame = _random_walk_frame(504, seed=11)
+    benchmark = _random_walk_frame(504, seed=12)["Close"]
+    rs = (frame["Close"] / benchmark).dropna()
+
+    _, trace = compute_breakout_readiness_features_with_trace(
+        frame,
+        pivot_price=55.0,
+        benchmark_close=benchmark,
+        rs_line_leadership=rs_line_leadership_snapshot(frame["Close"], benchmark),
+    )
+
+    assert trace.rs_252_max == float(rs.tail(252).max())
+    assert trace.rs_65d_ago == float(rs.iloc[-66])

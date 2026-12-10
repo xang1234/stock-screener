@@ -12,8 +12,10 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Dict, Optional
 
+import numpy as np
 import pandas as pd
 
+from app.analysis.patterns.legacy_vcp_detection import VCPDetector
 from app.analysis.patterns.rs_line import RsLineLeadershipSnapshot
 from app.domain.scanning.ports import CanonicalStockRsSource
 
@@ -117,8 +119,6 @@ class PrecomputedScanContext:
     close_rev: pd.Series
     volume_chrono: Optional[pd.Series]
     volume_rev: Optional[pd.Series]
-    benchmark_close_chrono: Optional[pd.Series]
-    benchmark_close_rev: Optional[pd.Series]
     current_price: Optional[float]
     ma_50: Optional[float]
     ma_150: Optional[float]
@@ -133,6 +133,28 @@ class PrecomputedScanContext:
     rs_line_leadership: RsLineLeadershipSnapshot = field(
         default_factory=RsLineLeadershipSnapshot.empty
     )
+    _vcp: Optional[Dict[str, Any]] = field(default=None, init=False, repr=False)
+
+    def vcp(self) -> Dict[str, Any]:
+        """Legacy VCP detection on this scan's close/volume, run once per symbol.
+
+        Minervini and the Setup Engine VCP detector both read it; neither mutates it.
+        """
+        if self._vcp is None:
+            self._vcp = VCPDetector().detect_vcp(self.close_rev, self.volume_rev)
+        return self._vcp
+
+    def holds(self, close: pd.Series, volume: pd.Series) -> bool:
+        """Whether ``close``/``volume`` (oldest first) are this scan's series."""
+        return (
+            self.volume_chrono is not None
+            and _same_values(close, self.close_chrono)
+            and _same_values(volume, self.volume_chrono)
+        )
+
+
+def _same_values(left: pd.Series, right: pd.Series) -> bool:
+    return left.dtype == right.dtype and np.array_equal(left.to_numpy(), right.to_numpy())
 
 
 @dataclass
