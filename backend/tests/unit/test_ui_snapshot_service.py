@@ -7,7 +7,7 @@ import sqlite3
 from datetime import date, datetime
 from unittest.mock import Mock
 
-from sqlalchemy import create_engine, func, text
+from sqlalchemy import create_engine, event, func, text
 from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
@@ -136,6 +136,37 @@ def test_resolve_themes_source_revision_filters_pipeline_runs_to_pipeline_or_glo
 
         assert technical_revision.split("|")[2] == "2026-03-18T11:00:00"
         assert fundamental_revision.split("|")[2] == "2026-03-18T12:00:00"
+
+
+def test_resolve_themes_source_revision_reads_its_aggregates_in_one_query():
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(
+        engine,
+        tables=[
+            ThemeMetrics.__table__,
+            ThemeCluster.__table__,
+            ThemePipelineRun.__table__,
+            ThemeAlert.__table__,
+            ThemeMergeSuggestion.__table__,
+            ContentItemPipelineState.__table__,
+        ],
+    )
+    Session = sessionmaker(bind=engine)
+    service = UISnapshotService(Session)
+    service._query_failed_items_count = lambda *_args, **_kwargs: 7  # noqa: SLF001
+    statements: list[str] = []
+    event.listen(engine, "before_cursor_execute", lambda *args: statements.append(args[2]))
+
+    with Session() as db:
+        db.add(ThemeAlert(alert_type="breakout", title="AI", triggered_at=datetime(2026, 3, 18, 9, 0, 0)))
+        db.commit()
+        statements.clear()
+        revision = service._resolve_themes_source_revision(db, "technical")  # noqa: SLF001
+
+    assert len(statements) == 1
+    assert revision.split("|") == [
+        "none", "none", "none", "2026-03-18T09:00:00", "none", "none", "0", "7", "1", "1", "none", "none",
+    ]
 
 
 def test_resolve_themes_source_revision_changes_when_an_alert_is_dismissed_or_read():

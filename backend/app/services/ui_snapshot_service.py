@@ -12,7 +12,7 @@ from threading import Lock
 from collections.abc import Callable
 from typing import Any
 
-from sqlalchemy import func, text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -712,32 +712,53 @@ class UISnapshotService:
         return f"{latest.date.isoformat()}|{formula_version}|{run_id}"
 
     def _resolve_themes_source_revision(self, db: Session, pipeline: str) -> str:
-        latest_metrics = db.query(func.max(ThemeMetrics.date)).filter(ThemeMetrics.pipeline == pipeline).scalar()
-        # A same-day metrics refresh updates rows in place without moving the date.
-        latest_metrics_update = db.query(func.max(ThemeMetrics.updated_at)).filter(
-            ThemeMetrics.pipeline == pipeline
-        ).scalar()
-        # Extraction can change the observability payload through item state alone.
-        latest_item_state = db.query(func.max(ContentItemPipelineState.updated_at)).filter(
-            ContentItemPipelineState.pipeline == pipeline
-        ).scalar()
-        latest_cluster_update = db.query(func.max(ThemeCluster.updated_at)).filter(ThemeCluster.pipeline == pipeline).scalar()
-        latest_pipeline_run = db.query(func.max(ThemePipelineRun.completed_at)).filter(
-            (ThemePipelineRun.pipeline == pipeline) | (ThemePipelineRun.pipeline.is_(None))
-        ).scalar()
-        latest_alert = db.query(func.max(ThemeAlert.triggered_at)).scalar()
-        # Dismissing or reading an alert only flips a flag; count them so the
-        # snapshot turns stale until the queued rebuild runs (#526).
-        open_alerts = db.query(func.count(ThemeAlert.id)).filter(ThemeAlert.is_dismissed.isnot(True)).scalar() or 0
-        unread_alerts = db.query(func.count(ThemeAlert.id)).filter(ThemeAlert.is_read.isnot(True)).scalar() or 0
-        latest_merge = db.query(func.max(ThemeMergeSuggestion.created_at)).scalar()
-        latest_merge_review = db.query(func.max(ThemeMergeSuggestion.reviewed_at)).scalar()
-        candidate_count = db.query(func.count(ThemeCluster.id)).filter(
-            ThemeCluster.pipeline == pipeline,
-            ThemeCluster.lifecycle_state == "candidate",
-            ThemeCluster.is_active.is_(True),
-            ThemeCluster.is_l1.is_(False),
-        ).scalar() or 0
+        def scalar(aggregate, *criteria):
+            return select(aggregate).where(*criteria).scalar_subquery()
+
+        # Every part but the failed-item count in one round trip.
+        (
+            latest_metrics,
+            latest_metrics_update,
+            latest_item_state,
+            latest_cluster_update,
+            latest_pipeline_run,
+            latest_alert,
+            open_alerts,
+            unread_alerts,
+            latest_merge,
+            latest_merge_review,
+            candidate_count,
+        ) = db.execute(
+            select(
+                scalar(func.max(ThemeMetrics.date), ThemeMetrics.pipeline == pipeline),
+                # A same-day metrics refresh updates rows in place without moving the date.
+                scalar(func.max(ThemeMetrics.updated_at), ThemeMetrics.pipeline == pipeline),
+                # Extraction can change the observability payload through item state alone.
+                scalar(
+                    func.max(ContentItemPipelineState.updated_at),
+                    ContentItemPipelineState.pipeline == pipeline,
+                ),
+                scalar(func.max(ThemeCluster.updated_at), ThemeCluster.pipeline == pipeline),
+                scalar(
+                    func.max(ThemePipelineRun.completed_at),
+                    (ThemePipelineRun.pipeline == pipeline) | (ThemePipelineRun.pipeline.is_(None)),
+                ),
+                scalar(func.max(ThemeAlert.triggered_at)),
+                # Dismissing or reading an alert only flips a flag; count them so the
+                # snapshot turns stale until the queued rebuild runs (#526).
+                scalar(func.count(ThemeAlert.id), ThemeAlert.is_dismissed.isnot(True)),
+                scalar(func.count(ThemeAlert.id), ThemeAlert.is_read.isnot(True)),
+                scalar(func.max(ThemeMergeSuggestion.created_at)),
+                scalar(func.max(ThemeMergeSuggestion.reviewed_at)),
+                scalar(
+                    func.count(ThemeCluster.id),
+                    ThemeCluster.pipeline == pipeline,
+                    ThemeCluster.lifecycle_state == "candidate",
+                    ThemeCluster.is_active.is_(True),
+                    ThemeCluster.is_l1.is_(False),
+                ),
+            )
+        ).one()
         failed_count = self._query_failed_items_count(db, pipeline)
         parts = [
             latest_metrics.isoformat() if latest_metrics else "none",

@@ -7,7 +7,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 from ...database import get_db
@@ -59,6 +59,7 @@ from ...services.theme_correlation_service import ThemeCorrelationService
 from ...services.theme_discovery_service import ThemeDiscoveryService
 from ...services.theme_merging_service import ThemeMergingService
 from ...wiring.bootstrap import get_ui_snapshot_service
+from ._etag import etag_json_response
 from .themes_common import (
     parse_csv_values,
     reject_legacy_theme_reads,
@@ -88,6 +89,7 @@ def _economic_endpoint_required() -> None:
 
 @router.get("/bootstrap", response_model=UISnapshotEnvelope)
 def get_themes_bootstrap(
+    request: Request,
     pipeline: str = Query("technical", pattern="^(technical|fundamental)$"),
     theme_view: str = Query("grouped", pattern="^(grouped|flat)$"),
     snapshot_service=Depends(get_ui_snapshot_service),
@@ -96,7 +98,9 @@ def get_themes_bootstrap(
     snapshot = snapshot_service.get_themes_bootstrap(pipeline=pipeline, theme_view=theme_view)
     if snapshot is None:
         raise HTTPException(status_code=404, detail="No published themes bootstrap snapshot is available")
-    return UISnapshotEnvelope(**snapshot.to_dict())
+    return etag_json_response(
+        request, snapshot.envelope_json, snapshot.etag, cache_control="private, no-cache"
+    )
 
 
 @router.get("/pipelines")
