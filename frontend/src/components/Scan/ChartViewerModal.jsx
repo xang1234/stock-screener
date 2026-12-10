@@ -242,6 +242,9 @@ function ChartViewerModal({
     retry: false,
   });
   const groupRank = rowGroupRank ?? groupRankData?.current_rank;
+  // A neighbour's prefetch of the same group also flags this (disabled)
+  // observer as loading, so only a row that needs the fallback waits on it.
+  const groupRankPending = rowGroupRank == null && isGroupRankLoading;
 
   // Handle keyboard events
   useEffect(() => {
@@ -395,9 +398,9 @@ function ChartViewerModal({
                       py: 0.5,
                       textAlign: 'center',
                       minWidth: 36,
-                      ...onPalette(isGroupRankLoading ? 'grey.400' : getGroupRankColor(groupRank)),
+                      ...onPalette(groupRankPending ? 'grey.400' : getGroupRankColor(groupRank)),
                     }}>
-                      {isGroupRankLoading ? (
+                      {groupRankPending ? (
                         <CircularProgress size={14} sx={{ color: 'inherit' }} />
                       ) : (
                         <Typography variant="body2" noWrap sx={{ fontSize: '0.8rem', color: 'inherit', fontWeight: 'bold' }}>

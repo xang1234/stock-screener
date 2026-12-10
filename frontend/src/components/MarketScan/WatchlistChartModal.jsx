@@ -213,7 +213,7 @@ function WatchlistChartModal({ open, onClose, initialSymbol, symbols = [] }) {
                     py: 0.5,
                     textAlign: 'center',
                     minWidth: 36,
-                    ...onPalette((isChartDataLoading || isGroupRankLoading) ? 'grey.400' : getGroupRankColor(chartData?.ibd_group_rank ?? groupRankData?.current_rank)),
+                    ...onPalette((isChartDataLoading || (needsGroupRankFetch && isGroupRankLoading)) ? 'grey.400' : getGroupRankColor(chartData?.ibd_group_rank ?? groupRankData?.current_rank)),
                   }}>
                     {(isChartDataLoading || (needsGroupRankFetch && isGroupRankLoading)) ? (
                       <CircularProgress size={14} sx={{ color: 'inherit' }} />

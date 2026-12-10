@@ -75,6 +75,17 @@ describe('ChartViewerModal prefetch', () => {
     expect(api.getGroupDetail).toHaveBeenCalledWith('Group S0', 1, 'US');
   });
 
+  it('keeps showing the row rank while a neighbour loads the same group fallback', async () => {
+    api.getGroupDetail.mockReturnValue(new Promise(() => {}));
+    renderModal([
+      row('S0', { ibd_industry_group: 'Shared' }),
+      row('S1', { ibd_industry_group: 'Shared', ibd_group_rank: null }),
+    ]);
+
+    await waitFor(() => expect(api.getGroupDetail).toHaveBeenCalledWith('Shared', 1, 'US'));
+    expect(screen.getByText('7')).toBeInTheDocument();
+  });
+
   it('fetches single results only for neighbours that are not on the page', async () => {
     renderModal(SYMBOLS.slice(0, 3).map((symbol) => row(symbol)));
 

@@ -80,7 +80,7 @@ class _FundamentalsCache:
     def __init__(self, gate: _Gate) -> None:
         self.gate = gate
 
-    def get_many(self, symbols):
+    def get_many_servable(self, symbols):
         self.gate.block()
         return {sym: {"pe_ratio": 20.0} for sym in symbols}
 

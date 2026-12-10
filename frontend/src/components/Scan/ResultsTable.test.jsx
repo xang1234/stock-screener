@@ -46,6 +46,7 @@ vi.mock('../common/AddToWatchlistMenu', async (importOriginal) => ({
   ...(await importOriginal()),
   default: ({ symbols, anchorEl, onClose }) => (
     <div data-testid="watchlist-menu" data-symbol={symbols} data-open={String(Boolean(anchorEl))}>
+      <input aria-label="New watchlist name" />
       <button type="button" onClick={onClose}>Close watchlist menu</button>
     </div>
   ),
@@ -604,6 +605,39 @@ describe('ResultsTable', () => {
       openMenu(0);
       rerender(<ResultsTable {...props} showWatchlistMenu={false} />);
       expect(menuOpen()).toBe('false');
+    });
+
+    it('gives each symbol its own watchlist menu state', () => {
+      const rows = ['FULL', 'SECOND'].map((symbol) => ({ ...fullSeRow, symbol }));
+      renderWithProviders(<ResultsTable {...defaultProps} results={rows} total={2} />);
+      const buttons = screen.getAllByLabelText('Add to watchlist');
+
+      fireEvent.click(buttons[0]);
+      fireEvent.change(screen.getByLabelText('New watchlist name'), { target: { value: 'Half typed' } });
+      fireEvent.click(screen.getByText('Close watchlist menu'));
+      fireEvent.click(buttons[1]);
+
+      expect(screen.getByTestId('watchlist-menu')).toHaveAttribute('data-symbol', 'SECOND');
+      expect(screen.getByLabelText('New watchlist name')).toHaveValue('');
+    });
+
+    it('shows the refreshed row in an open availability dialog', async () => {
+      const row = {
+        ...fullSeRow,
+        field_availability: { short_interest: { status: 'unsupported', reason_code: 'policy' } },
+      };
+      const props = { ...defaultProps, results: [row] };
+      const { rerender } = renderWithProviders(<ResultsTable {...props} />);
+
+      fireEvent.click(screen.getByTestId('field-availability-chip'));
+      expect(await screen.findByText('short_interest')).toBeInTheDocument();
+
+      rerender(<ResultsTable {...props} results={[{
+        ...row,
+        field_availability: { dividend_yield: { status: 'unsupported', reason_code: 'policy' } },
+      }]} />);
+      expect(screen.getByText('dividend_yield')).toBeInTheDocument();
+      expect(screen.queryByText('short_interest')).not.toBeInTheDocument();
     });
 
     it('opens the clicked row\'s availability dialog and theme list without opening its chart', async () => {

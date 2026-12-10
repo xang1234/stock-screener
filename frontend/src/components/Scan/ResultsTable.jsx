@@ -904,16 +904,27 @@ function ResultsTable({
     />
   );
   const popupAnchor = popupOpen ? popup.anchorEl : null;
+  // The open popup follows the current row, so a background refresh shows
+  // through; the clicked row is kept only for the exit transition.
+  const popupRow = popup
+    && ((popupOpen && results.find((row) => row.symbol === popup.row.symbol)) || popup.row);
   const rowPopup = popup?.kind === 'watchlist' ? (
-    <AddToWatchlistMenu symbols={popup.row.symbol} anchorEl={popupAnchor} onClose={closePopup} />
+    // Keyed by symbol: a creation still pending for one row must not clear
+    // or report into the menu reopened for another.
+    <AddToWatchlistMenu
+      key={popupRow.symbol}
+      symbols={popupRow.symbol}
+      anchorEl={popupAnchor}
+      onClose={closePopup}
+    />
   ) : popup?.kind === 'themes' ? (
-    <MarketThemesPopover themes={popup.row.market_themes} anchorEl={popupAnchor} onClose={closePopup} />
+    <MarketThemesPopover themes={popupRow.market_themes} anchorEl={popupAnchor} onClose={closePopup} />
   ) : popup?.kind === 'availability' ? (
     <FieldAvailabilityDialog
       open={popupOpen}
       onClose={closePopup}
-      fieldAvailability={popup.row.field_availability}
-      growthMetricBasis={popup.row.growth_metric_basis}
+      fieldAvailability={popupRow.field_availability}
+      growthMetricBasis={popupRow.growth_metric_basis}
     />
   ) : null;
 
