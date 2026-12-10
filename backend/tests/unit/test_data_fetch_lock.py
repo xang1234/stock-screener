@@ -863,6 +863,100 @@ class TestClearStaleLockOnStartup:
         mock_lock.force_release_all.assert_not_called()
 
 
+class _DictRedis:
+    """One in-memory Redis database, enough for the lock and the warmup store."""
+
+    def __init__(self):
+        self.data = {}
+
+    def get(self, key):
+        return self.data.get(key)
+
+    def set(self, key, value, nx=False, ex=None):
+        if nx and key in self.data:
+            return None
+        self.data[key] = value.encode()
+        return True
+
+    def setex(self, key, ttl, value):
+        self.data[key] = value.encode()
+        return True
+
+    def ttl(self, key):
+        return 600 if key in self.data else -2
+
+    def delete(self, key):
+        return int(self.data.pop(key, None) is not None)
+
+    def exists(self, key):
+        return int(key in self.data)
+
+
+class TestStartupClearReadsWarmupHeartbeat:
+    """The lock and the price warmup heartbeat live in different Redis
+    databases (broker DB vs coordination DB), as in production."""
+
+    @pytest.fixture
+    def stack(self):
+        from app.services.price_cache_service import PriceCacheService
+
+        lock, _, _, _ = _make_lock()
+        lock.redis = _DictRedis()
+        coordination = _DictRedis()
+        with patch(
+            "app.services.redis_pool.get_coordination_redis_client",
+            return_value=coordination,
+        ):
+            prices = PriceCacheService(redis_client=MagicMock(), session_factory=lambda: None)
+            yield lock, prices
+
+    @staticmethod
+    def _hold(lock, task_name, started_at):
+        with patch("app.tasks.data_fetch_lock.datetime") as clock:
+            clock.now.return_value = started_at
+            assert lock.acquire(task_name, f"{task_name}-id", market="US") == (True, False)
+
+    @staticmethod
+    def _beat(prices, at):
+        with patch("app.services.cache.price_cache_warmup.datetime") as clock:
+            clock.now.return_value = at
+            prices.update_warmup_heartbeat(5, 10, market="US")
+
+    def test_lock_reads_the_heartbeat_the_warmup_store_wrote(self, stack):
+        lock, prices = stack
+        now = datetime.now(timezone.utc)
+        self._hold(lock, "smart_refresh_cache", now - timedelta(minutes=2))
+        self._beat(prices, now - timedelta(minutes=1))
+
+        for task in (lock.get_current_task(market="US"), lock.get_any_current_task()):
+            assert task["current"] == 5
+            assert task["total"] == 10
+            assert task["last_heartbeat"] == (now - timedelta(minutes=1)).isoformat()
+
+    def test_leftover_heartbeat_from_killed_refresh_keeps_live_lock(self, stack):
+        from app.celery_app import _clear_startup_lock_if_stale
+
+        lock, prices = stack
+        now = datetime.now(timezone.utc)
+        self._beat(prices, now - timedelta(minutes=40))  # killed refresh, 1h TTL
+        self._hold(lock, "refresh_all_fundamentals", now - timedelta(minutes=10))
+
+        assert "last_heartbeat" not in lock.get_current_task(market="US")
+        assert _clear_startup_lock_if_stale(lock, market="US") is False
+        assert lock.is_locked(market="US")
+
+    def test_stale_heartbeat_from_current_holder_releases_lock(self, stack):
+        from app.celery_app import _clear_startup_lock_if_stale
+
+        lock, prices = stack
+        now = datetime.now(timezone.utc)
+        self._hold(lock, "smart_refresh_cache", now - timedelta(minutes=60))
+        self._beat(prices, now - timedelta(minutes=45))
+
+        assert _clear_startup_lock_if_stale(lock, market="US") is True
+        assert not lock.is_locked(market="US")
+
+
 class TestEnsureWorkerRuntimeServices:
     @patch("app.wiring.bootstrap.initialize_process_runtime_services")
     @patch("app.celery_app.os.getpid")

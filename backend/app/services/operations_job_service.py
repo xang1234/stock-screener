@@ -708,15 +708,13 @@ class OperationsJobService:
         current_task = get_data_fetch_lock().get_current_task(market=market)
         if not current_task:
             return None
-        # Only price refreshes write the warmup heartbeat, and a killed one
-        # leaves it behind for the next holder. Other holders, such as the
-        # fundamentals refresh, report progress through a running activity
-        # record. A failed record is skipped: a retry keeps its task id and
-        # its running writes are dropped, so the record's age means nothing.
+        # Only price refreshes write the warmup heartbeat, and the lock drops
+        # one left by an earlier run. Other holders, such as the fundamentals
+        # refresh, report progress through a running activity record. A
+        # failed record is skipped: a retry keeps its task id and its running
+        # writes are dropped, so the record's age means nothing.
         last_progress = current_task.get("last_heartbeat")
-        started_at = _parse_iso(current_task.get("started_at"))
-        heartbeat_at = _parse_iso(last_progress)
-        if heartbeat_at is None or (started_at is not None and heartbeat_at < started_at):
+        if last_progress is None:
             activity = runtime_records.get(current_task.get("task_id")) or {}
             last_progress = activity.get("updated_at") if activity.get("status") == "running" else None
         heartbeat_lag = _age_seconds_from(last_progress)

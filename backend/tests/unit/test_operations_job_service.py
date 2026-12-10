@@ -254,8 +254,6 @@ def _minutes_ago(minutes):
         # A retry keeps its task id, and the reducer drops its running writes
         # after a failed one, so a failed record's age says nothing.
         ("failed", 45, None, "running", "unsupported"),
-        # A killed price refresh can leave its heartbeat for the next holder.
-        ("running", 1, _minutes_ago(150), "running", "unsupported"),
     ],
 )
 def test_lock_holder_without_price_heartbeat_is_judged_by_its_activity_progress(

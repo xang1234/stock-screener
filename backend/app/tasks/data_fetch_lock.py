@@ -4,6 +4,7 @@ Distributed lock and queue management for data-fetching tasks.
 Ensures only one data-fetching job runs at a time to prevent API rate limiting
 from yfinance, finviz, and other external data sources.
 """
+import json
 import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -301,23 +302,44 @@ class DataFetchLock:
         if not holder or 'task_name' not in holder:
             return None
 
-        # Per-market heartbeat key via the public constructor on the store.
+        return self._with_warmup_heartbeat(holder, market)
+
+    def _with_warmup_heartbeat(self, holder: Dict[str, Any], market: Optional[str]) -> Dict[str, Any]:
+        """Add the price warmup heartbeat's progress to ``holder``.
+
+        PriceCacheWarmupStore writes the heartbeat on the coordination Redis,
+        not on this lock's broker database. Only price refreshes write it,
+        and a killed one leaves it behind for up to its TTL, so a heartbeat
+        written before ``holder`` took the lock is left off.
+        """
+        from ..services.cache.price_cache_warmup import scoped_heartbeat_key
+        from ..services.price_cache_service import WARMUP_HEARTBEAT_KEY
+        from ..services.redis_pool import get_coordination_redis_client
+        from ..services.runtime_activity_staleness import parse_activity_timestamp
+
+        client = get_coordination_redis_client()
+        if client is None:
+            return holder
         try:
-            from ..services.price_cache_service import WARMUP_HEARTBEAT_KEY
-            from ..services.cache.price_cache_warmup import scoped_heartbeat_key
-
-            heartbeat_key = scoped_heartbeat_key(WARMUP_HEARTBEAT_KEY, market)
-            heartbeat_json = self.redis.get(heartbeat_key)
-            if heartbeat_json:
-                import json
-                heartbeat = json.loads(heartbeat_json)
-                holder['current'] = heartbeat.get('current')
-                holder['total'] = heartbeat.get('total')
-                holder['progress'] = heartbeat.get('percent')
-                holder['last_heartbeat'] = heartbeat.get('updated_at')
-        except Exception as e:
-            logger.debug(f"Could not get heartbeat for task: {e}")
-
+            raw = client.get(scoped_heartbeat_key(WARMUP_HEARTBEAT_KEY, market))
+            heartbeat = json.loads(raw) if raw else None
+        except (redis.RedisError, ValueError) as e:
+            logger.debug("Could not read the warmup heartbeat (market=%s): %s", market, e)
+            return holder
+        if not isinstance(heartbeat, dict):
+            return holder
+        written_at = parse_activity_timestamp(
+            heartbeat.get("updated_at") or heartbeat.get("completed_at")
+        )
+        started_at = parse_activity_timestamp(holder.get("started_at"))
+        if written_at is None or started_at is None or written_at < started_at:
+            return holder
+        holder.update(
+            current=heartbeat.get("current"),
+            total=heartbeat.get("total"),
+            progress=heartbeat.get("percent"),
+            last_heartbeat=heartbeat.get("updated_at"),
+        )
         return holder
 
     def is_locked(self, market: Optional[str] = None) -> bool:
@@ -372,22 +394,7 @@ class DataFetchLock:
         if not holder or 'task_name' not in holder:
             return None
 
-        try:
-            from ..services.price_cache_service import WARMUP_HEARTBEAT_KEY
-            from ..services.cache.price_cache_warmup import scoped_heartbeat_key
-            heartbeat_key = scoped_heartbeat_key(WARMUP_HEARTBEAT_KEY, holder['market'])
-            heartbeat_json = self.redis.get(heartbeat_key)
-            if heartbeat_json:
-                import json
-                heartbeat = json.loads(heartbeat_json)
-                holder['current'] = heartbeat.get('current')
-                holder['total'] = heartbeat.get('total')
-                holder['progress'] = heartbeat.get('percent')
-                holder['last_heartbeat'] = heartbeat.get('updated_at')
-        except Exception as e:
-            logger.debug("Could not get heartbeat in get_any_current_task: %s", e)
-
-        return holder
+        return self._with_warmup_heartbeat(holder, holder['market'])
 
     def force_release_all(self) -> int:
         """Force-release ALL market and shared lock keys.
