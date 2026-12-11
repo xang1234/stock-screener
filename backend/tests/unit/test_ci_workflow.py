@@ -25,6 +25,8 @@ def test_release_job_checks_out_the_notes_it_publishes():
     release = next(i for i, u in enumerate(uses) if u.startswith("softprops/action-gh-release@"))
 
     assert checkout < release
+    # The job's token can write releases; the action uses its own token input.
+    assert steps[checkout]["with"]["persist-credentials"] is False
     assert steps[release]["with"]["body_path"] == ".github/release-notes.md"
 
 def test_backend_unit_shards_run_the_whole_unit_suite():
