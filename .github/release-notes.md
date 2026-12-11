@@ -1,6 +1,15 @@
-# Stock Scanner v1.7.0
+# Stock Scanner v2.0.0
 
-Stock Scanner v1.7.0 collects 377 pull requests merged since v1.6.0. It moves theme discovery onto an evidence-backed Economic Taxonomy, adds the Social Signal Queue, a forward-return scoreboard, a no-install MCP server, watchlist scans and a factor-attribution card, and redesigns the frontend for phones. It also cuts CPU, memory and storage use across scans, caching and the database, and fixes data and reliability bugs across every market.
+Stock Scanner v2.0.0 collects 377 pull requests merged since v1.6.0. It moves theme discovery onto an evidence-backed Economic Taxonomy, adds the Social Signal Queue, a forward-return scoreboard, a no-install MCP server, watchlist scans and a factor-attribution card, and redesigns the frontend for phones. It also cuts CPU, memory and storage use across scans, caching and the database, and fixes data and reliability bugs across every market.
+
+## Breaking changes
+
+- **Removed API routes:** the technical and digest routers are gone (#655).
+- **Removed Celery tasks and settings:** unreachable tasks and settings that nothing read were removed (#656, #657).
+- **Legacy themes are read-only:** while the Economic Taxonomy is the theme authority, legacy theme reads and writes are refused. `POST /api/v1/themes/pipeline/run` replaces the legacy extraction write path.
+- **One RS formula:** balanced horizon percentile v2 is the only relative-strength formula (#667).
+- **Older databases are refused:** databases created before Alembic must be upgraded first (#649).
+- **New `redis-cache` service:** Docker deployments need it. With `REDIS_CACHE_HOST` unset, one Redis serves both roles.
 
 ## Major changes
 
@@ -96,12 +105,12 @@ Stock Scanner v1.7.0 collects 377 pull requests merged since v1.6.0. It moves th
 
 ## Deployment
 
-Release images are published to GHCR under the `v1.7.0` tag:
+Release images are published to GHCR under the `v2.0.0` tag:
 
-- `ghcr.io/<owner>/stockscreenclaude-backend:v1.7.0`
-- `ghcr.io/<owner>/stockscreenclaude-frontend:v1.7.0`
+- `ghcr.io/<owner>/stockscreenclaude-backend:v2.0.0`
+- `ghcr.io/<owner>/stockscreenclaude-frontend:v2.0.0`
 
-Set `APP_IMAGE_TAG=v1.7.0`, pull the images, and recreate the services with your normal Docker Compose command, or re-run `scripts/quickstart.sh`.
+Set `APP_IMAGE_TAG=v2.0.0`, pull the images, and recreate the services with your normal Docker Compose command, or re-run `scripts/quickstart.sh`.
 
 ## Upgrade notes
 
@@ -120,4 +129,4 @@ Set `APP_IMAGE_TAG=v1.7.0`, pull the images, and recreate the services with your
   - `EXPOSURE_RESEARCH_MODE`, which stays `disabled` by default.
 - **Removed routes and tasks:** the uncalled technical and digest routers, plus the Celery tasks and settings that nothing read, were removed (#655–#657).
 
-**Full changelog:** https://github.com/xang1234/stock-screener/compare/v1.6.0...v1.7.0
+**Full changelog:** https://github.com/xang1234/stock-screener/compare/v1.6.0...v2.0.0
