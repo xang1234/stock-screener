@@ -1,12 +1,12 @@
 # Stock Scanner v2.0.0
 
-Stock Scanner v2.0.0 collects 377 pull requests merged since v1.6.0. It moves theme discovery onto an evidence-backed Economic Taxonomy, adds the Social Signal Queue, a forward-return scoreboard, a no-install MCP server, watchlist scans and a factor-attribution card, and redesigns the frontend for phones. It also cuts CPU, memory and storage use across scans, caching and the database, and fixes data and reliability bugs across every market.
+Stock Scanner v2.0.0 collects 377 pull requests merged since v1.6.0. It moves theme discovery onto an evidence-backed Economic Taxonomy, adds the Social Signal Queue, a forward-return scoreboard, a no-install MCP server, watchlist scans and a factor-attribution card, and redesigns the frontend for phones. It also cuts CPU, memory and storage use across scans, caching and the database, and fixes data and reliability bugs across the multi-market pipeline.
 
 ## Breaking changes
 
 - **Removed API routes:** the technical and digest routers are gone (#655).
 - **Removed Celery tasks and settings:** unreachable tasks and settings that nothing read were removed (#656, #657).
-- **Legacy themes are read-only:** while the Economic Taxonomy is the theme authority, legacy theme reads and writes are refused. `POST /api/v1/themes/pipeline/run` replaces the legacy extraction write path.
+- **Legacy themes are read-only:** while the Economic Taxonomy is the theme authority, legacy theme reads and writes return 409, including `POST /api/v1/themes/pipeline/run`. The 409 response names `/api/v1/economic-themes`, the economic read endpoint.
 - **One RS formula:** balanced horizon percentile v2 is the only relative-strength formula (#667).
 - **Older databases are refused:** databases created before Alembic must be upgraded first (#649).
 - **New `redis-cache` service:** Docker deployments need it. With `REDIS_CACHE_HOST` unset, one Redis serves both roles.
@@ -21,7 +21,7 @@ Stock Scanner v2.0.0 collects 377 pull requests merged since v1.6.0. It moves th
 
 ### Social Signal Queue
 - A new Social signals tab: posts are collected, screened for no-signal content before any LLM call, and extracted into labeled claims with kind and stance (#362, #600, #601, #607).
-- Extraction runs on Claude Haiku through the Anthropic SDK. Ollama is available as an extraction provider (#383, #717).
+- Extraction defaults to `opencode-go/deepseek-v4-flash` (needs `OPENCODE_GO_API_KEY`). Claude Haiku through the Anthropic SDK and Ollama are available by selecting an `anthropic/*` or Ollama model (#383, #717).
 - A Social 7D column in scan results, coverage-gap publishing, an evidence drawer, and budget-aware xui reads (#720, #722, #640, #844).
 
 ### Scoreboard, backtests and factor attribution
@@ -96,6 +96,7 @@ Stock Scanner v2.0.0 collects 377 pull requests merged since v1.6.0. It moves th
 - Corrected TW 2025 and 2026 holiday sessions (#469, #736).
 
 ### Pipelines and workers
+- The first-run bootstrap now brings up Options, COT, Social and the scanner on fresh installs (#392).
 - Per-market daily pipeline claims, catch-up for a missed session slot, fenced commits from superseded lease holders, and recovery after worker loss (#398, #603, #718, #845, #848).
 
 ### Security
@@ -110,7 +111,7 @@ Release images are published to GHCR under the `v2.0.0` tag:
 - `ghcr.io/<owner>/stockscreenclaude-backend:v2.0.0`
 - `ghcr.io/<owner>/stockscreenclaude-frontend:v2.0.0`
 
-Set `APP_IMAGE_TAG=v2.0.0`, pull the images, and recreate the services with your normal Docker Compose command, or re-run `scripts/quickstart.sh`.
+Update your checkout to `v2.0.0` first (`git fetch --tags && git checkout v2.0.0`), because the compose files that define `redis-cache` come from it. Then set `APP_IMAGE_TAG=v2.0.0`, pull the images, and recreate the services with your normal Docker Compose command, or run `APP_IMAGE_TAG=v2.0.0 scripts/quickstart.sh`. Quickstart otherwise picks the image tag from the checkout and overwrites `APP_IMAGE_TAG` in `.env.docker`.
 
 ## Upgrade notes
 
@@ -122,7 +123,7 @@ Set `APP_IMAGE_TAG=v2.0.0`, pull the images, and recreate the services with your
 - **`WEB_CONCURRENCY` now defaults to 2.**
 - **Session secret:** set `SERVER_AUTH_SESSION_SECRET`, or let the app generate and persist one. Existing sign-in sessions may need to sign in again.
 - **New optional settings:**
-  - `ANTHROPIC_API_KEY` for Social extraction.
+  - `OPENCODE_GO_API_KEY` for the default Social extraction model, or `ANTHROPIC_API_KEY` when an `anthropic/*` model is selected.
   - `OLLAMA_API_KEY` and `OLLAMA_API_BASE`.
   - `MCP_API_KEY` for `/mcp`, required by the Hermes assistant stack.
   - `ADMIN_PRINCIPAL_ID` for Economic Taxonomy publication audit.
