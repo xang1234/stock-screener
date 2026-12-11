@@ -207,7 +207,7 @@ services:
       GLM_API_KEY: ${GLM_API_KEY:-}
       ZAI_API_KEY: ${ZAI_API_KEY:-}
       Z_AI_API_KEY: ${Z_AI_API_KEY:-}
-      GLM_BASE_URL: ${GLM_BASE_URL:-https://api.z.ai/api/paas/v4}
+      GLM_BASE_URL: ${GLM_BASE_URL:-${ZAI_API_BASE:-https://api.z.ai/api/paas/v4}}
       MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
       MINIMAX_BASE_URL: ${MINIMAX_BASE_URL:-${MINIMAX_API_BASE:-https://api.minimax.io/v1}}
       TAVILY_API_KEY: ${TAVILY_API_KEY:-}

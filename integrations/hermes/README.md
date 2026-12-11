@@ -77,8 +77,7 @@ That script:
 
 - uses `.env.docker` instead of the root `.env`, so local `HERMES_API_BASE=http://127.0.0.1:8642/v1` values do not leak into the backend container
 - writes `data/hermes/config.yaml` with Docker MCP access at `http://backend:8000/mcp/`, authenticated with `MCP_API_KEY` (the script fails when it is unset)
-- writes `data/hermes/.env` with Hermes API-server and provider/search keys
-- forwards the same Hermes provider keys directly into the container environment
+- writes `data/hermes/.env` with the resolved inference provider; compose passes the provider and web-search keys straight into the container
 - starts `postgres`, `redis`, `backend`, `frontend`, and `hermes` under the `assistant` profile
 
 The service is internal-only:
@@ -97,7 +96,7 @@ docker compose --env-file .env.docker --profile assistant up -d postgres redis b
 
 ### Passing LLM keys to Hermes
 
-For Docker runs, put Hermes' own inference keys in `.env.docker`. The helper and compose file now pass them into the `hermes` container directly and also render them into `data/hermes/.env`.
+For Docker runs, put Hermes' own inference keys in `.env.docker`. Compose passes them into the `hermes` container directly. The helper does not copy them into `data/hermes/.env`, so a changed key takes effect on the next `docker compose up`. Installs set up before this change still have keys in that file; rerun the helper once to remove them.
 
 Use at least one of:
 
