@@ -15,6 +15,18 @@ def test_releases_wait_for_the_quickstart_install_smoke():
     assert "quickstart-smoke" in jobs["release"]["needs"]
 
 
+
+def test_release_job_checks_out_the_notes_it_publishes():
+    # Each job starts on a fresh runner. Without a checkout, body_path finds no
+    # file and action-gh-release publishes an empty body (v1.6.0, v2.0.0).
+    steps = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"]["release"]["steps"]
+    uses = [str(step.get("uses", "")) for step in steps]
+    checkout = next(i for i, u in enumerate(uses) if u.startswith("actions/checkout@"))
+    release = next(i for i, u in enumerate(uses) if u.startswith("softprops/action-gh-release@"))
+
+    assert checkout < release
+    assert steps[release]["with"]["body_path"] == ".github/release-notes.md"
+
 def test_backend_unit_shards_run_the_whole_unit_suite():
     job = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"]["backend-unit"]
     script = next(step["run"] for step in job["steps"] if "python -m pytest" in step.get("run", ""))
