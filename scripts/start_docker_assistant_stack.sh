@@ -17,7 +17,7 @@ Defaults:
 What it does:
   - loads Docker env values from ENV_FILE
   - writes data/hermes/config.yaml for Docker MCP access
-  - writes data/hermes/.env for Hermes provider/api-server settings
+  - writes data/hermes/.env with the resolved Hermes inference provider
   - starts postgres, redis, backend, frontend, and hermes via Docker Compose
 EOF
 }
@@ -74,37 +74,16 @@ EOF
   exit 1
 fi
 
-GLM_API_KEY_VALUE="${GLM_API_KEY:-${ZAI_API_KEY:-${Z_AI_API_KEY:-}}}"
-ZAI_API_KEY_VALUE="${ZAI_API_KEY:-${GLM_API_KEY:-${Z_AI_API_KEY:-}}}"
-Z_AI_API_KEY_VALUE="${Z_AI_API_KEY:-${ZAI_API_KEY:-${GLM_API_KEY:-}}}"
-GLM_BASE_URL_VALUE="${GLM_BASE_URL:-${ZAI_API_BASE:-https://api.z.ai/api/paas/v4}}"
 HERMES_PROVIDER_VALUE="$(resolve_hermes_provider)"
 HERMES_DEFAULT_MODEL_VALUE="$(resolve_hermes_model "$HERMES_PROVIDER_VALUE")"
-MINIMAX_BASE_URL_VALUE="${MINIMAX_BASE_URL:-${MINIMAX_API_BASE:-https://api.minimax.io/v1}}"
 
 validate_provider_credentials "$HERMES_PROVIDER_VALUE"
 
+# Keys and base URLs reach Hermes only through the compose environment, so a
+# changed key takes effect on the next `docker compose up` (#839). Hermes loads
+# this file over that environment, so it holds only what this script works out.
 render_hermes_env() {
-  cat <<EOF
-API_SERVER_ENABLED=true
-API_SERVER_HOST=0.0.0.0
-API_SERVER_PORT=8642
-API_SERVER_KEY=${HERMES_API_KEY:-}
-HERMES_INFERENCE_PROVIDER=${HERMES_PROVIDER_VALUE}
-OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
-OPENROUTER_BASE_URL=${OPENROUTER_BASE_URL:-}
-OPENAI_API_KEY=${OPENAI_API_KEY:-}
-OPENAI_BASE_URL=${OPENAI_BASE_URL:-}
-GLM_API_KEY=${GLM_API_KEY_VALUE}
-ZAI_API_KEY=${ZAI_API_KEY_VALUE}
-Z_AI_API_KEY=${Z_AI_API_KEY_VALUE}
-GLM_BASE_URL=${GLM_BASE_URL_VALUE}
-MINIMAX_API_KEY=${MINIMAX_API_KEY:-}
-MINIMAX_BASE_URL=${MINIMAX_BASE_URL_VALUE}
-TAVILY_API_KEY=${TAVILY_API_KEY:-}
-SERPER_API_KEY=${SERPER_API_KEY:-}
-FIRECRAWL_API_KEY=${FIRECRAWL_API_KEY:-}
-EOF
+  printf 'HERMES_INFERENCE_PROVIDER=%s\n' "$HERMES_PROVIDER_VALUE"
 }
 
 export HERMES_PLATFORM="${HERMES_PLATFORM:-linux/amd64}"
