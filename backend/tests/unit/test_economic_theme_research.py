@@ -138,6 +138,7 @@ def test_ranks_share_ties_and_keep_a_zero_percentile():
         "status": "known",
         "size": 3,
         "ineligible_reasons": {},
+        "eligibility_unknown_count": 0,
         "reason": None,
     }
     assert _ranking(view, low, "narrative_attention") == {
@@ -169,6 +170,7 @@ def test_singleton_cohort_ranks_first_and_ineligible_reasons_are_counted():
         "status": "known",
         "size": 1,
         "ineligible_reasons": {"no_selected_support": 1},
+        "eligibility_unknown_count": 0,
         "reason": None,
     }
     assert _ranking(view, only, "technical_attention")["percentile"] == 100.0
@@ -232,6 +234,7 @@ def test_unverifiable_population_is_unknown_not_guessed(corrupt):
         "status": "unknown",
         "size": None,
         "ineligible_reasons": None,
+        "eligibility_unknown_count": 0,
         "reason": "ranking_population_unverified",
     }
     assert ranking["eligible"] is True
@@ -242,33 +245,100 @@ def test_unverifiable_population_is_unknown_not_guessed(corrupt):
 
 
 def test_absent_fields_stay_null_with_their_names_listed():
-    theme_id = _id()
+    theme_id, empty_id = _id(), _id()
     theme = _theme(theme_id, "Sparse")
     for field in (
         "direct_observation_count",
         "deduplicated_source_family_count",
         "constituents",
         "signals",
+        "developments",
+        "relationships",
     ):
         theme.pop(field)
-    catalog, population = _catalog([theme])
+    catalog, population = _catalog([theme, _theme(empty_id, "Empty")])
+    del catalog["relationships"]
     del theme["metrics"]["emerging"]
-    population = [row for row in population if row.ranking_view != "emerging"]
+    population = [
+        row
+        for row in population
+        if not (row.ranking_view == "emerging" and str(row.economic_theme_id) == theme_id)
+    ]
+    research = ThemeResearch(catalog, population)
 
-    summary = ThemeResearch(catalog, population).list_view()["themes"][0]
+    summary, empty = research.list_view()["themes"]
+    detail = research.detail_view(theme_id)["theme"]
+    empty_detail = research.detail_view(empty_id)["theme"]
 
     assert summary["evidence"]["direct_observation_count"] is None
     assert summary["evidence"]["source_family_count"] is None
     assert summary["evidence"]["derived_observation_count"] == 0
     assert summary["evidence"]["signal_count"] is None
+    assert summary["evidence"]["development_count"] is None
     assert summary["exposure"]["exposure_count"] is None
+    assert summary["exposure"]["security_count_by_market"] is None
+    assert summary["relationship_count"] is None
     assert summary["absent_fields"] == [
         "constituents",
         "deduplicated_source_family_count",
+        "developments",
         "direct_observation_count",
+        "relationships",
         "signals",
     ]
-    assert summary["rankings"]["emerging"]["reason"] == "not_published"
+    # Absent is null; published-but-empty stays an empty list or zero.
+    assert [detail[key] for key in ("signals", "exposures", "developments", "relationships")] == [
+        None
+    ] * 4
+    assert [
+        empty_detail[key] for key in ("signals", "exposures", "developments", "relationships")
+    ] == [[]] * 4
+    assert (empty["evidence"]["signal_count"], empty["relationship_count"]) == (0, 0)
+    assert empty["exposure"]["security_count_by_market"] == {}
+
+
+def test_absent_or_uncomputed_metrics_have_unknown_eligibility():
+    absent, uncomputed, ranked = _id(), _id(), _id()
+    catalog, population = _catalog(
+        [_theme(absent, "Absent"), _theme(uncomputed, "Uncomputed"), _theme(ranked, "Ranked")],
+        raws={"narrative_attention": {ranked: 1.0}},
+    )
+    del catalog["themes"][0]["metrics"]
+    # The snapshot builder publishes this placeholder for a theme with no metric row.
+    catalog["themes"][1]["metrics"]["narrative_attention"] = {
+        "availability": "unavailable",
+        "raw_value": None,
+        "percentile": None,
+        "components": {"reason": "not_computed"},
+    }
+    population = [
+        row
+        for row in population
+        if str(row.economic_theme_id) == ranked or row.ranking_view != "narrative_attention"
+    ]
+
+    view = ThemeResearch(catalog, population).list_view()
+
+    assert _ranking(view, absent, "narrative_attention") == {
+        "eligible": None,
+        "reason": "not_published",
+        "raw_value": None,
+        "percentile": None,
+        "rank": None,
+        "tied_count": None,
+        "rank_reason": "eligibility_unknown",
+    }
+    assert _ranking(view, uncomputed, "narrative_attention")["eligible"] is None
+    assert _ranking(view, uncomputed, "narrative_attention")["reason"] == "not_computed"
+    assert view["ranking_cohorts"]["narrative_attention"] == {
+        "status": "known",
+        "size": 1,
+        "ineligible_reasons": {},
+        "eligibility_unknown_count": 2,
+        "reason": None,
+    }
+    assert view["ranking_cohorts"]["technical_attention"]["eligibility_unknown_count"] == 1
+    assert _ranking(view, ranked, "narrative_attention")["tied_count"] == 1
 
 
 def test_citations_keep_only_http_links():
@@ -283,6 +353,14 @@ def test_citations_keep_only_http_links():
         {"source_id": "g", "quote": "q", "url": "https://user@evil.example"},
         {"source_id": "h", "quote": "q", "url": "https:\\\\evil.example"},
         {"source_id": "i", "quote": "q", "url": "http://[::1"},
+        {"source_id": "l", "quote": "q", "url": "https://exa mple.com/"},
+        {"source_id": "m", "quote": "q", "url": "https://example.com/‮gnp.exe"},
+        {"source_id": "n", "quote": "q", "url": "https://example.com/​x"},
+        {"source_id": "o", "quote": "q", "url": "https://example.com　/x"},
+        {"source_id": "p", "quote": "q", "url": "https://example.com:bad/x"},
+        {"source_id": "q", "quote": "q", "url": "https://example.com:99999/x"},
+        {"source_id": "r", "quote": "q", "url": "https://example.com:0/x"},
+        {"source_id": "s", "quote": "q", "url": "https://example.com:8443/x"},
         {"source_id": "j", "quote": "q", "url": None},
         {"source_id": "k", "quote": "q"},
         "not-a-citation",
@@ -312,7 +390,8 @@ def test_citations_keep_only_http_links():
     assert [(row["url"], row["url_reason"]) for row in development["citations"]] == [
         ("https://example.com/a?b=1", None),
         ("http://example.com", None),
-        *[(None, "unsafe_url")] * 7,
+        *[(None, "unsafe_url")] * 14,
+        ("https://example.com:8443/x", None),
         (None, "url_unavailable"),
         (None, "url_unavailable"),
         (None, "malformed_citation"),
@@ -321,6 +400,8 @@ def test_citations_keep_only_http_links():
     assert development["citations"][1]["quote"] == "<script>x</script>"
     assert development["facts"] == {"actor": "<b>Acme</b>", "event_time": None}
     assert development["development_support"] == "absent"
+    # The snapshot publishes no development date, so none is invented from facts.
+    assert (development["published_at"], development["date_reason"]) == (None, "undated")
     assert detail["theme"]["evidence"]["development_support_counts"] == {
         "absent": 1
     }
@@ -395,9 +476,13 @@ def test_redirect_chain_resolves_detail_and_related_names():
     ] == [
         ("r1", "source", peer, peer, "Storage", "live"),
         ("r2", "target", peer, peer, "Storage", "live"),
-        ("r3", "target", first, target, "Memory", "merged"),
+        # r3 joins a theme merged through a chain into Memory to Memory itself.
         ("r4", "source", retired, None, None, "unavailable"),
     ]
+    assert [
+        (row["relationship_id"], row["role"], row["related_canonical_theme_id"])
+        for row in research.detail_view(peer)["theme"]["relationships"]
+    ] == [("r1", "target", target), ("r2", "source", target)]
     assert research.list_view()["redirects"] == [
         {
             "source_theme_id": first,
@@ -416,18 +501,99 @@ def test_redirect_chain_resolves_detail_and_related_names():
     assert research.detail_view(_id()) is None
 
 
-def test_redirect_cycle_is_a_coherence_error():
-    a, b = _id(), _id()
+def _relationship(row_id, source, target, kind="supplier"):
+    return {
+        "id": row_id,
+        "source_theme_id": source,
+        "target_theme_id": target,
+        "kind": kind,
+        "direction": "directed",
+        "discriminator": "",
+    }
+
+
+@pytest.mark.parametrize("layout", ["catalog_and_theme", "theme_only"])
+def test_merged_relationships_are_seen_once_from_both_live_ends(layout):
+    merged, memory, storage = _id(), _id(), _id()
+    to_storage = _relationship("r-md", merged, storage)
+    to_memory = _relationship("r-ma", merged, memory, kind="specialization")
+    # A merge leaves relationship rows on the merged ID. The builder lists each
+    # row at catalog level and on every live theme that is a raw endpoint;
+    # older snapshots carry only the per-theme lists.
     catalog, population = _catalog(
-        [_theme(_id(), "Live")],
-        redirects=[
-            {"source_theme_id": a, "target_theme_id": b, "reason": "x"},
-            {"source_theme_id": b, "target_theme_id": a, "reason": "x"},
+        [
+            _theme(memory, "AI Memory", relationships=[to_memory]),
+            _theme(storage, "Data Storage", relationships=[to_storage]),
         ],
+        redirects=[{"source_theme_id": merged, "target_theme_id": memory, "reason": "dup"}],
     )
+    if layout == "catalog_and_theme":
+        catalog["relationships"] = [to_memory, to_storage]
+    else:
+        del catalog["relationships"]
+    research = ThemeResearch(catalog, population)
+
+    def related(theme_id):
+        return [
+            (
+                row["relationship_id"],
+                row["source_theme_id"],
+                row["role"],
+                row["related_canonical_theme_id"],
+                row["related_display_name"],
+                row["related_status"],
+            )
+            for row in research.detail_view(theme_id)["theme"]["relationships"]
+        ]
+
+    assert related(memory) == [("r-md", merged, "source", storage, "Data Storage", "live")]
+    assert related(storage) == [("r-md", merged, "target", memory, "AI Memory", "merged")]
+    assert related(merged) == related(memory)
+    assert {
+        row["economic_theme_id"]: row["relationship_count"]
+        for row in research.list_view()["themes"]
+    } == {memory: 1, storage: 1}
+
+
+@pytest.mark.parametrize(
+    "pairs",
+    [
+        [("a", "b"), ("b", "a")],
+        [("a", "a")],
+        [("x", "a"), ("a", "b"), ("b", "a")],
+    ],
+    ids=["two-cycle", "self", "tail-into-cycle"],
+)
+def test_redirect_cycle_is_a_coherence_error(pairs):
+    ids = {}
+    redirects = [
+        {
+            "source_theme_id": ids.setdefault(source, _id()),
+            "target_theme_id": ids.setdefault(target, _id()),
+            "reason": "x",
+        }
+        for source, target in pairs
+    ]
+    catalog, population = _catalog([_theme(_id(), "Live")], redirects=redirects)
 
     with pytest.raises(ReaderSnapshotCoherenceError):
         ThemeResearch(catalog, population)
+
+
+def test_long_redirect_chains_resolve_to_their_live_end():
+    live = _id()
+    chain = [_id() for _ in range(2000)]
+    catalog, population = _catalog(
+        [_theme(live, "Live")],
+        redirects=[
+            {"source_theme_id": source, "target_theme_id": target, "reason": "dup"}
+            for source, target in zip(chain, [*chain[1:], live])
+        ][::-1],
+    )
+    research = ThemeResearch(catalog, population)
+
+    assert {row["canonical_theme_id"] for row in research.list_view()["redirects"]} == {live}
+    assert research.detail_view(chain[0])["economic_theme_id"] == live
 
 
 def test_exposures_group_by_published_security_and_keep_symbols():
@@ -469,6 +635,7 @@ def test_exposures_group_by_published_security_and_keep_symbols():
         "security_count": 3,
         "unresolved_exposure_count": 1,
         "markets": ["HK", "US"],
+        "security_count_by_market": {"HK": 1, "US": 1},
         "exposure_kind_counts": {"constituent": 2, "supplier": 2, "customer": 1},
     }
     assert [
@@ -506,17 +673,21 @@ def test_signals_are_newest_first_in_utc_and_envelope_is_utc():
                     signal("s2", "2026-12-01T05:00:00-05:00"),
                     signal("s3", "2026-11-30T23:00:00"),
                     signal("s0", None),
+                    signal("sq", "Q3 2026"),
                 ],
             ),
             _theme(_id(), "Quiet"),
-        ]
+        ],
+        generation={"status": "published", "published_at": "not a date"},
     )
+    catalog["metrics_as_of"] = "2026-12-01T14:00:00+00:00"
     research = ThemeResearch(catalog, population)
 
     listed = research.list_view()
     detail = research.detail_view(theme_id)
 
-    assert listed["published_at"] == "2026-12-01T14:30:00+00:00"
+    # A malformed stored timestamp reads as null with a reason, never an error.
+    assert listed["published_at"] is None
     assert listed["as_of"] == "2026-12-01T14:00:00+00:00"
     assert listed["themes"][0]["evidence"]["latest_signal_at"] == (
         "2026-12-01T10:00:00+00:00"
@@ -524,12 +695,14 @@ def test_signals_are_newest_first_in_utc_and_envelope_is_utc():
     assert listed["themes"][1]["evidence"]["latest_signal_at"] is None
     assert listed["themes"][1]["evidence"]["signal_count"] == 0
     assert [
-        (row["signal_id"], row["available_at"]) for row in detail["theme"]["signals"]
+        (row["signal_id"], row["available_at"], row["available_at_reason"])
+        for row in detail["theme"]["signals"]
     ] == [
-        ("s2", "2026-12-01T10:00:00+00:00"),
-        ("s3", "2026-11-30T23:00:00+00:00"),
-        ("s1", "2026-11-30T10:00:00+00:00"),
-        ("s0", None),
+        ("s2", "2026-12-01T10:00:00+00:00", None),
+        ("s3", "2026-11-30T23:00:00+00:00", None),
+        ("s1", "2026-11-30T10:00:00+00:00", None),
+        ("sq", None, "invalid_timestamp"),
+        ("s0", None, "missing"),
     ]
 
 
@@ -539,15 +712,17 @@ def test_source_family_counts_by_channel_come_from_metric_components():
         [_theme(theme_id, "Families", deduplicated_source_family_count=3)],
         raws={"narrative_attention": {theme_id: 2.0}},
     )
-    catalog["themes"][0]["metrics"]["narrative_attention"]["components"][
-        "direct_source_family_ids"
-    ] = ["f1", "f2"]
+    metrics = catalog["themes"][0]["metrics"]
+    metrics["narrative_attention"]["components"].update(
+        direct_source_family_ids=["f1", "f2"], window_days=14
+    )
+    del metrics["fundamental_attention"]
 
     evidence = ThemeResearch(catalog, population).list_view()["themes"][0]["evidence"]
 
     assert evidence["source_family_count"] == 3
     assert evidence["source_family_count_by_channel"] == {
-        "technical": None,
-        "fundamental": None,
-        "narrative": 2,
+        "technical": {"count": None, "window_days": None, "reason": "no_selected_support"},
+        "fundamental": {"count": None, "window_days": None, "reason": "not_published"},
+        "narrative": {"count": 2, "window_days": 14, "reason": None},
     }

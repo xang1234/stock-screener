@@ -306,6 +306,7 @@ async def test_research_list_and_detail_match_the_published_catalog(db_session):
         "status": "known",
         "size": 6,
         "ineligible_reasons": {"no_selected_support": 2},
+        "eligibility_unknown_count": 0,
         "reason": None,
     }
     assert listed["ranking_cohorts"]["technical_attention"]["size"] == 1
