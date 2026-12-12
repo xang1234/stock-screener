@@ -86,9 +86,13 @@ def main(argv: list[str] | None = None) -> int:
     history = None
     if args.apply and not args.orphans_only:
         # A generation pruned before history captures it is lost for good.
+        # Loop on any progress: a concurrent catch-up may take a batch first.
         captured = 0
-        while (history := catch_up(SessionLocal, limit=500))["captured"]:
+        while True:
+            history = catch_up(SessionLocal, limit=500)
             captured += history["captured"]
+            if not (history["captured"] or history.get("already_captured")):
+                break
         history["captured"] = captured
         # Unverifiable bundles can never be captured; a failed capture can.
         failed = [

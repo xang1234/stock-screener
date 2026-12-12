@@ -634,6 +634,43 @@ def test_prune_script_reports_every_catch_up_pass(monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["history"]["captured"] == 4
 
 
+def test_prune_script_keeps_catching_up_after_a_concurrent_capture(monkeypatch, capsys):
+    # Another catch-up took the first batch; ten generations remain behind it.
+    script = _prune_script()
+    calls = []
+    passes = iter([
+        {"captured": 0, "already_captured": 500, "unavailable": [], "remaining": 10},
+        {"captured": 10, "already_captured": 0, "unavailable": [], "remaining": 0},
+        {"captured": 0, "already_captured": 0, "unavailable": [], "remaining": 0},
+    ])
+
+    class FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def commit(self):
+            pass
+
+    def fake_catch_up(*_a, **_k):
+        calls.append("catch_up")
+        return next(passes)
+
+    def fake_prune(*_a, **_k):
+        calls.append("prune")
+        return EconomicGcReport(dry_run=False, deleted={}, detached_parent_links=0)
+
+    monkeypatch.setattr(script, "SessionLocal", FakeSession)
+    monkeypatch.setattr(script, "catch_up", fake_catch_up)
+    monkeypatch.setattr(script, "prune_economic_storage", fake_prune)
+
+    assert script.main(["--apply"]) == 0
+    assert calls == ["catch_up", "catch_up", "catch_up", "prune"]
+    assert json.loads(capsys.readouterr().out)["history"]["captured"] == 10
+
+
 def test_orm_deletes_stay_rejected_after_gc(history):
     db = history.db
     prune_economic_storage(db, keep_published_generations=2, dry_run=False)

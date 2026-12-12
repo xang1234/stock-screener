@@ -209,7 +209,8 @@ def read_history(db: Session, theme_id: UUID, *, as_of: datetime, days: int) -> 
     ):
         raise ThemeHistoryNotFound("economic_theme_history_not_found")
 
-    floor = timeline[0].published_at if timeline else start
+    # From the anchor, or the window start when nothing was captured before it.
+    floor = anchor.published_at if anchor else start
     uncaptured = db.execute(
         select(
             ServingGenerationEvent.serving_generation_id,
@@ -224,7 +225,10 @@ def read_history(db: Session, theme_id: UUID, *, as_of: datetime, days: int) -> 
             ),
         )
         .order_by(ServingGenerationEvent.created_at)
+        .limit(MAX_GENERATIONS + 1)
     ).all()
+    if len(in_window) + len(uncaptured) > MAX_GENERATIONS:
+        raise ThemeHistoryWindowTooLarge("history_window_too_large")
     parents = {header.parent_generation_id for header in timeline} - {None}
     captured_parents = set(
         db.scalars(select(Generation.generation_id).where(Generation.generation_id.in_(parents)))

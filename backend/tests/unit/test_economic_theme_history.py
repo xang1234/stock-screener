@@ -39,6 +39,7 @@ from app.services.economic_theme_metrics_service import (
 )
 from app.services.theme_history import (
     ThemeHistoryNotFound,
+    ThemeHistoryWindowTooLarge,
     capture_generation,
     catch_up,
     gap_manifest,
@@ -1100,3 +1101,50 @@ def test_capture_keeps_relationships_a_merge_target_inherits(db_session, scaffol
     assert [(rel["relationship_id"], rel["role"]) for rel in storage.relationships] == [
         ("rel-dup", "target")
     ]
+
+
+def test_uncaptured_publication_before_the_first_captured_one_is_a_gap(db_session, scaffold):
+    pending = _publish(
+        db_session, scaffold, [_theme(MEMORY, "AI Memory")],
+        published_at=T0 + timedelta(days=1),
+    )
+    captured = _publish(
+        db_session, scaffold, [_theme(MEMORY, "AI Memory")],
+        published_at=T0 + timedelta(days=2),
+    )
+    capture_generation(SessionLocal, captured, source="catch_up")
+
+    history = read_history(db_session, UUID(MEMORY), as_of=T0 + timedelta(days=3), days=3)
+
+    assert [(gap["reason"], gap.get("generation_id")) for gap in history["gaps"]] == [
+        ("history_unavailable", None),
+        ("generation_not_captured", str(pending)),
+    ]
+
+
+def test_window_cap_counts_uncaptured_publications(db_session, scaffold, monkeypatch):
+    _publish(db_session, scaffold, [_theme(MEMORY, "AI Memory")], published_at=T0)
+    catch_up(SessionLocal, limit=10)
+    for day in (2, 3):
+        _publish(
+            db_session, scaffold, [_theme(MEMORY, "AI Memory")],
+            published_at=T0 + timedelta(days=day),
+        )
+    monkeypatch.setattr(theme_history, "MAX_GENERATIONS", 1)
+
+    with pytest.raises(ThemeHistoryWindowTooLarge):
+        read_history(db_session, UUID(MEMORY), as_of=T0 + timedelta(days=4), days=3)
+
+
+@pytest.mark.asyncio
+async def test_far_past_as_of_with_an_offset_is_not_found(client, db_session, scaffold):
+    _publish(db_session, scaffold, [_theme(MEMORY, "AI Memory")], published_at=T0)
+    catch_up(SessionLocal, limit=10)
+
+    async with client:
+        response = await client.get(
+            f"/v1/economic-themes/{MEMORY}/history",
+            params={"as_of": "0001-01-01T00:00:00+01:00"},
+        )
+
+    assert response.status_code == 404
