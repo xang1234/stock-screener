@@ -539,7 +539,10 @@ function ScanPage() {
         if (measuredScanRef.current === context?.measured) measuredScanRef.current = null;
         return;
       }
-      if (context?.measured) context.measured.scanId = data.scan_id;
+      if (context?.measured) {
+        context.measured.scanId = data.scan_id;
+        context.measured.replacedScanId = currentScanIdRef.current;
+      }
       autoLoadedMarketRef.current = globalMarketRef.current;
       // Set now so a late response for the previous scan is recognised.
       currentScanIdRef.current = data.scan_id;
@@ -792,9 +795,12 @@ function ScanPage() {
     const measured = measuredScanRef.current;
     if (!measured?.scanId) return;
     if (measured.scanId !== currentScanId) {
-      measuredScanRef.current = null;
+      // A render committed before setCurrentScanId lands still shows the scan
+      // this one replaced; anything else means the user moved on.
+      if (measured.seen || currentScanId !== measured.replacedScanId) measuredScanRef.current = null;
       return;
     }
+    measured.seen = true;
     if (!measured.completed && scanStatus === 'completed') {
       measured.completed = true;
       recordThemeEvent('scan_completed', 'scan', measured.action);

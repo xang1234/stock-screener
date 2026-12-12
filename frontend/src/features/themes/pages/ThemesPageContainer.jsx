@@ -131,17 +131,21 @@ function ThemesPage() {
   const catalogOutcomeSentRef = useRef(false);
   const generationId = economicCatalog?.generation_id;
   const themeCount = economicCatalog?.themes?.length ?? 0;
+  const catalogSettled = economicMode || catalogFailed;
+  // Only arriving or returning to the tab is a visit; the catalog's 60 s
+  // refetch must not start a session in a tab left idle.
   useEffect(() => {
-    if (!pageVisible || !(economicMode || catalogFailed)) return;
-    recordThemeEvent('entry', 'overview'); // a live session ignores it
-    if (catalogOutcomeSentRef.current) return;
+    if (pageVisible && catalogSettled) recordThemeEvent('entry', 'overview'); // a live session ignores it
+  }, [catalogSettled, pageVisible]);
+  useEffect(() => {
+    if (!pageVisible || !catalogSettled || catalogOutcomeSentRef.current) return;
     catalogOutcomeSentRef.current = true;
     if (economicMode) {
       recordThemeEvent('catalog_ready', 'overview', { generationId, eligibleCount: themeCount });
     } else {
       recordThemeEvent('catalog_error', 'overview');
     }
-  }, [catalogFailed, economicMode, generationId, pageVisible, themeCount]);
+  }, [catalogSettled, economicMode, generationId, pageVisible, themeCount]);
   const openEconomicTheme = (theme) => {
     // A click after the session lapsed starts a new one.
     recordThemeEvent('entry', 'overview');

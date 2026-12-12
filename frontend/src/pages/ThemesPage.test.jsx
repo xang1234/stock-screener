@@ -450,6 +450,24 @@ describe('ThemesPage measurement', () => {
     vi.useRealTimers();
   });
 
+  it('does not count a background refetch after the session lapses as a visit', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    economicApi.getEconomicThemes.mockResolvedValue(catalog(GEN_1, ['MU']));
+    const { unmount } = renderPage();
+    await screen.findByText('AI Memory');
+    await waitFor(() => expect(sentNames()).toEqual(['entry', 'catalog_ready']));
+
+    // The tab sits visible and idle past the session, then Beat publishes.
+    await act(async () => { await vi.advanceTimersByTimeAsync(31 * 60_000); });
+    economicApi.getEconomicThemes.mockResolvedValue(catalog(GEN_2, ['MU', 'NVDA']));
+    await act(async () => { await vi.advanceTimersByTimeAsync(3 * 60_000); });
+
+    expect(await economicApi.getEconomicThemes.mock.results.at(-1).value).toMatchObject({ generation_id: GEN_2 });
+    expect(sentNames()).toEqual(['entry', 'catalog_ready']);
+    unmount();
+    vi.useRealTimers();
+  });
+
   it('records a failed catalog load in a tab that saw economic authority', async () => {
     economicApi.getEconomicThemes.mockResolvedValueOnce(catalog(GEN_1, ['MU']));
     const first = renderPage();
