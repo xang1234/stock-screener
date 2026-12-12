@@ -41,6 +41,7 @@ function setup({ runtime = RUNTIME, send, clock = { t: Date.UTC(2026, 11, 1, 9) 
   const delays = [];
   const measurement = createThemeMeasurement({
     runtime,
+    supportedMarkets: ['US', 'HK'],
     themesEnabled: true,
     economicAuthority: true,
     send: send ?? (async (batch) => { sent.push(batch); return { status: 'stored' }; }),
@@ -245,6 +246,7 @@ describe('createThemeMeasurement', () => {
     const { measurement, sent } = setup();
 
     measurement.record('entry', 'overview');
+    measurement.record('company_open', 'stock', { market: 'NVDA' });
     measurement.record('page_view', 'overview');
     measurement.record('company_open', 'chart');
     measurement.record('company_open', 'stock', { reason: 'bought NVDA' });

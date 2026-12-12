@@ -119,6 +119,7 @@ const isRetryable = (error) => {
 
 export function createThemeMeasurement({
   runtime,
+  supportedMarkets = [],
   themesEnabled = false,
   economicAuthority = false,
   send = postThemeEvents,
@@ -191,6 +192,7 @@ export function createThemeMeasurement({
   function record(event, surface, fields = {}) {
     if (!enabled || !THEME_EVENTS.includes(event) || !THEME_SURFACES.includes(surface)) return;
     if (event === 'entry' && !ENTRY_SURFACES.includes(surface)) return;
+    if (fields.market != null && !supportedMarkets.includes(fields.market)) return;
     const invalid = ([name, [, valid]]) => fields[name] != null && !valid(fields[name]);
     if (Object.entries(OPTIONAL_FIELDS).some(invalid)) return;
     const at = now();
