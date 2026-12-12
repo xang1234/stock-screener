@@ -1,5 +1,3 @@
-"""The theme_events migration builds exactly the mapped table and reverses cleanly."""
-
 from __future__ import annotations
 
 import importlib.util

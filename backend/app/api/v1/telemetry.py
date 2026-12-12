@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 from ...database import get_db
 from ...services.theme_events import (
     MAX_BODY_BYTES,
-    MinuteRateLimiter,
+    ProcessMinuteRateLimiter,
     ThemeEventBatch,
     measurement_settings,
     store_theme_events,
@@ -86,7 +86,7 @@ def post_opportunity_evidence_open(body: OpportunityEvidenceOpenRequest) -> Resp
     return Response(status_code=204)
 
 
-_theme_event_limiter = MinuteRateLimiter()
+_theme_event_limiter = ProcessMinuteRateLimiter()
 
 
 async def _read_capped_body(request: Request) -> bytes:
@@ -114,7 +114,6 @@ async def post_theme_events(request: Request, db: Session = Depends(get_db)) -> 
     try:
         batch = ThemeEventBatch.model_validate_json(body)
     except ValidationError as exc:
-        # Inputs stay out of the error: a rejected field may hold a symbol.
         raise RequestValidationError(
             exc.errors(include_url=False, include_context=False, include_input=False)
         ) from None

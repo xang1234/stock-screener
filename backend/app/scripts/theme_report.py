@@ -53,8 +53,6 @@ class ReportManifest(BaseModel):
     manifest_version: Literal[1]
     window_start: AwareDatetime
     window_end: AwareDatetime
-    # Events received at or after the cutoff are ignored, so a rerun after
-    # late arrivals reproduces the frozen report. Default: end + 48 hours.
     received_cutoff: AwareDatetime | None = None
     environments: list[Environment] = Field(min_length=1)
     releases: list[str] | None = None
@@ -122,7 +120,6 @@ def _evaluate_session(events: list[StoredEvent]) -> SessionResult | None:
         in_session.append(event)
         last = event.occurred_at
 
-    # Direct detail entry is an explicit selection of that theme.
     selected = entry.theme_id if entry.surface == "detail" else None
     submissions: dict[UUID, datetime] = {}
     completed: dict[UUID, datetime] = {}
@@ -233,11 +230,9 @@ def build_report(
     *,
     manifest_sha256: str,
 ) -> tuple[dict[str, object], list[dict[str, object]]]:
-    """Pure: the same events and manifest always give the same report."""
     excluded: Counter[str] = Counter()
     unique: dict[UUID, StoredEvent] = {}
     duplicates = 0
-    # The store keeps the first receipt of an event ID; so does the replay.
     for event in sorted(events, key=lambda e: (e.received_at, str(e.event_id))):
         if event.event_id in unique:
             duplicates += 1
@@ -370,7 +365,6 @@ def read_jsonl(path: Path) -> list[StoredEvent]:
 
 
 def load_db_events(manifest: ReportManifest) -> list[StoredEvent]:
-    """Read one window, padded by a session's span, in a read-only transaction."""
     from sqlalchemy import text
 
     from app.database import SessionLocal

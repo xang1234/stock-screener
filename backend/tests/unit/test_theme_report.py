@@ -1,5 +1,3 @@
-"""Golden replay and attribution rules for the theme measurement report."""
-
 from __future__ import annotations
 
 import json
@@ -37,14 +35,13 @@ def _counts(report):
     } | {"entries": totals["entries"]}
 
 
-def _with(original, /, **update):
-    # Validated, unlike model_copy, so injected IDs compare as UUIDs.
+def _validated_copy(original, /, **update):
     return type(original).model_validate({**original.model_dump(), **update})
 
 
 def _replace(events, number, **update):
     event_id = f"e0000000-0000-4000-8000-{number:012d}"
-    return [_with(e, **update) if str(e.event_id) == event_id else e for e in events]
+    return [_validated_copy(e, **update) if str(e.event_id) == event_id else e for e in events]
 
 
 def _at(text):
@@ -72,8 +69,8 @@ def test_duplicates_and_reordered_scan_receipts_leave_counts_unchanged():
     submitted, completed = events[6], events[7]
     assert (submitted.event, completed.event) == ("scan_submitted", "scan_completed")
     reordered = list(events)
-    reordered[6] = _with(submitted, received_at=completed.received_at)
-    reordered[7] = _with(completed, received_at=submitted.received_at)
+    reordered[6] = _validated_copy(submitted, received_at=completed.received_at)
+    reordered[7] = _validated_copy(completed, received_at=submitted.received_at)
     variant = [reordered[0], *reversed(reordered)]
 
     baseline, replayed = _report(events), _report(variant)
@@ -99,7 +96,6 @@ def test_retried_export_is_byte_identical(tmp_path):
 
 
 def test_outcome_after_session_expiry_is_late_not_converted():
-    # Scan completes at 10:04; the view 36 idle minutes later is outside the session.
     events = _replace(_golden(), 9, occurred_at=_at("10:40:00"))
 
     report = _report(events)
@@ -135,7 +131,6 @@ def test_missing_entry_is_an_orphan_diagnostic_that_blocks_inference():
 
 
 def test_stale_theme_context_and_non_members_do_not_convert():
-    # Session 1 opened theme T but its stock open names another theme's membership.
     events = _replace(_golden(), 4, theme_id=OTHER_THEME)
     events = _replace(events, 5, reason="duplicate")
 
@@ -165,17 +160,17 @@ def test_no_entries_is_insufficient_with_absent_not_zero_rates():
 def test_next_week_return_needs_device_keys_and_seven_observed_days():
     device = "50000000-0000-4000-8000-000000000001"
     events = [
-        _with(e, device_key=device) if str(e.session_id).endswith("1") else e
+        _validated_copy(e, device_key=device) if str(e.session_id).endswith("1") else e
         for e in _golden()
     ]
-    follow = _with(
+    follow = _validated_copy(
         events[2],
         event_id="e0000000-0000-4000-8000-000000000099",
         event="follow_changed",
         reason="followed",
         occurred_at=_at("09:01:30"),
     )
-    visit = _with(
+    visit = _validated_copy(
         events[2],
         event_id="e0000000-0000-4000-8000-000000000098",
         session_id="10000000-0000-4000-8000-000000000099",

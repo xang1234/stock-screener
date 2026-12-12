@@ -1,15 +1,4 @@
-/**
- * Economic theme measurement client.
- *
- * `record()` never blocks or throws. Events queue in memory and flush in
- * batches of up to 20 with bounded retry. Only allowlisted typed fields leave
- * the browser, so a caller cannot send symbols, URLs or free text.
- *
- * A tab session starts at the first visible `entry`, survives same-tab
- * navigation and refresh (sessionStorage), and expires after 30 idle minutes
- * or 4 hours. Events after expiry keep the old session ID so the report can
- * count them as late instead of reviving the session.
- */
+import { postThemeEvents } from '../../../api/telemetry';
 
 export const SCHEMA_VERSION = 1;
 export const WORKSPACE_STAGES = ['control', 'discovery', 'research', 'rotation', 'briefing'];
@@ -95,7 +84,6 @@ export function resolveWorkspace({
 }
 
 function clientEnvironment(runtime, env) {
-  // Automated browsers and test runs never count as production traffic.
   if (env.MODE === 'test' || globalThis.navigator?.webdriver) return 'test';
   if (env.DEV) return 'development';
   return runtime?.environment ?? 'production';
@@ -105,15 +93,9 @@ function deviceKeyFor(localStore) {
   const existing = readItem(localStore, DEVICE_KEY);
   if (existing) return existing;
   const created = globalThis.crypto.randomUUID();
-  // Without persistent storage there is no stable device, so no key.
   return writeItem(localStore, DEVICE_KEY, created) ? created : null;
 }
 
-async function defaultSend(events) {
-  // Loaded on use so axios stays out of bundles that never measure.
-  const { postThemeEvents } = await import('../../../api/telemetry');
-  return postThemeEvents(events);
-}
 
 const isRetryable = (error) => {
   const status = error?.response?.status;
@@ -124,7 +106,7 @@ export function createThemeMeasurement({
   runtime,
   themesEnabled = false,
   economicAuthority = false,
-  send = defaultSend,
+  send = postThemeEvents,
   sessionStore = storageAt('sessionStorage'),
   localStore = storageAt('localStorage'),
   now = Date.now,
@@ -191,7 +173,6 @@ export function createThemeMeasurement({
 
   function record(event, surface, fields = {}) {
     if (!enabled || !THEME_EVENTS.includes(event) || !THEME_SURFACES.includes(surface)) return;
-    // One invalid value would get the whole batch rejected, so drop it here.
     if (fields.reason != null && !THEME_REASONS.includes(fields.reason)) return;
     const at = now();
     const session = readSession();
@@ -222,7 +203,6 @@ export function createThemeMeasurement({
         }
         return;
       } catch (error) {
-        // Advisory data: after bounded retry the batch is dropped, never surfaced.
         if (!isRetryable(error) || attempt >= RETRY_DELAYS_MS.length) return;
         await wait(RETRY_DELAYS_MS[attempt]);
       }

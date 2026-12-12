@@ -1,5 +1,3 @@
-"""Boundary tests for economic theme measurement ingestion and switches."""
-
 from __future__ import annotations
 
 import json
@@ -18,7 +16,7 @@ from app.main import app
 from app.models.theme_event import ThemeEvent
 from app.services.theme_events import (
     EventName,
-    MinuteRateLimiter,
+    ProcessMinuteRateLimiter,
     Reason,
     Surface,
     WorkspaceStage,
@@ -64,7 +62,7 @@ def isolate(monkeypatch):
     from app.services import server_auth
 
     monkeypatch.setattr(server_auth.settings, "server_auth_enabled", False)
-    monkeypatch.setattr(telemetry, "_theme_event_limiter", MinuteRateLimiter())
+    monkeypatch.setattr(telemetry, "_theme_event_limiter", ProcessMinuteRateLimiter())
     measurement_settings.cache_clear()
     yield
     measurement_settings.cache_clear()
@@ -278,7 +276,6 @@ async def test_themes_feature_off_turns_measurement_off(client, monkeypatch, con
 
 
 def test_frontend_allowlists_match_the_server_contract():
-    # A value the client accepts but the server rejects would 422 a whole batch.
     client = (
         Path(__file__).resolve().parents[3]
         / "frontend/src/features/themes/measurement/themeMeasurement.js"

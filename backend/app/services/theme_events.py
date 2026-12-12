@@ -1,15 +1,3 @@
-"""Economic theme measurement: event contract, runtime switches and storage.
-
-Clients POST batches of 1 to 20 typed events. Every value is an enum, a UUID,
-a bounded integer, a UTC timestamp or a supported market code, so the store
-can hold no free text, symbols, URLs, source content or portfolio data.
-``event_id`` is the primary key, so retries and replays converge on one row.
-
-Measurement and the workspace stage are separate switches, both off/control
-by default (``THEME_MEASUREMENT_*`` environment variables). A stage is exposed
-only once every PR that builds it has landed (``COMPLETE_WORKSPACE_STAGES``).
-"""
-
 from __future__ import annotations
 
 from collections import Counter
@@ -22,7 +10,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.orm import Session
 
-from app.tasks.market_queues import SUPPORTED_MARKETS, normalize_market
+from app.tasks.market_queues import SUPPORTED_MARKETS
 
 SCHEMA_VERSION = 1
 MAX_BATCH_EVENTS = 20
@@ -31,8 +19,6 @@ SESSION_EVENTS_PER_MINUTE = 120
 EVENTS_PER_MINUTE = 3000
 
 WorkspaceStage = Literal["control", "discovery", "research", "rotation", "briefing"]
-# D-F complete discovery, G-J research, K-M rotation, N briefing. Each lands
-# here only with its last PR, so an operator cannot expose a partial stage.
 COMPLETE_WORKSPACE_STAGES: frozenset[str] = frozenset({"control"})
 
 Environment = Literal["production", "development", "demo", "test"]
@@ -54,23 +40,11 @@ EventName = Literal[
 ]
 Surface = Literal["overview", "detail", "scan", "stock", "watchlist", "briefing"]
 ENTRY_SURFACES = frozenset({"overview", "detail"})
-# member/non_member: the client resolved the security against the selected
-# theme's pinned membership. The rest name why an action cannot qualify or
-# how it failed.
-Reason = Literal[
-    "member",
-    "non_member",
-    "duplicate",
-    "automatic",
-    "historical",
-    "followed",
-    "unfollowed",
-    "network",
-    "server",
-    "timeout",
-    "rejected",
-    "unavailable",
-]
+Membership = Literal["member", "non_member"]
+Exclusion = Literal["duplicate", "automatic", "historical"]
+FollowState = Literal["followed", "unfollowed"]
+Failure = Literal["network", "server", "timeout", "rejected", "unavailable"]
+Reason = Literal[Membership, Exclusion, FollowState, Failure]
 
 
 class ThemeMeasurementSettings(BaseSettings):
@@ -83,13 +57,9 @@ class ThemeMeasurementSettings(BaseSettings):
 
     enabled: bool = False
     workspace_stage: WorkspaceStage = "control"
-    # A production server stores only production events: static, demo and
-    # test traffic never reaches production measurement.
     environment: Environment = "production"
     release: str = Field(default="unknown", pattern=r"^(?:[0-9a-f]{7,40}|unknown)$")
-    # Off means session-only descriptive mode: device keys are dropped.
     device_keys_allowed: bool = False
-    # Empty means no experiment: every device gets the configured stage.
     experiment_salt: str = Field(default="", max_length=64)
 
 
@@ -99,7 +69,6 @@ def measurement_settings() -> ThemeMeasurementSettings:
 
 
 def theme_measurement_runtime(*, themes_enabled: bool) -> dict[str, object]:
-    """Switches the frontend reads from /v1/app-capabilities."""
     settings = measurement_settings()
     stage = settings.workspace_stage
     return {
@@ -147,10 +116,7 @@ class ThemeEventIn(BaseModel):
     def _supported_market(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        try:
-            market = normalize_market(value)
-        except ValueError:
-            market = None  # its message echoes the value, which may be a symbol
+        market = value.strip().upper()
         if market not in SUPPORTED_MARKETS:
             raise ValueError("unsupported market")
         return market
@@ -168,12 +134,7 @@ class ThemeEventBatch(BaseModel):
     events: list[ThemeEventIn] = Field(min_length=1, max_length=MAX_BATCH_EVENTS)
 
 
-class MinuteRateLimiter:
-    """Per-session and total event budgets over one-minute windows.
-
-    ponytail: per-process counters, so the total budget scales with the worker
-    count. Move to the coordination Redis if floods ever span workers.
-    """
+class ProcessMinuteRateLimiter:
 
     def __init__(self) -> None:
         self._minute: int | None = None
@@ -202,8 +163,6 @@ def store_theme_events(
     received_at: datetime,
     settings: ThemeMeasurementSettings,
 ) -> dict[str, int | str]:
-    """Insert new events and skip known event IDs. Safe to retry."""
-    # Imported here so the contract loads without a database (report replays).
     from app.models.theme_event import ThemeEvent
 
     rows = []

@@ -1,11 +1,3 @@
-"""Economic theme measurement events (roadmap PR A).
-
-One row per client event. ``event_id`` is the primary key, so client retries
-and replayed batches converge on one row. Every column is typed and checked
-against an allowlist at the API boundary: no free text, symbols, URLs or
-source content reaches this table.
-"""
-
 from __future__ import annotations
 
 from sqlalchemy import Column, DateTime, Index, Integer, SmallInteger, String, Uuid
@@ -37,6 +29,5 @@ class ThemeEvent(Base):
     duration_ms = Column(Integer)
 
     __table_args__ = (
-        # The report reads one occurred_at window at a time.
         Index("ix_theme_events_occurred_at", "occurred_at"),
     )

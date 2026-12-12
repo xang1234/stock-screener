@@ -1,6 +1,3 @@
-/**
- * API client for telemetry alerts, opportunity-evidence opens and theme events.
- */
 import apiClient from './client';
 
 /**
