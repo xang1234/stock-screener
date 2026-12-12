@@ -496,7 +496,15 @@ describe('ThemesPage measurement', () => {
     economicApi.getEconomicThemes.mockRejectedValue(new Error('down'));
     const { unmount } = renderPage();
     await waitFor(() => expect(sentNames()).toEqual(['entry', 'catalog_ready', 'catalog_error']));
-    await act(async () => { await vi.advanceTimersByTimeAsync(40 * 60_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(31 * 60_000); });
+    // A refetch with no data goes back to pending, so render that state apart.
+    let fail;
+    economicApi.getEconomicThemes.mockImplementation(
+      () => new Promise((_resolve, reject) => { fail = reject; }),
+    );
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    await act(async () => { fail(new Error('down')); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
 
     expect(sentNames()).toEqual(['entry', 'catalog_ready', 'catalog_error']);
     unmount();

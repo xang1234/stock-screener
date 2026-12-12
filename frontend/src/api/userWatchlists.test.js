@@ -88,10 +88,19 @@ describe('watchlist additions', () => {
     await bulkAddItems(7, created.map(({ symbol }) => symbol));
     await settle();
 
-    expect(sent().map(({ event, reason }) => [event, reason])).toEqual([
-      ['watchlist_added', 'member'],
-      ['watchlist_added', 'non_member'],
-    ]);
+    const reasons = sent().map(({ reason }) => reason);
+    expect(reasons).toHaveLength(100);
+    expect(reasons[0]).toBe('member');
+  });
+
+  it('records each member a bulk add created', async () => {
+    measure();
+    apiClient.post.mockResolvedValue({ data: [{ symbol: 'MU' }, { symbol: 'AAPL' }, { symbol: '0700.HK' }] });
+
+    await bulkAddItems(7, ['MU', 'AAPL', '0700.HK']);
+    await settle();
+
+    expect(sent().map(({ reason }) => reason)).toEqual(['member', 'member', 'non_member']);
   });
 
   it('sends nothing without a measurement session', async () => {

@@ -10,11 +10,12 @@ import {
 } from '../features/themes/measurement/themeSession';
 
 const BASE_PATH = '/v1/user-watchlists';
+const MAX_ADDITION_EVENTS = 100;
 
 /**
- * Posts an addition and records the items the server created (it rejects or
- * skips symbols already listed) as theme measurement outcomes, at most one per
- * member/non-member, attributed to the selection when the request started.
+ * Posts an addition and records each item the server created (it rejects or
+ * skips symbols already listed) as a theme measurement outcome, attributed to
+ * the selection when the request started.
  */
 async function postAddition(path, body) {
   const attribute = startThemeAction();
@@ -27,13 +28,13 @@ async function postAddition(path, body) {
     }
     throw error;
   }
-  // One event per outcome, not per item: a bulk add of up to 2000 symbols
-  // would overflow the client's bounded queue and drop the member rows.
-  const recorded = new Set();
-  for (const item of attribute ? [response.data].flat() : []) {
-    const fields = attribute([item.symbol]);
-    if (recorded.has(fields.reason)) continue;
-    recorded.add(fields.reason);
+  const additions = (attribute ? [response.data].flat() : [])
+    .map((item) => attribute([item.symbol]))
+    .sort((a, b) => Number(b.reason === 'member') - Number(a.reason === 'member'));
+  // ponytail: members first and at most 100 per request, so a bulk add of up
+  // to 2000 symbols cannot overflow the 200-event queue; beyond 100 created
+  // items the per-addition metric undercounts. Batch events if that matters.
+  for (const fields of additions.slice(0, MAX_ADDITION_EVENTS)) {
     recordThemeEvent('watchlist_added', 'watchlist', fields);
   }
   return response.data;

@@ -131,7 +131,10 @@ function ThemesPage() {
   const catalogOutcomeSentRef = useRef(false);
   const generationId = economicCatalog?.generation_id;
   const themeCount = economicCatalog?.themes?.length ?? 0;
-  const catalogSettled = economicMode || catalogFailed;
+  // Latched: a refetch with no data goes back to pending, and that flicker
+  // must not re-run the arrival entry below.
+  const [catalogSettled, setCatalogSettled] = useState(false);
+  if (!catalogSettled && (economicMode || catalogFailed)) setCatalogSettled(true);
   // Only arriving or returning to the tab is a visit; the catalog's 60 s
   // refetch must not start a session in a tab left idle.
   // economicMode too: a fresh tab learns the authority only from a loaded catalog.
