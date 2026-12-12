@@ -3,8 +3,35 @@
  * Handles CRUD operations for watchlists and items.
  */
 import apiClient from './client';
+import {
+  failureReason,
+  recordThemeEvent,
+  startThemeAction,
+} from '../features/themes/measurement/themeSession';
 
 const BASE_PATH = '/v1/user-watchlists';
+
+/**
+ * Posts an addition and records each item the server created (it rejects or
+ * skips symbols already listed) as a theme measurement outcome, attributed to
+ * the selection when the request started.
+ */
+async function postAddition(path, body) {
+  const attribute = startThemeAction();
+  let response;
+  try {
+    response = await apiClient.post(path, body);
+  } catch (error) {
+    if (attribute) {
+      recordThemeEvent('action_failed', 'watchlist', { ...attribute([]), reason: failureReason(error) });
+    }
+    throw error;
+  }
+  for (const item of attribute ? [response.data].flat() : []) {
+    recordThemeEvent('watchlist_added', 'watchlist', attribute([item.symbol]));
+  }
+  return response.data;
+}
 
 // ================= Watchlists =================
 
@@ -110,13 +137,10 @@ export const getWatchlistStewardship = async (watchlistId, profile, asOfDate) =>
  * @param {Object} itemData - Item data { symbol, display_name?, notes? }
  * @returns {Promise<Object>} Created item
  */
-export const addItem = async (watchlistId, itemData) => {
-  const response = await apiClient.post(
-    `${BASE_PATH}/${watchlistId}/items`,
-    itemData
-  );
-  return response.data;
-};
+export const addItem = (watchlistId, itemData) => postAddition(
+  `${BASE_PATH}/${watchlistId}/items`,
+  itemData,
+);
 
 /**
  * Add multiple stocks to a watchlist at once.
@@ -124,13 +148,10 @@ export const addItem = async (watchlistId, itemData) => {
  * @param {string[]} symbols - Array of stock symbols
  * @returns {Promise<Object[]>} Array of created items
  */
-export const bulkAddItems = async (watchlistId, symbols) => {
-  const response = await apiClient.post(
-    `${BASE_PATH}/${watchlistId}/items/bulk`,
-    { symbols }
-  );
-  return response.data;
-};
+export const bulkAddItems = (watchlistId, symbols) => postAddition(
+  `${BASE_PATH}/${watchlistId}/items/bulk`,
+  { symbols },
+);
 
 /**
  * Import pasted text or CSV content into a watchlist.

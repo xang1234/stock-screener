@@ -1,11 +1,18 @@
+import { StrictMode } from 'react';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
 
 import ScanPage from './ScanPage';
 import { DEFAULT_SCAN_DEFAULTS } from '../constants/scanDefaults';
 import * as scanApi from '../api/scans';
 import * as watchlistApi from '../api/userWatchlists';
+import { postThemeEvents } from '../api/telemetry';
+import {
+  recordThemeEvent,
+  selectTheme,
+  themeMeasurementClient,
+} from '../features/themes/measurement/themeSession';
 import { renderWithProviders } from '../test/renderWithProviders';
 
 const runtimeState = {
@@ -81,6 +88,25 @@ vi.mock('../api/scans', () => ({
   cancelScan: vi.fn(),
   getFilterOptions: vi.fn(),
   refreshScanCache: vi.fn(),
+}));
+
+vi.mock('../api/telemetry', () => ({
+  postThemeEvents: vi.fn(async () => ({ status: 'stored' })),
+}));
+
+// jsdom has no layout, so the real virtualizer renders no result rows.
+vi.mock('@tanstack/react-virtual', () => ({
+  useVirtualizer: ({ count }) => ({
+    getVirtualItems: () => Array.from({ length: count }, (_, index) => ({
+      index, start: index * 32, end: (index + 1) * 32, size: 32, key: index,
+    })),
+    getTotalSize: () => count * 32,
+    measure: () => {},
+  }),
+}));
+
+vi.mock('../components/Scan/ChartViewerModalLazy', () => ({
+  default: ({ open, initialSymbol }) => (open ? <div>Chart {initialSymbol}</div> : null),
 }));
 
 vi.mock('../api/userWatchlists', async (importOriginal) => ({
@@ -1727,5 +1753,165 @@ describe('ScanPage', () => {
       expect(screen.getByText(/Results:\s*1 stocks/i)).toBeInTheDocument();
       expect(scanApi.queryScanResults).not.toHaveBeenCalledWith('scan-new', expect.anything(), expect.anything());
     });
+  });
+});
+
+describe('ScanPage theme measurement', () => {
+  const GEN = '30000000-0000-4000-8000-000000000001';
+  const MEMORY = '20000000-0000-4000-8000-000000000001';
+  const RUNTIME = {
+    enabled: true,
+    workspace_stage: 'control',
+    schema_version: 1,
+    environment: 'production',
+    release: '147c2705',
+    device_keys_allowed: false,
+    experiment_salt: null,
+  };
+  const page = (...symbols) => ({
+    total: symbols.length,
+    results: symbols.map((symbol) => ({
+      symbol, company_name: `${symbol} Inc`, composite_score: 90, current_price: 10, stage: 2,
+    })),
+  });
+  const scanEvents = () => postThemeEvents.mock.calls.flatMap(([batch]) => batch)
+    .filter((event) => event.event !== 'entry');
+  const names = () => scanEvents().map((event) => event.event);
+  const pause = () => act(async () => { await new Promise((resolve) => { setTimeout(resolve, 50); }); });
+
+  beforeEach(async () => {
+    sessionStorage.clear();
+    runtimeState.runtimeReady = true;
+    runtimeState.features = { themes: true };
+    runtimeState.supportedMarkets = ['US', 'HK'];
+    runtimeState.capabilities = { theme_measurement: RUNTIME };
+    // The tab entered the economic overview and opened AI Memory.
+    themeMeasurementClient({
+      runtime: RUNTIME, supportedMarkets: ['US', 'HK'], themesEnabled: true, economicAuthority: true,
+    });
+    recordThemeEvent('entry', 'overview');
+    await themeMeasurementClient().flush();
+    selectTheme({
+      economic_theme_id: MEMORY,
+      constituents: ['MU', 'NVDA', '0700.HK'].map((canonical_symbol) => ({ canonical_symbol })),
+    }, GEN);
+    postThemeEvents.mockClear();
+  });
+
+  afterEach(() => {
+    delete runtimeState.capabilities;
+    delete runtimeState.supportedMarkets;
+  });
+
+  it('converts a member-only custom scan once, when its completed results are viewed', async () => {
+    window.history.replaceState(null, '', '/scan?symbols=MU%2CNVDA');
+    scanApi.createScan.mockResolvedValueOnce({ scan_id: 'scan-member', status: 'queued' });
+    scanApi.getScanStatus.mockResolvedValue({ status: 'completed' });
+    scanApi.queryScanResults.mockResolvedValue(page('MU', 'NVDA'));
+
+    renderWithProviders(<StrictMode><ScanPage /></StrictMode>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Scan' }));
+    await screen.findByText(/Results:\s*2 stocks/i, {}, { timeout: 15000 });
+    await pause();
+
+    expect(names()).toEqual(['scan_submitted', 'scan_completed', 'results_viewed']);
+    expect(scanEvents()[0]).toMatchObject({
+      surface: 'scan', theme_id: MEMORY, generation_id: GEN, reason: 'member', eligible_count: 2,
+    });
+    expect(new Set(scanEvents().map((event) => event.correlation_id)).size).toBe(1);
+  });
+
+  it('marks a scan with any non-member as non-member', async () => {
+    window.history.replaceState(null, '', '/scan?symbols=MU%2CAAPL');
+    scanApi.createScan.mockResolvedValueOnce({ scan_id: 'scan-mixed', status: 'queued' });
+
+    renderWithProviders(<ScanPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Scan' }));
+    await waitFor(() => expect(names()).toContain('scan_submitted'));
+    expect(scanEvents()[0]).toMatchObject({ theme_id: MEMORY, reason: 'non_member' });
+  });
+
+  it('never counts an automatically loaded scan, and records explicit chart opens', async () => {
+    scanApi.getScanBootstrap.mockResolvedValue({
+      is_stale: false,
+      payload: {
+        selected_scan: { scan_id: 'scan-auto', status: 'completed' },
+        selected_scan_status: { status: 'completed' },
+        filter_options: { ibd_industries: [], gics_sectors: [], ratings: [] },
+        results_page: { scan_id: 'scan-auto', ...page('MU', 'AAPL') },
+      },
+    });
+
+    renderWithProviders(<ScanPage />);
+    await screen.findByText(/Results:\s*2 stocks/i, {}, { timeout: 15000 });
+    await pause();
+    expect(postThemeEvents).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText('MU'));
+    fireEvent.click(screen.getByText('AAPL'));
+    await waitFor(() => expect(scanEvents()).toHaveLength(2));
+    expect(scanEvents().map(({ event, surface, theme_id, reason }) => [event, surface, theme_id, reason]))
+      .toEqual([
+        ['company_open', 'stock', MEMORY, 'member'],
+        ['company_open', 'stock', MEMORY, 'non_member'],
+      ]);
+  });
+
+  it('never completes an abandoned scan, even when it is reloaded from history', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, '', '/scan?symbols=MU');
+    let status = 'running';
+    scanApi.getScanStatus.mockImplementation(async () => ({ status }));
+    scanApi.createScan.mockResolvedValueOnce({ scan_id: 'scan-member', status: 'running' });
+    scanApi.getScans.mockResolvedValue({
+      scans: [{
+        scan_id: 'scan-member', status: 'completed', created_at: '2026-04-09T00:00:00Z',
+        universe_def: { type: 'custom', symbols: ['MU'] },
+      }],
+    });
+    scanApi.queryScanResults.mockResolvedValue(page('MU'));
+
+    renderWithProviders(<ScanPage />);
+    await user.click(await screen.findByRole('button', { name: 'Scan' }));
+    await waitFor(() => expect(scanApi.getScanStatus).toHaveBeenCalledWith('scan-member'));
+    await user.click(screen.getByRole('combobox', { name: 'Previous Scans' }));
+    await user.click(await screen.findByRole('option', { name: 'New Scan' }));
+
+    status = 'completed';
+    await user.click(screen.getByRole('combobox', { name: 'Previous Scans' }));
+    const [, scanOption] = await screen.findAllByRole('option');
+    await user.click(scanOption);
+    await screen.findByText(/Results:\s*1 stocks/i, {}, { timeout: 15000 });
+    await pause();
+
+    expect(names()).toEqual(['scan_submitted']);
+  });
+
+  it('records a rejected submission against its correlation', async () => {
+    window.history.replaceState(null, '', '/scan?symbols=MU');
+    scanApi.createScan.mockRejectedValueOnce({
+      response: { status: 409, data: { detail: { code: 'market_data_stale', message: 'Stale.' } } },
+    });
+
+    renderWithProviders(<ScanPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Scan' }));
+    await waitFor(() => expect(names()).toEqual(['scan_submitted', 'action_failed']));
+    const [submitted, failed] = scanEvents();
+    expect(failed).toMatchObject({ surface: 'scan', reason: 'rejected', correlation_id: submitted.correlation_id });
+  });
+
+  it('sends nothing when measurement is off', async () => {
+    runtimeState.capabilities = { theme_measurement: { ...RUNTIME, enabled: false } };
+    window.history.replaceState(null, '', '/scan?symbols=MU');
+    scanApi.createScan.mockResolvedValueOnce({ scan_id: 'scan-member', status: 'completed' });
+    scanApi.queryScanResults.mockResolvedValue(page('MU'));
+
+    renderWithProviders(<ScanPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Scan' }));
+    await screen.findByText(/Results:\s*1 stocks/i, {}, { timeout: 15000 });
+    fireEvent.click(screen.getByText('MU'));
+    expect(await screen.findByText('Chart MU')).toBeInTheDocument();
+    await pause();
+    expect(postThemeEvents).not.toHaveBeenCalled();
   });
 });

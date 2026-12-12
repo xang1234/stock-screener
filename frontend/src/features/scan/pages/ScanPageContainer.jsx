@@ -57,6 +57,13 @@ import {
   resolveUniverseScopeValue,
 } from '../runtimeUniverseSelections';
 import { PageSkeleton } from '../../../components/common/LoadingSkeletons';
+import {
+  failureReason,
+  recordThemeEvent,
+  startThemeAction,
+  useDocumentVisible,
+  useThemeMeasurement,
+} from '../../themes/measurement/themeSession';
 import { getErrorMessage } from '../../../utils/errorMessage';
 
 const INITIAL_UNIVERSE_SELECTION = parseLegacyUniverseDefault(DEFAULT_SCAN_DEFAULTS.universe);
@@ -200,6 +207,11 @@ function ScanPage() {
   const [chartModalOpen, setChartModalOpen] = useState(false);
   const [selectedSymbol, setSelectedSymbol] = useState(null);
   const [showFilters, setShowFilters] = useState(false);
+  useThemeMeasurement();
+  const pageVisible = useDocumentVisible();
+  // The submitted scan whose completion and viewed results measurement waits
+  // for: { action, scanId, completed }. Picking another scan abandons it.
+  const measuredScanRef = useRef(null);
 
   const initialQueriesEnabled = runtimeReady && initialBootstrapSettled;
   const runtimeActivityQuery = useRuntimeActivity({ enabled: runtimeReady });
@@ -677,9 +689,31 @@ function ScanPage() {
     if (!scanRequest) {
       return;
     }
+    const { symbols = [] } = scanRequest.universe_def;
+    const action = startThemeAction()?.(symbols);
+    if (action) {
+      recordThemeEvent('scan_submitted', 'scan', { ...action, eligibleCount: symbols.length || null });
+    }
+    const measured = action && { action, scanId: null, completed: false };
+    measuredScanRef.current = measured;
     startScanRequest({
       ...scanRequest,
       ...(dataMode ? { data_mode: dataMode } : {}),
+    }, {
+      onSuccess: (data) => {
+        if (!measured || measuredScanRef.current !== measured) return;
+        // A response that arrived after the user moved on leaves the scan unseen.
+        if (currentScanIdRef.current === data.scan_id) {
+          measured.scanId = data.scan_id;
+        } else {
+          measuredScanRef.current = null;
+        }
+      },
+      onError: (error) => {
+        if (!measured) return;
+        recordThemeEvent('action_failed', 'scan', { ...action, reason: failureReason(error) });
+        if (measuredScanRef.current === measured) measuredScanRef.current = null;
+      },
     });
   }, [refreshConflict, scanRequest, startScanRequest]);
   const handleStartScan = useCallback(() => submitScan(null), [submitScan]);
@@ -748,6 +782,23 @@ function ScanPage() {
     }
   };
 
+  useEffect(() => {
+    const measured = measuredScanRef.current;
+    if (!measured?.scanId) return;
+    if (measured.scanId !== currentScanId) {
+      measuredScanRef.current = null;
+      return;
+    }
+    if (!measured.completed && scanStatus === 'completed') {
+      measured.completed = true;
+      recordThemeEvent('scan_completed', 'scan', measured.action);
+    }
+    if (measured.completed && pageVisible && viewScanId === measured.scanId && displayedResultsData) {
+      recordThemeEvent('results_viewed', 'scan', measured.action);
+      measuredScanRef.current = null;
+    }
+  }, [currentScanId, displayedResultsData, pageVisible, scanStatus, viewScanId]);
+
   // The modal pages through the shown scan; close it if that scan changes
   // (e.g. previous results hand over to the finished new scan).
   useEffect(() => {
@@ -755,6 +806,8 @@ function ScanPage() {
   }, [viewScanId]);
 
   const handleOpenChart = useCallback((symbol) => {
+    const attribute = startThemeAction();
+    if (attribute) recordThemeEvent('company_open', 'stock', attribute([symbol]));
     setSelectedSymbol(symbol);
     setChartModalOpen(true);
   }, []);
