@@ -15,6 +15,7 @@ from app.services.economic_theme_read_service import (
     ReaderSnapshotUnavailable,
     ServingGenerationUnavailable,
 )
+from app.services.theme_research import read_theme_research
 
 router = APIRouter()
 
@@ -34,6 +35,7 @@ def list_economic_themes(
     db: Annotated[Session, Depends(get_db)],
     generation_id: Annotated[UUID | None, Query()] = None,
     interpretation_set_id: Annotated[UUID | None, Query()] = None,
+    research: Annotated[bool, Query()] = False,
 ):
     if interpretation_set_id is not None:
         raise HTTPException(
@@ -41,6 +43,8 @@ def list_economic_themes(
             detail={"code": "generation_id_required_for_product_read"},
         )
     try:
+        if research:
+            return read_theme_research(db, generation_id).list_view()
         return EconomicThemeReader(db).read_catalog(generation_id)
     except EconomicThemeReadError as exc:
         raise _read_error(exc) from exc
@@ -51,7 +55,20 @@ def get_economic_theme(
     economic_theme_id: UUID,
     db: Annotated[Session, Depends(get_db)],
     generation_id: Annotated[UUID | None, Query()] = None,
+    research: Annotated[bool, Query()] = False,
 ):
+    if research:
+        try:
+            view = read_theme_research(db, generation_id).detail_view(
+                str(economic_theme_id)
+            )
+        except EconomicThemeReadError as exc:
+            raise _read_error(exc) from exc
+        if view is None:
+            raise HTTPException(
+                status_code=404, detail={"code": "economic_theme_not_found"}
+            )
+        return view
     try:
         payload = EconomicThemeReader(db).read_catalog(generation_id)
         # A merged theme's detail is its target's.

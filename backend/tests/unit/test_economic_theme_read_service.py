@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
@@ -128,6 +129,22 @@ def test_explicit_read_rejects_generation_without_publication(db_session, final_
 
     with pytest.raises(GenerationNotFound, match="generation_not_published"):
         EconomicThemeReader(db_session).read_catalog(generation.id)
+
+
+def test_a_caller_changing_its_catalog_leaves_later_reads_intact(db_session):
+    seeded = seed_generation(db_session)
+    # The session holds the sealed entries, as code that walked the bundle does.
+    held = list(seeded["bundle"].entries)
+    stored = [deepcopy(row.payload) for row in held]
+    first = EconomicThemeReader(db_session).read_catalog(seeded["generation"].id)
+    published = deepcopy(first)
+
+    first["themes"][0]["display_name"] = "Changed by a caller"
+    first["themes"].append({"economic_theme_id": str(uuid4())})
+
+    again = EconomicThemeReader(db_session).read_catalog(seeded["generation"].id)
+    assert again == published
+    assert [row.payload for row in held] == stored
 
 
 def test_stock_theme_summaries_use_generation_constituents(db_session):
