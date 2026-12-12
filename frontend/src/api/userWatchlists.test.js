@@ -79,6 +79,21 @@ describe('watchlist additions', () => {
     ]);
   });
 
+  it('keeps a member addition from a bulk add larger than the event queue', async () => {
+    measure();
+    const created = ['MU', ...Array.from({ length: 250 }, (_, index) => `X${index}`)]
+      .map((symbol) => ({ symbol }));
+    apiClient.post.mockResolvedValue({ data: created });
+
+    await bulkAddItems(7, created.map(({ symbol }) => symbol));
+    await settle();
+
+    expect(sent().map(({ event, reason }) => [event, reason])).toEqual([
+      ['watchlist_added', 'member'],
+      ['watchlist_added', 'non_member'],
+    ]);
+  });
+
   it('sends nothing without a measurement session', async () => {
     apiClient.post.mockResolvedValue({ data: [{ symbol: 'MU' }] });
 

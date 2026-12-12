@@ -134,17 +134,16 @@ function ThemesPage() {
   const catalogSettled = economicMode || catalogFailed;
   // Only arriving or returning to the tab is a visit; the catalog's 60 s
   // refetch must not start a session in a tab left idle.
+  // economicMode too: a fresh tab learns the authority only from a loaded catalog.
   useEffect(() => {
     if (pageVisible && catalogSettled) recordThemeEvent('entry', 'overview'); // a live session ignores it
-  }, [catalogSettled, pageVisible]);
+  }, [catalogSettled, economicMode, pageVisible]);
   useEffect(() => {
     if (!pageVisible || !catalogSettled || catalogOutcomeSentRef.current) return;
-    catalogOutcomeSentRef.current = true;
-    if (economicMode) {
-      recordThemeEvent('catalog_ready', 'overview', { generationId, eligibleCount: themeCount });
-    } else {
-      recordThemeEvent('catalog_error', 'overview');
-    }
+    // Spent only once recorded, so a load that recovers still reports ready.
+    catalogOutcomeSentRef.current = economicMode
+      ? recordThemeEvent('catalog_ready', 'overview', { generationId, eligibleCount: themeCount })
+      : recordThemeEvent('catalog_error', 'overview');
   }, [catalogSettled, economicMode, generationId, pageVisible, themeCount]);
   const openEconomicTheme = (theme) => {
     // A click after the session lapsed starts a new one.

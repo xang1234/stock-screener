@@ -212,7 +212,10 @@ function ScanPage() {
   // The submitted scan whose completion and viewed results measurement waits
   // for: { action, eligibleCount, scanId, completed }. Picking another scan
   // abandons it.
+  // The scan whose receipts are measured, and the submission awaiting its
+  // create; a rejected submission never touches the scan already measured.
   const measuredScanRef = useRef(null);
+  const pendingScanRef = useRef(null);
 
   const initialQueriesEnabled = runtimeReady && initialBootstrapSettled;
   const runtimeActivityQuery = useRuntimeActivity({ enabled: runtimeReady });
@@ -525,7 +528,7 @@ function ScanPage() {
     onMutate: () => ({
       selection: scanSelectionRef.current,
       market: globalMarketRef.current,
-      measured: measuredScanRef.current,
+      measured: pendingScanRef.current,
     }),
     onSuccess: (data, _variables, context) => {
       rememberScanSource(data.scan_id, data.published_source);
@@ -536,13 +539,14 @@ function ScanPage() {
         // The user picked another scan or market while this was in flight.
         setLateCreatedScanId(data.scan_id);
         refetchScans();
-        if (measuredScanRef.current === context?.measured) measuredScanRef.current = null;
         return;
       }
+      // Only a create that selects its scan replaces the measured one.
       if (context?.measured) {
         context.measured.scanId = data.scan_id;
         context.measured.replacedScanId = currentScanIdRef.current;
       }
+      measuredScanRef.current = context?.measured ?? null;
       autoLoadedMarketRef.current = globalMarketRef.current;
       // Set now so a late response for the previous scan is recognised.
       currentScanIdRef.current = data.scan_id;
@@ -551,9 +555,6 @@ function ScanPage() {
       setScanStatus(data.status);
       requestPage(1);
       refetchScans();
-    },
-    onError: (_error, _variables, context) => {
-      if (measuredScanRef.current === context?.measured) measuredScanRef.current = null;
     },
     // Sent once the request settles, so measurement never competes with it.
     onSettled: (_data, error, _variables, context) => {
@@ -714,7 +715,7 @@ function ScanPage() {
     // Attributed now; the mutation records it when the request settles.
     const { symbols = [] } = scanRequest.universe_def;
     const action = startThemeAction()?.(symbols);
-    measuredScanRef.current = action && {
+    pendingScanRef.current = action && {
       action,
       eligibleCount: symbols.length || null,
       scanId: null,
@@ -805,11 +806,17 @@ function ScanPage() {
       measured.completed = true;
       recordThemeEvent('scan_completed', 'scan', measured.action);
     }
-    if (measured.completed && pageVisible && viewScanId === measured.scanId && displayedResultsData) {
+    if (
+      measured.completed && pageVisible && viewScanId === measured.scanId && displayedResultsData
+      && !resultsLoading && !opportunityStateCleanupPending
+    ) {
       recordThemeEvent('results_viewed', 'scan', measured.action);
       measuredScanRef.current = null;
     }
-  }, [currentScanId, displayedResultsData, pageVisible, scanStatus, viewScanId]);
+  }, [
+    currentScanId, displayedResultsData, opportunityStateCleanupPending, pageVisible,
+    resultsLoading, scanStatus, viewScanId,
+  ]);
 
   // The modal pages through the shown scan; close it if that scan changes
   // (e.g. previous results hand over to the finished new scan).

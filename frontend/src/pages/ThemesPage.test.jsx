@@ -468,6 +468,41 @@ describe('ThemesPage measurement', () => {
     vi.useRealTimers();
   });
 
+  it('records the catalog once it recovers from a failed first load in a fresh tab', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    economicApi.getEconomicThemes
+      .mockRejectedValueOnce(new Error('down'))
+      .mockResolvedValue(catalog(GEN_1, ['MU']));
+    const { unmount } = renderPage();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(postThemeEvents).not.toHaveBeenCalled();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
+
+    await waitFor(() => expect(sentNames()).toEqual(['entry', 'catalog_ready']));
+    unmount();
+    vi.useRealTimers();
+  });
+
+  it('does not count failed polls of a catalog that never loaded as visits', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    economicApi.getEconomicThemes.mockResolvedValueOnce(catalog(GEN_1, ['MU']));
+    const first = renderPage();
+    await screen.findByText('AI Memory');
+    await waitFor(() => expect(sentNames()).toEqual(['entry', 'catalog_ready']));
+    first.unmount();
+
+    // A later mount whose catalog never loads, left idle past the session.
+    economicApi.getEconomicThemes.mockRejectedValue(new Error('down'));
+    const { unmount } = renderPage();
+    await waitFor(() => expect(sentNames()).toEqual(['entry', 'catalog_ready', 'catalog_error']));
+    await act(async () => { await vi.advanceTimersByTimeAsync(40 * 60_000); });
+
+    expect(sentNames()).toEqual(['entry', 'catalog_ready', 'catalog_error']);
+    unmount();
+    vi.useRealTimers();
+  });
+
   it('records a failed catalog load in a tab that saw economic authority', async () => {
     economicApi.getEconomicThemes.mockResolvedValueOnce(catalog(GEN_1, ['MU']));
     const first = renderPage();

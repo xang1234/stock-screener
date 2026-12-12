@@ -95,12 +95,16 @@ function touchSelection(now) {
   if (selection) write(SELECTION_KEY, { ...selection, activeAt: now });
 }
 
-/** Records an event; any event but an entry keeps the selection alive. */
+/**
+ * Records an event; any event but an entry keeps the selection alive. False
+ * when measurement is off, so a caller can retry once it is on.
+ */
 export function recordThemeEvent(event, surface, fields = {}) {
   const measurement = enabledClient();
-  if (!measurement) return;
+  if (!measurement) return false;
   measurement.record(event, surface, fields);
   if (event !== 'entry') touchSelection(Date.now());
+  return true;
 }
 
 /** Pins an explicit theme selection to its members at `generationId`. */

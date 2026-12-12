@@ -1916,6 +1916,33 @@ describe('ScanPage theme measurement', () => {
     expect(failed).toMatchObject({ surface: 'scan', reason: 'rejected', correlation_id: submitted.correlation_id });
   });
 
+  it('keeps a queued scan measured when a second submission is rejected', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, '', '/scan?symbols=MU');
+    let status = 'queued';
+    scanApi.getScanStatus.mockImplementation(async () => ({ status }));
+    scanApi.createScan
+      .mockResolvedValueOnce({ scan_id: 'scan-member', status: 'queued' })
+      .mockRejectedValueOnce({
+        response: { status: 409, data: { detail: { code: 'scan_already_active', message: 'Busy.' } } },
+      });
+    scanApi.queryScanResults.mockResolvedValue(page('MU'));
+
+    renderWithProviders(<ScanPage />);
+    await user.click(await screen.findByRole('button', { name: 'Scan' }));
+    await waitFor(() => expect(scanApi.getScanStatus).toHaveBeenCalledWith('scan-member'));
+    await user.click(screen.getByRole('button', { name: 'Scan' }));
+    await waitFor(() => expect(names()).toEqual(['scan_submitted', 'scan_submitted', 'action_failed']));
+    status = 'completed';
+    await screen.findByText(/Results:\s*1 stocks/i, {}, { timeout: 15000 });
+
+    await waitFor(() => expect(names()).toEqual([
+      'scan_submitted', 'scan_submitted', 'action_failed', 'scan_completed', 'results_viewed',
+    ]));
+    const [first, , , completed] = scanEvents();
+    expect(completed.correlation_id).toBe(first.correlation_id);
+  });
+
   it('sends nothing when measurement is off', async () => {
     runtimeState.capabilities = { theme_measurement: { ...RUNTIME, enabled: false } };
     window.history.replaceState(null, '', '/scan?symbols=MU');

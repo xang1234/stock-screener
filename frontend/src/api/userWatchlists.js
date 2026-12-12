@@ -12,9 +12,9 @@ import {
 const BASE_PATH = '/v1/user-watchlists';
 
 /**
- * Posts an addition and records each item the server created (it rejects or
- * skips symbols already listed) as a theme measurement outcome, attributed to
- * the selection when the request started.
+ * Posts an addition and records the items the server created (it rejects or
+ * skips symbols already listed) as theme measurement outcomes, at most one per
+ * member/non-member, attributed to the selection when the request started.
  */
 async function postAddition(path, body) {
   const attribute = startThemeAction();
@@ -27,8 +27,14 @@ async function postAddition(path, body) {
     }
     throw error;
   }
+  // One event per outcome, not per item: a bulk add of up to 2000 symbols
+  // would overflow the client's bounded queue and drop the member rows.
+  const recorded = new Set();
   for (const item of attribute ? [response.data].flat() : []) {
-    recordThemeEvent('watchlist_added', 'watchlist', attribute([item.symbol]));
+    const fields = attribute([item.symbol]);
+    if (recorded.has(fields.reason)) continue;
+    recorded.add(fields.reason);
+    recordThemeEvent('watchlist_added', 'watchlist', fields);
   }
   return response.data;
 }
