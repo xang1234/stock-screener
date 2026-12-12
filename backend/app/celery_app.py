@@ -568,6 +568,7 @@ for _economic_taxonomy_task in (
     'app.tasks.economic_taxonomy_tasks.backfill_legacy_developments',
     'app.tasks.economic_taxonomy_tasks.apply_economic_theme_lifecycle',
     'app.tasks.economic_taxonomy_tasks.calculate_economic_theme_metrics',
+    'app.tasks.economic_taxonomy_tasks.capture_economic_theme_history',
 ):
     celery_app.conf.task_routes[_economic_taxonomy_task] = {'queue': 'celery'}
 
@@ -942,6 +943,14 @@ def _build_cache_warmup_beat_schedule(enabled_markets: list[str]) -> dict:
             'task': 'app.tasks.economic_taxonomy_tasks.calculate_economic_theme_metrics',
             'schedule': crontab(minute=25, hour='2,8,14,20'),
             'options': {'queue': 'celery'},
+        },
+        # The refresh job captures what it publishes; this catches admin
+        # publishes and rollbacks, and anything a failed capture left behind.
+        'economic-theme-history-capture': {
+            'task': 'app.tasks.economic_taxonomy_tasks.capture_economic_theme_history',
+            'schedule': crontab(minute='*/15'),
+            'options': {'queue': 'celery', 'expires': 895},
+            'kwargs': {'limit': 50},
         },
 
         # Closes scheduled-task runs killed by a hard time limit or a lost

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 import importlib.util
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -518,6 +519,9 @@ def test_prune_script_vacuums_only_pruned_tables(monkeypatch, orphans_only):
 
     monkeypatch.setattr(script, "SessionLocal", FakeSession)
     monkeypatch.setattr(
+        script, "catch_up", lambda *_a, **_k: {"captured": 0, "unavailable": [], "remaining": 0}
+    )
+    monkeypatch.setattr(
         script,
         "prune_economic_storage",
         lambda *_a, **_k: EconomicGcReport(
@@ -536,6 +540,135 @@ def test_prune_script_vacuums_only_pruned_tables(monkeypatch, orphans_only):
     assert script.main(argv) == 0
     expected = script.ORPHAN_VACUUM_TABLES if orphans_only else script.VACUUM_TABLES
     assert tuple(vacuumed) == expected
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (["--apply"], ["catch_up", "catch_up", "prune"]),
+        ([], ["prune"]),
+        (["--apply", "--orphans-only"], ["prune"]),
+    ],
+)
+def test_prune_script_captures_history_before_deleting_generations(
+    monkeypatch, argv, expected
+):
+    # A generation pruned before capture loses its history for good.
+    script = _prune_script()
+    calls = []
+    captured = iter([3, 0])
+
+    class FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def commit(self):
+            pass
+
+    def fake_catch_up(*_a, **_k):
+        calls.append("catch_up")
+        return {"captured": next(captured), "unavailable": [], "remaining": 0}
+
+    def fake_prune(*_a, **_k):
+        calls.append("prune")
+        return EconomicGcReport(dry_run=False, deleted={}, detached_parent_links=0)
+
+    monkeypatch.setattr(script, "SessionLocal", FakeSession)
+    monkeypatch.setattr(script, "catch_up", fake_catch_up)
+    monkeypatch.setattr(script, "prune_economic_storage", fake_prune)
+
+    assert script.main(argv) == 0
+    assert calls == expected
+
+
+def test_prune_script_refuses_to_prune_past_a_failed_capture(monkeypatch, capsys):
+    # A transient failure is not an unverifiable bundle: that history is
+    # still recoverable, so pruning its generation would lose it.
+    script = _prune_script()
+    passes = iter([
+        {"captured": 4, "unavailable": [], "remaining": 1},
+        {
+            "captured": 0,
+            "unavailable": [{"generation_id": "g", "reason": "capture_failed:OperationalError"}],
+            "remaining": 1,
+        },
+    ])
+    monkeypatch.setattr(script, "catch_up", lambda *_a, **_k: next(passes))
+    monkeypatch.setattr(
+        script, "prune_economic_storage", lambda *_a, **_k: pytest.fail("pruned")
+    )
+
+    assert script.main(["--apply"]) == 1
+    assert "capture_failed" in capsys.readouterr().err
+
+
+def test_prune_script_reports_every_catch_up_pass(monkeypatch, capsys):
+    script = _prune_script()
+    passes = iter([
+        {"captured": 4, "unavailable": [], "remaining": 0},
+        {"captured": 0, "unavailable": [], "remaining": 0},
+    ])
+
+    class FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def commit(self):
+            pass
+
+    monkeypatch.setattr(script, "SessionLocal", FakeSession)
+    monkeypatch.setattr(script, "catch_up", lambda *_a, **_k: next(passes))
+    monkeypatch.setattr(
+        script,
+        "prune_economic_storage",
+        lambda *_a, **_k: EconomicGcReport(dry_run=False, deleted={}, detached_parent_links=0),
+    )
+
+    assert script.main(["--apply"]) == 0
+    assert json.loads(capsys.readouterr().out)["history"]["captured"] == 4
+
+
+def test_prune_script_keeps_catching_up_after_a_concurrent_capture(monkeypatch, capsys):
+    # Another catch-up took the first batch; ten generations remain behind it.
+    script = _prune_script()
+    calls = []
+    passes = iter([
+        {"captured": 0, "already_captured": 500, "unavailable": [], "remaining": 10},
+        {"captured": 10, "already_captured": 0, "unavailable": [], "remaining": 0},
+        {"captured": 0, "already_captured": 0, "unavailable": [], "remaining": 0},
+    ])
+
+    class FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def commit(self):
+            pass
+
+    def fake_catch_up(*_a, **_k):
+        calls.append("catch_up")
+        return next(passes)
+
+    def fake_prune(*_a, **_k):
+        calls.append("prune")
+        return EconomicGcReport(dry_run=False, deleted={}, detached_parent_links=0)
+
+    monkeypatch.setattr(script, "SessionLocal", FakeSession)
+    monkeypatch.setattr(script, "catch_up", fake_catch_up)
+    monkeypatch.setattr(script, "prune_economic_storage", fake_prune)
+
+    assert script.main(["--apply"]) == 0
+    assert calls == ["catch_up", "catch_up", "catch_up", "prune"]
+    assert json.loads(capsys.readouterr().out)["history"]["captured"] == 10
 
 
 def test_orm_deletes_stay_rejected_after_gc(history):

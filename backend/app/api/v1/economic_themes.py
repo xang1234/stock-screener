@@ -1,5 +1,6 @@
 """Generation-scoped Economic Theme product reads."""
 
+from datetime import datetime, timezone
 from typing import Annotated
 from uuid import UUID
 
@@ -15,7 +16,15 @@ from app.services.economic_theme_read_service import (
     ReaderSnapshotUnavailable,
     ServingGenerationUnavailable,
 )
+from app.services.theme_history import (
+    DEFAULT_DAYS,
+    MAX_DAYS,
+    ThemeHistoryNotFound,
+    ThemeHistoryWindowTooLarge,
+    read_history,
+)
 from app.services.theme_research import read_theme_research
+from app.utils.datetime_utils import as_aware_utc
 
 router = APIRouter()
 
@@ -94,3 +103,29 @@ def get_economic_theme(
         ],
         "theme": selected,
     }
+
+
+@router.get("/{economic_theme_id}/history")
+def get_economic_theme_history(
+    economic_theme_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    as_of: Annotated[datetime | None, Query()] = None,
+    days: Annotated[int, Query(ge=1, le=MAX_DAYS)] = DEFAULT_DAYS,
+):
+    now = datetime.now(timezone.utc)
+    try:
+        as_of = as_aware_utc(as_of) if as_of is not None else now
+    except OverflowError:  # an offset pushed it past year 1 or 9999
+        if as_of.year == 1:
+            raise HTTPException(
+                status_code=404, detail={"code": "economic_theme_history_not_found"}
+            ) from None
+        raise HTTPException(status_code=422, detail={"code": "as_of_in_future"}) from None
+    if as_of > now:
+        raise HTTPException(status_code=422, detail={"code": "as_of_in_future"})
+    try:
+        return read_history(db, economic_theme_id, as_of=as_of, days=days)
+    except ThemeHistoryNotFound as exc:
+        raise HTTPException(status_code=404, detail={"code": str(exc)}) from exc
+    except ThemeHistoryWindowTooLarge as exc:
+        raise HTTPException(status_code=422, detail={"code": str(exc)}) from exc

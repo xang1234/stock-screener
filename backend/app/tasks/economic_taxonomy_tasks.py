@@ -68,6 +68,7 @@ from app.services.economic_taxonomy_runtime import EconomicTaxonomyRuntimeServic
 from app.services.economic_theme_lifecycle_service import EconomicThemeLifecycleService
 from app.services.economic_theme_metrics_service import EconomicThemeMetricsService
 from app.services.economic_theme_resolution import InvalidResolution
+from app.services.theme_history import capture_generation, catch_up
 from app.utils.datetime_utils import as_aware_utc as _utc
 
 logger = logging.getLogger(__name__)
@@ -705,12 +706,24 @@ class EconomicTaxonomyTaskService:
                 len(captured.attention_revision_ids),
                 ", ".join(captured.attention_revision_ids),
             )
+        # After the publication commit, so it must not fail or retry the
+        # refresh: capture_economic_theme_history catches the generation up.
+        try:
+            history = capture_generation(
+                self.session_factory, published.id, source="publication"
+            )
+        except Exception:  # broad on purpose: anything here is catch-up's to retry
+            logger.exception(
+                "Economic theme history capture failed for generation %s", published.id
+            )
+            history = {"generation_id": str(published.id), "status": "failed"}
         return {
             "status": "published",
             "generation_id": str(published.id),
             "authority_epoch": published.authority_epoch,
             "routine_revision_ids": list(captured.routine_revision_ids),
             "attention_revision_ids": list(captured.attention_revision_ids),
+            "history": history,
         }
 
     def apply_lifecycle(
@@ -1051,6 +1064,15 @@ def deliver_taxonomy_outbox(limit: int = 100):
 )
 def refresh_economic_taxonomy_generation():
     return _service().refresh()
+
+
+@celery_app.task(
+    name="app.tasks.economic_taxonomy_tasks.capture_economic_theme_history"
+)
+def capture_economic_theme_history(limit: int = 50):
+    """Copy published generations that history lacks, oldest first."""
+
+    return catch_up(SessionLocal, limit=_bounded_limit(limit))
 
 
 @celery_app.task(
