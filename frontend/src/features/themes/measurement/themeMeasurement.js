@@ -67,7 +67,7 @@ function writeItem(storage, key, value) {
 }
 
 /**
- * Stable 50/50 split of devices per experiment salt (FNV-1a). A salted
+ * Stable 50/50 split of devices per experiment salt (FNV-1a with a final mix). A salted
  * experiment keeps a client without a device key on control; with no salt
  * every client gets the configured stage.
  */
@@ -78,7 +78,10 @@ export function assignArm(stage, salt, deviceKey) {
   for (const char of `${salt}:${deviceKey}`) {
     hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193);
   }
-  return (hash >>> 0) % 2 === 0 ? 'control' : stage;
+  // FNV's low bit alone only flips or preserves the entire previous split.
+  hash = Math.imul(hash ^ (hash >>> 16), 0x85ebca6b);
+  hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35);
+  return ((hash ^ (hash >>> 16)) & 1) === 0 ? 'control' : stage;
 }
 
 /**

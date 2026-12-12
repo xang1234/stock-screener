@@ -376,6 +376,10 @@ describe('workspace assignment', () => {
     const arms = keys.map((key) => assignArm('discovery', 'cohort-1', key));
     const treated = arms.filter((arm) => arm === 'discovery').length;
 
+    const reassigned = keys.filter((key, i) =>
+      assignArm('discovery', 'cohort-2', key) !== arms[i]).length;
+    expect(reassigned / keys.length).toBeGreaterThan(0.45);
+    expect(reassigned / keys.length).toBeLessThan(0.55);
     expect(treated / keys.length).toBeGreaterThan(0.45);
     expect(treated / keys.length).toBeLessThan(0.55);
     expect(keys.map((key) => assignArm('discovery', 'cohort-1', key))).toEqual(arms);

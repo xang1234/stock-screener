@@ -306,3 +306,15 @@ def test_frontend_allowlists_match_the_server_contract():
     assert exported("THEME_REASONS") == list(get_args(Reason))
     assert exported("WORKSPACE_STAGES") == list(get_args(WorkspaceStage))
     assert set(exported("ENTRY_SURFACES")) == ENTRY_SURFACES
+
+
+@pytest.mark.asyncio
+async def test_invalid_measurement_config_disables_collection_only(client, monkeypatch, configure):
+    configure(enabled="true", release="v2.0.0", device_keys_allowed="true")
+    runtime = await _capabilities(client, monkeypatch)
+    assert not runtime["enabled"]
+    assert not runtime["device_keys_allowed"]
+    assert runtime["workspace_stage"] == "control"
+    response = await client.post(URL, json={"events": [_event()]})
+    assert response.json()["status"] == "disabled"
+    assert _rows() == []

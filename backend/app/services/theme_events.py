@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import logging
 from collections import Counter
 from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.orm import Session
 
@@ -65,7 +66,11 @@ class ThemeMeasurementSettings(BaseSettings):
 
 @lru_cache(maxsize=1)
 def measurement_settings() -> ThemeMeasurementSettings:
-    return ThemeMeasurementSettings()
+    try:
+        return ThemeMeasurementSettings()
+    except ValidationError:
+        logging.getLogger(__name__).error("Invalid THEME_MEASUREMENT settings. Collection disabled.")
+        return ThemeMeasurementSettings.model_construct()
 
 
 def theme_measurement_runtime(*, themes_enabled: bool) -> dict[str, object]:
