@@ -1,0 +1,475 @@
+"""Point-in-time history of published Economic Theme generations.
+
+Capture copies one verified published bundle into immutable rows: one per
+generation, one per theme in it. Capture only reads a sealed bundle through
+the hash-checking reader, so a rerun, a race or a crash converges on the same
+rows, and nothing is inferred from current membership.
+
+A history read selects generations by release time (``published_at``), never by
+metric date, so a late publication stays invisible until it was published.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from itertools import pairwise
+from uuid import UUID
+
+from sqlalchemy import exists, func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.models.economic_taxonomy_runtime import (
+    ServingGeneration,
+    ServingGenerationEvent,
+)
+from app.models.theme_history import (
+    EconomicThemeHistoryGeneration as Generation,
+)
+from app.models.theme_history import (
+    EconomicThemeHistoryObservation as Observation,
+)
+from app.services.economic_theme_read_service import (
+    EconomicThemeReader,
+    EconomicThemeReadError,
+)
+from app.services.theme_research import read_theme_research
+from app.utils.datetime_utils import as_aware_utc
+
+HISTORY_CONTRACT_VERSION = "economic-theme-history-v1"
+DEFAULT_DAYS = 90
+MAX_DAYS = 366
+# ponytail: a window above this many publications is refused, not paged;
+# add a cursor if a client needs longer dense windows.
+MAX_GENERATIONS = 500
+
+
+class ThemeHistoryNotFound(LookupError):
+    pass
+
+
+class ThemeHistoryWindowTooLarge(ValueError):
+    pass
+
+
+def capture_generation(session_factory, generation_id: UUID, *, source: str) -> dict:
+    """Capture one published generation in its own transaction."""
+
+    result = {"generation_id": str(generation_id)}
+    with session_factory() as db:
+        published = db.execute(
+            select(
+                ServingGenerationEvent.created_at,
+                ServingGenerationEvent.details,
+                ServingGeneration.expected_parent_generation_id,
+            )
+            .join(
+                ServingGeneration,
+                ServingGeneration.id == ServingGenerationEvent.serving_generation_id,
+            )
+            .where(
+                ServingGenerationEvent.serving_generation_id == generation_id,
+                ServingGenerationEvent.event_type == "published",
+            )
+        ).first()
+        if published is None:
+            return {**result, "status": "unavailable", "reason": "generation_not_published"}
+        try:
+            research = read_theme_research(db, generation_id)
+        except EconomicThemeReadError as exc:
+            return {**result, "status": "unavailable", "reason": str(exc)}
+        catalog = research.catalog
+        list_view = research.list_view()
+        db.add(
+            Generation(
+                generation_id=generation_id,
+                parent_generation_id=published.expected_parent_generation_id,
+                published_at=as_aware_utc(published.created_at),
+                authority_mode=str((published.details or {}).get("mode") or "unknown"),
+                metrics_as_of=_parse(catalog.get("metrics_as_of")),
+                metrics_formula_version=catalog.get("metrics_formula_version"),
+                metrics_revision_id=UUID(catalog["metrics_revision_id"]),
+                taxonomy_version_id=UUID(catalog["taxonomy_version_id"]),
+                manifest_hash=catalog["generation_input_manifest_hash"],
+                bundle_hash=catalog["generation"]["reader_snapshot_semantic_hash"],
+                ranking_cohorts=list_view["ranking_cohorts"],
+                redirects=[
+                    {
+                        "source_theme_id": str(row["source_theme_id"]),
+                        "target_theme_id": str(row["target_theme_id"]),
+                    }
+                    for row in catalog.get("redirects", [])
+                ],
+                theme_count=len(catalog["themes"]),
+                capture_source=source,
+            )
+        )
+        try:
+            # The generation row is flushed first: observations reference it.
+            db.flush()
+            db.add_all(_observations(list_view, generation_id, catalog))
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            if db.get(Generation, generation_id) is None:
+                # The bundle itself repeats a key; nothing was written.
+                return {**result, "status": "unavailable", "reason": "history_rows_conflict"}
+            # Another worker captured it first, from the same immutable bundle.
+            return {**result, "status": "already_captured"}
+        return {**result, "status": "captured", "theme_count": len(catalog["themes"])}
+
+
+def catch_up(session_factory, *, limit: int = 50) -> dict:
+    """Capture the oldest published generations that history lacks.
+
+    One transaction per generation, so an interrupted run keeps what it
+    committed and the next run starts after it.
+    """
+
+    with session_factory() as db:
+        pending = list(db.scalars(_uncaptured_published().limit(limit)))
+    report = {"captured": 0, "already_captured": 0, "unavailable": [], "remaining": 0}
+    for generation_id in pending:
+        outcome = capture_generation(session_factory, generation_id, source="catch_up")
+        if outcome["status"] == "unavailable":
+            report["unavailable"].append(
+                {"generation_id": outcome["generation_id"], "reason": outcome["reason"]}
+            )
+        else:
+            report[outcome["status"]] += 1
+    with session_factory() as db:
+        report["remaining"] = db.scalar(
+            select(func.count()).select_from(_uncaptured_published().subquery())
+        )
+    return report
+
+
+def read_history(db: Session, theme_id: UUID, *, as_of: datetime, days: int) -> dict:
+    as_of = as_aware_utc(as_of)
+    start = as_of - timedelta(days=days)
+    in_window = list(
+        db.scalars(
+            select(Generation)
+            .where(Generation.published_at > start, Generation.published_at <= as_of)
+            .order_by(Generation.published_at, Generation.generation_id)
+            .limit(MAX_GENERATIONS + 1)
+        )
+    )
+    if len(in_window) > MAX_GENERATIONS:
+        raise ThemeHistoryWindowTooLarge("history_window_too_large")
+    anchor = db.scalars(
+        select(Generation)
+        .where(Generation.published_at <= start)
+        .order_by(Generation.published_at.desc(), Generation.generation_id.desc())
+        .limit(1)
+    ).first()
+    timeline = ([anchor] if anchor else []) + in_window
+
+    canonical, lineage = _lineage(timeline, str(theme_id))
+    rows: dict = {}
+    for row in db.scalars(
+        select(Observation).where(
+            Observation.generation_id.in_([header.generation_id for header in timeline]),
+            Observation.economic_theme_id.in_([UUID(value) for value in lineage]),
+        )
+    ):
+        rows.setdefault(row.generation_id, []).append(row)
+    if not rows and not db.scalar(
+        select(
+            exists().where(
+                Observation.economic_theme_id.in_([UUID(value) for value in lineage]),
+                Observation.generation_id == Generation.generation_id,
+                Generation.published_at <= as_of,
+            )
+        )
+    ):
+        raise ThemeHistoryNotFound("economic_theme_history_not_found")
+
+    floor = timeline[0].published_at if timeline else start
+    uncaptured = db.execute(
+        select(
+            ServingGenerationEvent.serving_generation_id,
+            ServingGenerationEvent.created_at,
+        )
+        .where(
+            ServingGenerationEvent.event_type == "published",
+            ServingGenerationEvent.created_at > floor,
+            ServingGenerationEvent.created_at <= as_of,
+            ServingGenerationEvent.serving_generation_id.not_in(
+                select(Generation.generation_id)
+            ),
+        )
+        .order_by(ServingGenerationEvent.created_at)
+    ).all()
+    parents = {header.parent_generation_id for header in timeline} - {None}
+    captured_parents = set(
+        db.scalars(select(Generation.generation_id).where(Generation.generation_id.in_(parents)))
+    )
+    known = captured_parents | {row.serving_generation_id for row in uncaptured}
+
+    points = sorted(
+        [(as_aware_utc(header.published_at), header) for header in timeline]
+        + [(as_aware_utc(row.created_at), row.serving_generation_id) for row in uncaptured],
+        key=lambda point: point[0],
+    )
+    releases = [moment for moment, _ in points]
+    generations, gaps = [], []
+    if not timeline or (anchor is None and start < releases[0]):
+        gaps.append(_gap(start, releases[0] if releases else as_of, "history_unavailable"))
+    previous = None
+    for index, (moment, point) in enumerate(points):
+        until = releases[index + 1] if index + 1 < len(points) else None
+        if not isinstance(point, Generation):
+            gaps.append(_gap(moment, until or as_of, "generation_not_captured", point))
+            continue
+        if (
+            previous is not None
+            and point.parent_generation_id is not None
+            and point.parent_generation_id != previous.generation_id
+            and point.parent_generation_id not in known
+        ):
+            gaps.append(
+                _gap(
+                    as_aware_utc(previous.published_at),
+                    moment,
+                    "parent_generation_unavailable",
+                    point.parent_generation_id,
+                )
+            )
+        observed = sorted(rows.get(point.generation_id, []), key=lambda row: str(row.economic_theme_id))
+        generations.append(
+            {
+                "generation_id": str(point.generation_id),
+                "published_at": moment.isoformat(),
+                "available_until": until.isoformat() if until else None,
+                "metrics_as_of": _iso(point.metrics_as_of),
+                "authority_mode": point.authority_mode,
+                "manifest_hash": point.manifest_hash,
+                "bundle_hash": point.bundle_hash,
+                "metrics_formula_version": point.metrics_formula_version,
+                "methodology_changed": None
+                if previous is None
+                else previous.metrics_formula_version != point.metrics_formula_version,
+                "ranking_cohorts": point.ranking_cohorts,
+                "status": "observed" if observed else "absent",
+                "observations": [_observation_view(row) for row in observed],
+            }
+        )
+        previous = point
+    return {
+        "history_contract_version": HISTORY_CONTRACT_VERSION,
+        "requested_economic_theme_id": str(theme_id),
+        "canonical_economic_theme_id": canonical,
+        "lineage_theme_ids": sorted(lineage),
+        "as_of": as_of.isoformat(),
+        "window_start": start.isoformat(),
+        "days": days,
+        "generations": generations,
+        "gaps": gaps,
+    }
+
+
+def gap_manifest(db: Session, *, verify: bool = False) -> dict:
+    """Every hole in captured history that the database can still prove.
+
+    ``verify`` re-reads each uncaptured bundle to name why it is missing.
+    """
+
+    headers = db.execute(
+        select(
+            Generation.generation_id,
+            Generation.parent_generation_id,
+            Generation.published_at,
+            Generation.metrics_formula_version,
+        ).order_by(Generation.published_at, Generation.generation_id)
+    ).all()
+    uncaptured = db.execute(
+        select(ServingGenerationEvent.serving_generation_id, ServingGenerationEvent.created_at)
+        .where(
+            ServingGenerationEvent.event_type == "published",
+            ServingGenerationEvent.serving_generation_id.not_in(
+                select(Generation.generation_id)
+            ),
+        )
+        .order_by(ServingGenerationEvent.created_at)
+    ).all()
+    known = {row.generation_id for row in headers} | {
+        row.serving_generation_id for row in uncaptured
+    }
+    return {
+        "history_contract_version": HISTORY_CONTRACT_VERSION,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "captured_generation_count": len(headers),
+        "history_starts_at": _iso(headers[0].published_at) if headers else None,
+        "uncaptured": [
+            {
+                "generation_id": str(row.serving_generation_id),
+                "published_at": _iso(row.created_at),
+                "reason": _verify(db, row.serving_generation_id) if verify else "capture_pending",
+            }
+            for row in uncaptured
+        ],
+        "parent_gaps": [
+            {
+                "generation_id": str(row.generation_id),
+                "published_at": _iso(row.published_at),
+                "missing_parent_generation_id": str(row.parent_generation_id),
+                "reason": "parent_generation_unavailable",
+            }
+            for row in headers
+            if row.parent_generation_id is not None and row.parent_generation_id not in known
+        ],
+        "methodology_breaks": [
+            {
+                "generation_id": str(row.generation_id),
+                "published_at": _iso(row.published_at),
+                "from": before.metrics_formula_version,
+                "to": row.metrics_formula_version,
+            }
+            for before, row in pairwise(headers)
+            if before.metrics_formula_version != row.metrics_formula_version
+        ],
+    }
+
+
+def _uncaptured_published():
+    return (
+        select(ServingGenerationEvent.serving_generation_id)
+        .where(
+            ServingGenerationEvent.event_type == "published",
+            ServingGenerationEvent.serving_generation_id.not_in(
+                select(Generation.generation_id)
+            ),
+        )
+        .order_by(ServingGenerationEvent.created_at, ServingGenerationEvent.serving_generation_id)
+    )
+
+
+def _observations(list_view: dict, generation_id: UUID, catalog: dict) -> list[Observation]:
+    raw = {theme["economic_theme_id"]: theme for theme in catalog["themes"]}
+    observations = []
+    for summary in list_view["themes"]:
+        theme = raw[summary["economic_theme_id"]]
+        members, unresolved = _members(theme.get("constituents"))
+        observations.append(
+            Observation(
+                generation_id=generation_id,
+                economic_theme_id=UUID(summary["economic_theme_id"]),
+                display_name=summary["display_name"],
+                lifecycle=summary["lifecycle"],
+                rankings=summary["rankings"],
+                members=members,
+                unresolved_exposure_count=unresolved,
+                source_refs=_source_refs(theme),
+                relationships=sorted(
+                    theme.get("relationships") or [], key=lambda row: str(row.get("id"))
+                ),
+            )
+        )
+    return observations
+
+
+def _members(constituents) -> tuple[list[dict], int]:
+    """One row per security with every exposure kind it holds."""
+
+    by_security: dict = {}
+    unresolved = 0
+    for row in constituents or []:
+        security_id = row.get("security_id")
+        if security_id is None:
+            unresolved += 1
+            continue
+        member = by_security.setdefault(
+            security_id,
+            {
+                "security_id": security_id,
+                "canonical_symbol": row.get("canonical_symbol"),
+                "market": row.get("market"),
+                "exposure_kinds": set(),
+            },
+        )
+        if row.get("exposure_kind") is not None:
+            member["exposure_kinds"].add(row["exposure_kind"])
+    members = sorted(by_security.values(), key=lambda member: str(member["security_id"]))
+    for member in members:
+        member["exposure_kinds"] = sorted(member["exposure_kinds"])
+    return members, unresolved
+
+
+def _source_refs(theme: dict) -> dict:
+    families = {
+        (row.get("payload") or {}).get("source_family_id")
+        for row in theme.get("constituents") or []
+    }
+    for metric in (theme.get("metrics") or {}).values():
+        families.update((metric.get("components") or {}).get("direct_source_family_ids") or [])
+    return {
+        "source_family_ids": sorted(map(str, families - {None})),
+        "development_observation_ids": sorted(
+            (row.get("observation_id") for row in theme.get("developments") or []),
+            key=str,
+        ),
+        "signal_ids": sorted(str(row.get("signal_id")) for row in theme.get("signals") or []),
+    }
+
+
+def _lineage(timeline, theme_id: str) -> tuple[str, set[str]]:
+    """The canonical ID at the window's end and every ID merged into it.
+
+    Only redirects published by then count, so a later merge never rewrites
+    an earlier read.
+    """
+
+    target_of: dict[str, str] = {}
+    for header in timeline:
+        for row in header.redirects:
+            target_of[row["source_theme_id"]] = row["target_theme_id"]
+
+    def follow(value: str) -> str:
+        seen = set()
+        while value in target_of and value not in seen:
+            seen.add(value)
+            value = target_of[value]
+        return value
+
+    canonical = follow(theme_id)
+    return canonical, {canonical} | {source for source in target_of if follow(source) == canonical}
+
+
+def _observation_view(row: Observation) -> dict:
+    return {
+        "economic_theme_id": str(row.economic_theme_id),
+        "display_name": row.display_name,
+        "lifecycle": row.lifecycle,
+        "rankings": row.rankings,
+        "member_count": len(row.members),
+        "members": row.members,
+        "unresolved_exposure_count": row.unresolved_exposure_count,
+        "source_refs": row.source_refs,
+        "relationships": row.relationships,
+    }
+
+
+def _gap(start: datetime, end: datetime, reason: str, generation_id=None) -> dict:
+    return {
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "reason": reason,
+        "generation_id": str(generation_id) if generation_id else None,
+    }
+
+
+def _verify(db: Session, generation_id: UUID) -> str:
+    try:
+        EconomicThemeReader(db).read_catalog(generation_id)
+    except EconomicThemeReadError as exc:
+        return str(exc)
+    return "capture_pending"
+
+
+def _parse(value) -> datetime | None:
+    return as_aware_utc(datetime.fromisoformat(value)) if value else None
+
+
+def _iso(value) -> str | None:
+    return as_aware_utc(value).isoformat() if value else None
