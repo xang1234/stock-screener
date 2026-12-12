@@ -110,8 +110,9 @@ class SessionResult:
 
 
 def _order(event: StoredEvent) -> tuple[datetime, int, str]:
-    # Events in the same millisecond read entry, then theme selection, then
-    # the action; the event ID breaks only the remaining ties.
+    # Current clients stamp each session strictly increasing, so ties come
+    # only from older builds or a duplicated tab. Those read entry, then
+    # theme selection, then the action; the event ID breaks the rest.
     return event.occurred_at, EVENT_ORDER.get(event.event, 2), str(event.event_id)
 
 
@@ -215,6 +216,9 @@ def _breakdown(sessions: list[SessionResult], key) -> dict[str, object]:
 def _next_week_return(events: list[StoredEvent], manifest: ReportManifest) -> dict[str, object]:
     if not any(event.device_key for event in events):
         return {"status": "unavailable", "reason": "no_device_keys"}
+    # A return visit must fall inside the window and be received before the
+    # cutoff, or a follow would count with its return unobserved.
+    observed_until = min(manifest.window_end, manifest.cutoff)
     first_follow: dict[UUID, StoredEvent] = {}
     for event in events:
         if (
@@ -223,8 +227,7 @@ def _next_week_return(events: list[StoredEvent], manifest: ReportManifest) -> di
             and event.device_key
             and event.theme_id
             and manifest.window_start <= event.occurred_at
-            # Strictly inside, so every counted return visit is in the window.
-            and event.occurred_at + RETURN_WINDOW < manifest.window_end
+            and event.occurred_at + RETURN_WINDOW < observed_until
         ):
             first_follow.setdefault(event.device_key, event)
     visits: dict[tuple[UUID, UUID], list[StoredEvent]] = defaultdict(list)
@@ -305,7 +308,8 @@ def build_report(
     orphan_rate = _ratio(orphan_outcomes, outcome_events)
     if len(sessions) < manifest.min_entries:
         status = "insufficient"
-    elif orphan_rate["rate"] is not None and orphan_rate["rate"] > manifest.max_orphan_outcome_rate:
+    elif outcome_events and orphan_outcomes / outcome_events > manifest.max_orphan_outcome_rate:
+        # The unrounded rate: a displayed 0.01 can still exceed a 0.01 limit.
         status = "blocked"
     else:
         status = "ok"

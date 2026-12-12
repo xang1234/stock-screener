@@ -150,21 +150,25 @@ export function createThemeMeasurement({
   let enabled = Boolean(runtime?.enabled) && themesEnabled && economicAuthority && !optedOut
     && canIdentify;
   let memorySession = null;
+  // After a failed write the stored session is stale, so memory is authoritative.
+  let sessionStored = true;
   let flushing = null;
   const queue = [];
 
   const readSession = () => {
-    try {
-      const stored = JSON.parse(readItem(sessionStore, SESSION_KEY));
-      if (isSession(stored)) return stored;
-    } catch {
-      // unreadable: fall back to this tab's memory
+    if (sessionStored) {
+      try {
+        const stored = JSON.parse(readItem(sessionStore, SESSION_KEY));
+        if (isSession(stored)) return stored;
+      } catch {
+        // unreadable: fall back to this tab's memory
+      }
     }
     return memorySession;
   };
   const saveSession = (session) => {
     memorySession = session;
-    writeItem(sessionStore, SESSION_KEY, JSON.stringify(session));
+    sessionStored = writeItem(sessionStore, SESSION_KEY, JSON.stringify(session));
   };
   const isLive = (session, at) => (
     at - session.lastActivityAt <= IDLE_MS && at - session.startedAt <= MAX_SESSION_MS
@@ -212,8 +216,11 @@ export function createThemeMeasurement({
       return;
     }
     if (!session) return;
-    if (live) saveSession({ ...session, lastActivityAt: at });
-    enqueue(event, surface, fields, session.id, at);
+    // Strictly increasing within a live session, even across a refresh, so
+    // the report reads same-millisecond calls in the order they were made.
+    const stamped = live ? Math.max(at, session.lastActivityAt + 1) : at;
+    if (live) saveSession({ ...session, lastActivityAt: stamped });
+    enqueue(event, surface, fields, session.id, stamped);
   }
 
   async function sendWithRetry(batch) {

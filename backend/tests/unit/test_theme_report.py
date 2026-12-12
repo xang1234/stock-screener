@@ -323,7 +323,8 @@ def _store(events):
     from app.database import SessionLocal
     from app.services.theme_events import ThemeEventBatch, ThemeMeasurementSettings, store_theme_events
 
-    settings = ThemeMeasurementSettings(enabled=True, device_keys_allowed=True)
+    # model_construct reads neither the environment nor .env.
+    settings = ThemeMeasurementSettings.model_construct(enabled=True, device_keys_allowed=True)
     batches = defaultdict(list)
     for event in events:
         batches[event.received_at].append(event.model_dump(mode="json", exclude={"received_at"}))
