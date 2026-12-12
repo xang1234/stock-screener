@@ -3,8 +3,9 @@
 Dry run by default. Pause celery-general and celery-beat before --apply:
 an in-flight refresh fails when its unpublished artifacts are pruned, and
 VACUUM FULL holds an exclusive lock on each table while it rewrites it.
---apply first copies every uncaptured publication into theme history, so
-pruning never drops a generation history has not seen.
+--apply first copies every uncaptured publication into theme history and
+refuses to prune while a capture fails, so it never drops a generation history
+could still capture. Bundles that fail verification are reported and pruned.
 """
 
 from __future__ import annotations
@@ -85,9 +86,23 @@ def main(argv: list[str] | None = None) -> int:
     history = None
     if args.apply and not args.orphans_only:
         # A generation pruned before history captures it is lost for good.
-        # Bundles that fail verification stay uncaptured either way.
+        captured = 0
         while (history := catch_up(SessionLocal, limit=500))["captured"]:
-            pass
+            captured += history["captured"]
+        history["captured"] = captured
+        # Unverifiable bundles can never be captured; a failed capture can.
+        failed = [
+            row for row in history["unavailable"]
+            if row["reason"].startswith("capture_failed")
+        ]
+        if failed:
+            print(
+                "refusing to prune: history capture failed for "
+                + json.dumps(failed)
+                + "; fix it and rerun",
+                file=sys.stderr,
+            )
+            return 1
 
     with SessionLocal() as session:
         report = prune_economic_storage(

@@ -500,8 +500,7 @@ def test_interrupted_catch_up_resumes_without_duplicates(db_session, scaffold, m
         return real(*args)
 
     monkeypatch.setattr(theme_history, "_observations", crash_on_second)
-    with pytest.raises(RuntimeError):
-        catch_up(SessionLocal, limit=10)
+    interrupted = catch_up(SessionLocal, limit=10)
     monkeypatch.setattr(theme_history, "_observations", real)
     captured_after_crash = set(
         db_session.scalars(select(EconomicThemeHistoryGeneration.generation_id))
@@ -509,8 +508,11 @@ def test_interrupted_catch_up_resumes_without_duplicates(db_session, scaffold, m
 
     resumed = catch_up(SessionLocal, limit=10)
 
-    assert captured_after_crash == {ids[0]}
-    assert resumed["captured"] == 2
+    assert interrupted["unavailable"] == [
+        {"generation_id": str(ids[1]), "reason": "capture_failed:RuntimeError"}
+    ]
+    assert captured_after_crash == {ids[0], ids[2]}
+    assert resumed["captured"] == 1
     assert db_session.scalar(
         select(func.count()).select_from(EconomicThemeHistoryObservation)
     ) == 3
@@ -867,7 +869,8 @@ async def test_history_endpoint_bounds_window_and_reports_missing(client, db_ses
     assert missing.json()["detail"]["code"] == "economic_theme_history_not_found"
 
 
-def test_refresh_captures_the_generation_it_publishes(db_session):
+def _refresh(db_session):
+    """Publish one generation through the real refresh job; returns (result, parent)."""
     from app.infra.db.repositories.economic_taxonomy_publication_repo import (
         EconomicTaxonomyPublicationRepository,
     )
@@ -905,6 +908,11 @@ def test_refresh_captures_the_generation_it_publishes(db_session):
         coordinator=EconomicTaxonomyPublicationCoordinator(factory, clock=clock),
         clock=clock,
     ).refresh()
+    return result, first_id
+
+
+def test_refresh_captures_the_generation_it_publishes(db_session):
+    result, first_id = _refresh(db_session)
 
     assert result["status"] == "published"
     assert result["history"] == {
@@ -980,3 +988,79 @@ def test_capture_uses_a_fixed_number_of_statements(db_session, scaffold):
         return len(statements)
 
     assert count_capture(10) == count_capture(100)
+
+
+def test_refresh_keeps_its_publication_when_capture_fails(db_session, monkeypatch, caplog):
+    from sqlalchemy.exc import OperationalError
+
+    from app.tasks import economic_taxonomy_tasks
+
+    def lost_connection(*_a, **_k):
+        raise OperationalError("INSERT", {}, Exception("connection reset"))
+
+    monkeypatch.setattr(economic_taxonomy_tasks, "capture_generation", lost_connection)
+
+    result, _ = _refresh(db_session)
+
+    # Published and committed: the task must not fail or retry the refresh.
+    assert result["status"] == "published"
+    assert result["history"] == {"generation_id": result["generation_id"], "status": "failed"}
+    assert "history capture failed" in caplog.text
+
+
+def test_unverifiable_generations_do_not_block_newer_ones(db_session, scaffold):
+    for day in range(2):
+        _publish(
+            db_session, scaffold, [_theme(MEMORY, "AI Memory")],
+            published_at=T0 + timedelta(days=day),
+        )
+    db_session.execute(update(ReaderSnapshotEntry).values(payload_hash="tampered"))
+    db_session.commit()
+    good = _publish(
+        db_session, scaffold, [_theme(MEMORY, "AI Memory", [_member(1, "MU")])],
+        published_at=T0 + timedelta(days=5),
+    )
+
+    result = catch_up(SessionLocal, limit=2)
+
+    assert result["captured"] == 1
+    assert len(result["unavailable"]) == 2
+    assert db_session.get(EconomicThemeHistoryGeneration, good) is not None
+
+
+def test_a_generation_that_fails_to_capture_does_not_block_newer_ones(
+    db_session, scaffold, monkeypatch
+):
+    ids = [
+        _publish(
+            db_session, scaffold, [_theme(MEMORY, "AI Memory")],
+            published_at=T0 + timedelta(days=day),
+        )
+        for day in range(2)
+    ]
+    real = theme_history._observations
+
+    def broken_first(list_view, generation_id, catalog):
+        if generation_id == ids[0]:
+            raise ValueError("malformed bundle field")
+        return real(list_view, generation_id, catalog)
+
+    monkeypatch.setattr(theme_history, "_observations", broken_first)
+
+    result = catch_up(SessionLocal, limit=10)
+
+    assert result["captured"] == 1
+    assert result["unavailable"] == [
+        {"generation_id": str(ids[0]), "reason": "capture_failed:ValueError"}
+    ]
+    assert db_session.get(EconomicThemeHistoryGeneration, ids[1]) is not None
+
+
+def test_as_of_before_any_history_is_not_found(db_session, scaffold):
+    _publish(db_session, scaffold, [_theme(MEMORY, "AI Memory")], published_at=T0)
+    catch_up(SessionLocal, limit=10)
+
+    with pytest.raises(ThemeHistoryNotFound):
+        read_history(
+            db_session, UUID(MEMORY), as_of=datetime(1, 1, 2, tzinfo=timezone.utc), days=90
+        )

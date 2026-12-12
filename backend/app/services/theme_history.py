@@ -11,6 +11,8 @@ metric date, so a late publication stays invisible until it was published.
 
 from __future__ import annotations
 
+import logging
+
 from datetime import datetime, timedelta, timezone
 from itertools import pairwise
 from uuid import UUID
@@ -35,6 +37,8 @@ from app.services.economic_theme_read_service import (
 )
 from app.services.theme_research import read_theme_research
 from app.utils.datetime_utils import as_aware_utc
+
+logger = logging.getLogger(__name__)
 
 HISTORY_CONTRACT_VERSION = "economic-theme-history-v1"
 DEFAULT_DAYS = 90
@@ -120,23 +124,40 @@ def capture_generation(session_factory, generation_id: UUID, *, source: str) -> 
 
 
 def catch_up(session_factory, *, limit: int = 50) -> dict:
-    """Capture the oldest published generations that history lacks.
+    """Capture up to ``limit`` of the oldest published generations history lacks.
 
     One transaction per generation, so an interrupted run keeps what it
-    committed and the next run starts after it.
+    committed. A generation that cannot be captured is reported and stepped
+    over, so it never blocks the newer ones behind it.
     """
 
-    with session_factory() as db:
-        pending = list(db.scalars(_uncaptured_published().limit(limit)))
     report = {"captured": 0, "already_captured": 0, "unavailable": [], "remaining": 0}
-    for generation_id in pending:
-        outcome = capture_generation(session_factory, generation_id, source="catch_up")
-        if outcome["status"] == "unavailable":
-            report["unavailable"].append(
-                {"generation_id": outcome["generation_id"], "reason": outcome["reason"]}
+    # Failures stay uncaptured, ahead of everything not yet tried.
+    skipped = 0
+    while (done := report["captured"] + report["already_captured"]) < limit:
+        with session_factory() as db:
+            batch = list(
+                db.scalars(_uncaptured_published().offset(skipped).limit(limit - done))
             )
-        else:
-            report[outcome["status"]] += 1
+        if not batch:
+            break
+        for generation_id in batch:
+            try:
+                outcome = capture_generation(session_factory, generation_id, source="catch_up")
+            except Exception as exc:  # one bad generation must not stop the rest
+                logger.exception("Economic theme history capture failed for %s", generation_id)
+                outcome = {
+                    "generation_id": str(generation_id),
+                    "status": "unavailable",
+                    "reason": f"capture_failed:{type(exc).__name__}",
+                }
+            if outcome["status"] == "unavailable":
+                report["unavailable"].append(
+                    {"generation_id": outcome["generation_id"], "reason": outcome["reason"]}
+                )
+                skipped += 1
+            else:
+                report[outcome["status"]] += 1
     with session_factory() as db:
         report["remaining"] = db.scalar(
             select(func.count()).select_from(_uncaptured_published().subquery())
@@ -146,7 +167,10 @@ def catch_up(session_factory, *, limit: int = 50) -> dict:
 
 def read_history(db: Session, theme_id: UUID, *, as_of: datetime, days: int) -> dict:
     as_of = as_aware_utc(as_of)
-    start = as_of - timedelta(days=days)
+    try:
+        start = as_of - timedelta(days=days)
+    except OverflowError:  # an as_of near year 1 predates any history
+        raise ThemeHistoryNotFound("economic_theme_history_not_found") from None
     in_window = list(
         db.scalars(
             select(Generation)

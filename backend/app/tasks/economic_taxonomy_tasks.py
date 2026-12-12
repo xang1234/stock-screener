@@ -706,11 +706,17 @@ class EconomicTaxonomyTaskService:
                 len(captured.attention_revision_ids),
                 ", ".join(captured.attention_revision_ids),
             )
-        # After the publication commit: a failure here leaves the generation
-        # for capture_economic_theme_history to catch up.
-        history = capture_generation(
-            self.session_factory, published.id, source="publication"
-        )
+        # After the publication commit, so it must not fail or retry the
+        # refresh: capture_economic_theme_history catches the generation up.
+        try:
+            history = capture_generation(
+                self.session_factory, published.id, source="publication"
+            )
+        except Exception:  # broad on purpose: anything here is catch-up's to retry
+            logger.exception(
+                "Economic theme history capture failed for generation %s", published.id
+            )
+            history = {"generation_id": str(published.id), "status": "failed"}
         return {
             "status": "published",
             "generation_id": str(published.id),
