@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
@@ -50,6 +50,12 @@ import ThemeInsightsCards from '../components/ThemeInsightsCards';
 import ThemesFiltersPanel from '../components/ThemesFiltersPanel';
 import ThemesPageHeader from '../components/ThemesPageHeader';
 import ThemesRankingsTable from '../components/ThemesRankingsTable';
+import {
+  recordThemeEvent,
+  selectTheme,
+  useDocumentVisible,
+  useThemeMeasurement,
+} from '../measurement/themeSession';
 import SocialThemePulse from '../../socialSignals/SocialThemePulse';
 import { useMarket } from '../../../contexts/MarketContext';
 
@@ -118,6 +124,40 @@ function ThemesPage() {
     (theme) => theme.economic_theme_id === selectedEconomicThemeId,
   ) || null;
   const economicMode = economicCatalog?.generation?.authority_mode === 'economic';
+  // A failed load keeps the authority this tab last saw.
+  useThemeMeasurement(economicCatalog ? economicMode : undefined);
+  const pageVisible = useDocumentVisible();
+  const catalogFailed = economicCatalogQuery.isError && !economicCatalog;
+  const catalogOutcomeSentRef = useRef(false);
+  const generationId = economicCatalog?.generation_id;
+  const themeCount = economicCatalog?.themes?.length ?? 0;
+  // Latched: a refetch with no data goes back to pending, and that flicker
+  // must not re-run the arrival entry below.
+  const [catalogSettled, setCatalogSettled] = useState(false);
+  if (!catalogSettled && (economicMode || catalogFailed)) setCatalogSettled(true);
+  // Only arriving or returning to the tab is a visit; the catalog's 60 s
+  // refetch must not start a session in a tab left idle.
+  // economicMode too: a fresh tab learns the authority only from a loaded catalog.
+  useEffect(() => {
+    if (pageVisible && catalogSettled) recordThemeEvent('entry', 'overview'); // a live session ignores it
+  }, [catalogSettled, economicMode, pageVisible]);
+  useEffect(() => {
+    if (!pageVisible || !catalogSettled || catalogOutcomeSentRef.current) return;
+    // Spent only once recorded, so a load that recovers still reports ready.
+    catalogOutcomeSentRef.current = economicMode
+      ? recordThemeEvent('catalog_ready', 'overview', { generationId, eligibleCount: themeCount })
+      : recordThemeEvent('catalog_error', 'overview');
+  }, [catalogSettled, economicMode, generationId, pageVisible, themeCount]);
+  const openEconomicTheme = (theme) => {
+    // A click after the session lapsed starts a new one.
+    recordThemeEvent('entry', 'overview');
+    recordThemeEvent('theme_open', 'overview', {
+      themeId: theme.economic_theme_id,
+      generationId,
+    });
+    selectTheme(theme, generationId);
+    setSelectedEconomicThemeId(theme.economic_theme_id);
+  };
   const economicReviewQuery = useQuery({
     queryKey: ['economicTaxonomyReview', economicCatalog?.generation_id],
     queryFn: () => getEconomicTaxonomyReview({
@@ -479,7 +519,7 @@ function ThemesPage() {
               <Card variant="outlined" sx={{ height: '100%' }}>
                 <CardActionArea
                   sx={{ height: '100%', alignItems: 'stretch' }}
-                  onClick={() => setSelectedEconomicThemeId(theme.economic_theme_id)}
+                  onClick={() => openEconomicTheme(theme)}
                 >
                   <CardContent>
                     <Stack direction="row" justifyContent="space-between" gap={1}>
