@@ -951,3 +951,32 @@ def test_a_bundle_whose_rows_conflict_is_reported_not_mistaken_for_captured(
     assert result["captured"] == 1
     assert db_session.get(EconomicThemeHistoryGeneration, broken) is None
     assert db_session.get(EconomicThemeHistoryGeneration, later) is not None
+
+
+def test_capture_uses_a_fixed_number_of_statements(db_session, scaffold):
+    def count_capture(theme_count):
+        generation_id = _publish(
+            db_session,
+            scaffold,
+            [
+                _theme(str(uuid4()), f"Theme {index}", [_member(index, f"S{index}")])
+                for index in range(theme_count)
+            ],
+            published_at=T0 + timedelta(days=theme_count),
+        )
+        statements = []
+        engine = db_session.get_bind()
+
+        def record(*_args):
+            statements.append(1)
+
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            assert capture_generation(SessionLocal, generation_id, source="catch_up")[
+                "status"
+            ] == "captured"
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        return len(statements)
+
+    assert count_capture(10) == count_capture(100)
