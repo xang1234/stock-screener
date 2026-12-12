@@ -517,6 +517,7 @@ def test_prune_script_vacuums_only_pruned_tables(monkeypatch, orphans_only):
             vacuumed.append(str(statement).removeprefix("VACUUM FULL ANALYZE "))
 
     monkeypatch.setattr(script, "SessionLocal", FakeSession)
+    monkeypatch.setattr(script, "catch_up", lambda *_a, **_k: {"captured": 0})
     monkeypatch.setattr(
         script,
         "prune_economic_storage",
@@ -536,6 +537,48 @@ def test_prune_script_vacuums_only_pruned_tables(monkeypatch, orphans_only):
     assert script.main(argv) == 0
     expected = script.ORPHAN_VACUUM_TABLES if orphans_only else script.VACUUM_TABLES
     assert tuple(vacuumed) == expected
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (["--apply"], ["catch_up", "catch_up", "prune"]),
+        ([], ["prune"]),
+        (["--apply", "--orphans-only"], ["prune"]),
+    ],
+)
+def test_prune_script_captures_history_before_deleting_generations(
+    monkeypatch, argv, expected
+):
+    # A generation pruned before capture loses its history for good.
+    script = _prune_script()
+    calls = []
+    captured = iter([3, 0])
+
+    class FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def commit(self):
+            pass
+
+    def fake_catch_up(*_a, **_k):
+        calls.append("catch_up")
+        return {"captured": next(captured), "remaining": 0}
+
+    def fake_prune(*_a, **_k):
+        calls.append("prune")
+        return EconomicGcReport(dry_run=False, deleted={}, detached_parent_links=0)
+
+    monkeypatch.setattr(script, "SessionLocal", FakeSession)
+    monkeypatch.setattr(script, "catch_up", fake_catch_up)
+    monkeypatch.setattr(script, "prune_economic_storage", fake_prune)
+
+    assert script.main(argv) == 0
+    assert calls == expected
 
 
 def test_orm_deletes_stay_rejected_after_gc(history):

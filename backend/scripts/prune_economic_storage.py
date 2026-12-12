@@ -3,6 +3,8 @@
 Dry run by default. Pause celery-general and celery-beat before --apply:
 an in-flight refresh fails when its unpublished artifacts are pruned, and
 VACUUM FULL holds an exclusive lock on each table while it rewrites it.
+--apply first copies every uncaptured publication into theme history, so
+pruning never drops a generation history has not seen.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from sqlalchemy import text
 
 from app.database import SessionLocal, engine
 from app.services.economic_taxonomy_gc import prune_economic_storage
+from app.services.theme_history import catch_up
 
 # Largest expected reclaim first, so free disk grows before the later rewrites.
 VACUUM_TABLES = (
@@ -79,6 +82,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.vacuum_full and not args.apply:
         parser.error("--vacuum-full requires --apply")
 
+    history = None
+    if args.apply and not args.orphans_only:
+        # A generation pruned before history captures it is lost for good.
+        # Bundles that fail verification stay uncaptured either way.
+        while (history := catch_up(SessionLocal, limit=500))["captured"]:
+            pass
+
     with SessionLocal() as session:
         report = prune_economic_storage(
             session,
@@ -88,7 +98,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         if args.apply:
             session.commit()
-    print(json.dumps(asdict(report), indent=2), flush=True)
+    output = asdict(report)
+    if history is not None:
+        output["history"] = history
+    print(json.dumps(output, indent=2), flush=True)
 
     if args.vacuum_full:
         with engine.execution_options(isolation_level="AUTOCOMMIT").connect() as connection:
