@@ -23,6 +23,7 @@ from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy.orm import Session
 
+from ...config import settings as app_settings
 from ...database import get_db
 from ...services.theme_events import (
     MAX_BODY_BYTES,
@@ -102,11 +103,12 @@ async def _read_capped_body(request: Request) -> bytes:
 async def post_theme_events(request: Request, db: Session = Depends(get_db)) -> Dict[str, Any]:
     """Store one batch of economic theme measurement events.
 
-    Disabled measurement and Global Privacy Control requests write nothing.
+    Disabled measurement, the themes feature switched off and Global Privacy
+    Control requests write nothing.
     A replayed event ID is counted as a duplicate, never stored twice.
     """
     settings = measurement_settings()
-    if not settings.enabled:
+    if not (settings.enabled and app_settings.feature_themes):
         return {"status": "disabled", "stored": 0, "duplicates": 0, "excluded": 0}
     if request.headers.get("sec-gpc") == "1":
         return {"status": "opted_out", "stored": 0, "duplicates": 0, "excluded": 0}

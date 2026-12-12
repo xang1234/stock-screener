@@ -39,8 +39,10 @@ def upgrade() -> None:
         sa.Column("duration_ms", sa.Integer()),
     )
     op.create_index("ix_theme_events_occurred_at", "theme_events", ["occurred_at"])
+    op.create_index("ix_theme_events_session_id", "theme_events", ["session_id"])
 
 
 def downgrade() -> None:
+    op.drop_index("ix_theme_events_session_id", table_name="theme_events")
     op.drop_index("ix_theme_events_occurred_at", table_name="theme_events")
     op.drop_table("theme_events")

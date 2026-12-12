@@ -2,10 +2,13 @@
 
     venv/bin/python -m app.scripts.theme_report --manifest M.json --output DIR [--events E.jsonl]
 
-Reads stored theme events (or a JSONL export of them) for the manifest window
-and writes ``report.json`` and ``daily.csv``. Outputs hold counts only, never
-session, device, theme or generation identifiers. Invalid inputs exit 2. A
-valid run below ``min_entries`` reports status ``insufficient``.
+Reads stored theme events (or a JSONL export of them) and writes
+``report.json`` and ``daily.csv``. The report covers every session with an
+eligible event inside the manifest window, with its whole eligible history,
+so the database and an export of it give byte-identical outputs. Outputs hold
+counts only, never session, device, theme or generation identifiers. Invalid
+inputs exit 2. A valid run below ``min_entries`` reports status
+``insufficient``.
 
 Attribution follows the roadmap's product measurement contract: a session
 starts at its first ``entry``, ends after 30 idle minutes or 4 hours, and
@@ -41,6 +44,10 @@ LATE_EVENT_GRACE = timedelta(hours=48)
 RETURN_WINDOW = timedelta(days=7)
 OUTCOME_EVENTS = frozenset({"company_open", "watchlist_added", "scan_completed", "results_viewed"})
 ACTION_TYPES = ("stock_open", "scan", "watchlist_add")
+# A completion or view marked historical, automatic, duplicate or non_member
+# never completes a qualifying scan.
+RECEIPT_REASONS = (None, "member")
+EVENT_ORDER = {"entry": 0, "theme_open": 1}
 DAILY_COLUMNS = (
     "date", "assignment", "entry_route", "entries", "primary",
     "stock_open", "scan", "watchlist_add", "catalog_error",
@@ -58,6 +65,8 @@ class ReportManifest(BaseModel):
     releases: list[str] | None = None
     min_entries: int = Field(default=1, ge=1)
     max_orphan_outcome_rate: float = Field(default=0.01, ge=0, le=1)
+    # A salted experiment ran: only device-keyed sessions were hash-assigned.
+    randomized: bool = False
 
     @model_validator(mode="after")
     def _ordered_window(self) -> "ReportManifest":
@@ -100,6 +109,12 @@ class SessionResult:
         self.actions[kind] = min(at, self.actions.get(kind, at))
 
 
+def _order(event: StoredEvent) -> tuple[datetime, int, str]:
+    # Events in the same millisecond read entry, then theme selection, then
+    # the action; the event ID breaks only the remaining ties.
+    return event.occurred_at, EVENT_ORDER.get(event.event, 2), str(event.event_id)
+
+
 def _evaluate_session(events: list[StoredEvent]) -> SessionResult | None:
     entry = next((event for event in events if event.event == "entry"), None)
     if entry is None:
@@ -121,6 +136,7 @@ def _evaluate_session(events: list[StoredEvent]) -> SessionResult | None:
         last = event.occurred_at
 
     selected = entry.theme_id if entry.surface == "detail" else None
+    result.theme_opens = int(selected is not None)  # direct detail entry opens its theme
     submissions: dict[UUID, datetime] = {}
     completed: dict[UUID, datetime] = {}
     viewed: dict[UUID, datetime] = {}
@@ -148,9 +164,9 @@ def _evaluate_session(events: list[StoredEvent]) -> SessionResult | None:
             result.act("watchlist_add", event.occurred_at)
         elif kind == "scan_submitted" and qualifies(event) and event.correlation_id:
             submissions.setdefault(event.correlation_id, event.occurred_at)
-        elif kind == "scan_completed" and event.correlation_id:
+        elif kind == "scan_completed" and event.correlation_id and event.reason in RECEIPT_REASONS:
             completed.setdefault(event.correlation_id, event.occurred_at)
-        elif kind == "results_viewed" and event.correlation_id:
+        elif kind == "results_viewed" and event.correlation_id and event.reason in RECEIPT_REASONS:
             viewed.setdefault(event.correlation_id, event.occurred_at)
     # Receipts can arrive in any order, so a scan is matched by its
     # submission UUID rather than by event sequence.
@@ -161,7 +177,10 @@ def _evaluate_session(events: list[StoredEvent]) -> SessionResult | None:
                 result.act("scan", max(submitted_at, completed[correlation_id], viewed[correlation_id]))
     result.late_outcomes = sum(event.event in OUTCOME_EVENTS for event in late)
     result.late_scan_completions = sum(
-        event.event == "scan_completed" and event.correlation_id in submissions for event in late
+        event.event == "scan_completed"
+        and event.reason in RECEIPT_REASONS
+        and event.correlation_id in submissions
+        for event in late
     )
     return result
 
@@ -189,7 +208,7 @@ def _tally(sessions: list[SessionResult]) -> dict[str, object]:
 def _breakdown(sessions: list[SessionResult], key) -> dict[str, object]:
     groups: dict[str, list[SessionResult]] = defaultdict(list)
     for session in sessions:
-        groups[key(session.entry)].append(session)
+        groups[key(session)].append(session)
     return {name: _tally(groups[name]) for name in sorted(groups)}
 
 
@@ -204,7 +223,8 @@ def _next_week_return(events: list[StoredEvent], manifest: ReportManifest) -> di
             and event.device_key
             and event.theme_id
             and manifest.window_start <= event.occurred_at
-            and event.occurred_at + RETURN_WINDOW <= manifest.window_end
+            # Strictly inside, so every counted return visit is in the window.
+            and event.occurred_at + RETURN_WINDOW < manifest.window_end
         ):
             first_follow.setdefault(event.device_key, event)
     visits: dict[tuple[UUID, UUID], list[StoredEvent]] = defaultdict(list)
@@ -230,28 +250,44 @@ def build_report(
     *,
     manifest_sha256: str,
 ) -> tuple[dict[str, object], list[dict[str, object]]]:
-    excluded: Counter[str] = Counter()
-    unique: dict[UUID, StoredEvent] = {}
-    duplicates = 0
+    def in_window(at: datetime) -> bool:
+        return manifest.window_start <= at < manifest.window_end
+
+    seen: set[UUID] = set()
+    verdicts: list[tuple[StoredEvent, str | None]] = []
     for event in sorted(events, key=lambda e: (e.received_at, str(e.event_id))):
-        if event.event_id in unique:
-            duplicates += 1
+        if event.event_id in seen:
+            verdict = "duplicate"
         elif event.received_at >= manifest.cutoff:
-            excluded["received_after_cutoff"] += 1
+            verdict = "received_after_cutoff"
         elif event.environment not in manifest.environments:
-            excluded["environment"] += 1
+            verdict = "environment"
         elif manifest.releases is not None and event.release not in manifest.releases:
-            excluded["release"] += 1
+            verdict = "release"
         else:
-            unique[event.event_id] = event
-    included = sorted(unique.values(), key=lambda e: (e.occurred_at, str(e.event_id)))
+            verdict = None
+        seen.add(event.event_id)
+        verdicts.append((event, verdict))
+    # Every session with an eligible event inside the window is reported with
+    # its whole eligible history, however far that reaches past either edge.
+    # Rows outside that scope and the window are ignored, so unrelated rows in
+    # an export cannot change any count or the content hash.
+    scope = {e.session_id for e, verdict in verdicts if verdict is None and in_window(e.occurred_at)}
+    considered = [(e, v) for e, v in verdicts if e.session_id in scope or in_window(e.occurred_at)]
+    excluded = Counter(v for _, v in considered if v not in (None, "duplicate"))
+    duplicates = sum(v == "duplicate" for _, v in considered)
+    included = sorted((e for e, v in considered if v is None and e.session_id in scope), key=_order)
 
     by_session: dict[UUID, list[StoredEvent]] = defaultdict(list)
     for event in included:
         by_session[event.session_id].append(event)
 
-    def in_window(at: datetime) -> bool:
-        return manifest.window_start <= at < manifest.window_end
+    def arm(session: SessionResult) -> str:
+        # Under a salted experiment only a device key shows the hash chose the
+        # arm. Unkeyed traffic stays control and is kept out of both arms.
+        if manifest.randomized and session.entry.device_key is None:
+            return "unrandomized"
+        return session.entry.assignment
 
     sessions: list[SessionResult] = []
     orphan_sessions = orphan_outcomes = 0
@@ -299,9 +335,10 @@ def build_report(
         },
         "totals": _tally(sessions),
         "breakdowns": {
-            "assignment": _breakdown(sessions, lambda e: e.assignment),
-            "entry_route": _breakdown(sessions, lambda e: e.surface),
-            "market": _breakdown(sessions, lambda e: e.market or "unspecified"),
+            "assignment": _breakdown(sessions, arm),
+            "entry_route": _breakdown(sessions, lambda s: s.entry.surface),
+            "market": _breakdown(sessions, lambda s: s.entry.market or "unspecified"),
+            "stage": _breakdown(sessions, lambda s: s.entry.stage),
         },
         "failed_actions": dict(sorted(failures.items())),
         "secondary": {
@@ -321,7 +358,7 @@ def build_report(
             },
         },
         "diagnostics": {
-            "input_events": len(included) + duplicates + sum(excluded.values()),
+            "input_events": len(considered),
             "duplicate_events": duplicates,
             "excluded_events": dict(sorted(excluded.items())),
             "orphan_sessions": orphan_sessions,
@@ -338,7 +375,7 @@ def build_report(
     daily: dict[tuple[str, str, str], list[SessionResult]] = defaultdict(list)
     for session in sessions:
         entry = session.entry
-        daily[(entry.occurred_at.date().isoformat(), entry.assignment, entry.surface)].append(session)
+        daily[(entry.occurred_at.date().isoformat(), arm(session), entry.surface)].append(session)
     daily_rows = []
     for (day, assignment, route), group in sorted(daily.items()):
         tally = _tally(group)
@@ -365,23 +402,23 @@ def read_jsonl(path: Path) -> list[StoredEvent]:
 
 
 def load_db_events(manifest: ReportManifest) -> list[StoredEvent]:
-    from sqlalchemy import text
+    from sqlalchemy import select, text
 
     from app.database import SessionLocal
     from app.models.theme_event import ThemeEvent
 
     columns = ThemeEvent.__table__.columns.keys()
+    # Whole histories of the sessions with a row in the window, through the
+    # occurred_at and session_id indexes. build_report narrows this superset
+    # exactly as it narrows a JSONL export.
+    window_sessions = select(ThemeEvent.session_id).where(
+        ThemeEvent.occurred_at >= manifest.window_start,
+        ThemeEvent.occurred_at < manifest.window_end,
+    )
     with SessionLocal() as db:
         if db.get_bind().dialect.name == "postgresql":
             db.execute(text("SET TRANSACTION READ ONLY"))
-        rows = (
-            db.query(ThemeEvent)
-            .filter(
-                ThemeEvent.occurred_at >= manifest.window_start - SESSION_MAX,
-                ThemeEvent.occurred_at < manifest.window_end + SESSION_MAX,
-            )
-            .all()
-        )
+        rows = db.query(ThemeEvent).filter(ThemeEvent.session_id.in_(window_sessions)).all()
         return [
             StoredEvent.model_validate({name: _aware(getattr(row, name)) for name in columns})
             for row in rows

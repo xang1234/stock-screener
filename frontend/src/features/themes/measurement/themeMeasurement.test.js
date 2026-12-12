@@ -31,6 +31,10 @@ const blockedStorage = {
   getItem() { throw new Error('blocked'); },
   setItem() { throw new Error('blocked'); },
 };
+// Accepts writes but never keeps them.
+const forgetfulStorage = { getItem() { return null; }, setItem() {} };
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const SALTED = { ...RUNTIME, workspace_stage: 'discovery', experiment_salt: 'cohort-1' };
 
 function setup({ runtime = RUNTIME, send, clock = { t: Date.UTC(2026, 11, 1, 9) }, ...rest } = {}) {
   const sent = [];
@@ -180,6 +184,52 @@ describe('createThemeMeasurement', () => {
     expect(entries[1].session_id).not.toBe(entries[0].session_id);
   });
 
+  it('does not let a suppressed refresh entry extend the idle clock', async () => {
+    const { measurement, sent, clock } = setup();
+
+    measurement.record('entry', 'overview');
+    clock.t += 25 * MINUTE;
+    measurement.record('entry', 'overview'); // refresh: sends nothing
+    clock.t += 25 * MINUTE;
+    measurement.record('entry', 'overview'); // 50 idle minutes in what was sent
+    await settle(measurement);
+
+    const entries = sent.flat();
+    expect(entries.map((event) => event.event)).toEqual(['entry', 'entry']);
+    expect(entries[1].session_id).not.toBe(entries[0].session_id);
+  });
+
+  it('rejects an off-route entry before it can start a session', async () => {
+    const { measurement, sent } = setup();
+
+    measurement.record('entry', 'scan');
+    measurement.record('theme_open', 'overview', { themeId: THEME });
+    measurement.record('entry', 'detail', { themeId: THEME });
+    measurement.record('evidence_open', 'detail');
+    await settle(measurement);
+
+    expect(sent.flat().map((event) => [event.event, event.surface])).toEqual([
+      ['entry', 'detail'], ['evidence_open', 'detail'],
+    ]);
+  });
+
+  it('starts a fresh session when the stored one is corrupt', async () => {
+    const sessionStore = new MemoryStorage();
+    const at = Date.UTC(2026, 11, 1, 9);
+    sessionStore.setItem(
+      'themeMeasurement.session.v1',
+      JSON.stringify({ id: 'tampered', startedAt: at, lastActivityAt: at }),
+    );
+    const { measurement, sent } = setup({ sessionStore });
+
+    measurement.record('theme_open', 'overview', { themeId: THEME });
+    measurement.record('entry', 'overview');
+    await settle(measurement);
+
+    expect(sent.flat().map((event) => event.event)).toEqual(['entry']);
+    expect(sent[0][0].session_id).toMatch(UUID);
+  });
+
   it('ignores hidden prefetch entries and events with no session', async () => {
     const { measurement, sent } = setup();
     vi.stubGlobal('document', { visibilityState: 'hidden' });
@@ -198,6 +248,9 @@ describe('createThemeMeasurement', () => {
     measurement.record('page_view', 'overview');
     measurement.record('company_open', 'chart');
     measurement.record('company_open', 'stock', { reason: 'bought NVDA' });
+    measurement.record('theme_open', 'overview', { themeId: 'AI chips' });
+    measurement.record('scan_submitted', 'scan', { eligibleCount: -1 });
+    measurement.record('scan_completed', 'scan', { durationMs: 1.5 });
     measurement.record('catalog_ready', 'overview');
     await settle(measurement);
 
@@ -274,9 +327,44 @@ describe('createThemeMeasurement', () => {
     }
 
     const [a, b, c] = [first, second, disallowed].map(({ sent }) => sent[0][0]);
-    expect(a.device_key).toMatch(/^[0-9a-f-]{36}$/);
+    expect(a.device_key).toMatch(UUID);
     expect(b.device_key).toBe(a.device_key);
     expect(c).not.toHaveProperty('device_key');
+  });
+
+  it('replaces an invalid stored device key before sending it', async () => {
+    const localStore = new MemoryStorage();
+    localStore.setItem('themeMeasurement.device.v1', 'not-a-uuid');
+    const { measurement, sent } = setup({
+      runtime: { ...RUNTIME, device_keys_allowed: true }, localStore,
+    });
+
+    measurement.record('entry', 'overview');
+    await settle(measurement);
+
+    expect(sent[0][0].device_key).toMatch(UUID);
+    expect(localStore.getItem('themeMeasurement.device.v1')).toBe(sent[0][0].device_key);
+  });
+
+  it('keeps a salted experiment on control without a stable device key', () => {
+    const keyed = { ...SALTED, device_keys_allowed: true };
+    const clients = [
+      setup({ runtime: SALTED }), // deployment disallows device keys
+      setup({ runtime: keyed, localStore: blockedStorage }),
+      setup({ runtime: keyed, localStore: forgetfulStorage }),
+    ];
+    vi.stubGlobal('navigator', { webdriver: false, globalPrivacyControl: true });
+    clients.push(setup({ runtime: keyed })); // opted out
+
+    for (const { measurement } of clients) {
+      expect([measurement.assignment, measurement.stage]).toEqual(['control', 'control']);
+    }
+  });
+
+  it('keeps the configured stage for every client when no salt is set', () => {
+    const { measurement } = setup({ runtime: { ...RUNTIME, workspace_stage: 'discovery' } });
+
+    expect([measurement.assignment, measurement.stage]).toEqual(['discovery', 'discovery']);
   });
 });
 
@@ -290,6 +378,8 @@ describe('workspace assignment', () => {
     expect(treated / keys.length).toBeLessThan(0.55);
     expect(keys.map((key) => assignArm('discovery', 'cohort-1', key))).toEqual(arms);
     expect(assignArm('discovery', null, 'device-1')).toBe('discovery');
+    expect(assignArm('discovery', null, null)).toBe('discovery');
+    expect(assignArm('discovery', 'cohort-1', null)).toBe('control');
     expect(assignArm('control', 'cohort-1', 'device-1')).toBe('control');
   });
 

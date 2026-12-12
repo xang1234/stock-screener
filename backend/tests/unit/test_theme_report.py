@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from collections import defaultdict
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -11,8 +12,13 @@ from app.scripts.theme_report import ReportManifest, build_report, read_jsonl
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "theme_measurement"
 GOLDEN = FIXTURES / "golden_events.jsonl"
+BOUNDARY = FIXTURES / "boundary_events.jsonl"
 MANIFEST = FIXTURES / "manifest.json"
 OTHER_THEME = "20000000-0000-4000-8000-000000000002"
+GOLDEN_EVENTS_SHA256 = "6cbfb1b6dbe90d55bf183409424e48e1376b80dc10c0053d7590e334d110d3a9"
+GOLDEN_COUNTS = {
+    "entries": 6, "primary": 2, "scan": 1, "watchlist_add": 1, "stock_open": 1, "catalog_error": 1,
+}
 
 
 def _golden():
@@ -39,9 +45,12 @@ def _validated_copy(original, /, **update):
     return type(original).model_validate({**original.model_dump(), **update})
 
 
+def _id(number):
+    return f"e0000000-0000-4000-8000-{number:012d}"
+
+
 def _replace(events, number, **update):
-    event_id = f"e0000000-0000-4000-8000-{number:012d}"
-    return [_validated_copy(e, **update) if str(e.event_id) == event_id else e for e in events]
+    return [_validated_copy(e, **update) if str(e.event_id) == _id(number) else e for e in events]
 
 
 def _at(text):
@@ -52,16 +61,17 @@ def test_golden_replay_reconciles():
     report = _report(_golden())
 
     assert report["status"] == "ok"
-    assert _counts(report) == {
-        "entries": 6, "primary": 2, "scan": 1, "watchlist_add": 1,
-        "stock_open": 1, "catalog_error": 1,
-    }
+    assert _counts(report) == GOLDEN_COUNTS
     assert report["totals"]["primary"]["rate"] == pytest.approx(2 / 6, abs=1e-6)
     assert report["breakdowns"]["entry_route"]["detail"]["primary"]["numerator"] == 1
+    assert report["breakdowns"]["stage"]["control"]["primary"]["numerator"] == 2
     assert report["secondary"]["time_to_first_qualifying_action"] == {
         "converters": 2, "nonconverters": 4, "median_seconds": 210.0,
     }
+    # Three theme_open events plus the direct detail entry.
+    assert report["secondary"]["follows_per_theme_open"]["denominator"] == 4
     assert report["diagnostics"]["orphan_outcomes"]["numerator"] == 0
+    assert report["events_sha256"] == GOLDEN_EVENTS_SHA256
 
 
 def test_duplicates_and_reordered_scan_receipts_leave_counts_unchanged():
@@ -137,6 +147,57 @@ def test_stale_theme_context_and_non_members_do_not_convert():
     assert _counts(_report(events))["primary"] == 1
 
 
+def test_equal_timestamps_order_entry_then_theme_open_then_action():
+    # The event IDs sort the action first, then the theme_open, then the entry.
+    at = _at("09:00:00")
+    events = _replace(_golden(), 1, event_id=_id(903))
+    events = _replace(events, 3, occurred_at=at, event_id=_id(902))
+    events = _replace(events, 4, occurred_at=at, event_id=_id(901))
+
+    report = _report(events)
+
+    assert _counts(report)["stock_open"] == 1
+    assert report["diagnostics"]["events_before_entry"] == 0
+
+
+@pytest.mark.parametrize("number", [8, 9], ids=["completion", "view"])
+@pytest.mark.parametrize("reason", ["historical", "automatic", "duplicate", "non_member"])
+def test_disqualified_scan_receipts_do_not_convert(number, reason):
+    report = _report(_replace(_golden(), number, reason=reason))
+
+    assert _counts(report)["scan"] == 0
+    assert _counts(report)["primary"] == 1
+
+
+def test_stage_breakdown_uses_the_exposure_at_entry():
+    report = _report(_replace(_golden(), 6, stage="discovery"))
+
+    stages = report["breakdowns"]["stage"]
+    assert {name: tally["entries"] for name, tally in stages.items()} == {"control": 5, "discovery": 1}
+    assert stages["discovery"]["scan"]["numerator"] == 1
+
+
+def test_randomized_manifest_keeps_unkeyed_sessions_out_of_the_arms():
+    keyed = "10000000-0000-4000-8000-000000000001"
+    events = [
+        _validated_copy(
+            e,
+            device_key="50000000-0000-4000-8000-000000000001",
+            assignment="discovery",
+            stage="discovery",
+        )
+        if str(e.session_id) == keyed else e
+        for e in _golden()
+    ]
+
+    report, daily = build_report(events, _manifest(randomized=True), manifest_sha256="test")
+
+    arms = report["breakdowns"]["assignment"]
+    assert {name: tally["entries"] for name, tally in arms.items()} == {"discovery": 1, "unrandomized": 5}
+    assert {row["assignment"] for row in daily} == {"discovery", "unrandomized"}
+    assert list(_report(events)["breakdowns"]["assignment"]) == ["control", "discovery"]
+
+
 def test_excluded_traffic_and_late_receipts_never_count():
     events = _replace(_golden(), 5, environment="test")
     events = _replace(events, 9, received_at=_at("00:00:00") + timedelta(days=5))
@@ -157,7 +218,8 @@ def test_no_entries_is_insufficient_with_absent_not_zero_rates():
     assert report["secondary"]["time_to_first_qualifying_action"]["median_seconds"] is None
 
 
-def test_next_week_return_needs_device_keys_and_seven_observed_days():
+def _follow_and_return_events():
+    """Session 1 follows its theme and the same device reopens it three days later."""
     device = "50000000-0000-4000-8000-000000000001"
     events = [
         _validated_copy(e, device_key=device) if str(e.session_id).endswith("1") else e
@@ -165,22 +227,28 @@ def test_next_week_return_needs_device_keys_and_seven_observed_days():
     ]
     follow = _validated_copy(
         events[2],
-        event_id="e0000000-0000-4000-8000-000000000099",
+        event_id=_id(99),
         event="follow_changed",
         reason="followed",
         occurred_at=_at("09:01:30"),
+        received_at=_at("09:01:31"),
     )
     visit = _validated_copy(
         events[2],
-        event_id="e0000000-0000-4000-8000-000000000098",
+        event_id=_id(98),
         session_id="10000000-0000-4000-8000-000000000099",
         occurred_at=_at("09:00:00") + timedelta(days=3),
         received_at=_at("09:00:00") + timedelta(days=3),
     )
+    return [*events, follow, visit]
+
+
+def test_next_week_return_needs_device_keys_and_seven_observed_days():
+    events = _follow_and_return_events()
     window = {"window_end": "2026-12-09T00:00:00Z"}
 
-    measured = _report([*events, follow, visit], **window)["secondary"]
-    short_window = _report([*events, follow, visit])["secondary"]
+    measured = _report(events, **window)["secondary"]
+    short_window = _report(events)["secondary"]
 
     assert measured["next_week_return_to_followed_theme"] == {
         "status": "measured", "numerator": 1, "denominator": 1, "rate": 1.0,
@@ -223,24 +291,60 @@ def test_invalid_event_file_exits_nonzero(tmp_path):
     ) == 2
 
 
-def test_database_replay_matches_file_replay(tmp_path):
+def _store(events):
+    """Ingest events through the API's store path, each batch at its own receipt time."""
     from app.database import SessionLocal
     from app.services.theme_events import ThemeEventBatch, ThemeMeasurementSettings, store_theme_events
 
-    events = _golden()
+    settings = ThemeMeasurementSettings(enabled=True, device_keys_allowed=True)
+    batches = defaultdict(list)
+    for event in events:
+        batches[event.received_at].append(event.model_dump(mode="json", exclude={"received_at"}))
     with SessionLocal() as db:
-        for start in range(0, len(events), 20):
-            chunk = [e.model_dump(mode="json", exclude={"received_at"}) for e in events[start:start + 20]]
+        for received_at, batch in batches.items():
             store_theme_events(
                 db,
-                ThemeEventBatch.model_validate({"events": chunk}),
-                received_at=datetime(2026, 12, 1, 15, tzinfo=timezone.utc),
-                settings=ThemeMeasurementSettings(enabled=True),
+                ThemeEventBatch.model_validate({"events": batch}),
+                received_at=received_at,
+                settings=settings,
             )
-    manifest = tmp_path / "manifest.json"
-    manifest.write_text(MANIFEST.read_text())
 
-    assert theme_report.main(["--manifest", str(manifest), "--output", str(tmp_path / "db")]) == 0
-    from_db = json.loads((tmp_path / "db" / "report.json").read_text())
-    assert _counts(from_db) == _counts(_report(events))
-    assert from_db["events_sha256"] == _report(events)["events_sha256"]
+
+def _replay_database_and_file(tmp_path, events, **manifest_overrides):
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({**json.loads(MANIFEST.read_text()), **manifest_overrides}))
+    export = tmp_path / "events.jsonl"
+    export.write_text("".join(event.model_dump_json() + "\n" for event in events))
+    _store(events)
+    outputs = {}
+    for source, extra in (("db", []), ("file", ["--events", str(export)])):
+        out = tmp_path / source
+        assert theme_report.main(["--manifest", str(manifest), "--output", str(out), *extra]) == 0
+        outputs[source] = [(out / name).read_bytes() for name in ("report.json", "daily.csv")]
+
+    assert outputs["db"] == outputs["file"]
+    return json.loads(outputs["db"][0])
+
+
+def test_database_and_file_replays_agree_across_session_boundaries(tmp_path):
+    boundary = read_jsonl(BOUNDARY)
+    unrelated = {"10000000-0000-4000-8000-000000000105", "10000000-0000-4000-8000-000000000106"}
+
+    report = _replay_database_and_file(tmp_path, [*_golden(), *boundary])
+
+    assert report["status"] == "ok"
+    assert _counts(report) == GOLDEN_COUNTS
+    assert report["diagnostics"]["orphan_sessions"] == 0
+    assert report["diagnostics"]["late_scan_completions"] == 1
+    related = [*_golden(), *(e for e in boundary if str(e.session_id) not in unrelated)]
+    assert report["events_sha256"] == _report(related)["events_sha256"]
+
+
+def test_database_replay_keeps_next_week_return_to_a_followed_theme(tmp_path):
+    report = _replay_database_and_file(
+        tmp_path, _follow_and_return_events(), window_end="2026-12-09T00:00:00Z"
+    )
+
+    assert report["secondary"]["next_week_return_to_followed_theme"] == {
+        "status": "measured", "numerator": 1, "denominator": 1, "rate": 1.0,
+    }

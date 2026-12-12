@@ -8,6 +8,7 @@ export const THEME_EVENTS = [
   'scan_completed', 'results_viewed', 'watchlist_added', 'action_failed', 'briefing_open',
 ];
 export const THEME_SURFACES = ['overview', 'detail', 'scan', 'stock', 'watchlist', 'briefing'];
+export const ENTRY_SURFACES = ['overview', 'detail'];
 export const THEME_REASONS = [
   'member', 'non_member', 'duplicate', 'automatic', 'historical', 'followed',
   'unfollowed', 'network', 'server', 'timeout', 'rejected', 'unavailable',
@@ -21,17 +22,24 @@ const MAX_SESSION_MS = 4 * 60 * 60 * 1000;
 const BATCH_SIZE = 20;
 const MAX_QUEUED = 200;
 const RETRY_DELAYS_MS = [1000, 4000];
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isUuid = (value) => typeof value === 'string' && UUID_PATTERN.test(value);
+const isCount = (max) => (value) => Number.isInteger(value) && value >= 0 && value <= max;
+// Wire name and server type of each optional field. A bad value drops its own
+// call, never the batch the server would otherwise reject whole.
 const OPTIONAL_FIELDS = {
-  generationId: 'generation_id',
-  themeId: 'theme_id',
-  market: 'market',
-  correlationId: 'correlation_id',
-  reason: 'reason',
-  eligibleCount: 'eligible_count',
-  durationMs: 'duration_ms',
+  generationId: ['generation_id', isUuid],
+  themeId: ['theme_id', isUuid],
+  market: ['market', (value) => typeof value === 'string'],
+  correlationId: ['correlation_id', isUuid],
+  reason: ['reason', (value) => THEME_REASONS.includes(value)],
+  eligibleCount: ['eligible_count', isCount(100000)],
+  durationMs: ['duration_ms', isCount(86400000)],
 };
 
 const isStage = (value) => WORKSPACE_STAGES.includes(value);
+const isSession = (value) => isUuid(value?.id)
+  && Number.isFinite(value.startedAt) && Number.isFinite(value.lastActivityAt);
 
 function storageAt(name) {
   try {
@@ -58,9 +66,14 @@ function writeItem(storage, key, value) {
   }
 }
 
-/** Stable 50/50 split of devices per experiment salt (FNV-1a). */
+/**
+ * Stable 50/50 split of devices per experiment salt (FNV-1a). A salted
+ * experiment keeps a client without a device key on control; with no salt
+ * every client gets the configured stage.
+ */
 export function assignArm(stage, salt, deviceKey) {
-  if (stage === 'control' || !salt || !deviceKey) return stage;
+  if (stage === 'control' || !salt) return stage;
+  if (!deviceKey) return 'control';
   let hash = 0x811c9dc5;
   for (const char of `${salt}:${deviceKey}`) {
     hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193);
@@ -91,9 +104,11 @@ function clientEnvironment(runtime, env) {
 
 function deviceKeyFor(localStore) {
   const existing = readItem(localStore, DEVICE_KEY);
-  if (existing) return existing;
+  if (isUuid(existing)) return existing;
   const created = globalThis.crypto.randomUUID();
-  return writeItem(localStore, DEVICE_KEY, created) ? created : null;
+  writeItem(localStore, DEVICE_KEY, created);
+  // A key that does not read back would change on the next load.
+  return readItem(localStore, DEVICE_KEY) === created ? created : null;
 }
 
 
@@ -136,10 +151,12 @@ export function createThemeMeasurement({
 
   const readSession = () => {
     try {
-      return JSON.parse(readItem(sessionStore, SESSION_KEY)) ?? memorySession;
+      const stored = JSON.parse(readItem(sessionStore, SESSION_KEY));
+      if (isSession(stored)) return stored;
     } catch {
-      return memorySession;
+      // unreadable: fall back to this tab's memory
     }
+    return memorySession;
   };
   const saveSession = (session) => {
     memorySession = session;
@@ -163,8 +180,8 @@ export function createThemeMeasurement({
       environment,
     };
     if (deviceKey) payload.device_key = deviceKey;
-    for (const [name, key] of Object.entries(OPTIONAL_FIELDS)) {
-      if (fields[name] !== undefined && fields[name] !== null) payload[key] = fields[name];
+    for (const [name, [key]] of Object.entries(OPTIONAL_FIELDS)) {
+      if (fields[name] != null) payload[key] = fields[name];
     }
     queue.push(payload);
     if (queue.length > MAX_QUEUED) queue.shift();
@@ -173,16 +190,17 @@ export function createThemeMeasurement({
 
   function record(event, surface, fields = {}) {
     if (!enabled || !THEME_EVENTS.includes(event) || !THEME_SURFACES.includes(surface)) return;
-    if (fields.reason != null && !THEME_REASONS.includes(fields.reason)) return;
+    if (event === 'entry' && !ENTRY_SURFACES.includes(surface)) return;
+    const invalid = ([name, [, valid]]) => fields[name] != null && !valid(fields[name]);
+    if (Object.entries(OPTIONAL_FIELDS).some(invalid)) return;
     const at = now();
     const session = readSession();
     const live = Boolean(session) && isLive(session, at);
     if (event === 'entry') {
       if (globalThis.document?.visibilityState === 'hidden') return; // prefetch
-      if (live) {
-        saveSession({ ...session, lastActivityAt: at }); // refresh, already entered
-        return;
-      }
+      // A refresh of an entered session sends nothing, so it must not move the
+      // idle clock the report rebuilds from sent events.
+      if (live) return;
       const started = { id: globalThis.crypto.randomUUID(), startedAt: at, lastActivityAt: at };
       saveSession(started);
       enqueue(event, surface, fields, started.id, at);

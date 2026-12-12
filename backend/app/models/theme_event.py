@@ -30,4 +30,5 @@ class ThemeEvent(Base):
 
     __table_args__ = (
         Index("ix_theme_events_occurred_at", "occurred_at"),
+        Index("ix_theme_events_session_id", "session_id"),
     )

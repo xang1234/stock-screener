@@ -15,6 +15,7 @@ from app.database import SessionLocal, get_db
 from app.main import app
 from app.models.theme_event import ThemeEvent
 from app.services.theme_events import (
+    ENTRY_SURFACES,
     EventName,
     ProcessMinuteRateLimiter,
     Reason,
@@ -83,6 +84,21 @@ async def test_disabled_by_default_writes_nothing(client):
     response = await client.post(URL, json={"events": [_event()]})
 
     assert response.status_code == 200
+    assert response.json()["status"] == "disabled"
+    assert _rows() == []
+
+
+@pytest.mark.asyncio
+async def test_themes_feature_off_writes_nothing_even_with_measurement_on(
+    client, configure, monkeypatch
+):
+    from app.config import settings
+
+    configure(enabled="true")
+    monkeypatch.setattr(settings, "feature_themes", False)
+
+    response = await client.post(URL, json={"events": [_event()]})
+
     assert response.json()["status"] == "disabled"
     assert _rows() == []
 
@@ -289,3 +305,4 @@ def test_frontend_allowlists_match_the_server_contract():
     assert exported("THEME_SURFACES") == list(get_args(Surface))
     assert exported("THEME_REASONS") == list(get_args(Reason))
     assert exported("WORKSPACE_STAGES") == list(get_args(WorkspaceStage))
+    assert set(exported("ENTRY_SURFACES")) == ENTRY_SURFACES
