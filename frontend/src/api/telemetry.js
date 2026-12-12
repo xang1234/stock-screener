@@ -1,6 +1,3 @@
-/**
- * API client for telemetry alerts and opportunity-evidence open events.
- */
 import apiClient from './client';
 
 /**
@@ -25,4 +22,10 @@ export const acknowledgeAlert = async (alertId, acknowledgedBy) => {
 /** Record one privacy-safe live opportunity-evidence open. */
 export const postOpportunityEvidenceOpen = async (market, surface) => {
   await apiClient.post('/v1/telemetry/opportunity/evidence-open', { market, surface });
+};
+
+/** Send one batch (1-20) of economic theme measurement events. */
+export const postThemeEvents = async (events) => {
+  const response = await apiClient.post('/v1/telemetry/theme-events', { events });
+  return response.data;
 };
