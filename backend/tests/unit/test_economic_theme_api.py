@@ -4,7 +4,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import event, select
+from sqlalchemy import event, select, update
 
 from app.api.v1 import economic_themes
 from app.database import get_db
@@ -462,6 +462,39 @@ async def test_research_reads_leave_snapshot_bytes_and_hashes_unchanged(db_sessi
 
     assert snapshot() == before
     assert all(stored == recomputed for _, stored, recomputed in before[2])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rehash", "code"),
+    [
+        (False, "reader_snapshot_entry_hash_mismatch"),
+        (True, "reader_snapshot_index_mismatch"),
+    ],
+)
+async def test_every_read_refuses_a_changed_snapshot_entry(db_session, rehash, code):
+    seeded = seed_generation(db_session)
+    entries = ReaderSnapshotEntry.__table__
+    match = (
+        (entries.c.reader_snapshot_bundle_id == seeded["bundle"].id)
+        & (entries.c.resource_key == "catalog")
+    )
+    payload = db_session.execute(select(entries.c.payload).where(match)).scalar_one()
+    payload["themes"][0]["display_name"] = "Changed after sealing"
+    changed = {"payload": payload}
+    if rehash:
+        changed["payload_hash"] = canonical_json_sha256(payload)
+    db_session.execute(update(entries).where(match).values(**changed))
+    db_session.commit()
+
+    for path in (
+        "/api/v1/economic-themes",
+        f"/api/v1/economic-themes/{seeded['memory'].id}",
+    ):
+        for params in (None, {"research": True}):
+            response = await _get(db_session, path, params=params)
+            assert response.status_code == 409
+            assert response.json()["detail"] == {"code": code}
 
 
 def test_research_list_query_count_does_not_grow_with_themes(db_session):

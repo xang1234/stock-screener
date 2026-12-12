@@ -399,16 +399,18 @@ class EconomicThemeReader:
 
     def _read_entry(self, generation, snapshot_kind, resource_key):
         manifest, bundle = self._load_payload_context(generation)
-        entry = self.db.scalar(
-            select(ReaderSnapshotEntry).where(
+        # Columns, not the entity: the payload is decoded for this call alone and
+        # never shared with the session's identity map, so it needs no copy.
+        entry = self.db.execute(
+            select(ReaderSnapshotEntry.payload, ReaderSnapshotEntry.payload_hash).where(
                 ReaderSnapshotEntry.reader_snapshot_bundle_id == bundle.id,
                 ReaderSnapshotEntry.snapshot_kind == snapshot_kind,
                 ReaderSnapshotEntry.resource_key == resource_key,
             )
-        )
+        ).first()
         if entry is None:
             raise ReaderSnapshotUnavailable("reader_snapshot_entry_unavailable")
-        payload = deepcopy(entry.payload)
+        payload = entry.payload
         if entry.payload_hash != _snapshot_hash(payload):
             raise ReaderSnapshotCoherenceError("reader_snapshot_entry_hash_mismatch")
         indexed_hash = next(
