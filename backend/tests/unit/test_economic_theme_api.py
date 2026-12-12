@@ -39,13 +39,6 @@ from .economic_taxonomy_reader_helpers import NOW, seed_generation
 
 
 def seed_ranked_generation(db, theme_count, *, label="ranked"):
-    """Publish ``theme_count`` themes ranked by the deployed metrics formula.
-
-    Theme ``i`` has ``i % 4`` narrative source families, so narrative ranks tie
-    in groups, the weakest ranked group sits at percentile 0 and every fourth
-    theme is unranked. Only theme 1 has technical support: a singleton cohort.
-    """
-
     repo = EconomicTaxonomyRepository(db)
     draft = repo.create_draft(actor="test:research", reason=label)
     themes = [

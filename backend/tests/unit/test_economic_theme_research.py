@@ -198,23 +198,22 @@ def test_cohort_counts_ranked_themes_the_catalog_no_lists():
     assert _ranking(view, shown, "narrative_attention")["rank"] == 2
 
 
+def _set_impossible_percentile(catalog, rows):
+    rows[0].percentile = 88.0
+    catalog["themes"][0]["metrics"]["narrative_attention"]["percentile"] = 88.0
+
+
+def _remove_ranked_row(catalog, rows):
+    rows.pop(0)
+
+
+def _change_catalog_value(catalog, rows):
+    catalog["themes"][0]["metrics"]["narrative_attention"]["raw_value"] = 9.0
+
+
 @pytest.mark.parametrize(
     "corrupt",
-    [
-        # A singleton published at 88 was not ranked by the deployed formula.
-        lambda catalog, rows: (
-            rows[0].__setattr__("percentile", 88.0),
-            catalog["themes"][0]["metrics"]["narrative_attention"].__setitem__(
-                "percentile", 88.0
-            ),
-        ),
-        # The rows no longer hold the ranked theme the catalog shows.
-        lambda catalog, rows: rows.pop(0),
-        # The catalog disagrees with its own metric rows.
-        lambda catalog, rows: catalog["themes"][0]["metrics"][
-            "narrative_attention"
-        ].__setitem__("raw_value", 9.0),
-    ],
+    [_set_impossible_percentile, _remove_ranked_row, _change_catalog_value],
     ids=["formula", "missing-rows", "catalog-mismatch"],
 )
 def test_unverifiable_population_is_unknown_not_guessed(corrupt):

@@ -12,6 +12,7 @@ import math
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from datetime import datetime
+from typing import NamedTuple
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -85,7 +86,7 @@ class ThemeResearch:
             for row in catalog.get("redirects", [])
         }
         self.cohorts = {
-            view: _cohort(
+            view: _verified_cohort(
                 view,
                 catalog["themes"],
                 [row for row in population if row.ranking_view == view],
@@ -125,7 +126,7 @@ class ThemeResearch:
                     for row in theme.get("relationships") or []
                 ],
                 "signals": _signals(theme.get("signals") or []),
-                "exposures": _exposures(theme.get("constituents") or []),
+                "exposures": _exposures_by_security(theme.get("constituents") or []),
                 "developments": [
                     _development(row) for row in theme.get("developments") or []
                 ],
@@ -210,8 +211,8 @@ class ThemeResearch:
             "reason": reason,
             "raw_value": published.get("raw_value"),
             "percentile": published.get("percentile"),
-            "rank": position[0] if position else None,
-            "tied_count": position[1] if position else None,
+            "rank": position.rank if position else None,
+            "tied_count": position.tied_count if position else None,
             "rank_reason": None
             if position
             else "not_eligible"
@@ -244,9 +245,17 @@ class ThemeResearch:
         }
 
 
-def _cohort(view: str, themes: list[dict], rows: list) -> dict:
-    """The view's ranked population, verified against the formula and catalog."""
+class _Position(NamedTuple):
+    rank: int
+    tied_count: int
 
+
+def _competition_rank(raws: list[float], raw: float) -> _Position:
+    right = bisect_right(raws, raw)
+    return _Position(len(raws) - right + 1, right - bisect_left(raws, raw))
+
+
+def _verified_cohort(view: str, themes: list[dict], rows: list) -> dict:
     ranked = [row for row in rows if row.available and row.raw_value is not None]
     reranked = EconomicThemeMetricsService.rank(
         [MetricValue("available", float(row.raw_value)) for row in ranked]
@@ -277,13 +286,8 @@ def _cohort(view: str, themes: list[dict], rows: list) -> dict:
             )
         ),
         "reason": None,
-        # Competition rank: one plus the themes ranked strictly higher.
         "positions": {
-            str(row.economic_theme_id): (
-                len(raws) - bisect_right(raws, float(row.raw_value)) + 1,
-                bisect_right(raws, float(row.raw_value))
-                - bisect_left(raws, float(row.raw_value)),
-            )
+            str(row.economic_theme_id): _competition_rank(raws, float(row.raw_value))
             for row in ranked
         },
     }
@@ -347,9 +351,7 @@ def _exposure_summary(rows) -> dict:
     }
 
 
-def _exposures(rows: list[dict]) -> list[dict]:
-    """One group per published security, every exposure kind and strength kept."""
-
+def _exposures_by_security(rows: list[dict]) -> list[dict]:
     groups: dict = {}
     for row in rows:
         security_id = row.get("security_id")
@@ -443,8 +445,6 @@ def _citation(value) -> dict:
 
 
 def _safe_url(value) -> str | None:
-    """An absolute http(s) link with a host and no credentials, else None."""
-
     if not isinstance(value, str) or any(
         ord(char) <= 0x20 or ord(char) == 0x7F or char == "\\" for char in value
     ):
@@ -459,8 +459,6 @@ def _safe_url(value) -> str | None:
 
 
 def _utc(value) -> str | None:
-    """Published timestamps as UTC ISO-8601; a naive one is already UTC."""
-
     if not value:
         return None
     return as_aware_utc(datetime.fromisoformat(str(value))).isoformat()
