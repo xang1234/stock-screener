@@ -7,19 +7,30 @@ Endpoints:
 - ``GET /v1/telemetry/alerts`` — evaluate thresholds and return active alerts (10.2)
 - ``POST /v1/telemetry/alerts/{id}/acknowledge`` — acknowledge an open alert (10.2)
 - ``POST /v1/telemetry/opportunity/evidence-open`` — symbol-free live usage counter
+- ``POST /v1/telemetry/theme-events`` — typed economic theme measurement batch
 """
 
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Literal
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, ConfigDict
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
+from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy.orm import Session
 
 from ...database import get_db
+from ...services.theme_events import (
+    MAX_BODY_BYTES,
+    MinuteRateLimiter,
+    ThemeEventBatch,
+    measurement_settings,
+    store_theme_events,
+)
 from ...services.telemetry import get_telemetry
 from ...services.telemetry.alert_evaluator import (
     acknowledge_alert,
@@ -73,6 +84,49 @@ def post_opportunity_evidence_open(body: OpportunityEvidenceOpenRequest) -> Resp
     except Exception as exc:
         logger.debug("telemetry: opportunity evidence counter failed (%s)", exc)
     return Response(status_code=204)
+
+
+_theme_event_limiter = MinuteRateLimiter()
+
+
+async def _read_capped_body(request: Request) -> bytes:
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="theme_event_batch_too_large")
+    return bytes(body)
+
+
+@router.post("/theme-events")
+async def post_theme_events(request: Request, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """Store one batch of economic theme measurement events.
+
+    Disabled measurement and Global Privacy Control requests write nothing.
+    A replayed event ID is counted as a duplicate, never stored twice.
+    """
+    settings = measurement_settings()
+    if not settings.enabled:
+        return {"status": "disabled", "stored": 0, "duplicates": 0, "excluded": 0}
+    if request.headers.get("sec-gpc") == "1":
+        return {"status": "opted_out", "stored": 0, "duplicates": 0, "excluded": 0}
+    body = await _read_capped_body(request)
+    try:
+        batch = ThemeEventBatch.model_validate_json(body)
+    except ValidationError as exc:
+        # Inputs stay out of the error: a rejected field may hold a symbol.
+        raise RequestValidationError(
+            exc.errors(include_url=False, include_context=False, include_input=False)
+        ) from None
+    if not _theme_event_limiter.allow(batch, time.time()):
+        raise HTTPException(status_code=429, detail="theme_event_rate_limited")
+    return await run_in_threadpool(
+        store_theme_events,
+        db,
+        batch,
+        received_at=datetime.now(timezone.utc),
+        settings=settings,
+    )
 
 
 @router.get("/markets")

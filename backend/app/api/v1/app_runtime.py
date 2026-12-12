@@ -23,6 +23,7 @@ from ...schemas.app_runtime import (
     RuntimeBootstrapStatusResponse,
     RuntimeMarketsUpdateRequest,
     ScanDefaultsResponse,
+    ThemeMeasurementRuntimeResponse,
 )
 from ...services.bootstrap_run_manifest import (
     CURRENT_BOOTSTRAP_OWNERSHIP_VERSION,
@@ -40,6 +41,7 @@ from ...services.runtime_preferences_service import (
 )
 from ...services.runtime_universe_options import build_runtime_universe_options_payload
 from ...services.server_auth import get_server_auth_status, require_server_session
+from ...services.theme_events import theme_measurement_runtime
 from ...tasks.runtime_bootstrap_tasks import (
     BootstrapDispatchError,
     queue_local_runtime_bootstrap,
@@ -141,6 +143,9 @@ def get_app_capabilities(
             enabled_markets=bootstrap_status.enabled_markets,
         ),
         auth=AppAuthStatusResponse(**auth.__dict__),
+        theme_measurement=ThemeMeasurementRuntimeResponse(
+            **theme_measurement_runtime(themes_enabled=features["themes"])
+        ),
     )
 
 

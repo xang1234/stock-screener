@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_serializer
 
 from app.domain.markets.catalog import get_market_catalog
 from app.schemas.universe import UniverseDefinition
+from app.services.theme_events import Environment, WorkspaceStage
 
 
 def _supported_market_codes() -> list[str]:
@@ -162,6 +163,18 @@ class BootstrapStageResponse(BaseModel):
     label: str
 
 
+class ThemeMeasurementRuntimeResponse(BaseModel):
+    """Economic theme switches. Measurement and stage are independent."""
+
+    enabled: bool = False
+    workspace_stage: WorkspaceStage = "control"
+    schema_version: int = 1
+    environment: Environment = "production"
+    release: str = "unknown"
+    device_keys_allowed: bool = False
+    experiment_salt: str | None = None
+
+
 class AppCapabilitiesResponse(BaseModel):
     """Feature/capability flags exposed to the frontend."""
 
@@ -187,6 +200,9 @@ class AppCapabilitiesResponse(BaseModel):
     universe_options: RuntimeUniverseOptionsResponse
     api_base_path: str = "/api"
     auth: AppAuthStatusResponse = Field(default_factory=AppAuthStatusResponse)
+    theme_measurement: ThemeMeasurementRuntimeResponse = Field(
+        default_factory=ThemeMeasurementRuntimeResponse
+    )
 
 
 class RuntimeBootstrapStatusResponse(BaseModel):

@@ -1,0 +1,13 @@
+{
+  "manifest_version": 1,
+  "window_start": "2026-12-01T00:00:00Z",
+  "window_end": "2026-12-02T00:00:00Z",
+  "environments": [
+    "production"
+  ],
+  "releases": [
+    "147c2705"
+  ],
+  "min_entries": 1,
+  "max_orphan_outcome_rate": 0.01
+}

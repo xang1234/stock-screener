@@ -18,6 +18,7 @@ from .stock_universe import (
 from .provider_snapshot import ProviderSnapshotRun, ProviderSnapshotRow, ProviderSnapshotPointer
 from .market_telemetry import MarketTelemetryEvent
 from .market_telemetry_alert import MarketTelemetryAlert
+from .theme_event import ThemeEvent
 from .theme import (
     ContentSource,
     ContentItem,
@@ -276,6 +277,7 @@ __all__ = [
     "MarketTelemetryEvent",
     # Per-market telemetry alerts (bead asia.10.2)
     "MarketTelemetryAlert",
+    "ThemeEvent",
     # Theme discovery models
     "ContentSource",
     "ContentItem",
