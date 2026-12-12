@@ -12,10 +12,13 @@ const IDLE_MS = 30 * 60 * 1000;
 const MAX_MS = 4 * 60 * 60 * 1000;
 
 const memory = {};
+// Keys whose last write storage refused: what it holds for them is stale.
+const unsaved = new Set();
 let client = null;
 let clientKey = null;
 
 function read(key) {
+  if (unsaved.has(key)) return memory[key] ?? null;
   try {
     return JSON.parse(globalThis.sessionStorage.getItem(key));
   } catch {
@@ -27,8 +30,9 @@ function write(key, value) {
   memory[key] = value;
   try {
     globalThis.sessionStorage.setItem(key, JSON.stringify(value));
+    unsaved.delete(key);
   } catch {
-    // blocked storage keeps the in-memory copy
+    unsaved.add(key); // a full or blocked store keeps the in-memory copy
   }
 }
 

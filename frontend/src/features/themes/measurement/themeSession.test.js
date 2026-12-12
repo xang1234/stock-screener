@@ -60,6 +60,39 @@ describe('themeSession', () => {
     expect(reloaded.themeMeasurementClient()?.enabled).toBe(true);
   });
 
+  it('keeps measuring from memory once storage stops accepting writes', async () => {
+    vi.resetModules();
+    const session = await import('./themeSession');
+    session.themeMeasurementClient(CONFIG);
+    session.selectTheme(theme(MEMORY, ['MU']), GEN_1);
+    // Quota exhausted: reads still work and return what was stored before.
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    try {
+      session.themeMeasurementClient({ ...CONFIG, supportedMarkets: ['US'] });
+      session.selectTheme(theme(SEMIS, ['NVDA']), GEN_1);
+
+      expect(session.startThemeAction()?.(['NVDA'])).toMatchObject({ themeId: SEMIS, reason: 'member' });
+    } finally {
+      setItem.mockRestore();
+    }
+  });
+
+  it('keeps a first config that storage refused', async () => {
+    vi.resetModules();
+    const session = await import('./themeSession');
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    try {
+      session.themeMeasurementClient(CONFIG);
+      expect(session.themeMeasurementClient()?.enabled).toBe(true);
+    } finally {
+      setItem.mockRestore();
+    }
+  });
+
   it('attributes a member only to the theme selected last, pinned at its generation', () => {
     themeMeasurementClient(CONFIG);
     selectTheme(theme(MEMORY, ['MU', '0700.HK']), GEN_1);
