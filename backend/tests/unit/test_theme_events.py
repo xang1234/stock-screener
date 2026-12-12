@@ -20,6 +20,7 @@ from app.services.theme_events import (
     ProcessMinuteRateLimiter,
     Reason,
     Surface,
+    ThemeMeasurementSettings,
     WorkspaceStage,
     measurement_settings,
 )
@@ -64,9 +65,21 @@ def isolate(monkeypatch):
 
     monkeypatch.setattr(server_auth.settings, "server_auth_enabled", False)
     monkeypatch.setattr(telemetry, "_theme_event_limiter", ProcessMinuteRateLimiter())
+    # Environment variables outrank .env, so the defaults mask both.
+    for name, field in ThemeMeasurementSettings.model_fields.items():
+        monkeypatch.setenv(f"THEME_MEASUREMENT_{name.upper()}", str(field.default))
     measurement_settings.cache_clear()
     yield
     measurement_settings.cache_clear()
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    from app.api.v1 import telemetry
+
+    now = SimpleNamespace(value=1_800_000_030.0)  # mid-minute
+    monkeypatch.setattr(telemetry, "time", SimpleNamespace(time=lambda: now.value))
+    return now
 
 
 @pytest.fixture
@@ -219,7 +232,7 @@ async def test_device_key_is_dropped_unless_deployment_allows_it(client, configu
 
 
 @pytest.mark.asyncio
-async def test_one_session_is_rate_limited(client, configure):
+async def test_one_session_is_rate_limited(client, configure, clock):
     configure(enabled="true")
     statuses = [
         (await client.post(URL, json={"events": _many(20)})).status_code for _ in range(7)
@@ -231,6 +244,18 @@ async def test_one_session_is_rate_limited(client, configure):
     assert statuses == [200] * 6 + [429]
     assert other_session.status_code == 200
     assert len(_rows()) == 121
+
+
+@pytest.mark.asyncio
+async def test_session_quota_resets_at_the_next_minute(client, configure, clock):
+    configure(enabled="true")
+    for _ in range(6):
+        await client.post(URL, json={"events": _many(20)})
+    limited = await client.post(URL, json={"events": _many(1)})
+    clock.value += 60
+    next_minute = await client.post(URL, json={"events": _many(1)})
+
+    assert (limited.status_code, next_minute.status_code) == (429, 200)
 
 
 async def _capabilities(client, monkeypatch, themes=True):

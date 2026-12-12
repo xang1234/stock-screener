@@ -20,11 +20,21 @@ const RUNTIME = {
 const PRODUCTION = { MODE: 'production', DEV: false };
 const MINUTE = 60 * 1000;
 const THEME = '20000000-0000-4000-8000-000000000001';
+const OTHER_THEME = '20000000-0000-4000-8000-000000000002';
 
 class MemoryStorage {
   constructor() { this.items = new Map(); }
   getItem(key) { return this.items.has(key) ? this.items.get(key) : null; }
   setItem(key, value) { this.items.set(key, String(value)); }
+}
+
+// Stays readable once full, like an exhausted quota.
+class FullStorage extends MemoryStorage {
+  full = false;
+  setItem(key, value) {
+    if (this.full) throw new DOMException('full', 'QuotaExceededError');
+    super.setItem(key, value);
+  }
 }
 
 const blockedStorage = {
@@ -85,7 +95,7 @@ describe('createThemeMeasurement', () => {
     expect(open).toMatchObject({
       schema_version: 1, event: 'company_open', surface: 'stock', assignment: 'control',
       stage: 'control', release: '147c2705', environment: 'production', theme_id: THEME,
-      market: 'HK', reason: 'member', occurred_at: '2026-12-01T09:00:00.000Z',
+      market: 'HK', reason: 'member', occurred_at: '2026-12-01T09:00:00.001Z',
     });
     expect(open.session_id).toBe(entry.session_id);
     expect(JSON.stringify(sent)).not.toMatch(/NVDA|https/);
@@ -198,6 +208,45 @@ describe('createThemeMeasurement', () => {
     const entries = sent.flat();
     expect(entries.map((event) => event.event)).toEqual(['entry', 'entry']);
     expect(entries[1].session_id).not.toBe(entries[0].session_id);
+  });
+
+  it('keeps same-millisecond calls in order, across a refresh', async () => {
+    const sessionStore = new MemoryStorage();
+    const first = setup({ sessionStore });
+
+    first.measurement.record('entry', 'detail', { themeId: THEME });
+    first.measurement.record('company_open', 'stock', { themeId: THEME, reason: 'member' });
+    first.measurement.record('theme_open', 'overview', { themeId: OTHER_THEME });
+    const reloaded = setup({ sessionStore, clock: first.clock }); // same millisecond
+    reloaded.measurement.record('entry', 'overview');
+    reloaded.measurement.record('evidence_open', 'detail');
+    await settle(first.measurement);
+    await settle(reloaded.measurement);
+
+    const events = [...first.sent.flat(), ...reloaded.sent.flat()];
+    expect(events.map((event) => [event.event, event.occurred_at])).toEqual([
+      ['entry', '2026-12-01T09:00:00.000Z'],
+      ['company_open', '2026-12-01T09:00:00.001Z'],
+      ['theme_open', '2026-12-01T09:00:00.002Z'],
+      ['evidence_open', '2026-12-01T09:00:00.003Z'],
+    ]);
+    expect(new Set(events.map((event) => event.session_id)).size).toBe(1);
+  });
+
+  it('keeps the current session when storage stops accepting writes', async () => {
+    const sessionStore = new FullStorage();
+    const { measurement, sent, clock } = setup({ sessionStore });
+
+    measurement.record('entry', 'overview');
+    sessionStore.full = true;
+    clock.t += 31 * MINUTE;
+    measurement.record('entry', 'overview'); // the stored session has expired
+    measurement.record('theme_open', 'overview', { themeId: THEME });
+    await settle(measurement);
+
+    const [expired, entry, open] = sent.flat();
+    expect(entry.session_id).not.toBe(expired.session_id);
+    expect(open.session_id).toBe(entry.session_id);
   });
 
   it('rejects an off-route entry before it can start a session', async () => {

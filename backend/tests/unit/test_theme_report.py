@@ -140,6 +140,18 @@ def test_missing_entry_is_an_orphan_diagnostic_that_blocks_inference():
     }
 
 
+def test_orphan_rate_above_the_limit_blocks_even_when_it_rounds_to_it():
+    dropped = {_id(1), _id(5), _id(17)}
+    events = [e for e in _golden() if str(e.event_id) not in dropped]
+
+    report = _report(events, max_orphan_outcome_rate=0.333333)
+
+    assert report["diagnostics"]["orphan_outcomes"] == {
+        "numerator": 1, "denominator": 3, "rate": 0.333333,
+    }
+    assert report["status"] == "blocked"
+
+
 def test_stale_theme_context_and_non_members_do_not_convert():
     events = _replace(_golden(), 4, theme_id=OTHER_THEME)
     events = _replace(events, 5, reason="duplicate")
@@ -255,6 +267,21 @@ def test_next_week_return_needs_device_keys_and_seven_observed_days():
     }
     assert short_window["next_week_return_to_followed_theme"]["denominator"] == 0
     assert _report(_golden())["secondary"]["next_week_return_to_followed_theme"]["status"] == "unavailable"
+
+
+@pytest.mark.parametrize(
+    ("cutoff", "expected"),
+    [("2026-12-03T00:00:00Z", (0, 0)), ("2026-12-09T00:00:00Z", (1, 1))],
+    ids=["before-return-window-ends", "after-return-window-ends"],
+)
+def test_next_week_return_counts_only_follows_observed_through_the_cutoff(cutoff, expected):
+    # A December 1 follow and a December 4 return received after a December 3 cutoff.
+    report = _report(
+        _follow_and_return_events(), window_end="2026-12-10T00:00:00Z", received_cutoff=cutoff
+    )
+
+    retention = report["secondary"]["next_week_return_to_followed_theme"]
+    assert (retention["numerator"], retention["denominator"]) == expected
 
 
 @pytest.mark.parametrize(
