@@ -1887,6 +1887,22 @@ describe('ScanPage theme measurement', () => {
     expect(names()).toEqual(['scan_submitted']);
   });
 
+  it('sends the submission only after the create request settles', async () => {
+    window.history.replaceState(null, '', '/scan?symbols=MU');
+    let respond;
+    scanApi.createScan.mockReturnValueOnce(new Promise((resolve) => { respond = resolve; }));
+
+    renderWithProviders(<ScanPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Scan' }));
+    await waitFor(() => expect(scanApi.createScan).toHaveBeenCalledTimes(1));
+    await pause();
+    expect(postThemeEvents).not.toHaveBeenCalled();
+
+    await act(async () => { respond({ scan_id: 'scan-member', status: 'queued' }); });
+    await waitFor(() => expect(names()).toEqual(['scan_submitted']));
+    expect(scanEvents()[0]).toMatchObject({ theme_id: MEMORY, reason: 'member', eligible_count: 1 });
+  });
+
   it('records a rejected submission against its correlation', async () => {
     window.history.replaceState(null, '', '/scan?symbols=MU');
     scanApi.createScan.mockRejectedValueOnce({

@@ -210,7 +210,8 @@ function ScanPage() {
   useThemeMeasurement();
   const pageVisible = useDocumentVisible();
   // The submitted scan whose completion and viewed results measurement waits
-  // for: { action, scanId, completed }. Picking another scan abandons it.
+  // for: { action, eligibleCount, scanId, completed }. Picking another scan
+  // abandons it.
   const measuredScanRef = useRef(null);
 
   const initialQueriesEnabled = runtimeReady && initialBootstrapSettled;
@@ -524,6 +525,7 @@ function ScanPage() {
     onMutate: () => ({
       selection: scanSelectionRef.current,
       market: globalMarketRef.current,
+      measured: measuredScanRef.current,
     }),
     onSuccess: (data, _variables, context) => {
       rememberScanSource(data.scan_id, data.published_source);
@@ -534,8 +536,10 @@ function ScanPage() {
         // The user picked another scan or market while this was in flight.
         setLateCreatedScanId(data.scan_id);
         refetchScans();
+        if (measuredScanRef.current === context?.measured) measuredScanRef.current = null;
         return;
       }
+      if (context?.measured) context.measured.scanId = data.scan_id;
       autoLoadedMarketRef.current = globalMarketRef.current;
       // Set now so a late response for the previous scan is recognised.
       currentScanIdRef.current = data.scan_id;
@@ -544,6 +548,21 @@ function ScanPage() {
       setScanStatus(data.status);
       requestPage(1);
       refetchScans();
+    },
+    onError: (_error, _variables, context) => {
+      if (measuredScanRef.current === context?.measured) measuredScanRef.current = null;
+    },
+    // Sent once the request settles, so measurement never competes with it.
+    onSettled: (_data, error, _variables, context) => {
+      const measured = context?.measured;
+      if (!measured) return;
+      recordThemeEvent('scan_submitted', 'scan', {
+        ...measured.action,
+        eligibleCount: measured.eligibleCount,
+      });
+      if (error) {
+        recordThemeEvent('action_failed', 'scan', { ...measured.action, reason: failureReason(error) });
+      }
     },
   });
 
@@ -689,31 +708,18 @@ function ScanPage() {
     if (!scanRequest) {
       return;
     }
+    // Attributed now; the mutation records it when the request settles.
     const { symbols = [] } = scanRequest.universe_def;
     const action = startThemeAction()?.(symbols);
-    if (action) {
-      recordThemeEvent('scan_submitted', 'scan', { ...action, eligibleCount: symbols.length || null });
-    }
-    const measured = action && { action, scanId: null, completed: false };
-    measuredScanRef.current = measured;
+    measuredScanRef.current = action && {
+      action,
+      eligibleCount: symbols.length || null,
+      scanId: null,
+      completed: false,
+    };
     startScanRequest({
       ...scanRequest,
       ...(dataMode ? { data_mode: dataMode } : {}),
-    }, {
-      onSuccess: (data) => {
-        if (!measured || measuredScanRef.current !== measured) return;
-        // A response that arrived after the user moved on leaves the scan unseen.
-        if (currentScanIdRef.current === data.scan_id) {
-          measured.scanId = data.scan_id;
-        } else {
-          measuredScanRef.current = null;
-        }
-      },
-      onError: (error) => {
-        if (!measured) return;
-        recordThemeEvent('action_failed', 'scan', { ...action, reason: failureReason(error) });
-        if (measuredScanRef.current === measured) measuredScanRef.current = null;
-      },
     });
   }, [refreshConflict, scanRequest, startScanRequest]);
   const handleStartScan = useCallback(() => submitScan(null), [submitScan]);
