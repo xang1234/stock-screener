@@ -382,7 +382,9 @@ def test_capture_records_membership_kinds_ranks_and_sources(db_session, scaffold
         "development_observation_ids": [17],
         "signal_ids": ["signal-9"],
     }
-    assert row.relationships[0]["id"] == "rel-1"
+    assert [(rel["relationship_id"], rel["role"]) for rel in row.relationships] == [
+        ("rel-1", "source")
+    ]
 
 
 def test_query_between_releases_omits_members_published_later(db_session, scaffold):
@@ -1040,10 +1042,10 @@ def test_a_generation_that_fails_to_capture_does_not_block_newer_ones(
     ]
     real = theme_history._observations
 
-    def broken_first(list_view, generation_id, catalog):
+    def broken_first(list_view, generation_id, research):
         if generation_id == ids[0]:
             raise ValueError("malformed bundle field")
-        return real(list_view, generation_id, catalog)
+        return real(list_view, generation_id, research)
 
     monkeypatch.setattr(theme_history, "_observations", broken_first)
 
@@ -1064,3 +1066,37 @@ def test_as_of_before_any_history_is_not_found(db_session, scaffold):
         read_history(
             db_session, UUID(MEMORY), as_of=datetime(1, 1, 2, tzinfo=timezone.utc), days=90
         )
+
+
+def test_capture_keeps_relationships_a_merge_target_inherits(db_session, scaffold):
+    # The snapshot lists a row only on the live theme that is a raw endpoint,
+    # so after DUPLICATE merged into MEMORY the row sits on STORAGE alone.
+    inherited = {
+        "id": "rel-dup",
+        "source_theme_id": DUPLICATE,
+        "target_theme_id": STORAGE,
+        "kind": "adjacent",
+        "direction": "symmetric",
+        "discriminator": "memory-storage",
+    }
+    generation_id = _publish(
+        db_session,
+        scaffold,
+        [
+            _theme(MEMORY, "AI Memory"),
+            _theme(STORAGE, "Data Storage", relationships=[inherited]),
+        ],
+        published_at=T0,
+        redirects=[(DUPLICATE, MEMORY)],
+    )
+
+    catch_up(SessionLocal, limit=10)
+
+    memory = db_session.get(EconomicThemeHistoryObservation, (generation_id, UUID(MEMORY)))
+    storage = db_session.get(EconomicThemeHistoryObservation, (generation_id, UUID(STORAGE)))
+    assert [(rel["relationship_id"], rel["role"]) for rel in memory.relationships] == [
+        ("rel-dup", "source")
+    ]
+    assert [(rel["relationship_id"], rel["role"]) for rel in storage.relationships] == [
+        ("rel-dup", "target")
+    ]

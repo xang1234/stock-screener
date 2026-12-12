@@ -111,7 +111,7 @@ def capture_generation(session_factory, generation_id: UUID, *, source: str) -> 
         try:
             # The generation row is flushed first: observations reference it.
             db.flush()
-            db.add_all(_observations(list_view, generation_id, catalog))
+            db.add_all(_observations(list_view, generation_id, research))
             db.commit()
         except IntegrityError:
             db.rollback()
@@ -369,8 +369,8 @@ def _uncaptured_published():
     )
 
 
-def _observations(list_view: dict, generation_id: UUID, catalog: dict) -> list[Observation]:
-    raw = {theme["economic_theme_id"]: theme for theme in catalog["themes"]}
+def _observations(list_view: dict, generation_id: UUID, research) -> list[Observation]:
+    raw = {theme["economic_theme_id"]: theme for theme in research.catalog["themes"]}
     observations = []
     for summary in list_view["themes"]:
         theme = raw[summary["economic_theme_id"]]
@@ -385,8 +385,11 @@ def _observations(list_view: dict, generation_id: UUID, catalog: dict) -> list[O
                 members=members,
                 unresolved_exposure_count=unresolved,
                 source_refs=_source_refs(theme),
+                # As the research view shows them: merged endpoints followed,
+                # so a merge target keeps the rows its merged themes held.
                 relationships=sorted(
-                    theme.get("relationships") or [], key=lambda row: str(row.get("id"))
+                    research.relationships[summary["economic_theme_id"]],
+                    key=lambda row: (str(row["relationship_id"]), row["role"]),
                 ),
             )
         )
