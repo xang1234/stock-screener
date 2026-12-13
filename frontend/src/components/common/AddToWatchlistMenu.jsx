@@ -141,8 +141,6 @@ function AddToWatchlistMenu({
     },
   });
 
-  // Bulk add mutation. The server inserts what is new and known and returns
-  // only those rows; `saved` holds the symbols the watchlist had at the click.
   const bulkAddMutation = useMutation({
     mutationFn: ({ watchlistId, symbols }) => bulkAddItems(watchlistId, symbols),
     onSuccess: (addedItems, variables) => {

@@ -56,7 +56,6 @@ function loadFailure(error, pinned) {
   return { message: 'Could not load this theme’s research.', retry: true };
 }
 
-// Company choices Back saved on this history entry, or a fresh start.
 const savedCompanyChoices = (state, themeId) => (
   state?.companyAction?.themeId === themeId
     ? state.companyAction
@@ -85,7 +84,6 @@ export default function EconomicThemeDetailPage() {
   const economicAuthority = current ? current.generation?.authority_mode === 'economic' : undefined;
   useThemeMeasurement(economicAuthority);
   const pageVisible = useDocumentVisible();
-  // Held here, not in the Companies tab, so a tab switch keeps them.
   const [companyChoices, setCompanyChoices] = useState(null);
 
   const go = (path) => navigate(path, { replace: true, state: location.state });
@@ -159,7 +157,11 @@ export default function EconomicThemeDetailPage() {
 
   const { theme } = detail;
   const fields = { themeId: detail.economic_theme_id, generationId: detail.generation_id };
-  const { mergedFrom, mergedTo, ...linkState } = location.state ?? {};
+  const { mergedFrom, mergedTo } = location.state ?? {};
+  const linkState = { ...(location.state ?? {}) };
+  delete linkState.mergedFrom;
+  delete linkState.mergedTo;
+  delete linkState.companyAction;
   const authority = current?.generation?.authority_mode ?? detail.generation?.authority_mode;
   const newerGeneration = current?.generation?.authority_mode === 'economic'
     && current.generation_id !== detail.generation_id

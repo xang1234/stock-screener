@@ -66,7 +66,6 @@ function Companies({ theme, choices, onChoicesChange, onOpenCompany }) {
   const selecting = scope === 'selected';
   const allSelected = scopeCounts.selected > 0 && scopeCounts.selected === selectableKeys.length;
 
-  // Saved on this history entry before leaving, so Back restores the choices.
   const remember = () => navigate(`${location.pathname}${location.search}`, {
     replace: true,
     state: { ...location.state, companyAction: choices },

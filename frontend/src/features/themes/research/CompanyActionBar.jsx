@@ -52,10 +52,6 @@ function saveSummary({ added, alreadyPresent, skipped }) {
   ].filter(Boolean).join(' ');
 }
 
-/**
- * Picks a scope and one enabled market, shows the exact preflight, and hands
- * its symbols to Scan or a watchlist.
- */
 export default function CompanyActionBar({
   scope,
   scopeCounts,
@@ -69,7 +65,6 @@ export default function CompanyActionBar({
   onDismissHandoffFailure,
 }) {
   const [watchlistAnchor, setWatchlistAnchor] = useState(null);
-  // A save summary describes the symbols it saved, so a new selection hides it.
   const symbolsKey = preflight.symbols.join(',');
   const [save, setSave] = useState(null);
   const saveResult = save?.symbolsKey === symbolsKey ? save.result : null;

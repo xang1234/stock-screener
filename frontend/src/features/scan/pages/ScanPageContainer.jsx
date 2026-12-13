@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useInRouterContext, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, Container, Paper, Typography } from '@mui/material';
 import {
@@ -113,7 +114,7 @@ const SYMBOL_HANDOFF_FAILURES = {
   market: 'The symbol list for this scan belongs to another market.',
 };
 
-function ScanPage() {
+function ScanPageInner({ searchParams, setSearchParams }) {
   const { runtimeReady, scanDefaults, universeOptions, features } = useRuntime();
   const { selectedMarket: globalMarket } = useMarket();
   const { activeProfileDetail } = useStrategyProfileData();
@@ -126,9 +127,14 @@ function ScanPage() {
   const autoLoadedMarketRef = useRef(NO_MARKET_AUTOLOADED);
   const globalMarketRef = useRef(globalMarket);
   globalMarketRef.current = globalMarket;
+  const locationSearch = searchParams
+    ? (searchParams.toString() ? `?${searchParams.toString()}` : '')
+    : window.location.search;
+  const locationSearchRef = useRef(locationSearch);
+  locationSearchRef.current = locationSearch;
   const scanHistoryRef = useRef([]);
   const queryClient = useQueryClient();
-  const [imported, setImported] = useState(() => readScanSymbols(window.location.search));
+  const [imported, setImported] = useState(() => readScanSymbols(locationSearch));
   const importedSymbols = imported.symbols;
 
   const [currentScanId, setCurrentScanId] = useState(null);
@@ -274,9 +280,7 @@ function ScanPage() {
       viewMarketRef.current = globalMarket;
       autoLoadedMarketRef.current = NO_MARKET_AUTOLOADED;
       clearScanView();
-      // The selector rewrites ?market=, so a symbols_ref list fails closed
-      // outside its own market. A boot-time clamp leaves the URL alone.
-      setImported(readScanSymbols(window.location.search));
+      setImported(readScanSymbols(locationSearchRef.current));
     }
   }, [clearScanView, globalMarket]);
 
@@ -845,13 +849,22 @@ function ScanPage() {
   }, []);
 
   const handleClearCustomSymbols = useCallback(() => {
-    const next = new URLSearchParams(window.location.search);
-    next.delete('symbols');
-    next.delete('symbols_ref');
-    const search = next.toString();
-    window.history.replaceState(null, '', `${window.location.pathname}${search ? `?${search}` : ''}`);
+    if (setSearchParams) {
+      setSearchParams((previous) => {
+        const next = new URLSearchParams(previous);
+        next.delete('symbols');
+        next.delete('symbols_ref');
+        return next;
+      }, { replace: true });
+    } else {
+      const next = new URLSearchParams(window.location.search);
+      next.delete('symbols');
+      next.delete('symbols_ref');
+      const search = next.toString();
+      window.history.replaceState(null, '', `${window.location.pathname}${search ? `?${search}` : ''}`);
+    }
     setImported({ symbols: [], failure: null });
-  }, []);
+  }, [setSearchParams]);
 
   const handleRowHover = useScanResultsPrefetch({
     results: displayedResultsData?.results,
@@ -1035,6 +1048,18 @@ function ScanPage() {
       )}
     </Container>
   );
+}
+
+function ScanPageWithRouterSearchParams(props) {
+  const [searchParams, setSearchParams] = useSearchParams();
+  return <ScanPageInner {...props} searchParams={searchParams} setSearchParams={setSearchParams} />;
+}
+
+function ScanPage(props) {
+  const inRouter = useInRouterContext();
+  return inRouter
+    ? <ScanPageWithRouterSearchParams {...props} />
+    : <ScanPageInner {...props} searchParams={null} setSearchParams={null} />;
 }
 
 export default ScanPage;

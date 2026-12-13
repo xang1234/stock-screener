@@ -49,7 +49,6 @@ export const getWatchlists = async () => {
   return response.data;
 };
 
-// The endpoint's max_length for its comma-joined symbols.
 const MEMBERSHIP_QUERY_MAX_CHARS = 2000;
 
 function membershipQueries(symbols) {

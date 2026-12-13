@@ -1,4 +1,5 @@
-import { StrictMode } from 'react';
+import { StrictMode, useState } from 'react';
+import { MemoryRouter, useSearchParams } from 'react-router-dom';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
@@ -297,18 +298,15 @@ describe('ScanPage', () => {
     beforeEach(() => {
       sessionStorage.clear();
       runtimeState.runtimeReady = true;
-      // A default universe that could be scanned, so a fallback to it would show.
       runtimeState.scanDefaults = { ...DEFAULT_SCAN_DEFAULTS, universe: 'nyse', screeners: ['canslim'] };
     });
     afterEach(() => vi.restoreAllMocks());
 
     it('applies the list only while the header market matches the one it was handed over for', async () => {
-      // Before the runtime lists enabled markets, the header shows US for a ?market=HK link.
       marketState.selectedMarket = 'US';
       openHandoff();
       scanApi.createScan.mockResolvedValueOnce({ scan_id: 'theme-scan', status: 'queued' });
       const { rerender } = renderWithProviders(<ScanPage />);
-      // The selector rewrites ?market= when the user picks a market; settling at boot does not.
       const selectMarket = (market, { rewrite = true } = {}) => {
         if (rewrite) window.history.replaceState(null, '', `/scan${window.location.search.replace(/market=\w+/, `market=${market}`)}`);
         marketState.selectedMarket = market;
@@ -332,6 +330,60 @@ describe('ScanPage', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Scan' }));
       await waitFor(() => expect(scanApi.createScan).toHaveBeenCalledTimes(1));
       expect(scanApi.createScan.mock.calls[0][0].universe_def).toEqual({ type: 'custom', symbols: hkSymbols });
+    });
+
+    it('keeps a cleared symbols_ref cleared when switching markets through router search params', async () => {
+      function RoutedScan({ initialMarket }) {
+        const [searchParams, setSearchParams] = useSearchParams();
+        const [market, setMarket] = useState(initialMarket);
+        marketState.selectedMarket = market;
+        const switchMarket = (nextMarket) => {
+          const next = new URLSearchParams(searchParams);
+          next.set('market', nextMarket);
+          setSearchParams(next, { replace: true });
+          setMarket(nextMarket);
+        };
+        return (
+          <>
+            <button type="button" onClick={() => switchMarket('US')}>Switch US</button>
+            <button type="button" onClick={() => switchMarket('HK')}>Switch HK</button>
+            <ScanPage />
+          </>
+        );
+      }
+
+      const handoffPath = scanSymbolsPath('HK', hkSymbols);
+      const first = renderWithProviders(
+        <MemoryRouter initialEntries={[handoffPath]}>
+          <RoutedScan initialMarket="HK" />
+        </MemoryRouter>,
+      );
+
+      expect(await screen.findByText('Selected symbols: 400')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Switch US' }));
+      expect(await screen.findByText(/belongs to another market/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+      expect(screen.queryByText(/belongs to another market/)).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Switch HK' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Scan' })).toBeEnabled());
+      expect(screen.queryByText(/Selected symbols/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/belongs to another market/)).not.toBeInTheDocument();
+      first.unmount();
+
+      renderWithProviders(
+        <MemoryRouter initialEntries={[scanSymbolsPath('HK', hkSymbols)]}>
+          <RoutedScan initialMarket="HK" />
+        </MemoryRouter>,
+      );
+      const chip = await screen.findByText('Selected symbols: 400');
+      const deleteIcon = chip.closest('.MuiChip-root').querySelector('.MuiChip-deleteIcon');
+      fireEvent.click(deleteIcon);
+      expect(screen.queryByText(/Selected symbols/)).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Switch US' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Scan' })).toBeEnabled());
+      expect(screen.queryByText(/belongs to another market/)).not.toBeInTheDocument();
     });
 
     it('loads the list without scanning it, then scans it with the chosen strategy', async () => {

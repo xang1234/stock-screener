@@ -1,11 +1,8 @@
 import { MAX_CUSTOM_UNIVERSE_SYMBOLS } from '../../scan/constants';
 import { normalizeScanSymbol } from '../../scan/universeSelection';
 
-// The only directness value the taxonomy documents (constituent exposures
-// keep the claim's `directness` in their payload; theme_research.py).
 const DIRECT = 'direct';
 
-/** A row of theme.exposures: one security, or one exposure no security matched. */
 export const companyKey = (group) => group.security_id ?? `exposure:${group.exposures[0]?.exposure_id}`;
 
 export const isDirect = (group) => group.exposures.some((row) => row.directness === DIRECT);
@@ -45,7 +42,6 @@ export function preflightCompanies(groups, { scope, selectedKeys, market, enable
   return { symbols: [...symbols], excluded, merged: included - symbols.size, blocker };
 }
 
-/** Each market the theme's companies list in, most companies first. */
 export function companyMarkets(groups, enabledMarkets) {
   const counts = new Map();
   for (const { market } of groups) {
