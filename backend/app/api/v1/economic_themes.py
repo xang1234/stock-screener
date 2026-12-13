@@ -19,8 +19,9 @@ from app.services.economic_theme_read_service import (
 from app.services.theme_history import (
     DEFAULT_DAYS,
     MAX_DAYS,
+    MAX_GENERATIONS,
+    ThemeHistoryInvalidCursor,
     ThemeHistoryNotFound,
-    ThemeHistoryWindowTooLarge,
     read_history,
 )
 from app.services.theme_research import read_theme_research
@@ -111,6 +112,8 @@ def get_economic_theme_history(
     db: Annotated[Session, Depends(get_db)],
     as_of: Annotated[datetime | None, Query()] = None,
     days: Annotated[int, Query(ge=1, le=MAX_DAYS)] = DEFAULT_DAYS,
+    limit: Annotated[int, Query(ge=1, le=MAX_GENERATIONS)] = MAX_GENERATIONS,
+    cursor: Annotated[str | None, Query()] = None,
 ):
     now = datetime.now(timezone.utc)
     try:
@@ -124,8 +127,10 @@ def get_economic_theme_history(
     if as_of > now:
         raise HTTPException(status_code=422, detail={"code": "as_of_in_future"})
     try:
-        return read_history(db, economic_theme_id, as_of=as_of, days=days)
+        return read_history(
+            db, economic_theme_id, as_of=as_of, days=days, limit=limit, cursor=cursor
+        )
     except ThemeHistoryNotFound as exc:
         raise HTTPException(status_code=404, detail={"code": str(exc)}) from exc
-    except ThemeHistoryWindowTooLarge as exc:
+    except ThemeHistoryInvalidCursor as exc:
         raise HTTPException(status_code=422, detail={"code": str(exc)}) from exc
