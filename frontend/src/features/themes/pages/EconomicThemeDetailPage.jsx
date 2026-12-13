@@ -127,6 +127,13 @@ export default function EconomicThemeDetailPage() {
     if (openTheme(theme, detail.generation_id)) enteredRef.current = key;
   }, [detail, economicAuthority, loaded, pageVisible]);
 
+  const currentTime = Date.parse(current?.published_at ?? '');
+  const detailTime = Date.parse(detail?.published_at ?? '');
+  const currentIsOlder = !Number.isNaN(currentTime) && !Number.isNaN(detailTime) && currentTime < detailTime;
+  useEffect(() => {
+    if (currentIsOlder) queryClient.invalidateQueries({ queryKey: ['economicThemeResearch', 'current'] });
+  }, [currentIsOlder, detail?.generation_id, queryClient]);
+
   const backLink = (
     <Button component={RouterLink} to={back.to} state={back.state} startIcon={<ArrowBackIcon />} sx={{ mb: 1 }}>
       Back to {back.label}
@@ -171,6 +178,7 @@ export default function EconomicThemeDetailPage() {
   const authority = current?.generation?.authority_mode ?? detail.generation?.authority_mode;
   const newerGeneration = current?.generation?.authority_mode === 'economic'
     && current.generation_id !== detail.generation_id
+    && !currentIsOlder
     ? current.generation_id
     : null;
   const openCompany = (symbol) => {

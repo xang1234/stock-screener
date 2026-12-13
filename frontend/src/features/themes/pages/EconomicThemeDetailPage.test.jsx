@@ -497,4 +497,22 @@ describe('EconomicThemeDetailPage', () => {
     await waitFor(() => expect(location()).toBe(`/themes/${MEMORY}?generation=${GEN_2}`));
     expect(await screen.findByRole('heading', { level: 1, name: 'AI Memory v2' })).toBeInTheDocument();
   });
+
+  it('does not offer a backward refresh when the cached current catalog is older than the loaded detail', async () => {
+    economicApi.getEconomicThemeResearch.mockResolvedValue({
+      generation_id: GEN_1,
+      published_at: '2026-12-12T14:30:00+00:00',
+      generation: { authority_mode: 'economic' },
+      themes: [],
+    });
+    economicApi.getEconomicThemeResearchDetail.mockResolvedValue({
+      ...detailOf(GEN_2, memoryTheme()),
+      published_at: '2026-12-12T14:35:00+00:00',
+    });
+
+    renderAt(`/themes/${MEMORY}?generation=${GEN_2}`);
+    expect(await screen.findByRole('heading', { level: 1, name: 'AI Memory' })).toBeInTheDocument();
+    await waitFor(() => expect(economicApi.getEconomicThemeResearch).toHaveBeenCalled());
+    expect(screen.queryByText(/Newer publication available/)).not.toBeInTheDocument();
+  });
 });
