@@ -72,3 +72,46 @@ export function scanSummary(scan, coverage) {
     unavailable > 0 && `${unavailable} without a symbol`,
   ].filter(Boolean).join(' · ');
 }
+
+export const BREADTH_METRICS = [
+  ['median_rs_rating', 'Median RS', formatRating],
+  ['stage_2_pct', 'Stage 2', formatPercent],
+  ['passes_template_pct', 'Passing template', formatPercent],
+  ['above_sma50_pct', 'Above SMA50', formatPercent],
+  ['above_sma200_pct', 'Above SMA200', formatPercent],
+  ['within_10pct_of_52w_high_pct', 'Within 10% of 52w high', formatPercent],
+];
+
+export function breadthCell(metric, format) {
+  const { valid_count: valid, eligible_count: eligible } = metric;
+  return {
+    value: format(metric.value) ?? reasonText(metric.reason),
+    counts: finite(eligible) ? `${valid} of ${eligible} with data` : `${valid} with data`,
+  };
+}
+
+/** Window, basket, benchmark, relative, top contributor share and priced members, each with its reason when missing. */
+export function horizonCells(horizon) {
+  const { priced_count: priced, eligible_count: eligible, missing_count: missing } = horizon;
+  return [
+    horizon.start_date && horizon.end_date ? `${horizon.start_date} to ${horizon.end_date}` : reasonText(horizon.reason),
+    formatReturn(horizon.basket_return) ?? reasonText(horizon.reason),
+    formatReturn(horizon.benchmark_return) ?? reasonText(horizon.benchmark_reason),
+    formatSpread(horizon.relative_return) ?? reasonText(horizon.reason ?? horizon.benchmark_reason),
+    formatShare(horizon.top_contributor_share) ?? reasonText(horizon.top_contributor_reason),
+    finite(eligible) ? `${priced} of ${eligible}${missing > 0 ? ` (${missing} missing)` : ''}` : `${priced} priced`,
+  ];
+}
+
+export function confirmationSummary(view) {
+  const { market_securities: total, matched_in_scan: matched } = view.coverage;
+  const ratio = formatShare(view.coverage.coverage_ratio);
+  return [
+    `As of ${view.as_of_date ?? 'an unknown date'}`,
+    `Benchmark ${view.benchmark_symbol}`,
+    view.price_convention === 'adj_close' ? 'Adjusted closes' : humanize(view.price_convention),
+    finite(matched) && finite(total)
+      ? `${matched} of ${total} in the scan${ratio ? ` (${ratio})` : ''}`
+      : reasonText(view.coverage.reason ?? view.scan_reason),
+  ].join(' · ');
+}

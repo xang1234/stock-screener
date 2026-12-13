@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  breadthCell,
+  confirmationSummary,
   formatPercent,
   formatRating,
   formatReturn,
   formatShare,
   formatSpread,
+  horizonCells,
   reasonText,
   scanFreshness,
   scanRowsByCompany,
@@ -99,5 +102,84 @@ describe('the scan behind a market read', () => {
       .toBe('Scan of 2026-12-11 · Min, CAN · 0 of 8 matched · 7 missing · 1 without a symbol');
     expect(scanSummary(scan({ as_of_date: null, screener_types: [] }), { ...coverage, symbol_unavailable_in_market: 0 }))
       .toBe('Scan of an unknown date · 0 of 8 matched · 7 missing');
+  });
+});
+
+describe('market confirmation', () => {
+  it('shows a breadth value with its coverage, or why there is none', () => {
+    expect(breadthCell({ value: 0, valid_count: 6, eligible_count: 8, reason: null }, formatPercent))
+      .toEqual({ value: '0.0%', counts: '6 of 8 with data' });
+    expect(breadthCell({ value: 82, valid_count: 6, eligible_count: 8, reason: null }, formatRating))
+      .toEqual({ value: '82', counts: '6 of 8 with data' });
+    expect(breadthCell({ value: null, valid_count: 3, eligible_count: 8, reason: 'insufficient_breadth_coverage' }, formatPercent))
+      .toEqual({ value: 'Needs ≥5 stocks and ≥80% coverage', counts: '3 of 8 with data' });
+    expect(breadthCell({ value: null, valid_count: 0, eligible_count: null, reason: 'exposures_not_published' }, formatPercent))
+      .toEqual({ value: 'Companies not published', counts: '0 with data' });
+  });
+
+  const horizon = (fields) => ({
+    start_date: '2026-12-04',
+    end_date: '2026-12-11',
+    eligible_count: 8,
+    priced_count: 7,
+    missing_count: 1,
+    basket_return: 3,
+    reason: null,
+    benchmark_return: 1,
+    benchmark_reason: null,
+    relative_return: 2,
+    top_contributor_share: 0.714,
+    top_contributor_reason: null,
+    ...fields,
+  });
+
+  it('reads a horizon as window, basket, benchmark, relative, top contributor and priced members', () => {
+    expect(horizonCells(horizon())).toEqual([
+      '2026-12-04 to 2026-12-11', '+3.0%', '+1.0%', '+2.0 pp', '71.4%', '7 of 8 (1 missing)',
+    ]);
+    expect(horizonCells(horizon({ basket_return: 0, benchmark_return: 0, relative_return: 0, top_contributor_share: 0, missing_count: 0 })))
+      .toEqual(['2026-12-04 to 2026-12-11', '0.0%', '0.0%', '0.0 pp', '0.0%', '7 of 8']);
+  });
+
+  it('explains each missing horizon figure', () => {
+    expect(horizonCells(horizon({
+      benchmark_return: null, benchmark_reason: 'benchmark_data_unavailable', relative_return: null,
+      top_contributor_share: null, top_contributor_reason: 'zero_total_contribution',
+    }))).toEqual([
+      '2026-12-04 to 2026-12-11', '+3.0%', 'Benchmark data unavailable', 'Benchmark data unavailable',
+      'Every member returned 0.0%', '7 of 8 (1 missing)',
+    ]);
+    expect(horizonCells(horizon({
+      priced_count: 0, missing_count: 8, basket_return: null, reason: 'no_priced_members', relative_return: null,
+      top_contributor_share: null, top_contributor_reason: 'no_priced_members',
+    })).slice(1)).toEqual(['No priced members', '+1.0%', 'No priced members', 'No priced members', '0 of 8 (8 missing)']);
+    expect(horizonCells(horizon({
+      start_date: null, end_date: null, eligible_count: null, priced_count: 0, missing_count: null,
+      basket_return: null, reason: 'calendar_unavailable', benchmark_return: null, benchmark_reason: 'calendar_unavailable',
+      relative_return: null, top_contributor_share: null, top_contributor_reason: 'calendar_unavailable',
+    }))).toEqual([
+      'Market calendar unavailable', 'Market calendar unavailable', 'Market calendar unavailable',
+      'Market calendar unavailable', 'Market calendar unavailable', '0 priced',
+    ]);
+  });
+
+  it('sums up the date, benchmark, prices and scan coverage of a read', () => {
+    const view = {
+      as_of_date: '2026-12-11',
+      benchmark_symbol: 'SPY',
+      price_convention: 'adj_close',
+      scan_reason: null,
+      coverage: { market_securities: 8, matched_in_scan: 6, coverage_ratio: 0.75, reason: null },
+    };
+
+    expect(confirmationSummary(view)).toBe('As of 2026-12-11 · Benchmark SPY · Adjusted closes · 6 of 8 in the scan (75.0%)');
+    expect(confirmationSummary({ ...view, coverage: { ...view.coverage, matched_in_scan: 0, coverage_ratio: 0 } }))
+      .toBe('As of 2026-12-11 · Benchmark SPY · Adjusted closes · 0 of 8 in the scan (0.0%)');
+    expect(confirmationSummary({
+      ...view,
+      as_of_date: null,
+      scan_reason: 'no_completed_market_scan',
+      coverage: { market_securities: 8, matched_in_scan: null, coverage_ratio: null, reason: null },
+    })).toBe('As of an unknown date · Benchmark SPY · Adjusted closes · No completed market scan');
   });
 });

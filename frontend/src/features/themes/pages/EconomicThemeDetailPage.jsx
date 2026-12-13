@@ -7,7 +7,7 @@ import {
   useSearchParams,
 } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, Box, Button, Container, Tab, Tabs } from '@mui/material';
+import { Alert, Box, Button, Container, Stack, Tab, Tabs } from '@mui/material';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import {
   getEconomicThemeResearch,
@@ -27,6 +27,7 @@ import CompaniesSection from '../research/CompaniesSection';
 import { companyMarkets, defaultMarket } from '../research/companyActionModel';
 import DevelopmentsSection from '../research/DevelopmentsSection';
 import EvidenceSection from '../research/EvidenceSection';
+import MarketConfirmationSection from '../research/MarketConfirmationSection';
 import OverviewSection from '../research/OverviewSection';
 import RelationshipsSection from '../research/RelationshipsSection';
 import ResearchHeader from '../research/ResearchHeader';
@@ -182,7 +183,17 @@ export default function EconomicThemeDetailPage() {
   const market = defaultMarket(markets, choices.market, selectedMarket);
   const changeChoices = (change) => setCompanyChoices({ ...choices, ...change });
   const sections = {
-    overview: <OverviewSection theme={theme} />,
+    overview: (
+      <Stack spacing={3}>
+        <OverviewSection theme={theme} />
+        <MarketConfirmationSection
+          {...fields}
+          markets={markets}
+          market={market}
+          onMarketChange={(next) => changeChoices({ market: next })}
+        />
+      </Stack>
+    ),
     companies: (
       <CompaniesSection
         theme={theme}
