@@ -10,6 +10,7 @@ import { renderWithProviders } from '../../../test/renderWithProviders';
 const economicApi = vi.hoisted(() => ({
   getEconomicThemeResearch: vi.fn(),
   getEconomicThemeResearchDetail: vi.fn(),
+  getEconomicThemeCompanies: vi.fn(),
 }));
 const runtimeState = vi.hoisted(() => ({}));
 const marketState = vi.hoisted(() => ({}));
@@ -146,6 +147,64 @@ function detailOf(generationId, theme, requested = theme.economic_theme_id) {
   };
 }
 
+const scanOf = (market, fields = {}) => ({
+  scan_id: `scan-${market}`,
+  completed_at: '2026-12-11T09:00:00+00:00',
+  as_of_date: '2026-12-11',
+  universe_type: 'market',
+  universe_market: market,
+  screener_types: ['minervini'],
+  composite_method: 'weighted_average',
+  feature_run_id: 3,
+  is_stale: false,
+  missed_sessions: 0,
+  stale_reason: null,
+  ...fields,
+});
+
+const scanRow = (securityId, symbol, market, fields = {}) => ({
+  security_id: securityId,
+  canonical_symbol: symbol,
+  market,
+  exposures: [],
+  status: 'matched',
+  reason: null,
+  passes: null,
+  rating: null,
+  composite_score: null,
+  rs_rating: null,
+  stage: null,
+  stage_name: null,
+  price: null,
+  currency: null,
+  setup: null,
+  ...fields,
+});
+
+// A companies read; no scan unless one is given, as on a market nobody scanned yet.
+function companiesView(market, companies = [], scan = null) {
+  const matched = companies.filter((row) => row.status === 'matched').length;
+  return {
+    companies_contract_version: 'economic-theme-companies-v1',
+    generation_id: GEN_1,
+    market,
+    scan_status: scan ? 'available' : 'unavailable',
+    scan_reason: scan ? null : 'no_completed_market_scan',
+    scan,
+    coverage: {
+      total_theme_securities: 2,
+      market_securities: companies.length,
+      matched_in_scan: scan ? matched : null,
+      missing_from_scan: scan ? companies.length - matched : null,
+      symbol_unavailable_in_market: 0,
+      unresolved_exposure_count: 1,
+      excluded_other_market_count: 1,
+      reason: null,
+    },
+    companies,
+  };
+}
+
 const semisTheme = () => memoryTheme({
   economic_theme_id: SEMIS, display_name: 'Semiconductors', exposures: [], relationships: [],
 });
@@ -204,6 +263,8 @@ describe('EconomicThemeDetailPage', () => {
     Object.assign(marketState, { selectableMarkets: ['US', 'HK'], selectedMarket: 'HK' });
     economicApi.getEconomicThemeResearch.mockReset();
     economicApi.getEconomicThemeResearch.mockResolvedValue(catalog(GEN_1));
+    economicApi.getEconomicThemeCompanies.mockReset();
+    economicApi.getEconomicThemeCompanies.mockImplementation(async (id, { market }) => companiesView(market));
     economicApi.getEconomicThemeResearchDetail.mockReset();
     economicApi.getEconomicThemeResearchDetail.mockImplementation(async (id, { generationId }) => (
       detailOf(generationId ?? GEN_1, id === SEMIS ? semisTheme() : memoryTheme())
@@ -524,6 +585,8 @@ describe('screening and saving a theme\'s companies', () => {
     Object.assign(marketState, { selectableMarkets: ['US', 'HK'], selectedMarket: 'HK' });
     economicApi.getEconomicThemeResearch.mockReset();
     economicApi.getEconomicThemeResearch.mockResolvedValue(catalog(GEN_1));
+    economicApi.getEconomicThemeCompanies.mockReset();
+    economicApi.getEconomicThemeCompanies.mockImplementation(async (id, { market }) => companiesView(market));
     economicApi.getEconomicThemeResearchDetail.mockReset();
     economicApi.getEconomicThemeResearchDetail.mockResolvedValue(detailOf(GEN_1, memoryTheme()));
   });
@@ -752,5 +815,102 @@ describe('screening and saving a theme\'s companies', () => {
 
     expect(await screen.findByText('Watchlist store unavailable')).toBeInTheDocument();
     expect(within(actions).queryByText(/^Saved/)).not.toBeInTheDocument();
+  });
+
+  describe('joined to the latest market scan', () => {
+    const companiesTable = () => screen.findByRole('table', { name: 'Companies exposed to this theme' });
+    const rowOf = (table, symbol) => within(table).getByRole('link', { name: symbol }).closest('tr');
+    const serveCompanies = (views) => economicApi.getEconomicThemeCompanies
+      .mockImplementation(async (id, { market }) => views[market] ?? companiesView(market));
+
+    it('shows RS, stage, setup and Pass or Fail for the market\'s companies, keeping zeros', async () => {
+      serveCompanies({
+        HK: companiesView('HK', [scanRow(7, '0700.HK', 'HK', {
+          passes: false, rs_rating: 0, stage: 2, stage_name: 'Stage 2', setup: { pattern: 'VCP', score: 0, ready: false, pivot_price: null },
+        })], scanOf('HK', { is_stale: true, missed_sessions: 2, stale_reason: 'stale_after_missed_session' })),
+      });
+      await openCompanies();
+      const table = await companiesTable();
+
+      const hk = rowOf(table, '0700.HK');
+      expect(await within(hk).findByText('Fail')).toBeInTheDocument();
+      expect(within(hk).getByText('0')).toBeInTheDocument();
+      expect(within(hk).getByText('Stage 2')).toBeInTheDocument();
+      expect(within(hk).getByText('VCP · score 0.0 · Not ready')).toBeInTheDocument();
+      expect(within(rowOf(table, 'MU')).getByText('Other market')).toBeInTheDocument();
+      expect(screen.getByText('Scan of 2026-12-11 · Min · 1 of 1 matched · 0 missing')).toBeInTheDocument();
+      expect(screen.getByText('Stale: 2 missed sessions')).toBeInTheDocument();
+      expect(economicApi.getEconomicThemeCompanies).toHaveBeenCalledWith(MEMORY, { market: 'HK', generationId: GEN_1 });
+    });
+
+    it.each([
+      ['not_in_scan', 'Not in this scan'],
+      ['symbol_unavailable', 'Symbol unavailable'],
+    ])('says Unknown, not Fail, for a company %s', async (reason, text) => {
+      serveCompanies({
+        HK: companiesView('HK', [scanRow(7, '0700.HK', 'HK', { status: 'unknown', reason })], scanOf('HK')),
+      });
+      await openCompanies();
+      const hk = rowOf(await companiesTable(), '0700.HK');
+
+      expect(await within(hk).findByText('Unknown')).toBeInTheDocument();
+      expect(within(hk).getByText(text)).toBeInTheDocument();
+      expect(within(hk).queryByText('Fail')).not.toBeInTheDocument();
+      expect(within(hk).getAllByText('—')).toHaveLength(3);
+    });
+
+    it('lists every company when the market has no completed scan', async () => {
+      serveCompanies({
+        HK: companiesView('HK', [scanRow(7, '0700.HK', 'HK', { status: 'unknown', reason: 'no_completed_market_scan' })]),
+      });
+      await openCompanies();
+      const table = await companiesTable();
+
+      expect(await screen.findByText('No completed market scan in HK. Scan columns show Unknown.')).toBeInTheDocument();
+      expect(within(rowOf(table, '0700.HK')).getByText('No completed market scan')).toBeInTheDocument();
+      expect(within(rowOf(table, 'MU')).getByText('Other market')).toBeInTheDocument();
+    });
+
+    it('keeps the companies, Screen and Watchlist working when the scan read fails, and retries it', async () => {
+      economicApi.getEconomicThemeCompanies.mockRejectedValueOnce(new Error('Network Error'));
+      serveCompanies({
+        HK: companiesView('HK', [scanRow(7, '0700.HK', 'HK', { passes: true, rs_rating: 91 })], scanOf('HK')),
+      });
+      const actions = await openCompanies();
+
+      expect(await screen.findByText(/Could not load scan results for HK/)).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: '0700.HK' })).toBeInTheDocument();
+      expect(within(actions).getByRole('button', { name: 'Add to watchlist' })).toBeEnabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(await within(rowOf(await companiesTable(), '0700.HK')).findByText('Pass')).toBeInTheDocument();
+      expect(screen.queryByText(/Could not load scan results/)).not.toBeInTheDocument();
+
+      fireEvent.click(within(actions).getByRole('button', { name: 'Screen in Scan' }));
+      await waitFor(() => expect(location()).toBe('/scan?market=HK&symbols=0700.HK'));
+    });
+
+    it('never shows the last market\'s scan rows while the next market loads', async () => {
+      Object.assign(marketState, { selectedMarket: 'US' });
+      let serveHk;
+      economicApi.getEconomicThemeCompanies.mockImplementation((id, { market }) => (market === 'US'
+        ? Promise.resolve(companiesView('US', [scanRow(8, 'MU', 'US', { passes: true, rs_rating: 77 })], scanOf('US')))
+        : new Promise((resolve) => {
+          serveHk = () => resolve(companiesView('HK', [scanRow(7, '0700.HK', 'HK', { passes: false, rs_rating: 12 })], scanOf('HK')));
+        })));
+      const actions = await openCompanies();
+      const table = await companiesTable();
+      expect(await within(rowOf(table, 'MU')).findByText('77')).toBeInTheDocument();
+      expect(within(rowOf(table, '0700.HK')).getByText('Other market')).toBeInTheDocument();
+
+      await pickMarket(actions, 'HK · 1 company');
+
+      expect(await screen.findByText('Loading the latest HK scan…')).toBeInTheDocument();
+      expect(within(table).queryByText('77')).not.toBeInTheDocument();
+      expect(within(table).queryByText('Pass')).not.toBeInTheDocument();
+      expect(within(rowOf(table, 'MU')).getByText('Other market')).toBeInTheDocument();
+      serveHk();
+      expect(await within(rowOf(table, '0700.HK')).findByText('12')).toBeInTheDocument();
+      expect(within(rowOf(table, '0700.HK')).getByText('Fail')).toBeInTheDocument();
+    });
   });
 });

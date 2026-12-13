@@ -186,6 +186,7 @@ export default function EconomicThemeDetailPage() {
     companies: (
       <CompaniesSection
         theme={theme}
+        {...fields}
         markets={markets}
         market={market}
         choices={choices}
