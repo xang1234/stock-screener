@@ -57,6 +57,13 @@ import {
   resolveUniverseScopeValue,
 } from '../runtimeUniverseSelections';
 import { PageSkeleton } from '../../../components/common/LoadingSkeletons';
+import {
+  failureReason,
+  recordThemeEvent,
+  startThemeAction,
+  useDocumentVisible,
+  useThemeMeasurement,
+} from '../../themes/measurement/themeSession';
 import { getErrorMessage } from '../../../utils/errorMessage';
 
 const INITIAL_UNIVERSE_SELECTION = parseLegacyUniverseDefault(DEFAULT_SCAN_DEFAULTS.universe);
@@ -200,6 +207,15 @@ function ScanPage() {
   const [chartModalOpen, setChartModalOpen] = useState(false);
   const [selectedSymbol, setSelectedSymbol] = useState(null);
   const [showFilters, setShowFilters] = useState(false);
+  useThemeMeasurement();
+  const pageVisible = useDocumentVisible();
+  // The submitted scan whose completion and viewed results measurement waits
+  // for: { action, eligibleCount, scanId, completed }. Picking another scan
+  // abandons it.
+  // The scan whose receipts are measured, and the submission awaiting its
+  // create; a rejected submission never touches the scan already measured.
+  const measuredScanRef = useRef(null);
+  const pendingScanRef = useRef(null);
 
   const initialQueriesEnabled = runtimeReady && initialBootstrapSettled;
   const runtimeActivityQuery = useRuntimeActivity({ enabled: runtimeReady });
@@ -512,6 +528,7 @@ function ScanPage() {
     onMutate: () => ({
       selection: scanSelectionRef.current,
       market: globalMarketRef.current,
+      measured: pendingScanRef.current,
     }),
     onSuccess: (data, _variables, context) => {
       rememberScanSource(data.scan_id, data.published_source);
@@ -524,6 +541,12 @@ function ScanPage() {
         refetchScans();
         return;
       }
+      // Only a create that selects its scan replaces the measured one.
+      if (context?.measured) {
+        context.measured.scanId = data.scan_id;
+        context.measured.replacedScanId = currentScanIdRef.current;
+      }
+      measuredScanRef.current = context?.measured ?? null;
       autoLoadedMarketRef.current = globalMarketRef.current;
       // Set now so a late response for the previous scan is recognised.
       currentScanIdRef.current = data.scan_id;
@@ -532,6 +555,18 @@ function ScanPage() {
       setScanStatus(data.status);
       requestPage(1);
       refetchScans();
+    },
+    // Sent once the request settles, so measurement never competes with it.
+    onSettled: (_data, error, _variables, context) => {
+      const measured = context?.measured;
+      if (!measured) return;
+      recordThemeEvent('scan_submitted', 'scan', {
+        ...measured.action,
+        eligibleCount: measured.eligibleCount,
+      });
+      if (error) {
+        recordThemeEvent('action_failed', 'scan', { ...measured.action, reason: failureReason(error) });
+      }
     },
   });
 
@@ -677,6 +712,15 @@ function ScanPage() {
     if (!scanRequest) {
       return;
     }
+    // Attributed now; the mutation records it when the request settles.
+    const { symbols = [] } = scanRequest.universe_def;
+    const action = startThemeAction()?.(symbols);
+    pendingScanRef.current = action && {
+      action,
+      eligibleCount: symbols.length || null,
+      scanId: null,
+      completed: false,
+    };
     startScanRequest({
       ...scanRequest,
       ...(dataMode ? { data_mode: dataMode } : {}),
@@ -748,6 +792,32 @@ function ScanPage() {
     }
   };
 
+  useEffect(() => {
+    const measured = measuredScanRef.current;
+    if (!measured?.scanId) return;
+    if (measured.scanId !== currentScanId) {
+      // A render committed before setCurrentScanId lands still shows the scan
+      // this one replaced; anything else means the user moved on.
+      if (measured.seen || currentScanId !== measured.replacedScanId) measuredScanRef.current = null;
+      return;
+    }
+    measured.seen = true;
+    if (!measured.completed && scanStatus === 'completed') {
+      measured.completed = true;
+      recordThemeEvent('scan_completed', 'scan', measured.action);
+    }
+    if (
+      measured.completed && pageVisible && viewScanId === measured.scanId && displayedResultsData
+      && !resultsLoading && !opportunityStateCleanupPending
+    ) {
+      recordThemeEvent('results_viewed', 'scan', measured.action);
+      measuredScanRef.current = null;
+    }
+  }, [
+    currentScanId, displayedResultsData, opportunityStateCleanupPending, pageVisible,
+    resultsLoading, scanStatus, viewScanId,
+  ]);
+
   // The modal pages through the shown scan; close it if that scan changes
   // (e.g. previous results hand over to the finished new scan).
   useEffect(() => {
@@ -755,6 +825,8 @@ function ScanPage() {
   }, [viewScanId]);
 
   const handleOpenChart = useCallback((symbol) => {
+    const attribute = startThemeAction();
+    if (attribute) recordThemeEvent('company_open', 'stock', attribute([symbol]));
     setSelectedSymbol(symbol);
     setChartModalOpen(true);
   }, []);

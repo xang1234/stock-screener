@@ -3,8 +3,42 @@
  * Handles CRUD operations for watchlists and items.
  */
 import apiClient from './client';
+import {
+  failureReason,
+  recordThemeEvent,
+  startThemeAction,
+} from '../features/themes/measurement/themeSession';
 
 const BASE_PATH = '/v1/user-watchlists';
+const MAX_ADDITION_EVENTS = 100;
+
+/**
+ * Posts an addition and records each item the server created (it rejects or
+ * skips symbols already listed) as a theme measurement outcome, attributed to
+ * the selection when the request started.
+ */
+async function postAddition(path, body) {
+  const attribute = startThemeAction();
+  let response;
+  try {
+    response = await apiClient.post(path, body);
+  } catch (error) {
+    if (attribute) {
+      recordThemeEvent('action_failed', 'watchlist', { ...attribute([]), reason: failureReason(error) });
+    }
+    throw error;
+  }
+  const additions = (attribute ? [response.data].flat() : [])
+    .map((item) => attribute([item.symbol]))
+    .sort((a, b) => Number(b.reason === 'member') - Number(a.reason === 'member'));
+  // ponytail: members first and at most 100 per request, so a bulk add of up
+  // to 2000 symbols cannot overflow the 200-event queue; beyond 100 created
+  // items the per-addition metric undercounts. Batch events if that matters.
+  for (const fields of additions.slice(0, MAX_ADDITION_EVENTS)) {
+    recordThemeEvent('watchlist_added', 'watchlist', fields);
+  }
+  return response.data;
+}
 
 // ================= Watchlists =================
 
@@ -110,13 +144,10 @@ export const getWatchlistStewardship = async (watchlistId, profile, asOfDate) =>
  * @param {Object} itemData - Item data { symbol, display_name?, notes? }
  * @returns {Promise<Object>} Created item
  */
-export const addItem = async (watchlistId, itemData) => {
-  const response = await apiClient.post(
-    `${BASE_PATH}/${watchlistId}/items`,
-    itemData
-  );
-  return response.data;
-};
+export const addItem = (watchlistId, itemData) => postAddition(
+  `${BASE_PATH}/${watchlistId}/items`,
+  itemData,
+);
 
 /**
  * Add multiple stocks to a watchlist at once.
@@ -124,13 +155,10 @@ export const addItem = async (watchlistId, itemData) => {
  * @param {string[]} symbols - Array of stock symbols
  * @returns {Promise<Object[]>} Array of created items
  */
-export const bulkAddItems = async (watchlistId, symbols) => {
-  const response = await apiClient.post(
-    `${BASE_PATH}/${watchlistId}/items/bulk`,
-    { symbols }
-  );
-  return response.data;
-};
+export const bulkAddItems = (watchlistId, symbols) => postAddition(
+  `${BASE_PATH}/${watchlistId}/items/bulk`,
+  { symbols },
+);
 
 /**
  * Import pasted text or CSV content into a watchlist.
