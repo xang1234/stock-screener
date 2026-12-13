@@ -1,12 +1,14 @@
 import { StrictMode } from 'react';
-import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, useLocation } from 'react-router-dom';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import ThemesPage from './ThemesPage';
 import { postThemeEvents } from '../api/telemetry';
 import { renderWithProviders } from '../test/renderWithProviders';
 
 const economicApi = vi.hoisted(() => ({
-  getEconomicThemes: vi.fn(),
+  getEconomicThemeResearch: vi.fn(),
+  getEconomicThemeResearchDetail: vi.fn(),
   getEconomicTaxonomyReview: vi.fn(),
 }));
 
@@ -106,8 +108,95 @@ vi.mock('../api/themes', () => {
   };
 });
 
-function renderPage() {
-  return renderWithProviders(<ThemesPage />);
+const VIEWS = [
+  'broad_confirmation',
+  'technical_attention',
+  'fundamental_attention',
+  'narrative_attention',
+  'emerging',
+];
+const unknownRank = {
+  eligible: null, reason: 'not_computed', percentile: null, rank: null, tied_count: null,
+  rank_reason: 'eligibility_unknown',
+};
+const ranked = (percentile, rank = 1, tiedCount = 1) => ({
+  eligible: true, reason: null, raw_value: percentile, percentile, rank, tied_count: tiedCount,
+  rank_reason: null,
+});
+const ineligible = (reason) => ({
+  eligible: false, reason, percentile: null, rank: null, tied_count: null, rank_reason: 'not_eligible',
+});
+
+function researchTheme({
+  id = 'theme-1',
+  name = 'AI Memory',
+  rankings = {},
+  markets = { US: 2 },
+  ...rest
+} = {}) {
+  return {
+    economic_theme_id: id,
+    display_name: name,
+    mechanism: 'Accelerators lift high-bandwidth demand.',
+    lifecycle: 'active',
+    aliases: [],
+    facets: [],
+    rankings: { ...Object.fromEntries(VIEWS.map((view) => [view, unknownRank])), ...rankings },
+    evidence: { direct_observation_count: 4, derived_observation_count: 2, source_family_count: 3 },
+    exposure: {
+      security_count: Object.values(markets).reduce((sum, count) => sum + count, 0),
+      markets: Object.keys(markets).sort(),
+      security_count_by_market: markets,
+    },
+    ...rest,
+  };
+}
+
+function researchList(generationId, themes, authority = 'economic') {
+  return {
+    generation_id: generationId,
+    published_at: '2026-12-12T14:30:00+00:00',
+    generation: { authority_mode: authority },
+    ranking_cohorts: Object.fromEntries(
+      VIEWS.map((view) => [view, { status: 'known', size: themes.length }]),
+    ),
+    themes,
+  };
+}
+
+function researchDetail(generationId, theme, { definition = 'AI-driven memory demand.', symbols = [] } = {}) {
+  return {
+    generation_id: generationId,
+    requested_economic_theme_id: theme.economic_theme_id,
+    economic_theme_id: theme.economic_theme_id,
+    ranking_cohorts: { broad_confirmation: { status: 'known', size: 1 } },
+    theme: {
+      ...theme,
+      definition,
+      relationships: [],
+      signals: [],
+      developments: [],
+      exposures: symbols.map((symbol, index) => ({
+        security_id: index + 1,
+        canonical_symbol: symbol,
+        market: symbol.endsWith('.HK') ? 'HK' : 'US',
+        exposures: [{ exposure_kind: 'direct' }],
+      })),
+    },
+  };
+}
+
+function LocationProbe() {
+  return <output data-testid="location">{useLocation().search}</output>;
+}
+
+function renderPage(entry = '/themes') {
+  return renderWithProviders(
+    <MemoryRouter initialEntries={[entry]}>
+      <ThemesPage />
+      <LocationProbe />
+    </MemoryRouter>,
+  );
 }
 
 describe('ThemesPage', () => {
@@ -123,8 +212,9 @@ describe('ThemesPage', () => {
     pipelineState.isPipelineRunning = false;
     pipelineState.lastFinishedAt = 0;
     pipelineState.startPipeline.mockReset();
-    economicApi.getEconomicThemes.mockReset();
-    economicApi.getEconomicThemes.mockRejectedValue(new Error('not configured'));
+    economicApi.getEconomicThemeResearch.mockReset();
+    economicApi.getEconomicThemeResearch.mockRejectedValue(new Error('not configured'));
+    economicApi.getEconomicThemeResearchDetail.mockReset();
     economicApi.getEconomicTaxonomyReview.mockReset();
     economicApi.getEconomicTaxonomyReview.mockResolvedValue(null);
   });
@@ -160,74 +250,185 @@ describe('ThemesPage', () => {
     expect(await screen.findByTestId('taxonomy')).toHaveTextContent('technical:none');
   });
 
-  it('uses the generation-scoped global view in economic authority mode', async () => {
-    economicApi.getEconomicThemes.mockResolvedValue({
-      generation_id: 'generation-1',
-      generation: { authority_mode: 'economic' },
-      themes: [{
-        economic_theme_id: 'theme-1',
-        display_name: 'AI Memory',
-        lifecycle: 'active',
-        definition: 'AI-driven memory demand.',
-        metrics: {
-          technical_attention: { availability: 'available', percentile: 92 },
-          fundamental_attention: { availability: 'unavailable' },
-          narrative_attention: { availability: 'available', percentile: 84 },
-          emerging: { availability: 'available', percentile: 77 },
-          broad_confirmation: { availability: 'available', percentile: 89 },
+  it('shows the economic overview as a ranked table without UUID headings', async () => {
+    economicApi.getEconomicThemeResearch.mockResolvedValue(researchList('generation-1', [
+      researchTheme({
+        rankings: {
+          broad_confirmation: ranked(89, 2, 3),
+          technical_attention: ranked(0, 3),
+          emerging: ineligible('lifecycle_not_emerging'),
+          fundamental_attention: ineligible('requires_two_channels_and_two_direct_source_families'),
         },
-      }],
-    });
-    economicApi.getEconomicTaxonomyReview.mockResolvedValue({
-      generation_id: 'generation-1',
-      allocations: [],
-      reconciliation: [],
-      operation_previews: [],
-    });
+      }),
+    ]));
 
     renderPage();
 
     expect(await screen.findByRole('heading', { name: 'Economic Themes' })).toBeInTheDocument();
-    expect(screen.getByText('AI Memory')).toBeInTheDocument();
-    expect(screen.getByText('Fundamental Attention')).toBeInTheDocument();
-    expect(screen.getByText('Unavailable')).toBeInTheDocument();
-    expect(screen.queryByText('Fundamental Momentum')).not.toBeInTheDocument();
+    expect(screen.getByText(/Published Dec 12, 2026, 14:30 UTC · 1 theme/)).toBeInTheDocument();
+    expect(screen.queryByText(/generation-1/)).not.toBeInTheDocument();
+    const table = screen.getByRole('table', { name: 'Economic themes' });
+    expect(within(table).getByRole('columnheader', { name: /Global Broad Confirmation/ })).toBeInTheDocument();
+    const [, row] = within(table).getAllByRole('row');
+    expect(row).toHaveTextContent('AI Memory');
+    expect(row).toHaveTextContent('#2 (tied · 3)');
+    expect(row).toHaveTextContent('0 pct');
+    expect(row).toHaveTextContent('Not applicable');
+    expect(row).toHaveTextContent('Limited evidence');
+    expect(row).toHaveTextContent('2 stocks');
+    expect(row).toHaveTextContent('4 direct · 2 derived');
     expect(screen.queryByTestId('taxonomy')).not.toBeInTheDocument();
+    expect(economicApi.getEconomicTaxonomyReview).not.toHaveBeenCalled();
   });
 
-  it('keeps content-source management reachable in economic authority mode', async () => {
+  it('exposes limited-evidence ranking explanations to keyboard users in table and card views', async () => {
+    economicApi.getEconomicThemeResearch.mockResolvedValue(researchList('generation-1', [
+      researchTheme({
+        rankings: {
+          broad_confirmation: ranked(89, 1),
+          fundamental_attention: ineligible('requires_two_channels_and_two_direct_source_families'),
+        },
+      }),
+    ]));
+
+    const first = renderPage();
+    const limited = await screen.findByText('Limited evidence');
+    const trigger = limited.closest('[tabindex="0"]');
+    expect(trigger).not.toBeNull();
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    act(() => { trigger.focus(); });
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(
+      'Needs two channels backed by two independent direct source families.',
+    );
+    first.unmount();
+
+    renderPage('/themes?view=cards');
+    const cardButton = (await screen.findByRole('heading', { name: 'AI Memory' })).closest('button');
+    expect(within(cardButton).getByText(
+      'Needs two channels backed by two independent direct source families.',
+    )).toBeVisible();
+    expect(cardButton.querySelector('[tabindex="0"]')).toBeNull();
+  });
+
+  it('keeps sources and taxonomy review reachable under Manage', async () => {
     // #471: ingested sources still feed economic evidence after cutover.
-    economicApi.getEconomicThemes.mockResolvedValue({
-      generation_id: 'generation-1',
-      generation: { authority_mode: 'economic' },
-      themes: [],
-    });
+    economicApi.getEconomicThemeResearch.mockResolvedValue(researchList('generation-1', []));
 
     renderPage();
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Content sources' }));
+    expect(await screen.findByText('This publication has no economic themes.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Content sources' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Manage' }));
+    await waitFor(() => expect(economicApi.getEconomicTaxonomyReview).toHaveBeenCalledWith({
+      generationId: 'generation-1',
+    }));
+    const refresh = screen.getByRole('button', { name: 'Refresh taxonomy review' });
+    await waitFor(() => expect(refresh).toBeEnabled());
+    fireEvent.click(refresh);
+    await waitFor(() => expect(economicApi.getEconomicTaxonomyReview).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole('button', { name: 'Content sources' }));
     expect(screen.getByRole('heading', { name: 'Manage Content Sources' })).toBeInTheDocument();
+  });
+
+  it('searches, sorts and filters a market in the URL, then reopens with selection kept', async () => {
+    economicApi.getEconomicThemeResearch.mockResolvedValue(researchList('generation-1', [
+      researchTheme({ id: 'memory', name: 'AI Memory', rankings: { broad_confirmation: ranked(90) }, markets: { HK: 1, US: 2 } }),
+      researchTheme({ id: 'copper', name: 'Copper Supply', rankings: { broad_confirmation: ranked(40, 2) } }),
+      researchTheme({ id: 'grid', name: 'Grid Buildout', markets: { HK: 3 } }),
+    ]));
+    economicApi.getEconomicThemeResearchDetail.mockImplementation(async (id, { generationId }) => (
+      researchDetail(generationId, researchTheme({ id, name: 'AI Memory' }))
+    ));
+    const rowNames = () => within(screen.getByRole('table', { name: 'Economic themes' }))
+      .getAllByRole('row').slice(1).map((row) => within(row).getByRole('button').textContent);
+
+    renderPage();
+
+    await screen.findByRole('table', { name: 'Economic themes' });
+    expect(rowNames()).toEqual(['AI Memory', 'Copper Supply', 'Grid Buildout']);
+
+    fireEvent.change(screen.getByLabelText('Sort by'), { target: { value: 'display_name' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Ascending' }));
+    expect(rowNames()).toEqual(['Grid Buildout', 'Copper Supply', 'AI Memory']);
+    expect(screen.getByTestId('location')).toHaveTextContent('?sort=display_name&dir=desc');
+
+    fireEvent.change(screen.getByLabelText('Constituent market'), { target: { value: 'HK' } });
+    expect(rowNames()).toEqual(['Grid Buildout', 'AI Memory']);
+    expect(screen.getByText(/ranks stay global/)).toBeInTheDocument();
+    const memoryRow = screen.getByRole('button', { name: 'AI Memory' }).closest('tr');
+    expect(memoryRow).toHaveTextContent('1 HK stock');
+    expect(memoryRow).toHaveTextContent('#1');
+
+    fireEvent.change(screen.getByLabelText('Search themes'), { target: { value: 'memory ' } });
+    expect(rowNames()).toEqual(['AI Memory']);
+    expect(screen.getByLabelText('Search themes')).toHaveValue('memory ');
+
+    fireEvent.click(screen.getByRole('button', { name: 'AI Memory' }));
+    expect(await screen.findByText('AI-driven memory demand.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'AI Memory' }).closest('tr')).toHaveClass('Mui-selected');
+    expect(screen.getByTestId('location')).toHaveTextContent(
+      '?q=memory+&market=HK&sort=display_name&dir=desc',
+    );
+  });
+
+  it('restores filters and layout from the URL and clears them', async () => {
+    economicApi.getEconomicThemeResearch.mockResolvedValue(researchList('generation-1', [
+      researchTheme({ id: 'memory', name: 'AI Memory' }),
+      researchTheme({ id: 'copper', name: 'Copper Supply' }),
+    ]));
+
+    renderPage('/themes?q=nickel&view=cards&sort=bogus');
+
+    expect(await screen.findByText('No themes match these filters.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Search themes')).toHaveValue('nickel');
+    expect(screen.getByRole('button', { name: 'Cards' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Reset filters' })[0]);
+    expect(await screen.findByRole('heading', { name: 'AI Memory' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Copper Supply' })).toBeInTheDocument();
+    expect(screen.getByTestId('location')).toHaveTextContent('?view=cards');
+  });
+
+  it('keeps economic authority and offers a retry when a refresh fails', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    economicApi.getEconomicThemeResearch
+      .mockResolvedValueOnce(researchList('generation-1', [researchTheme()]))
+      .mockRejectedValueOnce(new Error('down'))
+      .mockResolvedValue(researchList('generation-2', [researchTheme({ name: 'AI Memory Infrastructure' })]));
+
+    const { unmount } = renderPage();
+    await screen.findByRole('button', { name: 'AI Memory' });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+
+    expect(await screen.findByText(/Could not check for a newer publication/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'AI Memory' })).toBeInTheDocument();
+    expect(screen.queryByTestId('taxonomy')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('button', { name: 'AI Memory Infrastructure' })).toBeInTheDocument();
+    expect(screen.queryByText(/Could not check for a newer publication/)).not.toBeInTheDocument();
+    unmount();
+    vi.useRealTimers();
+  });
+
+  it('retries a theme detail that failed to load', async () => {
+    economicApi.getEconomicThemeResearch.mockResolvedValue(researchList('generation-1', [researchTheme()]));
+    economicApi.getEconomicThemeResearchDetail
+      .mockRejectedValueOnce(new Error('down'))
+      .mockImplementation(async (id, { generationId }) => researchDetail(generationId, researchTheme()));
+
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'AI Memory' }));
+    expect(await screen.findByText(/Could not load this theme/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('AI-driven memory demand.')).toBeInTheDocument();
   });
 
   it('switches to a newly published economic generation while mounted', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    economicApi.getEconomicThemes
-      .mockResolvedValueOnce({
-        generation_id: 'generation-legacy',
-        generation: { authority_mode: 'dual' },
-        themes: [],
-      })
-      .mockResolvedValueOnce({
-        generation_id: 'generation-economic',
-        generation: { authority_mode: 'economic' },
-        themes: [{
-          economic_theme_id: 'theme-1',
-          display_name: 'AI Memory',
-          lifecycle: 'active',
-          definition: 'AI-driven memory demand.',
-          metrics: {},
-        }],
-      });
+    economicApi.getEconomicThemeResearch
+      .mockResolvedValueOnce(researchList('generation-legacy', [], 'dual'))
+      .mockResolvedValueOnce(researchList('generation-economic', [researchTheme()]));
 
     const { unmount } = renderPage();
     expect(await screen.findByTestId('taxonomy')).toBeInTheDocument();
@@ -236,7 +437,7 @@ describe('ThemesPage', () => {
       await vi.advanceTimersByTimeAsync(60_000);
     });
 
-    await waitFor(() => expect(economicApi.getEconomicThemes).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(economicApi.getEconomicThemeResearch).toHaveBeenCalledTimes(2));
     expect(await screen.findByRole('heading', { name: 'Economic Themes' })).toBeInTheDocument();
     expect(screen.queryByTestId('taxonomy')).not.toBeInTheDocument();
 
@@ -246,34 +447,21 @@ describe('ThemesPage', () => {
 
   it('refreshes an open economic-theme detail with the new generation', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    economicApi.getEconomicThemes
-      .mockResolvedValueOnce({
-        generation_id: 'generation-1',
-        generation: { authority_mode: 'economic' },
-        themes: [{
-          economic_theme_id: 'theme-1',
-          display_name: 'AI Memory',
-          lifecycle: 'active',
-          definition: 'Original definition.',
-          metrics: {},
-        }],
-      })
-      .mockResolvedValueOnce({
-        generation_id: 'generation-2',
-        generation: { authority_mode: 'economic' },
-        themes: [{
-          economic_theme_id: 'theme-1',
-          display_name: 'AI Memory Infrastructure',
-          lifecycle: 'established',
-          definition: 'Updated definition.',
-          metrics: {},
-        }],
-      });
+    const original = researchTheme();
+    const renamed = researchTheme({ name: 'AI Memory Infrastructure', lifecycle: 'established' });
+    economicApi.getEconomicThemeResearch
+      .mockResolvedValueOnce(researchList('generation-1', [original]))
+      .mockResolvedValueOnce(researchList('generation-2', [renamed]));
+    economicApi.getEconomicThemeResearchDetail.mockImplementation(async (id, { generationId }) => (
+      generationId === 'generation-1'
+        ? researchDetail(generationId, original, { definition: 'Original definition.' })
+        : researchDetail(generationId, renamed, { definition: 'Updated definition.' })
+    ));
 
     const { unmount } = renderPage();
     fireEvent.click(await screen.findByText('AI Memory'));
+    await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent('Original definition.'));
     expect(screen.getByRole('dialog')).toHaveTextContent('Generation generation-1');
-    expect(screen.getByRole('dialog')).toHaveTextContent('Original definition.');
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000);
@@ -328,20 +516,12 @@ describe('ThemesPage measurement', () => {
   const GEN_1 = '30000000-0000-4000-8000-000000000001';
   const GEN_2 = '30000000-0000-4000-8000-000000000002';
   const MEMORY = '20000000-0000-4000-8000-000000000001';
-  const catalog = (generationId, symbols, authority = 'economic') => ({
-    generation_id: generationId,
-    generation: { authority_mode: authority },
-    themes: [{
-      economic_theme_id: MEMORY,
-      display_name: 'AI Memory',
-      lifecycle: 'active',
-      definition: 'AI-driven memory demand.',
-      metrics: {},
-      constituents: symbols.map((symbol, index) => ({
-        security_id: index + 1, canonical_symbol: symbol, market: 'US', exposure_kind: 'direct',
-      })),
-    }],
-  });
+  const memory = researchTheme({ id: MEMORY });
+  const membersByGeneration = {};
+  const catalog = (generationId, symbols, authority = 'economic') => {
+    membersByGeneration[generationId] = symbols;
+    return researchList(generationId, [memory], authority);
+  };
   const sent = () => postThemeEvents.mock.calls.flatMap(([batch]) => batch);
   const sentNames = () => sent().map((event) => event.event);
   const selection = () => JSON.parse(sessionStorage.getItem('themeMeasurement.selection.v1'));
@@ -368,18 +548,24 @@ describe('ThemesPage measurement', () => {
         experiment_salt: null,
       },
     };
-    economicApi.getEconomicThemes.mockReset();
+    economicApi.getEconomicThemeResearch.mockReset();
+    economicApi.getEconomicThemeResearchDetail.mockReset();
+    economicApi.getEconomicThemeResearchDetail.mockImplementation(async (id, { generationId }) => (
+      researchDetail(generationId, memory, { symbols: membersByGeneration[generationId] })
+    ));
     economicApi.getEconomicTaxonomyReview.mockReset();
     economicApi.getEconomicTaxonomyReview.mockResolvedValue(null);
   });
 
   it('enters once, opens a theme once per click and pins its generation', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    economicApi.getEconomicThemes
+    economicApi.getEconomicThemeResearch
       .mockResolvedValueOnce(catalog(GEN_1, ['MU', '0700.HK']))
       .mockResolvedValue(catalog(GEN_2, ['NVDA']));
 
-    const { unmount } = renderWithProviders(<StrictMode><ThemesPage /></StrictMode>);
+    const { unmount } = renderWithProviders(
+      <StrictMode><MemoryRouter><ThemesPage /></MemoryRouter></StrictMode>,
+    );
     fireEvent.click(await screen.findByText('AI Memory'));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000);
@@ -398,7 +584,7 @@ describe('ThemesPage measurement', () => {
 
   it('enters a hidden page only once it becomes visible', async () => {
     visibility = 'hidden';
-    economicApi.getEconomicThemes.mockResolvedValue(catalog(GEN_1, ['MU']));
+    economicApi.getEconomicThemeResearch.mockResolvedValue(catalog(GEN_1, ['MU']));
 
     renderPage();
     await screen.findByText('AI Memory');
@@ -411,14 +597,14 @@ describe('ThemesPage measurement', () => {
   });
 
   it.each([
-    ['legacy authority', () => economicApi.getEconomicThemes.mockResolvedValue(catalog(GEN_1, ['MU'], 'dual'))],
+    ['legacy authority', () => economicApi.getEconomicThemeResearch.mockResolvedValue(catalog(GEN_1, ['MU'], 'dual'))],
     ['measurement off', () => {
       runtimeState.capabilities.theme_measurement.enabled = false;
-      economicApi.getEconomicThemes.mockResolvedValue(catalog(GEN_1, ['MU']));
+      economicApi.getEconomicThemeResearch.mockResolvedValue(catalog(GEN_1, ['MU']));
     }],
     ['no measurement runtime', () => {
       runtimeState.capabilities = {};
-      economicApi.getEconomicThemes.mockResolvedValue(catalog(GEN_1, ['MU']));
+      economicApi.getEconomicThemeResearch.mockResolvedValue(catalog(GEN_1, ['MU']));
     }],
   ])('records and stores nothing under %s', async (_, arrange) => {
     arrange();
@@ -433,7 +619,7 @@ describe('ThemesPage measurement', () => {
   it('keeps the page usable while ingestion is down', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     postThemeEvents.mockRejectedValue(new Error('Network Error'));
-    economicApi.getEconomicThemes.mockResolvedValue(catalog(GEN_1, ['MU']));
+    economicApi.getEconomicThemeResearch.mockResolvedValue(catalog(GEN_1, ['MU']));
 
     const { unmount } = renderPage();
     fireEvent.click(await screen.findByText('AI Memory'));
@@ -452,17 +638,17 @@ describe('ThemesPage measurement', () => {
 
   it('does not count a background refetch after the session lapses as a visit', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    economicApi.getEconomicThemes.mockResolvedValue(catalog(GEN_1, ['MU']));
+    economicApi.getEconomicThemeResearch.mockResolvedValue(catalog(GEN_1, ['MU']));
     const { unmount } = renderPage();
     await screen.findByText('AI Memory');
     await waitFor(() => expect(sentNames()).toEqual(['entry', 'catalog_ready']));
 
     // The tab sits visible and idle past the session, then Beat publishes.
     await act(async () => { await vi.advanceTimersByTimeAsync(31 * 60_000); });
-    economicApi.getEconomicThemes.mockResolvedValue(catalog(GEN_2, ['MU', 'NVDA']));
+    economicApi.getEconomicThemeResearch.mockResolvedValue(catalog(GEN_2, ['MU', 'NVDA']));
     await act(async () => { await vi.advanceTimersByTimeAsync(3 * 60_000); });
 
-    expect(await economicApi.getEconomicThemes.mock.results.at(-1).value).toMatchObject({ generation_id: GEN_2 });
+    expect(await economicApi.getEconomicThemeResearch.mock.results.at(-1).value).toMatchObject({ generation_id: GEN_2 });
     expect(sentNames()).toEqual(['entry', 'catalog_ready']);
     unmount();
     vi.useRealTimers();
@@ -470,7 +656,7 @@ describe('ThemesPage measurement', () => {
 
   it('records the catalog once it recovers from a failed first load in a fresh tab', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    economicApi.getEconomicThemes
+    economicApi.getEconomicThemeResearch
       .mockRejectedValueOnce(new Error('down'))
       .mockResolvedValue(catalog(GEN_1, ['MU']));
     const { unmount } = renderPage();
@@ -486,20 +672,20 @@ describe('ThemesPage measurement', () => {
 
   it('does not count failed polls of a catalog that never loaded as visits', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    economicApi.getEconomicThemes.mockResolvedValueOnce(catalog(GEN_1, ['MU']));
+    economicApi.getEconomicThemeResearch.mockResolvedValueOnce(catalog(GEN_1, ['MU']));
     const first = renderPage();
     await screen.findByText('AI Memory');
     await waitFor(() => expect(sentNames()).toEqual(['entry', 'catalog_ready']));
     first.unmount();
 
     // A later mount whose catalog never loads, left idle past the session.
-    economicApi.getEconomicThemes.mockRejectedValue(new Error('down'));
+    economicApi.getEconomicThemeResearch.mockRejectedValue(new Error('down'));
     const { unmount } = renderPage();
     await waitFor(() => expect(sentNames()).toEqual(['entry', 'catalog_ready', 'catalog_error']));
     await act(async () => { await vi.advanceTimersByTimeAsync(31 * 60_000); });
     // A refetch with no data goes back to pending, so render that state apart.
     let fail;
-    economicApi.getEconomicThemes.mockImplementation(
+    economicApi.getEconomicThemeResearch.mockImplementation(
       () => new Promise((_resolve, reject) => { fail = reject; }),
     );
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
@@ -511,14 +697,86 @@ describe('ThemesPage measurement', () => {
     vi.useRealTimers();
   });
 
+  it('pins the theme selection when a failed detail load succeeds on retry', async () => {
+    economicApi.getEconomicThemeResearch.mockResolvedValue(catalog(GEN_1, ['MU', '0700.HK']));
+    economicApi.getEconomicThemeResearchDetail.mockRejectedValueOnce(new Error('detail down'));
+
+    renderPage();
+    fireEvent.click(await screen.findByText('AI Memory'));
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    expect(selection()).toMatchObject({ themeId: MEMORY, generationId: GEN_1, members: [] });
+
+    fireEvent.click(retry);
+    await waitFor(() => expect(selection()).toMatchObject({
+      themeId: MEMORY, generationId: GEN_1, members: ['MU', '0700.HK'],
+    }));
+  });
+
+  it('replaces the previous theme selection immediately when a newly opened theme detail fails', async () => {
+    const COPPER = '20000000-0000-4000-8000-000000000002';
+    const copper = researchTheme({ id: COPPER, name: 'Copper Supply' });
+    economicApi.getEconomicThemeResearch.mockResolvedValue(researchList(GEN_1, [memory, copper]));
+    economicApi.getEconomicThemeResearchDetail.mockImplementation((id, { generationId }) => (
+      id === MEMORY
+        ? Promise.resolve(researchDetail(generationId, memory, { symbols: ['MU'] }))
+        : Promise.reject(new Error('copper detail down'))
+    ));
+
+    renderPage();
+    fireEvent.click(await screen.findByText('AI Memory'));
+    await waitFor(() => expect(selection()).toMatchObject({
+      themeId: MEMORY, generationId: GEN_1, members: ['MU'],
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    fireEvent.click(screen.getByText('Copper Supply'));
+    await screen.findByRole('button', { name: 'Retry' });
+    expect(selection()).toMatchObject({
+      themeId: COPPER, generationId: GEN_1, members: [],
+    });
+  });
+
+  it('ignores a late theme detail from an unmounted page so it cannot overwrite a newer selection', async () => {
+    const COPPER = '20000000-0000-4000-8000-000000000002';
+    const copper = researchTheme({ id: COPPER, name: 'Copper Supply' });
+    economicApi.getEconomicThemeResearch.mockResolvedValue(researchList(GEN_1, [memory, copper]));
+
+    let resolveMemory;
+    economicApi.getEconomicThemeResearchDetail.mockImplementation((id, { generationId }) => {
+      if (id === MEMORY) {
+        return new Promise((resolve) => { resolveMemory = resolve; });
+      }
+      return Promise.resolve(researchDetail(generationId, copper, { symbols: ['FCX'] }));
+    });
+
+    const first = renderPage();
+    fireEvent.click(await screen.findByText('AI Memory'));
+    first.unmount();
+
+    const second = renderPage();
+    fireEvent.click(await screen.findByText('Copper Supply'));
+    await waitFor(() => expect(selection()).toMatchObject({
+      themeId: COPPER, generationId: GEN_1, members: ['FCX'],
+    }));
+
+    await act(async () => {
+      resolveMemory(researchDetail(GEN_1, memory, { symbols: ['MU'] }));
+    });
+    expect(selection()).toMatchObject({
+      themeId: COPPER, generationId: GEN_1, members: ['FCX'],
+    });
+    second.unmount();
+  });
+
   it('records a failed catalog load in a tab that saw economic authority', async () => {
-    economicApi.getEconomicThemes.mockResolvedValueOnce(catalog(GEN_1, ['MU']));
+    economicApi.getEconomicThemeResearch.mockResolvedValueOnce(catalog(GEN_1, ['MU']));
     const first = renderPage();
     await screen.findByText('AI Memory');
     await waitFor(() => expect(sentNames()).toEqual(['entry', 'catalog_ready']));
     first.unmount();
 
-    economicApi.getEconomicThemes.mockRejectedValue(new Error('down'));
+    economicApi.getEconomicThemeResearch.mockRejectedValue(new Error('down'));
     renderPage();
     await waitFor(() => expect(sentNames()).toEqual(['entry', 'catalog_ready', 'catalog_error']));
   });
