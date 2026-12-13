@@ -304,9 +304,9 @@ describe('ThemesPage', () => {
 
     renderPage('/themes?view=cards');
     const cardButton = (await screen.findByRole('heading', { name: 'AI Memory' })).closest('button');
-    expect(cardButton).toHaveTextContent(
+    expect(within(cardButton).getByText(
       'Needs two channels backed by two independent direct source families.',
-    );
+    )).toBeVisible();
     expect(cardButton.querySelector('[tabindex="0"]')).toBeNull();
   });
 
@@ -704,12 +704,37 @@ describe('ThemesPage measurement', () => {
     renderPage();
     fireEvent.click(await screen.findByText('AI Memory'));
     const retry = await screen.findByRole('button', { name: 'Retry' });
-    expect(selection()).toBeNull();
+    expect(selection()).toMatchObject({ themeId: MEMORY, generationId: GEN_1, members: [] });
 
     fireEvent.click(retry);
     await waitFor(() => expect(selection()).toMatchObject({
       themeId: MEMORY, generationId: GEN_1, members: ['MU', '0700.HK'],
     }));
+  });
+
+  it('replaces the previous theme selection immediately when a newly opened theme detail fails', async () => {
+    const COPPER = '20000000-0000-4000-8000-000000000002';
+    const copper = researchTheme({ id: COPPER, name: 'Copper Supply' });
+    economicApi.getEconomicThemeResearch.mockResolvedValue(researchList(GEN_1, [memory, copper]));
+    economicApi.getEconomicThemeResearchDetail.mockImplementation((id, { generationId }) => (
+      id === MEMORY
+        ? Promise.resolve(researchDetail(generationId, memory, { symbols: ['MU'] }))
+        : Promise.reject(new Error('copper detail down'))
+    ));
+
+    renderPage();
+    fireEvent.click(await screen.findByText('AI Memory'));
+    await waitFor(() => expect(selection()).toMatchObject({
+      themeId: MEMORY, generationId: GEN_1, members: ['MU'],
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    fireEvent.click(screen.getByText('Copper Supply'));
+    await screen.findByRole('button', { name: 'Retry' });
+    expect(selection()).toMatchObject({
+      themeId: COPPER, generationId: GEN_1, members: [],
+    });
   });
 
   it('ignores a late theme detail from an unmounted page so it cannot overwrite a newer selection', async () => {

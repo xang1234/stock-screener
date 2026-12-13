@@ -42,7 +42,7 @@ export default function EconomicThemesCards({ rows, onOpen, selectedId }) {
                   <RankingValue focusable={false} metric={BROAD} ranking={row.rankings[BROAD.key]} />
                 </Stack>
                 {CHANNELS.map((metric) => (
-                  <Stack direction="row" justifyContent="space-between" key={metric.key}>
+                  <Stack direction="row" justifyContent="space-between" alignItems="flex-start" gap={1} key={metric.key}>
                     <Typography variant="body2">{metric.label}</Typography>
                     <RankingValue compact focusable={false} metric={metric} ranking={row.rankings[metric.key]} />
                   </Stack>

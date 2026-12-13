@@ -146,6 +146,7 @@ function ThemesPage() {
   const openEconomicTheme = (row) => {
     recordThemeEvent('entry', 'overview');
     recordThemeEvent('theme_open', 'overview', { themeId: row.id, generationId });
+    selectTheme({ economic_theme_id: row.id, constituents: [] }, generationId);
     setSelectedEconomicTheme(row);
     setEconomicDetailOpen(true);
     const seq = ++economicOpenSeqRef.current;
