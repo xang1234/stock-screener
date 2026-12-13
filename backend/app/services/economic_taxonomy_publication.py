@@ -330,9 +330,6 @@ class EconomicTaxonomyPublicationCoordinator:
                                 principal.subject,
                                 {"by_generation_id": str(generation.id)},
                             )
-                        # Last statement before commit: readers see the
-                        # generation from about now, not from when this
-                        # transaction began and waited on locks.
                         self._append_generation_event(
                             session,
                             generation.id,

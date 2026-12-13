@@ -13,11 +13,12 @@ from __future__ import annotations
 
 import logging
 
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from itertools import pairwise
 from uuid import UUID
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -165,7 +166,24 @@ def catch_up(session_factory, *, limit: int = 50) -> dict:
     return report
 
 
+@contextmanager
+def _one_snapshot(db: Session):
+    if db.get_bind().dialect.name != "postgresql":
+        yield db
+        return
+    # PostgreSQL fixes a transaction's isolation at its first query, and the
+    # caller's session may already be inside one.
+    with Session(bind=db.get_bind()) as snapshot:
+        snapshot.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+        yield snapshot
+
+
 def read_history(db: Session, theme_id: UUID, *, as_of: datetime, days: int) -> dict:
+    with _one_snapshot(db) as snapshot:
+        return _read_history(snapshot, theme_id, as_of=as_of, days=days)
+
+
+def _read_history(db: Session, theme_id: UUID, *, as_of: datetime, days: int) -> dict:
     as_of = as_aware_utc(as_of)
     try:
         start = as_of - timedelta(days=days)
@@ -303,6 +321,11 @@ def gap_manifest(db: Session, *, verify: bool = False) -> dict:
     ``verify`` re-reads each uncaptured bundle to name why it is missing.
     """
 
+    with _one_snapshot(db) as snapshot:
+        return _gap_manifest(snapshot, verify=verify)
+
+
+def _gap_manifest(db: Session, *, verify: bool) -> dict:
     headers = db.execute(
         select(
             Generation.generation_id,
