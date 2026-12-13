@@ -49,16 +49,33 @@ export const getWatchlists = async () => {
   return response.data;
 };
 
+// The endpoint's max_length for its comma-joined symbols.
+const MEMBERSHIP_QUERY_MAX_CHARS = 2000;
+
+function membershipQueries(symbols) {
+  const queries = [];
+  let query = '';
+  for (const symbol of symbols) {
+    if (query && query.length + 1 + symbol.length > MEMBERSHIP_QUERY_MAX_CHARS) {
+      queries.push(query);
+      query = '';
+    }
+    query = query ? `${query},${symbol}` : symbol;
+  }
+  return query ? [...queries, query] : queries;
+}
+
 /**
- * Get watchlist memberships for one or more symbols.
+ * Get watchlist memberships for one or more symbols, in as many requests as
+ * the endpoint's query limit needs.
  * @param {string[]} symbols - Symbols whose memberships should be returned
  * @returns {Promise<Object>} Map of normalized symbols to watchlist IDs
  */
 export const getWatchlistMemberships = async (symbols) => {
-  const response = await apiClient.get(`${BASE_PATH}/memberships`, {
-    params: { symbols: symbols.join(',') },
-  });
-  return response.data;
+  const responses = await Promise.all(membershipQueries(symbols).map((query) => (
+    apiClient.get(`${BASE_PATH}/memberships`, { params: { symbols: query } })
+  )));
+  return { memberships: Object.assign({}, ...responses.map((response) => response.data.memberships)) };
 };
 
 /**
