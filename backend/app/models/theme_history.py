@@ -77,12 +77,6 @@ class EconomicThemeHistoryObservation(Base):
 
 
 class EconomicThemeHistoryGap(Base):
-    """A publication history could not capture, recorded before GC prunes it.
-
-    Its serving event is what readers otherwise find the gap from. A capture
-    that succeeds later wins: readers skip a gap whose generation is captured.
-    """
-
     __tablename__ = "economic_theme_history_gaps"
 
     generation_id = Column(Uuid(as_uuid=True), primary_key=True)

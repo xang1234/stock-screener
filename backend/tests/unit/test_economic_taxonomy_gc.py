@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import create_engine, event, func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
@@ -545,7 +546,7 @@ def test_prune_script_vacuums_only_pruned_tables(monkeypatch, orphans_only):
 @pytest.mark.parametrize(
     ("argv", "expected"),
     [
-        (["--apply"], ["catch_up", "catch_up", "prune"]),
+        (["--apply"], ["catch_up", "catch_up", "record_gaps", "prune"]),
         ([], ["prune"]),
         (["--apply", "--orphans-only"], ["prune"]),
     ],
@@ -578,10 +579,44 @@ def test_prune_script_captures_history_before_deleting_generations(
 
     monkeypatch.setattr(script, "SessionLocal", FakeSession)
     monkeypatch.setattr(script, "catch_up", fake_catch_up)
+    monkeypatch.setattr(script, "record_gaps", lambda *_a: calls.append("record_gaps"))
     monkeypatch.setattr(script, "prune_economic_storage", fake_prune)
 
     assert script.main(argv) == 0
     assert calls == expected
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        LookupError("generation_not_published:g"),
+        OperationalError("INSERT", {}, Exception("connection lost")),
+    ],
+)
+def test_prune_script_refuses_to_prune_when_a_gap_cannot_be_recorded(
+    monkeypatch, capsys, error
+):
+    script = _prune_script()
+    monkeypatch.setattr(
+        script,
+        "catch_up",
+        lambda *_a, **_k: {
+            "captured": 0,
+            "unavailable": [{"generation_id": "g", "reason": "reader_snapshot_entry_hash_mismatch"}],
+            "remaining": 1,
+        },
+    )
+
+    def fail(*_a):
+        raise error
+
+    monkeypatch.setattr(script, "record_gaps", fail)
+    monkeypatch.setattr(
+        script, "prune_economic_storage", lambda *_a, **_k: pytest.fail("pruned")
+    )
+
+    assert script.main(["--apply"]) == 1
+    assert "refusing to prune" in capsys.readouterr().err
 
 
 def test_prune_script_refuses_to_prune_past_a_failed_capture(monkeypatch, capsys):

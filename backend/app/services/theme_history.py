@@ -18,13 +18,17 @@ from datetime import datetime, timedelta, timezone
 from itertools import pairwise
 from uuid import UUID
 
-from sqlalchemy import exists, func, select, text
+from sqlalchemy import exists, func, null, select, text, union_all
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.economic_taxonomy_runtime import (
     ServingGeneration,
     ServingGenerationEvent,
+)
+from app.models.theme_history import (
+    EconomicThemeHistoryGap as Gap,
 )
 from app.models.theme_history import (
     EconomicThemeHistoryGeneration as Generation,
@@ -166,6 +170,52 @@ def catch_up(session_factory, *, limit: int = 50) -> dict:
     return report
 
 
+def record_gaps(session_factory, unavailable: list[dict]) -> None:
+    """Record each publication history cannot capture, so GC cannot erase its gap.
+
+    ``unavailable`` takes ``catch_up``'s rows. Safe to rerun or race: a gap
+    already recorded is kept as it is, and a captured generation is skipped.
+    Raises LookupError when a generation has no published event to date its
+    gap from, so the caller must not prune.
+    """
+
+    reasons = {UUID(row["generation_id"]): row["reason"] for row in unavailable}
+    if not reasons:
+        return
+    with session_factory() as db:
+        published_at = dict(
+            db.execute(
+                select(ServingGenerationEvent.serving_generation_id, ServingGenerationEvent.created_at)
+                .where(
+                    ServingGenerationEvent.event_type == "published",
+                    ServingGenerationEvent.serving_generation_id.in_(reasons),
+                )
+            ).all()
+        )
+        missing = reasons.keys() - published_at.keys()
+        if missing:
+            raise LookupError(f"generation_not_published:{','.join(sorted(map(str, missing)))}")
+        captured = set(
+            db.scalars(select(Generation.generation_id).where(Generation.generation_id.in_(reasons)))
+        )
+        rows = [
+            {
+                "generation_id": generation_id,
+                "published_at": as_aware_utc(published_at[generation_id]),
+                "reason": reason,
+            }
+            for generation_id, reason in reasons.items()
+            if generation_id not in captured
+        ]
+        if not rows:
+            return
+        dialect = postgresql if db.get_bind().dialect.name == "postgresql" else sqlite
+        db.execute(
+            dialect.insert(Gap).values(rows).on_conflict_do_nothing(index_elements=["generation_id"])
+        )
+        db.commit()
+
+
 @contextmanager
 def _one_snapshot(db: Session):
     if db.get_bind().dialect.name != "postgresql":
@@ -229,20 +279,11 @@ def _read_history(db: Session, theme_id: UUID, *, as_of: datetime, days: int) ->
 
     # From the anchor, or the window start when nothing was captured before it.
     floor = anchor.published_at if anchor else start
+    missing = _uncaptured_releases()
     uncaptured = db.execute(
-        select(
-            ServingGenerationEvent.serving_generation_id,
-            ServingGenerationEvent.created_at,
-        )
-        .where(
-            ServingGenerationEvent.event_type == "published",
-            ServingGenerationEvent.created_at > floor,
-            ServingGenerationEvent.created_at <= as_of,
-            ServingGenerationEvent.serving_generation_id.not_in(
-                select(Generation.generation_id)
-            ),
-        )
-        .order_by(ServingGenerationEvent.created_at)
+        select(missing.c.generation_id, missing.c.published_at)
+        .where(missing.c.published_at > floor, missing.c.published_at <= as_of)
+        .order_by(missing.c.published_at, missing.c.generation_id)
         .limit(MAX_GENERATIONS + 1)
     ).all()
     if len(in_window) + len(uncaptured) > MAX_GENERATIONS:
@@ -251,11 +292,11 @@ def _read_history(db: Session, theme_id: UUID, *, as_of: datetime, days: int) ->
     captured_parents = set(
         db.scalars(select(Generation.generation_id).where(Generation.generation_id.in_(parents)))
     )
-    known = captured_parents | {row.serving_generation_id for row in uncaptured}
+    known = captured_parents | {row.generation_id for row in uncaptured}
 
     points = sorted(
         [(as_aware_utc(header.published_at), header) for header in timeline]
-        + [(as_aware_utc(row.created_at), row.serving_generation_id) for row in uncaptured],
+        + [(as_aware_utc(row.published_at), row.generation_id) for row in uncaptured],
         key=lambda point: point[0],
     )
     releases = [moment for moment, _ in points]
@@ -318,7 +359,8 @@ def _read_history(db: Session, theme_id: UUID, *, as_of: datetime, days: int) ->
 def gap_manifest(db: Session, *, verify: bool = False) -> dict:
     """Every hole in captured history that the database can still prove.
 
-    ``verify`` re-reads each uncaptured bundle to name why it is missing.
+    ``verify`` re-reads each uncaptured bundle to name why it is missing. A
+    gap recorded before GC pruned its bundle keeps the reason found then.
     """
 
     with _one_snapshot(db) as snapshot:
@@ -334,19 +376,11 @@ def _gap_manifest(db: Session, *, verify: bool) -> dict:
             Generation.metrics_formula_version,
         ).order_by(Generation.published_at, Generation.generation_id)
     ).all()
+    missing = _uncaptured_releases()
     uncaptured = db.execute(
-        select(ServingGenerationEvent.serving_generation_id, ServingGenerationEvent.created_at)
-        .where(
-            ServingGenerationEvent.event_type == "published",
-            ServingGenerationEvent.serving_generation_id.not_in(
-                select(Generation.generation_id)
-            ),
-        )
-        .order_by(ServingGenerationEvent.created_at)
+        select(missing).order_by(missing.c.published_at, missing.c.generation_id)
     ).all()
-    known = {row.generation_id for row in headers} | {
-        row.serving_generation_id for row in uncaptured
-    }
+    known = {row.generation_id for row in headers} | {row.generation_id for row in uncaptured}
     return {
         "history_contract_version": HISTORY_CONTRACT_VERSION,
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -354,9 +388,10 @@ def _gap_manifest(db: Session, *, verify: bool) -> dict:
         "history_starts_at": _iso(headers[0].published_at) if headers else None,
         "uncaptured": [
             {
-                "generation_id": str(row.serving_generation_id),
-                "published_at": _iso(row.created_at),
-                "reason": _verify(db, row.serving_generation_id) if verify else "capture_pending",
+                "generation_id": str(row.generation_id),
+                "published_at": _iso(row.published_at),
+                "reason": row.reason
+                or (_verify(db, row.generation_id) if verify else "capture_pending"),
             }
             for row in uncaptured
         ],
@@ -381,6 +416,25 @@ def _gap_manifest(db: Session, *, verify: bool) -> dict:
             if before.metrics_formula_version != row.metrics_formula_version
         ],
     }
+
+
+def _uncaptured_releases():
+    captured = select(Generation.generation_id)
+    published = ServingGenerationEvent.event_type == "published"
+    event_pruned = Gap.generation_id.not_in(
+        select(ServingGenerationEvent.serving_generation_id).where(published)
+    )
+    return union_all(
+        select(
+            ServingGenerationEvent.serving_generation_id.label("generation_id"),
+            ServingGenerationEvent.created_at.label("published_at"),
+            null().label("reason"),
+        ).where(published, ServingGenerationEvent.serving_generation_id.not_in(captured)),
+        select(Gap.generation_id, Gap.published_at, Gap.reason).where(
+            Gap.generation_id.not_in(captured),
+            event_pruned,
+        ),
+    ).subquery()
 
 
 def _uncaptured_published():

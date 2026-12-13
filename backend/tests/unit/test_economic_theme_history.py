@@ -28,6 +28,7 @@ from app.models.economic_taxonomy_runtime import (
     ThemeMetric,
 )
 from app.models.theme_history import (
+    EconomicThemeHistoryGap,
     EconomicThemeHistoryGeneration,
     EconomicThemeHistoryObservation,
 )
@@ -44,9 +45,11 @@ from app.services.theme_history import (
     catch_up,
     gap_manifest,
     read_history,
+    record_gaps,
 )
 from app.services.theme_research import RANKING_VIEWS
 from app.utils.file_hashing import canonical_json_sha256
+from tests.unit.test_economic_taxonomy_gc import _prune_script
 
 ACTOR = "test:history"
 T0 = datetime(2026, 11, 2, 21, 0, tzinfo=timezone.utc)
@@ -675,6 +678,116 @@ def test_unverifiable_bundle_is_not_captured_and_is_reported(db_session, scaffol
     assert db_session.scalar(
         select(func.count()).select_from(EconomicThemeHistoryGeneration)
     ) == 0
+
+
+HASH_MISMATCH = "reader_snapshot_entry_hash_mismatch"
+
+
+@pytest.fixture
+def unverifiable_second(db_session, scaffold):
+    ids = [
+        _publish(
+            db_session, scaffold, [_theme(MEMORY, "AI Memory")],
+            published_at=T0 + timedelta(days=day),
+        )
+        for day in range(4)
+    ]
+    bundle_id = db_session.get(ServingGeneration, ids[1]).reader_snapshot_bundle_id
+    db_session.execute(
+        update(ReaderSnapshotEntry)
+        .where(ReaderSnapshotEntry.reader_snapshot_bundle_id == bundle_id)
+        .values(payload_hash="tampered")
+    )
+    db_session.commit()
+    for generation_id in (ids[0], ids[2]):
+        capture_generation(SessionLocal, generation_id, source="test")
+    return ids
+
+
+@pytest.fixture
+def pruned_unverifiable(db_session, unverifiable_second):
+    assert _prune_script().main(["--apply", "--keep-published", "1"]) == 0
+    assert db_session.get(ServingGeneration, unverifiable_second[1]) is None
+    return unverifiable_second
+
+
+def test_unverifiable_generation_stays_a_gap_after_gc_prunes_it(db_session, pruned_unverifiable):
+    first, unverifiable, _third, _fourth = pruned_unverifiable
+
+    history = read_history(db_session, UUID(MEMORY), as_of=T0 + timedelta(days=4), days=4)
+
+    assert history["generations"][0]["generation_id"] == str(first)
+    assert history["generations"][0]["available_until"] == (T0 + timedelta(days=1)).isoformat()
+    assert history["gaps"] == [
+        {
+            "start": (T0 + timedelta(days=1)).isoformat(),
+            "end": (T0 + timedelta(days=2)).isoformat(),
+            "reason": "generation_not_captured",
+            "generation_id": str(unverifiable),
+        }
+    ]
+
+
+@pytest.mark.parametrize("verify", [False, True])
+def test_gap_manifest_keeps_the_reason_recorded_before_gc(db_session, pruned_unverifiable, verify):
+    unverifiable = pruned_unverifiable[1]
+
+    manifest = gap_manifest(db_session, verify=verify)
+
+    assert manifest["uncaptured"] == [
+        {
+            "generation_id": str(unverifiable),
+            "published_at": (T0 + timedelta(days=1)).isoformat(),
+            "reason": HASH_MISMATCH,
+        }
+    ]
+    assert manifest["parent_gaps"] == []
+
+
+def test_gap_recorded_for_a_generation_captured_since_is_ignored(db_session, pruned_unverifiable):
+    first, unverifiable = pruned_unverifiable[0], pruned_unverifiable[1]
+    db_session.add(
+        EconomicThemeHistoryGap(generation_id=first, published_at=T0, reason=HASH_MISMATCH)
+    )
+    db_session.commit()
+
+    manifest = gap_manifest(db_session)
+
+    assert [row["generation_id"] for row in manifest["uncaptured"]] == [str(unverifiable)]
+
+
+def test_recorded_gap_whose_event_remains_is_reported_once(db_session, unverifiable_second):
+    unverifiable, fourth = unverifiable_second[1], unverifiable_second[3]
+    record_gaps(SessionLocal, [{"generation_id": str(unverifiable), "reason": HASH_MISMATCH}])
+
+    history = read_history(
+        db_session, UUID(MEMORY), as_of=T0 + timedelta(days=2, hours=12), days=2
+    )
+    manifest = gap_manifest(db_session, verify=True)
+
+    assert [gap["generation_id"] for gap in history["gaps"]] == [str(unverifiable)]
+    assert [(row["generation_id"], row["reason"]) for row in manifest["uncaptured"]] == [
+        (str(unverifiable), HASH_MISMATCH),
+        (str(fourth), "capture_pending"),
+    ]
+
+
+def test_recording_gaps_converges_and_skips_captured_generations(db_session, unverifiable_second):
+    first, unverifiable = unverifiable_second[0], unverifiable_second[1]
+    unavailable = catch_up(SessionLocal, limit=10)["unavailable"]
+    unavailable.append({"generation_id": str(first), "reason": HASH_MISMATCH})
+
+    record_gaps(SessionLocal, unavailable)
+    record_gaps(SessionLocal, unavailable)
+
+    assert db_session.scalars(select(EconomicThemeHistoryGap.generation_id)).all() == [
+        unverifiable
+    ]
+
+
+def test_gap_without_a_published_event_is_refused(db_session, scaffold):
+    with pytest.raises(LookupError, match="generation_not_published"):
+        record_gaps(SessionLocal, [{"generation_id": str(uuid4()), "reason": HASH_MISMATCH}])
 
 
 def test_merge_keeps_original_ids_and_follows_lineage(db_session, scaffold):

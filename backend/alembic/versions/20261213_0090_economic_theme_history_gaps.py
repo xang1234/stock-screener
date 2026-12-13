@@ -1,10 +1,4 @@
-"""Record theme history gaps that must outlive storage GC.
-
-Additive: one new table with no foreign key to the serving tables, so GC can
-prune a generation and its gap record stays. On PostgreSQL the rows are
-append-only through the existing economic_runtime_reject_mutation trigger
-function, like the other history tables.
-"""
+"""Record theme history gaps that must outlive storage GC."""
 
 from __future__ import annotations
 
