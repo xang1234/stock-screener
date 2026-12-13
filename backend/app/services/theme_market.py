@@ -19,6 +19,7 @@ from app.infra.db.repositories.scan_result_repo import SqlScanResultRepository
 from app.models.scan_result import Scan
 from app.services.daily_snapshot_service import latest_completed_scan
 from app.services.theme_research import read_theme_research
+from app.use_cases.scanning.create_scan import published_source_of
 from app.utils.datetime_utils import as_aware_utc
 from app.wiring.bootstrap import get_market_calendar_service
 
@@ -59,13 +60,21 @@ def read_theme_companies(
     theme = detail["theme"]
     groups = theme["exposures"]
     members = [group for group in groups or [] if group["market"] == market]
-    found = _scan_values(db, scan, [group["canonical_symbol"] for group in members])
+    # The scan's spelling of each member's symbol, empty when it has none.
+    symbols = [(group["canonical_symbol"] or "").strip().upper() for group in members]
+    found = _scan_values(db, scan, [symbol for symbol in symbols if symbol])
     missing = _NO_SCAN if scan is None else "not_in_scan"
     companies = [
-        _company(group, found.get(group["canonical_symbol"]), missing)
-        for group in members
+        _company(
+            group,
+            found.get(symbol),
+            missing if symbol else group["symbol_reason"] or "symbol_unavailable",
+        )
+        for group, symbol in zip(members, symbols)
     ]
     matched = sum(row["status"] == "matched" for row in companies)
+    unavailable = symbols.count("")
+    counted = scan is not None and groups is not None
     exposure = theme["exposure"]
     by_market = exposure["security_count_by_market"]
     return {
@@ -89,8 +98,9 @@ def read_theme_companies(
         "coverage": {
             "total_theme_securities": exposure["security_count"],
             "market_securities": None if groups is None else len(members),
-            "matched_in_scan": None if scan is None else matched,
-            "missing_from_scan": None if scan is None else len(members) - matched,
+            "matched_in_scan": matched if counted else None,
+            "missing_from_scan": len(members) - matched - unavailable if counted else None,
+            "symbol_unavailable_in_market": None if groups is None else unavailable,
             "unresolved_exposure_count": exposure["unresolved_exposure_count"],
             "excluded_other_market_count": None
             if by_market is None
@@ -107,7 +117,9 @@ def _pinned_scan(db: Session, scan_id: str, market: str) -> Scan:
         raise ScanNotFound("scan_not_found")
     if scan.status != "completed":
         raise ScanIncompatible("scan_not_completed")
-    if scan.universe_market != market:
+    # A symbol-list scan built from a published snapshot names its market there.
+    scan_market = scan.universe_market or (published_source_of(scan) or {}).get("market")
+    if scan_market != market:
         raise ScanIncompatible("scan_market_mismatch")
     return scan
 
@@ -153,6 +165,10 @@ def _company(group: dict, values: dict | None, missing_reason: str) -> dict:
 def _scan_view(scan: Scan, market: str, calendar, now: datetime) -> dict:
     run = scan.feature_run
     as_of: date | None = run.as_of_date if run is not None else None
+    # A snapshot scan copies its run's rows, so it keeps no run but names its session.
+    published_as_of = (published_source_of(scan) or {}).get("as_of_date")
+    if as_of is None and published_as_of:
+        as_of = date.fromisoformat(published_as_of)
     missed: int | None = None
     try:
         if as_of is None and scan.completed_at is not None:
