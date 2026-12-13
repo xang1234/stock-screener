@@ -41,8 +41,6 @@ def _publish_theme(db, scaffold, symbols, theme_id=THEME):
 
 
 def _price(db, sessions, symbol, closes):
-    """``closes`` maps sessions back from FRIDAY (0 is FRIDAY) to adj_close."""
-
     db.add_all(
         StockPrice(symbol=symbol, date=sessions[-1 - back], close=price, adj_close=price)
         for back, price in closes.items()
@@ -126,7 +124,6 @@ def test_a_halted_or_unadjusted_member_is_missing_not_forward_filled(
 ):
     _publish_theme(db_session, scaffold, ["MU", "HALT", "ZERO", "RAW"])
     _price(db_session, sessions, "MU", {5: 100.0, 0: 110.0})
-    # Halted on the anchor: carrying the last bar forward would add +20%.
     _price(db_session, sessions, "HALT", {5: 50.0, 1: 60.0})
     _price(db_session, sessions, "ZERO", {5: 0.0, 0: 30.0})
     db_session.add_all(
@@ -311,3 +308,57 @@ async def test_endpoint_reports_each_refusal_with_a_code(db_session, scaffold):
         404,
         {"code": "economic_theme_not_found"},
     )
+
+
+def test_hk_market_preserves_leading_zero_and_uses_hsi_benchmark(db_session, scaffold):
+    hk_days = get_market_calendar_service().trading_days(
+        "HK", FRIDAY - timedelta(days=600), FRIDAY
+    )[-252:]
+    _publish(
+        db_session,
+        scaffold,
+        [_theme(THEME, "China Cloud", [_member(1, "0700.HK", market="HK")])],
+        published_at=NOW - timedelta(days=1),
+    )
+    _price(db_session, hk_days, "0700.HK", {5: 400.0, 0: 440.0})
+    _price(db_session, hk_days, get_primary_benchmark_symbol("HK"), {5: 20000.0, 0: 20400.0})
+
+    view = read_theme_market_confirmation(db_session, THEME, market="HK", now=NOW)
+    assert view["benchmark_symbol"] == "^HSI"
+    assert view["horizons"]["5"]["basket_return"] == pytest.approx(10.0)
+    assert view["horizons"]["5"]["benchmark_return"] == pytest.approx(2.0)
+    assert view["horizons"]["5"]["relative_return"] == pytest.approx(8.0)
+
+
+def test_calendar_failure_and_empty_market_degrade_cleanly(db_session, scaffold):
+    _publish_theme(db_session, scaffold, ["MU"])
+
+    class BrokenCalendar:
+        def last_completed_trading_day(self, market, now):
+            raise RuntimeError("calendar unavailable")
+
+    failed = read_theme_market_confirmation(
+        db_session, THEME, market="US", calendar=BrokenCalendar(), now=NOW
+    )
+    assert failed["as_of_date"] is None
+    assert failed["breadth"]["above_sma50_pct"]["reason"] == "calendar_unavailable"
+    assert failed["horizons"]["5"]["reason"] == "calendar_unavailable"
+    assert failed["horizons"]["5"]["benchmark_reason"] == "calendar_unavailable"
+
+    empty = read_theme_market_confirmation(db_session, THEME, market="HK", now=NOW)
+    assert empty["coverage"]["market_securities"] == 0
+    assert empty["coverage"]["coverage_ratio"] is None
+    assert empty["breadth"]["median_rs_rating"]["reason"] == "no_completed_market_scan"
+    assert empty["breadth"]["above_sma50_pct"]["reason"] == "insufficient_breadth_coverage"
+
+
+def test_exact_ten_percent_drawdown_counts_as_within_52w_high(db_session, scaffold, sessions):
+    symbols = [f"S{i}" for i in range(5)]
+    _publish_theme(db_session, scaffold, symbols)
+    for symbol in symbols:
+        closes = {back: 7.0 for back in range(1, 252)}
+        closes[0] = 6.3
+        _price(db_session, sessions, symbol, closes)
+
+    view = _read(db_session)
+    assert view["breadth"]["within_10pct_of_52w_high_pct"]["value"] == pytest.approx(100.0)

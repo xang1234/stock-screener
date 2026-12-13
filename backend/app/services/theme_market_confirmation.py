@@ -9,6 +9,7 @@ valid inputs, and ``_share`` / ``_ratio`` values are fractions of one.
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
@@ -26,7 +27,7 @@ from app.wiring.bootstrap import get_market_calendar_service
 
 MARKET_CONFIRMATION_CONTRACT_VERSION = "economic-theme-market-confirmation-v1"
 HORIZONS = (5, 21, 63)
-_WINDOW = 252  # sessions: the 52-week high needs the most history
+_WINDOW = 252
 _MIN_VALID = 5
 
 Series = dict[date, float]
@@ -102,7 +103,13 @@ def read_theme_market_confirmation(
         },
         "breadth": {
             "median_rs_rating": scan_metric(
-                [row["rs_rating"] for row in companies if row["rs_rating"] is not None],
+                [
+                    float(row["rs_rating"])
+                    for row in companies
+                    if isinstance(row["rs_rating"], (int, float))
+                    and not isinstance(row["rs_rating"], bool)
+                    and math.isfinite(row["rs_rating"])
+                ],
                 median,
             ),
             "stage_2_pct": scan_metric(
@@ -116,7 +123,7 @@ def read_theme_market_confirmation(
             "above_sma50_pct": price_metric(50, lambda closes: closes[-1] > fmean(closes)),
             "above_sma200_pct": price_metric(200, lambda closes: closes[-1] > fmean(closes)),
             "within_10pct_of_52w_high_pct": price_metric(
-                _WINDOW, lambda closes: closes[-1] >= 0.9 * max(closes)
+                _WINDOW, lambda closes: 10 * closes[-1] >= 9 * max(closes)
             ),
         },
         "horizons": {
@@ -135,8 +142,6 @@ def read_theme_market_confirmation(
 
 
 def _sessions(calendar, market: str, scan: dict | None, now: datetime) -> list[date] | None:
-    """The last ``_WINDOW`` completed sessions, ending on the scan's own session."""
-
     try:
         if scan is not None and scan["as_of_date"] is not None:
             as_of = date.fromisoformat(scan["as_of_date"])
@@ -166,8 +171,6 @@ def _prices(db: Session, symbols: set[str], sessions: list[date]) -> dict[str, S
 def _window_flags(
     members: list[Series], sessions: list[date], test: Callable[[list[float]], bool]
 ) -> list[bool]:
-    """``test`` on each member priced on every session; a gap is never filled."""
-
     flags = []
     for series in members:
         closes = [series.get(day) for day in sessions]
@@ -180,10 +183,13 @@ def _pct(flags: list[bool]) -> float:
     return 100 * sum(flags) / len(flags)
 
 
+def _has_breadth_coverage(valid: int, eligible: int) -> bool:
+    return valid >= _MIN_VALID and 5 * valid >= 4 * eligible
+
+
 def _metric(values: list, eligible: int | None, blocked: str | None, aggregate: Callable) -> dict:
     valid = len(values)
-    # At least five valid names covering 80% of the market's members.
-    if blocked is None and not (valid >= _MIN_VALID and 5 * valid >= 4 * eligible):
+    if blocked is None and not _has_breadth_coverage(valid, eligible):
         blocked = "insufficient_breadth_coverage"
     return {
         "value": None if blocked else aggregate(values),
