@@ -1,5 +1,3 @@
-"""Theme companies joined to their market's latest completed scan."""
-
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
@@ -22,7 +20,6 @@ from app.services.theme_market import (
 )
 from tests.unit.test_economic_theme_history import _member, _publish, _scaffold, _theme
 
-# Friday 2026-12-11, after the US and HK closes.
 NOW = datetime(2026, 12, 11, 23, 0, tzinfo=timezone.utc)
 FRIDAY = date(2026, 12, 11)
 THEME = str(uuid4())
@@ -222,7 +219,6 @@ def test_a_matched_member_carries_the_scans_own_values(db_session, published):
         "Stage 2",
         "Buy",
     )
-    # Zero is a value; a failed template is False, not unknown.
     assert (rows["NVDA"]["rs_rating"], rows["NVDA"]["composite_score"]) == (0.0, 0.0)
     assert rows["NVDA"]["passes"] is False
 
@@ -424,7 +420,6 @@ def test_a_scan_finished_before_the_close_dates_to_the_prior_session(
 def test_a_snapshot_scan_dates_to_its_published_session_not_its_completion(
     db_session, published
 ):
-    # A last_published scan finished today from a run three sessions old.
     _scan(
         db_session,
         completed_at=_after_close(FRIDAY),
@@ -501,6 +496,37 @@ def test_a_pinned_symbol_list_scan_takes_its_market_from_its_published_source(
     assert str(raised.value) == "scan_market_mismatch"
 
 
+@pytest.mark.parametrize("bad_as_of", ["not-a-date", "2026-12-11T00:00:00Z", 20261211])
+def test_malformed_published_source_as_of_date_falls_back_to_completed_at(
+    db_session, published, bad_as_of
+):
+    scan = _scan(
+        db_session,
+        completed_at=datetime(2026, 12, 11, 22, 0, tzinfo=timezone.utc),
+        published_source={"market": "US", "as_of_date": bad_as_of},
+    )
+
+    view = _read(db_session, scan_id=scan.scan_id)
+
+    assert view["scan"]["as_of_date"] == "2026-12-11"
+    assert view["scan"]["missed_sessions"] == 0
+    assert view["scan"]["is_stale"] is False
+    assert view["scan"]["stale_reason"] is None
+
+
+def test_scan_result_repo_get_by_symbols_normalizes_and_skips_blanks(db_session):
+    from app.infra.db.repositories.scan_result_repo import SqlScanResultRepository
+
+    scan = _scan(db_session, rows=[("MU", _row(rs=91.0)), ("0700.HK", _row(rs=84.0))])
+    repo = SqlScanResultRepository(db_session)
+
+    assert repo.get_by_symbols(scan.scan_id, []) == {}
+    assert repo.get_by_symbols(scan.scan_id, ["", "   "]) == {}
+    found = repo.get_by_symbols(scan.scan_id, [" mu ", "MU", "0700.hk", ""])
+    assert set(found) == {"MU", "0700.HK"}
+    assert found["MU"].extended_fields["rs_rating"] == 91.0
+
+
 @pytest.mark.parametrize(
     ("scan_kwargs", "error", "code"),
     [
@@ -556,7 +582,7 @@ def test_query_count_does_not_grow_with_company_count(db_session, scaffold, sour
             event.remove(engine, "before_cursor_execute", record)
         return view["coverage"]["matched_in_scan"], len(executed)
 
-    statements(large)  # warm process-level caches
+    statements(large)
     small_matched, small_count = statements(small)
     large_matched, large_count = statements(large)
 

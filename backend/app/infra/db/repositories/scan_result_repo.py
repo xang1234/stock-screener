@@ -831,7 +831,11 @@ class SqlScanResultRepository(ScanResultRepository):
         self, scan_id: str, symbols: Sequence[str]
     ) -> dict[str, ScanResultItemDomain]:
         """The scan's rows for ``symbols`` in one query, keyed by stored symbol."""
-        unique_symbols = set(symbols)
+        unique_symbols = {
+            symbol.strip().upper()
+            for symbol in symbols
+            if symbol and symbol.strip()
+        }
         if not unique_symbols:
             return {}
         rows = (

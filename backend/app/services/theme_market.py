@@ -1,10 +1,3 @@
-"""A published theme's companies in one market, joined to a completed scan.
-
-Reads only: a missing or stale scan is reported, never started. Rows come
-from where the scan stores them, the feature store for a scan bound to a
-feature run and ``scan_results`` otherwise, as the Scan page reads them.
-"""
-
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
@@ -60,20 +53,19 @@ def read_theme_companies(
     theme = detail["theme"]
     groups = theme["exposures"]
     members = [group for group in groups or [] if group["market"] == market]
-    # The scan's spelling of each member's symbol, empty when it has none.
-    symbols = [(group["canonical_symbol"] or "").strip().upper() for group in members]
-    found = _scan_values(db, scan, [symbol for symbol in symbols if symbol])
+    symbols = [_scan_symbol(group) for group in members]
+    found = _scan_values(db, scan, [symbol for symbol in symbols if symbol is not None])
     missing = _NO_SCAN if scan is None else "not_in_scan"
     companies = [
         _company(
             group,
-            found.get(symbol),
-            missing if symbol else group["symbol_reason"] or "symbol_unavailable",
+            found.get(symbol) if symbol is not None else None,
+            missing if symbol is not None else group["symbol_reason"] or "symbol_unavailable",
         )
         for group, symbol in zip(members, symbols)
     ]
     matched = sum(row["status"] == "matched" for row in companies)
-    unavailable = symbols.count("")
+    unavailable = symbols.count(None)
     counted = scan is not None and groups is not None
     exposure = theme["exposure"]
     by_market = exposure["security_count_by_market"]
@@ -111,22 +103,24 @@ def read_theme_companies(
     }
 
 
+def _scan_symbol(group: dict) -> str | None:
+    symbol = (group["canonical_symbol"] or "").strip().upper()
+    return symbol or None
+
+
 def _pinned_scan(db: Session, scan_id: str, market: str) -> Scan:
     scan = db.scalar(select(Scan).where(Scan.scan_id == scan_id))
     if scan is None:
         raise ScanNotFound("scan_not_found")
     if scan.status != "completed":
         raise ScanIncompatible("scan_not_completed")
-    # A symbol-list scan built from a published snapshot names its market there.
     scan_market = scan.universe_market or (published_source_of(scan) or {}).get("market")
-    if scan_market != market:
+    if not isinstance(scan_market, str) or scan_market.strip().upper() != market:
         raise ScanIncompatible("scan_market_mismatch")
     return scan
 
 
 def _scan_values(db: Session, scan: Scan | None, symbols: list[str]) -> dict[str, dict]:
-    """One batch read of the scan's rows for ``symbols``, keyed by symbol."""
-
     if scan is None or not symbols:
         return {}
     if scan.feature_run_id is not None:
@@ -162,17 +156,23 @@ def _company(group: dict, values: dict | None, missing_reason: str) -> dict:
     }
 
 
+def _parse_iso_date(value: object) -> date | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
 def _scan_view(scan: Scan, market: str, calendar, now: datetime) -> dict:
     run = scan.feature_run
     as_of: date | None = run.as_of_date if run is not None else None
-    # A snapshot scan copies its run's rows, so it keeps no run but names its session.
-    published_as_of = (published_source_of(scan) or {}).get("as_of_date")
-    if as_of is None and published_as_of:
-        as_of = date.fromisoformat(published_as_of)
+    if as_of is None:
+        as_of = _parse_iso_date((published_source_of(scan) or {}).get("as_of_date"))
     missed: int | None = None
     try:
         if as_of is None and scan.completed_at is not None:
-            # The last session whose bars were final when the scan finished.
             as_of = calendar.last_completed_trading_day(
                 market, as_aware_utc(scan.completed_at)
             )
@@ -184,7 +184,6 @@ def _scan_view(scan: Scan, market: str, calendar, now: datetime) -> dict:
                 calendar.trading_days(market, as_of + timedelta(days=1), expected)
             )
             reason = "stale_after_missed_session" if missed else None
-    # MarketCalendarService reports a date it cannot answer with these.
     except (ValueError, RuntimeError):
         reason = "calendar_unavailable"
     return {
