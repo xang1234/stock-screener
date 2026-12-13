@@ -484,6 +484,23 @@ describe('screening and saving a theme\'s companies', () => {
     renderAt(companiesPath);
     return screen.findByRole('region', { name: 'Screen and save companies' });
   };
+  const usCompany = (id, symbol) => ({
+    security_id: id,
+    canonical_symbol: symbol,
+    market: 'US',
+    exposures: [{ exposure_id: `u${id}`, exposure_kind: 'constituent', exposure_strength: null, directness: null }],
+  });
+  const twoMarkets = () => [hkCompany(700), hkCompany(5), usCompany(1, 'MU'), usCompany(2, 'NVDA')];
+  const pickMarket = async (actions, name) => {
+    fireEvent.mouseDown(within(actions).getByRole('combobox', { name: 'Market' }));
+    fireEvent.click(await screen.findByRole('option', { name }));
+  };
+  const revisitCompanies = async () => {
+    fireEvent.click(screen.getByRole('tab', { name: 'Overview' }));
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Screen and save companies' })).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole('tab', { name: 'Companies' }));
+    return screen.findByRole('region', { name: 'Screen and save companies' });
+  };
 
   beforeEach(() => {
     localStorage.clear();
@@ -562,6 +579,60 @@ describe('screening and saving a theme\'s companies', () => {
     expect(await screen.findByRole('checkbox', { name: 'Select 0700.HK' })).toBeChecked();
     expect(screen.getByRole('checkbox', { name: 'Select 0005.HK' })).not.toBeChecked();
     expect(screen.getByRole('button', { name: 'Selected securities (2)' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('keeps the scope, market and selected companies across a tab switch', async () => {
+    withCompanies(twoMarkets());
+    let actions = await openCompanies();
+
+    fireEvent.click(within(actions).getByRole('button', { name: 'Selected securities (0)' }));
+    await pickMarket(actions, 'US · 2 companies');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select MU' }));
+    actions = await revisitCompanies();
+
+    expect(within(actions).getByRole('button', { name: 'Selected securities (1)' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(actions).getByText('1 symbol in US')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Select MU' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Select NVDA' })).not.toBeChecked();
+  });
+
+  it('keeps choices changed after coming back from Scan across a tab switch', async () => {
+    withCompanies(twoMarkets());
+    let actions = await openCompanies();
+    await pickMarket(actions, 'US · 2 companies');
+    fireEvent.click(within(actions).getByRole('button', { name: 'Screen in Scan' }));
+    await waitFor(() => expect(location()).toBe('/scan?market=US&symbols=MU%2CNVDA'));
+    fireEvent.click(screen.getByRole('button', { name: 'History back' }));
+    actions = await screen.findByRole('region', { name: 'Screen and save companies' });
+    expect(within(actions).getByText('2 symbols in US')).toBeInTheDocument();
+
+    fireEvent.click(within(actions).getByRole('button', { name: 'Selected securities (0)' }));
+    await pickMarket(actions, 'HK · 2 companies');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select 0700.HK' }));
+    actions = await revisitCompanies();
+
+    expect(within(actions).getByRole('button', { name: 'Selected securities (1)' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(actions).getByText('1 symbol in HK')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Select 0700.HK' })).toBeChecked();
+  });
+
+  it('starts another theme with default choices', async () => {
+    economicApi.getEconomicThemeResearchDetail.mockImplementation(async (id) => detailOf(GEN_1, memoryTheme({
+      economic_theme_id: id, display_name: id === SEMIS ? 'Semiconductors' : 'AI Memory', exposures: twoMarkets(),
+    })));
+    const actions = await openCompanies();
+    fireEvent.click(within(actions).getByRole('button', { name: 'Selected securities (0)' }));
+    await pickMarket(actions, 'US · 2 companies');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select MU' }));
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Relationships' }));
+    fireEvent.click(await screen.findByRole('link', { name: 'Semiconductors' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Semiconductors' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Companies' }));
+
+    const semis = await screen.findByRole('region', { name: 'Screen and save companies' });
+    expect(within(semis).getByRole('button', { name: 'All companies (4)' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(semis).getByText('2 symbols in HK')).toBeInTheDocument();
   });
 
   it('selects every company with a symbol at once, and clears them', async () => {

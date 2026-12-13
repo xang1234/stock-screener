@@ -40,22 +40,18 @@ function ExposureChip({ exposure }) {
   return <Chip size="small" variant="outlined" label={parts.filter(Boolean).join(' · ')} />;
 }
 
-function Companies({ theme, onOpenCompany }) {
+function Companies({ theme, choices, onChoicesChange, onOpenCompany }) {
   const groups = theme.exposures;
   const navigate = useNavigate();
   const location = useLocation();
   const { selectableMarkets, selectedMarket } = useMarket();
-  // Choices saved on this history entry before leaving, so Back restores them.
-  const saved = location.state?.companyAction;
-  const restored = saved?.themeId === theme.economic_theme_id ? saved : null;
-  const [scope, setScope] = useState(restored?.scope ?? 'all');
-  const [pickedMarket, setPickedMarket] = useState(restored?.market ?? null);
-  const [selectedKeys, setSelectedKeys] = useState(() => new Set(restored?.selected));
+  const { scope } = choices;
+  const selectedKeys = useMemo(() => new Set(choices.selected), [choices.selected]);
   const [chartSymbol, setChartSymbol] = useState(null);
   const [handoffFailed, setHandoffFailed] = useState(false);
 
   const markets = useMemo(() => companyMarkets(groups, selectableMarkets), [groups, selectableMarkets]);
-  const market = pickedMarket ?? defaultMarket(markets, selectedMarket);
+  const market = choices.market ?? defaultMarket(markets, selectedMarket);
   const preflight = useMemo(
     () => preflightCompanies(groups, { scope, selectedKeys, market, enabledMarkets: selectableMarkets }),
     [groups, market, scope, selectableMarkets, selectedKeys],
@@ -70,14 +66,10 @@ function Companies({ theme, onOpenCompany }) {
   const selecting = scope === 'selected';
   const allSelected = scopeCounts.selected > 0 && scopeCounts.selected === selectableKeys.length;
 
+  // Saved on this history entry before leaving, so Back restores the choices.
   const remember = () => navigate(`${location.pathname}${location.search}`, {
     replace: true,
-    state: {
-      ...location.state,
-      companyAction: {
-        themeId: theme.economic_theme_id, scope, market: pickedMarket, selected: [...selectedKeys],
-      },
-    },
+    state: { ...location.state, companyAction: choices },
   });
 
   const screen = () => {
@@ -92,11 +84,11 @@ function Companies({ theme, onOpenCompany }) {
     navigate(path);
   };
 
-  const toggle = (key) => setSelectedKeys((current) => {
-    const next = new Set(current);
+  const toggle = (key) => {
+    const next = new Set(selectedKeys);
     if (!next.delete(key)) next.add(key);
-    return next;
-  });
+    onChoicesChange({ selected: [...next] });
+  };
 
   const openChart = (symbol) => {
     onOpenCompany(symbol);
@@ -108,10 +100,10 @@ function Companies({ theme, onOpenCompany }) {
       <CompanyActionBar
         scope={scope}
         scopeCounts={scopeCounts}
-        onScopeChange={setScope}
+        onScopeChange={(next) => onChoicesChange({ scope: next })}
         markets={markets}
         market={market}
-        onMarketChange={setPickedMarket}
+        onMarketChange={(next) => onChoicesChange({ market: next })}
         preflight={preflight}
         onScreen={screen}
         handoffFailed={handoffFailed}
@@ -127,7 +119,7 @@ function Companies({ theme, onOpenCompany }) {
                     checked={allSelected}
                     indeterminate={scopeCounts.selected > 0 && !allSelected}
                     disabled={selectableKeys.length === 0}
-                    onChange={() => setSelectedKeys(new Set(allSelected ? [] : selectableKeys))}
+                    onChange={() => onChoicesChange({ selected: allSelected ? [] : selectableKeys })}
                     inputProps={{ 'aria-label': 'Select all companies' }}
                   />
                 </TableCell>
@@ -200,7 +192,7 @@ function Companies({ theme, onOpenCompany }) {
   );
 }
 
-export default function CompaniesSection({ theme, onOpenCompany }) {
+export default function CompaniesSection({ theme, choices, onChoicesChange, onOpenCompany }) {
   const groups = theme.exposures;
   if (!Array.isArray(groups)) {
     return <Typography color="text.secondary">Companies were not published for this theme.</Typography>;
@@ -217,7 +209,7 @@ export default function CompaniesSection({ theme, onOpenCompany }) {
         {exposure.markets?.length ? ` in ${exposure.markets.join(', ')}` : ''}.
         {unresolved > 0 && ` ${unresolved} ${unresolved === 1 ? 'exposure' : 'exposures'} could not be matched to a listed security.`}
       </Typography>
-      <Companies theme={theme} onOpenCompany={onOpenCompany} />
+      <Companies theme={theme} choices={choices} onChoicesChange={onChoicesChange} onOpenCompany={onOpenCompany} />
     </Stack>
   );
 }

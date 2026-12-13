@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Link as RouterLink,
   useLocation,
@@ -56,6 +56,13 @@ function loadFailure(error, pinned) {
   return { message: 'Could not load this theme’s research.', retry: true };
 }
 
+// Company choices Back saved on this history entry, or a fresh start.
+const savedCompanyChoices = (state, themeId) => (
+  state?.companyAction?.themeId === themeId
+    ? state.companyAction
+    : { themeId, scope: 'all', market: null, selected: [] }
+);
+
 export default function EconomicThemeDetailPage() {
   const { themeId } = useParams();
   const [searchParams] = useSearchParams();
@@ -78,6 +85,8 @@ export default function EconomicThemeDetailPage() {
   const economicAuthority = current ? current.generation?.authority_mode === 'economic' : undefined;
   useThemeMeasurement(economicAuthority);
   const pageVisible = useDocumentVisible();
+  // Held here, not in the Companies tab, so a tab switch keeps them.
+  const [companyChoices, setCompanyChoices] = useState(null);
 
   const go = (path) => navigate(path, { replace: true, state: location.state });
 
@@ -160,9 +169,19 @@ export default function EconomicThemeDetailPage() {
     const attribute = startThemeAction();
     if (attribute) recordThemeEvent('company_open', 'detail', attribute([symbol]));
   };
+  const choices = companyChoices?.themeId === detail.economic_theme_id
+    ? companyChoices
+    : savedCompanyChoices(location.state, detail.economic_theme_id);
   const sections = {
     overview: <OverviewSection theme={theme} />,
-    companies: <CompaniesSection theme={theme} onOpenCompany={openCompany} />,
+    companies: (
+      <CompaniesSection
+        theme={theme}
+        choices={choices}
+        onChoicesChange={(change) => setCompanyChoices({ ...choices, ...change })}
+        onOpenCompany={openCompany}
+      />
+    ),
     developments: <DevelopmentsSection theme={theme} />,
     evidence: (
       <EvidenceSection theme={theme} onOpenEvidence={() => recordThemeEvent('evidence_open', 'detail', fields)} />
