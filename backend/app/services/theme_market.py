@@ -15,12 +15,8 @@ from sqlalchemy.orm import Session
 
 from app.domain.scanning.filter_expression_evaluator import scan_result_values
 from app.infra.db.repositories.feature_store_repo import SqlFeatureStoreRepository
-from app.infra.db.repositories.scan_result_repo import (
-    _map_row_to_domain,
-    _scan_results_query,
-    _unpack_joined_row,
-)
-from app.models.scan_result import Scan, ScanResult
+from app.infra.db.repositories.scan_result_repo import SqlScanResultRepository
+from app.models.scan_result import Scan
 from app.services.daily_snapshot_service import latest_completed_scan
 from app.services.theme_research import read_theme_research
 from app.utils.datetime_utils import as_aware_utc
@@ -124,21 +120,10 @@ def _scan_values(db: Session, scan: Scan | None, symbols: list[str]) -> dict[str
     if scan.feature_run_id is not None:
         items = SqlFeatureStoreRepository(db).get_by_symbols_for_run(
             scan.feature_run_id, symbols
-        ).values()
-    else:
-        # ponytail: the scan_results twin of get_by_symbols_for_run, built on
-        # that repository's mapping; move it there when that module changes.
-        items = (
-            _map_row_to_domain(
-                *_unpack_joined_row(row),
-                include_sparklines=False,
-                include_setup_payload=False,
-            )
-            for row in _scan_results_query(db, scan.scan_id)
-            .filter(ScanResult.symbol.in_(symbols))
-            .all()
         )
-    return {item.symbol: scan_result_values(item) for item in items}
+    else:
+        items = SqlScanResultRepository(db).get_by_symbols(scan.scan_id, symbols)
+    return {symbol: scan_result_values(item) for symbol, item in items.items()}
 
 
 def _company(group: dict, values: dict | None, missing_reason: str) -> dict:

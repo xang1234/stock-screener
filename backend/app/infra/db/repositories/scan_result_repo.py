@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Any
 
@@ -825,6 +826,28 @@ class SqlScanResultRepository(ScanResultRepository):
             include_sparklines=True,
             include_setup_payload=include_setup_payload,
         )
+
+    def get_by_symbols(
+        self, scan_id: str, symbols: Sequence[str]
+    ) -> dict[str, ScanResultItemDomain]:
+        """The scan's rows for ``symbols`` in one query, keyed by stored symbol."""
+        unique_symbols = set(symbols)
+        if not unique_symbols:
+            return {}
+        rows = (
+            _scan_results_query(self._session, scan_id)
+            .filter(ScanResult.symbol.in_(unique_symbols))
+            .all()
+        )
+        items = (
+            _map_row_to_domain(
+                *_unpack_joined_row(row),
+                include_sparklines=False,
+                include_setup_payload=False,
+            )
+            for row in rows
+        )
+        return {item.symbol: item for item in items}
 
     def get_peers_by_industry(
         self, scan_id: str, ibd_industry_group: str
