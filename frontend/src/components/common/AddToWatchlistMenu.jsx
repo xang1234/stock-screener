@@ -7,7 +7,9 @@
  * Props:
  * - symbols: string | string[] - Symbol(s) to add
  * - trigger: ReactNode - Optional custom trigger element (default: PlaylistAddIcon button)
- * - onSuccess: () => void - Callback after successful add
+ * - onSuccess: ({ added, alreadyPresent, skipped }) => void - Callback after a
+ *   successful add, with the symbols saved, already in the watchlist, and
+ *   skipped by the server (not in the active universe)
  * - size: 'small' | 'medium' - Button size
  * - anchorEl, onClose: pass both to drive the menu from outside (no trigger is
  *   rendered), e.g. one menu per table opened by each row's AddToWatchlistButton
@@ -119,37 +121,62 @@ function AddToWatchlistMenu({
 
   // Create watchlist mutation
   const createMutation = useMutation({
-    mutationFn: createWatchlist,
-    onSuccess: async (newWatchlist) => {
+    mutationFn: ({ data }) => createWatchlist(data),
+    onSuccess: async (newWatchlist, variables) => {
       queryClient.invalidateQueries({ queryKey: ['userWatchlists'] });
       setNewWatchlistName('');
       setShowNewInput(false);
       // Add symbols to the new watchlist
-      await handleAddToWatchlist(newWatchlist.id);
+      await handleAddToWatchlist(newWatchlist.id, variables.symbols, variables.onSuccess);
     },
   });
 
   // Add item mutation (single)
   const addItemMutation = useMutation({
     mutationFn: ({ watchlistId, data }) => addItem(watchlistId, data),
-    onSuccess: (_, variables) => {
+    onSuccess: (item, variables) => {
       invalidateWatchlistItems(queryClient, variables.watchlistId);
       recordMembership(variables.watchlistId, [variables.data.symbol]);
-      onSuccess?.();
+      variables.onSuccess?.({ added: [item.symbol], alreadyPresent: [], skipped: [] });
     },
   });
 
-  // Bulk add mutation
   const bulkAddMutation = useMutation({
-    mutationFn: ({ watchlistId, symbols }) => bulkAddItems(watchlistId, symbols),
-    onSuccess: (addedItems, variables) => {
+    mutationFn: async ({ watchlistId, symbols: targetSymbols, saved }) => {
+      const addedItems = await bulkAddItems(watchlistId, targetSymbols);
+      const added = addedItems.map((item) => item.symbol);
+      const addedSet = new Set(added);
+      const savedSet = new Set(saved);
+      const missed = targetSymbols.filter((symbol) => !addedSet.has(symbol));
+      const knownPresent = missed.filter((symbol) => savedSet.has(symbol));
+      const unconfirmed = missed.filter((symbol) => !savedSet.has(symbol));
+      if (unconfirmed.length === 0) {
+        return { added, alreadyPresent: knownPresent, skipped: [], unconfirmed: [] };
+      }
+      try {
+        const refreshed = await getWatchlistMemberships(unconfirmed);
+        const fresh = refreshed?.memberships || {};
+        const newlyPresent = unconfirmed.filter((symbol) => fresh[symbol]?.includes(watchlistId));
+        const skipped = unconfirmed.filter((symbol) => !fresh[symbol]?.includes(watchlistId));
+        return {
+          added,
+          alreadyPresent: [...knownPresent, ...newlyPresent],
+          skipped,
+          unconfirmed: [],
+        };
+      } catch {
+        return { added, alreadyPresent: knownPresent, skipped: [], unconfirmed };
+      }
+    },
+    onSuccess: ({ added, alreadyPresent, skipped, unconfirmed }, variables) => {
       invalidateWatchlistItems(queryClient, variables.watchlistId);
-      recordMembership(
-        variables.watchlistId,
-        variables.symbols,
-        addedItems.map((item) => item.symbol),
-      );
-      onSuccess?.();
+      recordMembership(variables.watchlistId, variables.symbols, [...added, ...alreadyPresent]);
+      variables.onSuccess?.({
+        added,
+        alreadyPresent,
+        skipped,
+        ...(unconfirmed.length > 0 ? { unconfirmed } : {}),
+      });
     },
   });
 
@@ -179,23 +206,34 @@ function AddToWatchlistMenu({
     onClose?.();
   };
 
-  const handleAddToWatchlist = async (watchlistId) => {
-    if (normalizedSymbols.length === 1) {
+  const handleAddToWatchlist = async (
+    watchlistId,
+    targetSymbols = normalizedSymbols,
+    callback = onSuccess,
+  ) => {
+    if (targetSymbols.length === 1) {
       addItemMutation.mutate({
         watchlistId,
-        data: { symbol: normalizedSymbols[0] },
+        data: { symbol: targetSymbols[0] },
+        onSuccess: callback,
       });
     } else {
       bulkAddMutation.mutate({
         watchlistId,
-        symbols: normalizedSymbols,
+        symbols: targetSymbols,
+        saved: targetSymbols.filter((symbol) => memberships[symbol]?.includes(watchlistId)),
+        onSuccess: callback,
       });
     }
   };
 
   const handleCreateAndAdd = () => {
     if (newWatchlistName.trim()) {
-      createMutation.mutate({ name: newWatchlistName.trim() });
+      createMutation.mutate({
+        data: { name: newWatchlistName.trim() },
+        symbols: normalizedSymbols,
+        onSuccess,
+      });
     }
   };
 

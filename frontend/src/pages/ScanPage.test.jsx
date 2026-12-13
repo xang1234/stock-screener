@@ -1,4 +1,5 @@
-import { StrictMode } from 'react';
+import { StrictMode, useState } from 'react';
+import { MemoryRouter, useSearchParams } from 'react-router-dom';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
@@ -13,6 +14,7 @@ import {
   selectTheme,
   themeMeasurementClient,
 } from '../features/themes/measurement/themeSession';
+import { scanSymbolsPath } from '../features/scan/universeSelection';
 import { renderWithProviders } from '../test/renderWithProviders';
 
 const runtimeState = {
@@ -157,7 +159,7 @@ describe('ScanPage', () => {
 
     renderWithProviders(<ScanPage />);
 
-    expect(await screen.findByText('Social selection: 2 symbols')).toBeInTheDocument();
+    expect(await screen.findByText('Selected symbols: 2')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Scan' }));
     await waitFor(() => expect(scanApi.createScan.mock.calls[0][0]).toEqual(
       expect.objectContaining({
@@ -286,7 +288,147 @@ describe('ScanPage', () => {
 
     renderWithProviders(<ScanPage />);
 
-    expect(await screen.findByText('Social selection: 2000 symbols')).toBeInTheDocument();
+    expect(await screen.findByText('Selected symbols: 2000')).toBeInTheDocument();
+  });
+
+  describe('a symbol list handed over by reference', () => {
+    const hkSymbols = Array.from({ length: 400 }, (_, index) => `${String(index).padStart(4, '0')}.HK`);
+    const openHandoff = () => window.history.replaceState(null, '', scanSymbolsPath('HK', hkSymbols));
+
+    beforeEach(() => {
+      sessionStorage.clear();
+      runtimeState.runtimeReady = true;
+      runtimeState.scanDefaults = { ...DEFAULT_SCAN_DEFAULTS, universe: 'nyse', screeners: ['canslim'] };
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it('applies the list only while the header market matches the one it was handed over for', async () => {
+      marketState.selectedMarket = 'US';
+      openHandoff();
+      scanApi.createScan.mockResolvedValueOnce({ scan_id: 'theme-scan', status: 'queued' });
+      const { rerender } = renderWithProviders(<ScanPage />);
+      const selectMarket = (market, { rewrite = true } = {}) => {
+        if (rewrite) window.history.replaceState(null, '', `/scan${window.location.search.replace(/market=\w+/, `market=${market}`)}`);
+        marketState.selectedMarket = market;
+        rerender(<ScanPage />);
+      };
+
+      selectMarket('HK', { rewrite: false });
+      expect(await screen.findByText('Selected symbols: 400')).toBeInTheDocument();
+
+      selectMarket('US');
+      expect(await screen.findByText(/belongs to another market/)).toBeInTheDocument();
+      expect(screen.queryByText(/Selected symbols/)).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Scan' })).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Scan' }));
+      expect(scanApi.createScan).not.toHaveBeenCalled();
+
+      selectMarket('HK');
+      expect(await screen.findByText('Selected symbols: 400')).toBeInTheDocument();
+      expect(screen.queryByText(/belongs to another market/)).not.toBeInTheDocument();
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Scan' })).toBeEnabled());
+      fireEvent.click(screen.getByRole('button', { name: 'Scan' }));
+      await waitFor(() => expect(scanApi.createScan).toHaveBeenCalledTimes(1));
+      expect(scanApi.createScan.mock.calls[0][0].universe_def).toEqual({ type: 'custom', symbols: hkSymbols });
+    });
+
+    it('keeps a cleared symbols_ref cleared when switching markets through router search params', async () => {
+      function RoutedScan({ initialMarket }) {
+        const [searchParams, setSearchParams] = useSearchParams();
+        const [market, setMarket] = useState(initialMarket);
+        marketState.selectedMarket = market;
+        const switchMarket = (nextMarket) => {
+          const next = new URLSearchParams(searchParams);
+          next.set('market', nextMarket);
+          setSearchParams(next, { replace: true });
+          setMarket(nextMarket);
+        };
+        return (
+          <>
+            <button type="button" onClick={() => switchMarket('US')}>Switch US</button>
+            <button type="button" onClick={() => switchMarket('HK')}>Switch HK</button>
+            <ScanPage />
+          </>
+        );
+      }
+
+      const handoffPath = scanSymbolsPath('HK', hkSymbols);
+      const first = renderWithProviders(
+        <MemoryRouter initialEntries={[handoffPath]}>
+          <RoutedScan initialMarket="HK" />
+        </MemoryRouter>,
+      );
+
+      expect(await screen.findByText('Selected symbols: 400')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Switch US' }));
+      expect(await screen.findByText(/belongs to another market/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+      expect(screen.queryByText(/belongs to another market/)).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Switch HK' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Scan' })).toBeEnabled());
+      expect(screen.queryByText(/Selected symbols/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/belongs to another market/)).not.toBeInTheDocument();
+      first.unmount();
+
+      renderWithProviders(
+        <MemoryRouter initialEntries={[scanSymbolsPath('HK', hkSymbols)]}>
+          <RoutedScan initialMarket="HK" />
+        </MemoryRouter>,
+      );
+      const chip = await screen.findByText('Selected symbols: 400');
+      const deleteIcon = chip.closest('.MuiChip-root').querySelector('.MuiChip-deleteIcon');
+      fireEvent.click(deleteIcon);
+      expect(screen.queryByText(/Selected symbols/)).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Switch US' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Scan' })).toBeEnabled());
+      expect(screen.queryByText(/belongs to another market/)).not.toBeInTheDocument();
+    });
+
+    it('loads the list without scanning it, then scans it with the chosen strategy', async () => {
+      openHandoff();
+      scanApi.createScan.mockResolvedValueOnce({ scan_id: 'theme-scan', status: 'queued' });
+
+      renderWithProviders(<ScanPage />);
+
+      expect(await screen.findByText('Selected symbols: 400')).toBeInTheDocument();
+      expect(scanApi.createScan).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Scan' }));
+      await waitFor(() => expect(scanApi.createScan.mock.calls[0][0]).toEqual(expect.objectContaining({
+        universe_def: { type: 'custom', symbols: hkSymbols },
+        screeners: ['canslim'],
+      })));
+    });
+
+    it.each([
+      ['expired', () => {
+        const stored = JSON.parse(sessionStorage.getItem('scan.symbolHandoff.v1'));
+        sessionStorage.setItem('scan.symbolHandoff.v1', JSON.stringify({ ...stored, expiresAt: Date.now() - 1 }));
+      }, /expired/],
+      ['for another market', () => {
+        window.history.replaceState(null, '', window.location.search.replace('market=HK', 'market=US'));
+      }, /another market/],
+      ['gone', () => sessionStorage.clear(), /no longer available/],
+      ['unreadable', () => vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+        throw new DOMException('blocked', 'SecurityError');
+      }), /blocked/],
+    ])('scans nothing when the list is %s, until the user clears it', async (_, arrange, message) => {
+      openHandoff();
+      arrange();
+
+      renderWithProviders(<ScanPage />);
+
+      expect(await screen.findByText(message)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Scan' })).toBeDisabled();
+      expect(screen.queryByText(/Selected symbols/)).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+      expect(screen.queryByText(message)).not.toBeInTheDocument();
+      expect(window.location.search).not.toContain('symbols_ref');
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Scan' })).toBeEnabled());
+      expect(scanApi.createScan).not.toHaveBeenCalled();
+    });
   });
 
   it('renders without a temporal-dead-zone crash before runtime bootstrap completes', () => {

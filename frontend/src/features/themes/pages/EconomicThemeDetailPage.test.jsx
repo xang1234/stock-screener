@@ -1,8 +1,9 @@
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import EconomicThemeDetailPage from './EconomicThemeDetailPage';
 import EconomicThemeChips from '../research/EconomicThemeChips';
+import apiClient from '../../../api/client';
 import { postThemeEvents } from '../../../api/telemetry';
 import { renderWithProviders } from '../../../test/renderWithProviders';
 
@@ -11,10 +12,16 @@ const economicApi = vi.hoisted(() => ({
   getEconomicThemeResearchDetail: vi.fn(),
 }));
 const runtimeState = vi.hoisted(() => ({}));
+const marketState = vi.hoisted(() => ({}));
 
 vi.mock('../../../api/economicThemes', () => economicApi);
 vi.mock('../../../api/telemetry', () => ({ postThemeEvents: vi.fn() }));
 vi.mock('../../../contexts/RuntimeContext', () => ({ useRuntime: () => runtimeState }));
+vi.mock('../../../contexts/MarketContext', () => ({ useMarket: () => marketState }));
+vi.mock('../../../api/client', () => ({ default: { get: vi.fn(), post: vi.fn() } }));
+vi.mock('../../../components/MarketScan/WatchlistChartModal', () => ({
+  default: ({ open, initialSymbol, symbols }) => (open ? <div>{`Chart ${initialSymbol} of ${symbols.length}`}</div> : null),
+}));
 
 const GEN_1 = '30000000-0000-4000-8000-000000000001';
 const GEN_2 = '30000000-0000-4000-8000-000000000002';
@@ -194,6 +201,7 @@ describe('EconomicThemeDetailPage', () => {
         },
       },
     });
+    Object.assign(marketState, { selectableMarkets: ['US', 'HK'], selectedMarket: 'HK' });
     economicApi.getEconomicThemeResearch.mockReset();
     economicApi.getEconomicThemeResearch.mockResolvedValue(catalog(GEN_1));
     economicApi.getEconomicThemeResearchDetail.mockReset();
@@ -514,5 +522,302 @@ describe('EconomicThemeDetailPage', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'AI Memory' })).toBeInTheDocument();
     await waitFor(() => expect(economicApi.getEconomicThemeResearch).toHaveBeenCalled());
     expect(screen.queryByText(/Newer publication available/)).not.toBeInTheDocument();
+  });
+});
+
+describe('screening and saving a theme\'s companies', () => {
+  const hkCompany = (code) => ({
+    security_id: 1000 + code,
+    canonical_symbol: `${String(code).padStart(4, '0')}.HK`,
+    market: 'HK',
+    exposures: [{ exposure_id: `x${code}`, exposure_kind: 'constituent', exposure_strength: null, directness: null }],
+  });
+  const hkCompanies = (count) => Array.from({ length: count }, (_, code) => hkCompany(code));
+  const withCompanies = (exposures) => economicApi.getEconomicThemeResearchDetail
+    .mockResolvedValue(detailOf(GEN_1, memoryTheme({ exposures })));
+  const companiesPath = `/themes/${MEMORY}?generation=${GEN_1}&section=companies`;
+  const openCompanies = async () => {
+    renderAt(companiesPath);
+    return screen.findByRole('region', { name: 'Screen and save companies' });
+  };
+  const usCompany = (id, symbol) => ({
+    security_id: id,
+    canonical_symbol: symbol,
+    market: 'US',
+    exposures: [{ exposure_id: `u${id}`, exposure_kind: 'constituent', exposure_strength: null, directness: null }],
+  });
+  const twoMarkets = () => [hkCompany(700), hkCompany(5), usCompany(1, 'MU'), usCompany(2, 'NVDA')];
+  const pickMarket = async (actions, name) => {
+    fireEvent.mouseDown(within(actions).getByRole('combobox', { name: 'Market' }));
+    fireEvent.click(await screen.findByRole('option', { name }));
+  };
+  const revisitCompanies = async () => {
+    fireEvent.click(screen.getByRole('tab', { name: 'Overview' }));
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Screen and save companies' })).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole('tab', { name: 'Companies' }));
+    return screen.findByRole('region', { name: 'Screen and save companies' });
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    postThemeEvents.mockReset();
+    postThemeEvents.mockResolvedValue({ status: 'stored' });
+    apiClient.get.mockReset();
+    apiClient.post.mockReset();
+    Object.assign(runtimeState, {
+      runtimeReady: true,
+      features: { themes: true },
+      supportedMarkets: ['US', 'HK'],
+      capabilities: {
+        theme_measurement: {
+          enabled: true, workspace_stage: 'control', schema_version: 1, environment: 'production',
+          release: 'test', device_keys_allowed: false, experiment_salt: null,
+        },
+      },
+    });
+    Object.assign(marketState, { selectableMarkets: ['US', 'HK'], selectedMarket: 'HK' });
+    economicApi.getEconomicThemeResearch.mockReset();
+    economicApi.getEconomicThemeResearch.mockResolvedValue(catalog(GEN_1));
+    economicApi.getEconomicThemeResearchDetail.mockReset();
+    economicApi.getEconomicThemeResearchDetail.mockResolvedValue(detailOf(GEN_1, memoryTheme()));
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('hands the companies in one enabled market to Scan, says what it left out, and comes back', async () => {
+    const actions = await openCompanies();
+
+    expect(within(actions).getByText('1 symbol in HK')).toBeInTheDocument();
+    expect(within(actions).getByText('Left out: 1 in another market · 1 without a valid symbol')).toBeInTheDocument();
+    expect(within(actions).getByRole('button', { name: 'Direct exposures (1)' })).toBeEnabled();
+    fireEvent.click(within(actions).getByRole('button', { name: 'Screen in Scan' }));
+
+    expect(await screen.findByText('Scan page')).toBeInTheDocument();
+    expect(location()).toBe('/scan?market=HK&symbols=0700.HK');
+    fireEvent.click(screen.getByRole('button', { name: 'History back' }));
+    expect(await screen.findByRole('table', { name: 'Companies exposed to this theme' })).toBeInTheDocument();
+    expect(location()).toBe(companiesPath);
+    expect(screen.getByRole('link', { name: 'Back to Economic Themes' })).toHaveAttribute('href', '/themes');
+  });
+
+  it('lists a market the runtime did not enable without letting it be picked', async () => {
+    withCompanies([hkCompany(700), { ...hkCompany(1), canonical_symbol: '7203.T', market: 'JP' }]);
+    const actions = await openCompanies();
+
+    expect(within(actions).getByText('Left out: 1 in a market not enabled here')).toBeInTheDocument();
+    fireEvent.mouseDown(within(actions).getByRole('combobox', { name: 'Market' }));
+    expect(await screen.findByRole('option', { name: 'JP · 1 company · not enabled' }))
+      .toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it('offers no direct scope when no exposure was published as direct', async () => {
+    withCompanies(hkCompanies(2));
+    const actions = await openCompanies();
+
+    expect(within(actions).getByRole('button', { name: 'Direct exposures (0)' })).toBeDisabled();
+  });
+
+  it('screens only the selected securities and keeps them selected on the way back', async () => {
+    withCompanies([hkCompany(700), hkCompany(5), hkCompany(9988)]);
+    const actions = await openCompanies();
+
+    fireEvent.click(within(actions).getByRole('button', { name: 'Selected securities (0)' }));
+    expect(within(actions).getByText('Select the companies to use.')).toBeInTheDocument();
+    expect(within(actions).getByRole('button', { name: 'Screen in Scan' })).toBeDisabled();
+    expect(within(actions).getByRole('button', { name: 'Add to watchlist' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select 0700.HK' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select 9988.HK' }));
+    fireEvent.click(within(actions).getByRole('button', { name: 'Screen in Scan' }));
+
+    await waitFor(() => expect(location()).toBe('/scan?market=HK&symbols=0700.HK%2C9988.HK'));
+    fireEvent.click(screen.getByRole('button', { name: 'History back' }));
+    expect(await screen.findByRole('checkbox', { name: 'Select 0700.HK' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Select 0005.HK' })).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'Selected securities (2)' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('keeps the scope, market and selected companies across a tab switch', async () => {
+    withCompanies(twoMarkets());
+    let actions = await openCompanies();
+
+    fireEvent.click(within(actions).getByRole('button', { name: 'Selected securities (0)' }));
+    await pickMarket(actions, 'US · 2 companies');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select MU' }));
+    actions = await revisitCompanies();
+
+    expect(within(actions).getByRole('button', { name: 'Selected securities (1)' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(actions).getByText('1 symbol in US')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Select MU' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Select NVDA' })).not.toBeChecked();
+  });
+
+  it('keeps choices changed after coming back from Scan across a tab switch', async () => {
+    withCompanies(twoMarkets());
+    let actions = await openCompanies();
+    await pickMarket(actions, 'US · 2 companies');
+    fireEvent.click(within(actions).getByRole('button', { name: 'Screen in Scan' }));
+    await waitFor(() => expect(location()).toBe('/scan?market=US&symbols=MU%2CNVDA'));
+    fireEvent.click(screen.getByRole('button', { name: 'History back' }));
+    actions = await screen.findByRole('region', { name: 'Screen and save companies' });
+    expect(within(actions).getByText('2 symbols in US')).toBeInTheDocument();
+
+    fireEvent.click(within(actions).getByRole('button', { name: 'Selected securities (0)' }));
+    await pickMarket(actions, 'HK · 2 companies');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select 0700.HK' }));
+    actions = await revisitCompanies();
+
+    expect(within(actions).getByRole('button', { name: 'Selected securities (1)' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(actions).getByText('1 symbol in HK')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Select 0700.HK' })).toBeChecked();
+  });
+
+  it('starts another theme with default choices', async () => {
+    economicApi.getEconomicThemeResearchDetail.mockImplementation(async (id) => detailOf(GEN_1, memoryTheme({
+      economic_theme_id: id, display_name: id === SEMIS ? 'Semiconductors' : 'AI Memory', exposures: twoMarkets(),
+    })));
+    const actions = await openCompanies();
+    fireEvent.click(within(actions).getByRole('button', { name: 'Selected securities (0)' }));
+    await pickMarket(actions, 'US · 2 companies');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select MU' }));
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Relationships' }));
+    fireEvent.click(await screen.findByRole('link', { name: 'Semiconductors' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Semiconductors' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Companies' }));
+
+    const semis = await screen.findByRole('region', { name: 'Screen and save companies' });
+    expect(within(semis).getByRole('button', { name: 'All companies (4)' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(semis).getByText('2 symbols in HK')).toBeInTheDocument();
+
+    fireEvent.click(within(semis).getByRole('button', { name: 'Selected securities (0)' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select 0700.HK' }));
+    fireEvent.click(screen.getByRole('button', { name: 'History back' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'AI Memory' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Companies' }));
+
+    const restored = await screen.findByRole('region', { name: 'Screen and save companies' });
+    expect(within(restored).getByRole('button', { name: 'Selected securities (1)' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(restored).getByText('1 symbol in US')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Select MU' })).toBeChecked();
+  });
+
+  it('selects every company with a symbol at once, and clears them', async () => {
+    const actions = await openCompanies();
+
+    fireEvent.click(within(actions).getByRole('button', { name: 'Selected securities (0)' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all companies' }));
+    expect(within(actions).getByRole('button', { name: 'Selected securities (2)' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all companies' }));
+    expect(within(actions).getByRole('button', { name: 'Selected securities (0)' })).toBeInTheDocument();
+  });
+
+  it('blocks more than 2,000 symbols and points to the narrower scopes', async () => {
+    withCompanies(hkCompanies(2001));
+    const actions = await openCompanies();
+
+    expect(within(actions).getByText(
+      "2,001 symbols is more than Scan's limit of 2,000. Narrow the list with Direct exposures or Selected securities.",
+    )).toBeInTheDocument();
+    expect(within(actions).getByRole('button', { name: 'Screen in Scan' })).toBeDisabled();
+    expect(within(actions).getByRole('button', { name: 'Add to watchlist' })).toBeDisabled();
+  });
+
+  it('hands a list too long for a link to Scan through this tab', async () => {
+    withCompanies(hkCompanies(300));
+    const actions = await openCompanies();
+
+    fireEvent.click(within(actions).getByRole('button', { name: 'Screen in Scan' }));
+
+    await waitFor(() => expect(location()).toMatch(/^\/scan\?market=HK&symbols_ref=[\w-]+$/));
+    expect(JSON.parse(sessionStorage.getItem('scan.symbolHandoff.v1')).symbols).toHaveLength(300);
+  });
+
+  it('keeps a long list here when this tab cannot store it', async () => {
+    withCompanies(hkCompanies(300));
+    const actions = await openCompanies();
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+
+    fireEvent.click(within(actions).getByRole('button', { name: 'Screen in Scan' }));
+
+    expect(await within(actions).findByText(/too long for a link/)).toBeInTheDocument();
+    expect(location()).toBe(companiesPath);
+  });
+
+  it('opens a company chart and records the company open', async () => {
+    await openCompanies();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open chart for 0700.HK' }));
+
+    expect(await screen.findByText('Chart 0700.HK of 2')).toBeInTheDocument();
+    await waitFor(() => expect(sent().map((event) => [event.event, event.surface, event.reason]))
+      .toContainEqual(['company_open', 'detail', 'member']));
+  });
+
+  const watchlistServer = ({ saved = [] } = {}) => {
+    apiClient.get.mockImplementation(async (url, config) => (url === '/v1/user-watchlists'
+      ? { data: { watchlists: [{ id: 1, name: 'Leaders' }], total: 1 } }
+      : {
+        data: {
+          memberships: Object.fromEntries(config.params.symbols.split(',')
+            .map((symbol) => [symbol, saved.includes(symbol) ? [1] : []])),
+        },
+      }));
+  };
+
+  it('saves to a watchlist and says what it added, found already there, and skipped', async () => {
+    withCompanies([hkCompany(700), hkCompany(5), hkCompany(9988)]);
+    watchlistServer({ saved: ['9988.HK'] });
+    apiClient.post.mockResolvedValue({ data: [{ id: 10, watchlist_id: 1, symbol: '0700.HK' }] });
+    const actions = await openCompanies();
+
+    fireEvent.click(within(actions).getByRole('button', { name: 'Add to watchlist' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Leaders' }));
+
+    expect(await within(actions).findByText(
+      'Saved 1 of 3. 1 already in the watchlist. Skipped 1 not in the active stock universe: 0005.HK.',
+    )).toBeInTheDocument();
+    expect(apiClient.post).toHaveBeenCalledWith(
+      '/v1/user-watchlists/1/items/bulk', { symbols: ['0700.HK', '0005.HK', '9988.HK'] },
+    );
+    await waitFor(() => expect(sent()).toContainEqual(expect.objectContaining({
+      event: 'watchlist_added', reason: 'member', eligible_count: 1,
+    })));
+  });
+
+  it('drops a save summary once the companies to save change', async () => {
+    withCompanies([hkCompany(700), hkCompany(5), hkCompany(9988)]);
+    watchlistServer({ saved: ['9988.HK'] });
+    apiClient.post.mockResolvedValue({ data: [{ id: 10, watchlist_id: 1, symbol: '0700.HK' }] });
+    const actions = await openCompanies();
+
+    fireEvent.click(within(actions).getByRole('button', { name: 'Add to watchlist' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Leaders' }));
+    expect(await within(actions).findByText(/^Saved 1 of 3\./)).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
+    expect(within(actions).getByText(/^Saved 1 of 3\./)).toBeInTheDocument();
+    fireEvent.click(within(actions).getByRole('button', { name: 'Selected securities (0)' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select 0700.HK' }));
+
+    expect(within(actions).getByText('1 symbol in HK')).toBeInTheDocument();
+    expect(within(actions).queryByText(/^Saved/)).not.toBeInTheDocument();
+  });
+
+  it('shows a failed save instead of a result', async () => {
+    withCompanies([hkCompany(700), hkCompany(5)]);
+    watchlistServer();
+    apiClient.post.mockRejectedValue(Object.assign(new Error('Request failed'), {
+      response: { status: 500, data: { detail: 'Watchlist store unavailable' } },
+    }));
+    const actions = await openCompanies();
+
+    fireEvent.click(within(actions).getByRole('button', { name: 'Add to watchlist' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Leaders' }));
+
+    expect(await screen.findByText('Watchlist store unavailable')).toBeInTheDocument();
+    expect(within(actions).queryByText(/^Saved/)).not.toBeInTheDocument();
   });
 });

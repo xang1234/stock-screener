@@ -2,14 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import apiClient from './client';
 import { postThemeEvents } from './telemetry';
-import { addItem, bulkAddItems } from './userWatchlists';
+import { addItem, bulkAddItems, getWatchlistMemberships } from './userWatchlists';
 import {
   recordThemeEvent,
   selectTheme,
   themeMeasurementClient,
 } from '../features/themes/measurement/themeSession';
 
-vi.mock('./client', () => ({ default: { post: vi.fn() } }));
+vi.mock('./client', () => ({ default: { get: vi.fn(), post: vi.fn() } }));
 vi.mock('./telemetry', () => ({ postThemeEvents: vi.fn(async () => ({ status: 'stored' })) }));
 
 const GEN = '30000000-0000-4000-8000-000000000001';
@@ -138,5 +138,38 @@ describe('watchlist additions', () => {
     await expect(bulkAddItems(7, ['MU'])).resolves.toEqual([{ symbol: 'MU' }]);
     await settle();
     expect(postThemeEvents).not.toHaveBeenCalled();
+  });
+});
+
+describe('watchlist memberships', () => {
+  const answer = async (_, { params }) => ({
+    data: {
+      memberships: Object.fromEntries(
+        params.symbols.split(',').map((symbol) => [symbol, symbol === '0700.HK' ? [3] : []]),
+      ),
+    },
+  });
+
+  beforeEach(() => {
+    apiClient.get.mockReset();
+    apiClient.get.mockImplementation(answer);
+  });
+
+  it('asks once for a short list', async () => {
+    expect(await getWatchlistMemberships(['MSFT', '0700.HK'])).toEqual({ memberships: { MSFT: [], '0700.HK': [3] } });
+    expect(apiClient.get).toHaveBeenCalledOnce();
+    expect(apiClient.get).toHaveBeenCalledWith('/v1/user-watchlists/memberships', { params: { symbols: 'MSFT,0700.HK' } });
+  });
+
+  it('splits 2,000 symbols into lookups within the 2,000-character query limit', async () => {
+    const list = Array.from({ length: 2000 }, (_, index) => `${String(index).padStart(4, '0')}.HK`);
+
+    const { memberships } = await getWatchlistMemberships(list);
+
+    const queries = apiClient.get.mock.calls.map(([, { params }]) => params.symbols);
+    expect(Math.max(...queries.map((query) => query.length))).toBeLessThanOrEqual(2000);
+    expect(queries.join(',')).toBe(list.join(','));
+    expect(Object.keys(memberships)).toHaveLength(2000);
+    expect(memberships['0700.HK']).toEqual([3]);
   });
 });

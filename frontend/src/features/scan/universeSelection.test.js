@@ -1,10 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TEST_SYMBOLS, UNIVERSE_SCOPES_BY_MARKET } from './constants';
 import {
   buildUniverseDef,
   getSelectionCount,
+  normalizeScanSymbol,
   parseLegacyUniverseDefault,
+  readScanSymbols,
+  scanSymbolsPath,
   withWatchlistUniverse,
 } from './universeSelection';
 
@@ -215,5 +218,103 @@ describe('withWatchlistUniverse', () => {
     expect(empty.scopesByMarket.WATCHLIST[0].disabledReason).toBe('Empty');
     expect(oversized.scopesByMarket.WATCHLIST[0].disabledReason).toBe('Over 2000 symbols');
     expect(buildUniverseDef('WATCHLIST', '7', oversized)).toBeNull();
+  });
+});
+
+describe('normalizeScanSymbol', () => {
+  it.each([
+    ['0700.HK', '0700.HK'],
+    [' $nvda ', 'NVDA'],
+    ['brk-b', 'BRK-B'],
+  ])('reads %j as %j', (value, symbol) => {
+    expect(normalizeScanSymbol(value)).toBe(symbol);
+  });
+
+  it.each([null, undefined, '', 'BAD SYMBOL', '.HK', 'A'.repeat(21)])('rejects %j', (value) => {
+    expect(normalizeScanSymbol(value)).toBeNull();
+  });
+});
+
+describe('scan symbol handoff', () => {
+  const hkSymbols = (count) => Array.from({ length: count }, (_, index) => `${String(index).padStart(4, '0')}.HK`);
+  const searchOf = (path) => new URL(path, 'http://app.test').search;
+
+  beforeEach(() => sessionStorage.clear());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('puts a short list in the link and leaves storage alone', () => {
+    const path = scanSymbolsPath('HK', ['0700.HK', '9988.HK']);
+
+    expect(path).toBe('/scan?market=HK&symbols=0700.HK%2C9988.HK');
+    expect(sessionStorage.length).toBe(0);
+    expect(readScanSymbols(searchOf(path))).toEqual({ symbols: ['0700.HK', '9988.HK'], failure: null });
+  });
+
+  it('hands 2,000 symbols over through a same-tab reference scoped to the market', () => {
+    const symbols = hkSymbols(2000);
+    const path = scanSymbolsPath('HK', symbols);
+
+    expect(path).toMatch(/^\/scan\?market=HK&symbols_ref=[\w-]+$/);
+    expect(readScanSymbols(searchOf(path))).toEqual({ symbols, failure: null });
+  });
+
+  it('hands a long list over on a plain-HTTP host, where crypto has no randomUUID', () => {
+    const webCrypto = globalThis.crypto;
+    vi.stubGlobal('crypto', { getRandomValues: (bytes) => webCrypto.getRandomValues(bytes), randomUUID: undefined });
+    const symbols = hkSymbols(400);
+    const path = scanSymbolsPath('HK', symbols);
+
+    expect(path).toMatch(/^\/scan\?market=HK&symbols_ref=[\w-]+$/);
+    expect(readScanSymbols(searchOf(path))).toEqual({ symbols, failure: null });
+  });
+
+  it.each([
+    ['another market', (search) => search.replace('market=HK', 'market=US'), 'market'],
+    ['a replaced reference', (search) => search.replace(/symbols_ref=[\w-]+/, 'symbols_ref=older'), 'missing'],
+  ])('fails closed on %s', (_, edit, failure) => {
+    const search = searchOf(scanSymbolsPath('HK', hkSymbols(400)));
+
+    expect(readScanSymbols(edit(search))).toEqual({ symbols: [], failure });
+  });
+
+  it('fails closed once the reference expires', () => {
+    const search = searchOf(scanSymbolsPath('HK', hkSymbols(400)));
+    const later = Date.now() + 15 * 60 * 1000 + 1;
+    vi.spyOn(Date, 'now').mockReturnValue(later);
+
+    expect(readScanSymbols(search)).toEqual({ symbols: [], failure: 'expired' });
+  });
+
+  it.each([
+    ['no list', { symbols: null }],
+    ['an invalid symbol', { symbols: ['0700.HK', 'BAD SYMBOL'] }],
+    ['more than 2,000 symbols', { symbols: hkSymbols(2001) }],
+  ])('fails closed when the stored payload has %s', (_, change) => {
+    const search = searchOf(scanSymbolsPath('HK', hkSymbols(400)));
+    const [key] = Object.keys(sessionStorage);
+    sessionStorage.setItem(key, JSON.stringify({ ...JSON.parse(sessionStorage.getItem(key)), ...change }));
+
+    expect(readScanSymbols(search)).toEqual({ symbols: [], failure: 'missing' });
+  });
+
+  it('fails closed when storage is blocked', () => {
+    const search = searchOf(scanSymbolsPath('HK', hkSymbols(400)));
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError');
+    });
+
+    expect(readScanSymbols(search)).toEqual({ symbols: [], failure: 'storage' });
+  });
+
+  it('refuses to build a reference that storage cannot hold', () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+
+    expect(() => scanSymbolsPath('HK', hkSymbols(400))).toThrow();
+    expect(scanSymbolsPath('HK', ['0700.HK'])).toBe('/scan?market=HK&symbols=0700.HK');
   });
 });

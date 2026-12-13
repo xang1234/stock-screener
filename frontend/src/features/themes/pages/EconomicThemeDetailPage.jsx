@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Link as RouterLink,
   useLocation,
@@ -57,6 +57,12 @@ function loadFailure(error, pinned) {
   return { message: 'Could not load this theme’s research.', retry: true };
 }
 
+const savedCompanyChoices = (state, themeId) => (
+  state?.companyAction?.themeId === themeId
+    ? state.companyAction
+    : { themeId, scope: 'all', market: null, selected: [] }
+);
+
 export default function EconomicThemeDetailPage() {
   const { themeId } = useParams();
   const [searchParams] = useSearchParams();
@@ -79,6 +85,7 @@ export default function EconomicThemeDetailPage() {
   const economicAuthority = current ? current.generation?.authority_mode === 'economic' : undefined;
   useThemeMeasurement(economicAuthority);
   const pageVisible = useDocumentVisible();
+  const [companyChoices, setCompanyChoices] = useState(null);
 
   const go = (path) => navigate(path, { replace: true, state: location.state });
 
@@ -174,7 +181,11 @@ export default function EconomicThemeDetailPage() {
 
   const { theme } = detail;
   const fields = { themeId: detail.economic_theme_id, generationId: detail.generation_id };
-  const { mergedFrom, mergedTo, ...linkState } = location.state ?? {};
+  const { mergedFrom, mergedTo } = location.state ?? {};
+  const linkState = { ...(location.state ?? {}) };
+  delete linkState.mergedFrom;
+  delete linkState.mergedTo;
+  delete linkState.companyAction;
   const authority = current?.generation?.authority_mode ?? detail.generation?.authority_mode;
   const newerGeneration = current?.generation?.authority_mode === 'economic'
     && current.generation_id !== detail.generation_id
@@ -185,9 +196,27 @@ export default function EconomicThemeDetailPage() {
     const attribute = startThemeAction();
     if (attribute) recordThemeEvent('company_open', 'detail', attribute([symbol]));
   };
+  const choices = companyChoices?.themeId === detail.economic_theme_id
+    ? companyChoices
+    : savedCompanyChoices(location.state, detail.economic_theme_id);
+  const updateCompanyChoices = (change) => {
+    const next = { ...choices, ...change };
+    setCompanyChoices(next);
+    navigate(`${location.pathname}${location.search}`, {
+      replace: true,
+      state: { ...location.state, companyAction: next },
+    });
+  };
   const sections = {
     overview: <OverviewSection theme={theme} />,
-    companies: <CompaniesSection theme={theme} onOpenCompany={openCompany} />,
+    companies: (
+      <CompaniesSection
+        theme={theme}
+        choices={choices}
+        onChoicesChange={updateCompanyChoices}
+        onOpenCompany={openCompany}
+      />
+    ),
     developments: <DevelopmentsSection theme={theme} />,
     evidence: (
       <EvidenceSection theme={theme} onOpenEvidence={() => recordThemeEvent('evidence_open', 'detail', fields)} />

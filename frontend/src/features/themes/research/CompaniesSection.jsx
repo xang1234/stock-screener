@@ -1,6 +1,9 @@
-import { Link as RouterLink } from 'react-router-dom';
+import { lazy, Suspense, useMemo, useState } from 'react';
+import { Link as RouterLink, useLocation, useNavigate } from 'react-router-dom';
 import {
+  Checkbox,
   Chip,
+  IconButton,
   Link,
   Stack,
   Table,
@@ -11,7 +14,21 @@ import {
   TableRow,
   Typography,
 } from '@mui/material';
+import ShowChartIcon from '@mui/icons-material/ShowChart';
+import { useMarket } from '../../../contexts/MarketContext';
+import { scanSymbolsPath } from '../../scan/universeSelection';
+import CompanyActionBar from './CompanyActionBar';
+import {
+  companyKey,
+  companyMarkets,
+  defaultMarket,
+  isDirect,
+  preflightCompanies,
+  symbolOf,
+} from './companyActionModel';
 import { formatStrength, humanize } from './researchModel';
+
+const WatchlistChartModal = lazy(() => import('../../../components/MarketScan/WatchlistChartModal'));
 
 function ExposureChip({ exposure }) {
   const strength = formatStrength(exposure.exposure_strength);
@@ -23,7 +40,158 @@ function ExposureChip({ exposure }) {
   return <Chip size="small" variant="outlined" label={parts.filter(Boolean).join(' · ')} />;
 }
 
-export default function CompaniesSection({ theme, onOpenCompany }) {
+function Companies({ theme, choices, onChoicesChange, onOpenCompany }) {
+  const groups = theme.exposures;
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { selectableMarkets, selectedMarket } = useMarket();
+  const { scope } = choices;
+  const selectedKeys = useMemo(() => new Set(choices.selected), [choices.selected]);
+  const [chartSymbol, setChartSymbol] = useState(null);
+  const [handoffFailed, setHandoffFailed] = useState(false);
+
+  const markets = useMemo(() => companyMarkets(groups, selectableMarkets), [groups, selectableMarkets]);
+  const market = choices.market ?? defaultMarket(markets, selectedMarket);
+  const preflight = useMemo(
+    () => preflightCompanies(groups, { scope, selectedKeys, market, enabledMarkets: selectableMarkets }),
+    [groups, market, scope, selectableMarkets, selectedKeys],
+  );
+  const selectableKeys = useMemo(() => groups.filter(symbolOf).map(companyKey), [groups]);
+  const chartSymbols = useMemo(() => [...new Set(groups.map(symbolOf).filter(Boolean))], [groups]);
+  const scopeCounts = {
+    all: groups.length,
+    direct: groups.filter(isDirect).length,
+    selected: selectableKeys.filter((key) => selectedKeys.has(key)).length,
+  };
+  const selecting = scope === 'selected';
+  const allSelected = scopeCounts.selected > 0 && scopeCounts.selected === selectableKeys.length;
+
+  const remember = () => navigate(`${location.pathname}${location.search}`, {
+    replace: true,
+    state: { ...location.state, companyAction: choices },
+  });
+
+  const screen = () => {
+    let path;
+    try {
+      path = scanSymbolsPath(market, preflight.symbols);
+    } catch {
+      setHandoffFailed(true);
+      return;
+    }
+    remember();
+    navigate(path);
+  };
+
+  const toggle = (key) => {
+    const next = new Set(selectedKeys);
+    if (!next.delete(key)) next.add(key);
+    onChoicesChange({ selected: [...next] });
+  };
+
+  const openChart = (symbol) => {
+    onOpenCompany(symbol);
+    setChartSymbol(symbol);
+  };
+
+  return (
+    <>
+      <CompanyActionBar
+        scope={scope}
+        scopeCounts={scopeCounts}
+        onScopeChange={(next) => onChoicesChange({ scope: next })}
+        markets={markets}
+        market={market}
+        onMarketChange={(next) => onChoicesChange({ market: next })}
+        preflight={preflight}
+        onScreen={screen}
+        handoffFailed={handoffFailed}
+        onDismissHandoffFailure={() => setHandoffFailed(false)}
+      />
+      <TableContainer>
+        <Table size="small" aria-label="Companies exposed to this theme">
+          <TableHead>
+            <TableRow>
+              {selecting && (
+                <TableCell padding="checkbox">
+                  <Checkbox
+                    checked={allSelected}
+                    indeterminate={scopeCounts.selected > 0 && !allSelected}
+                    disabled={selectableKeys.length === 0}
+                    onChange={() => onChoicesChange({ selected: allSelected ? [] : selectableKeys })}
+                    inputProps={{ 'aria-label': 'Select all companies' }}
+                  />
+                </TableCell>
+              )}
+              <TableCell>Stock</TableCell>
+              <TableCell>Market</TableCell>
+              <TableCell>Exposure</TableCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {groups.map((group) => {
+              const key = companyKey(group);
+              const symbol = symbolOf(group);
+              return (
+                <TableRow key={key} selected={selecting && selectedKeys.has(key)}>
+                  {selecting && (
+                    <TableCell padding="checkbox">
+                      <Checkbox
+                        checked={selectedKeys.has(key)}
+                        disabled={!symbol}
+                        onChange={() => toggle(key)}
+                        inputProps={{ 'aria-label': `Select ${group.canonical_symbol ?? 'unmatched exposure'}` }}
+                      />
+                    </TableCell>
+                  )}
+                  <TableCell>
+                    {group.canonical_symbol ? (
+                      <Stack direction="row" alignItems="center" spacing={0.5}>
+                        <Link
+                          component={RouterLink}
+                          to={`/stocks/${encodeURIComponent(group.canonical_symbol)}`}
+                          onClick={() => {
+                            remember();
+                            onOpenCompany(group.canonical_symbol);
+                          }}
+                          fontWeight={600}
+                        >
+                          {group.canonical_symbol}
+                        </Link>
+                        {symbol && (
+                          <IconButton size="small" aria-label={`Open chart for ${symbol}`} onClick={() => openChart(symbol)}>
+                            <ShowChartIcon fontSize="inherit" />
+                          </IconButton>
+                        )}
+                      </Stack>
+                    ) : (
+                      <Typography variant="body2" color="text.secondary">Symbol unavailable</Typography>
+                    )}
+                  </TableCell>
+                  <TableCell>{group.market ?? 'Unavailable'}</TableCell>
+                  <TableCell>
+                    <Stack direction="row" spacing={0.5} useFlexGap flexWrap="wrap">
+                      {group.exposures.map((row) => (
+                        <ExposureChip key={row.exposure_id} exposure={row} />
+                      ))}
+                    </Stack>
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </TableContainer>
+      {chartSymbol && (
+        <Suspense fallback={null}>
+          <WatchlistChartModal open onClose={() => setChartSymbol(null)} initialSymbol={chartSymbol} symbols={chartSymbols} />
+        </Suspense>
+      )}
+    </>
+  );
+}
+
+export default function CompaniesSection({ theme, choices, onChoicesChange, onOpenCompany }) {
   const groups = theme.exposures;
   if (!Array.isArray(groups)) {
     return <Typography color="text.secondary">Companies were not published for this theme.</Typography>;
@@ -40,45 +208,7 @@ export default function CompaniesSection({ theme, onOpenCompany }) {
         {exposure.markets?.length ? ` in ${exposure.markets.join(', ')}` : ''}.
         {unresolved > 0 && ` ${unresolved} ${unresolved === 1 ? 'exposure' : 'exposures'} could not be matched to a listed security.`}
       </Typography>
-      <TableContainer>
-        <Table size="small" aria-label="Companies exposed to this theme">
-          <TableHead>
-            <TableRow>
-              <TableCell>Stock</TableCell>
-              <TableCell>Market</TableCell>
-              <TableCell>Exposure</TableCell>
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {groups.map((group) => (
-              <TableRow key={group.security_id ?? `exposure:${group.exposures[0]?.exposure_id}`}>
-                <TableCell>
-                  {group.canonical_symbol ? (
-                    <Link
-                      component={RouterLink}
-                      to={`/stocks/${encodeURIComponent(group.canonical_symbol)}`}
-                      onClick={() => onOpenCompany(group.canonical_symbol)}
-                      fontWeight={600}
-                    >
-                      {group.canonical_symbol}
-                    </Link>
-                  ) : (
-                    <Typography variant="body2" color="text.secondary">Symbol unavailable</Typography>
-                  )}
-                </TableCell>
-                <TableCell>{group.market ?? 'Unavailable'}</TableCell>
-                <TableCell>
-                  <Stack direction="row" spacing={0.5} useFlexGap flexWrap="wrap">
-                    {group.exposures.map((row) => (
-                      <ExposureChip key={row.exposure_id} exposure={row} />
-                    ))}
-                  </Stack>
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </TableContainer>
+      <Companies theme={theme} choices={choices} onChoicesChange={onChoicesChange} onOpenCompany={onOpenCompany} />
     </Stack>
   );
 }
