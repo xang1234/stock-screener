@@ -199,13 +199,21 @@ export default function EconomicThemeDetailPage() {
   const choices = companyChoices?.themeId === detail.economic_theme_id
     ? companyChoices
     : savedCompanyChoices(location.state, detail.economic_theme_id);
+  const updateCompanyChoices = (change) => {
+    const next = { ...choices, ...change };
+    setCompanyChoices(next);
+    navigate(`${location.pathname}${location.search}`, {
+      replace: true,
+      state: { ...location.state, companyAction: next },
+    });
+  };
   const sections = {
     overview: <OverviewSection theme={theme} />,
     companies: (
       <CompaniesSection
         theme={theme}
         choices={choices}
-        onChoicesChange={(change) => setCompanyChoices({ ...choices, ...change })}
+        onChoicesChange={updateCompanyChoices}
         onOpenCompany={openCompany}
       />
     ),

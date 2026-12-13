@@ -102,9 +102,9 @@ describe('AddToWatchlistMenu', () => {
 
   it('reports which symbols a bulk add saved, found already saved, or skipped', async () => {
     const onSuccess = vi.fn();
-    api.getWatchlistMemberships.mockResolvedValueOnce({
-      memberships: { MSFT: [], AAPL: [1, 2], ZZZZ: [2] },
-    });
+    api.getWatchlistMemberships
+      .mockResolvedValueOnce({ memberships: { MSFT: [], AAPL: [1, 2], ZZZZ: [2] } })
+      .mockResolvedValueOnce({ memberships: { ZZZZ: [2] } });
     api.bulkAddItems.mockResolvedValueOnce([{ id: 10, watchlist_id: 1, symbol: 'MSFT' }]);
     renderMenu(['MSFT', 'AAPL', 'ZZZZ'], { onSuccess });
 
@@ -113,6 +113,74 @@ describe('AddToWatchlistMenu', () => {
     await waitFor(() => expect(onSuccess).toHaveBeenCalledWith({
       added: ['MSFT'], alreadyPresent: ['AAPL'], skipped: ['ZZZZ'],
     }));
+  });
+
+  it('rechecks missed symbols and reports ones saved elsewhere as already present', async () => {
+    const onSuccess = vi.fn();
+    api.getWatchlistMemberships
+      .mockResolvedValueOnce({ memberships: { MSFT: [], AAPL: [] } })
+      .mockResolvedValueOnce({ memberships: { MSFT: [1] } });
+    api.bulkAddItems.mockResolvedValueOnce([{ id: 10, watchlist_id: 1, symbol: 'AAPL' }]);
+    renderMenu(['MSFT', 'AAPL'], { onSuccess });
+
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Portfolio' }));
+
+    await waitFor(() => expect(onSuccess).toHaveBeenCalledWith({
+      added: ['AAPL'], alreadyPresent: ['MSFT'], skipped: [],
+    }));
+    expect(api.getWatchlistMemberships).toHaveBeenLastCalledWith(['MSFT']);
+  });
+
+  it('reports missed symbols as unconfirmed instead of skipped when membership recheck fails', async () => {
+    const onSuccess = vi.fn();
+    api.getWatchlistMemberships
+      .mockResolvedValueOnce({ memberships: { MSFT: [], AAPL: [] } })
+      .mockRejectedValueOnce(new Error('Network Error'));
+    api.bulkAddItems.mockResolvedValueOnce([{ id: 10, watchlist_id: 1, symbol: 'AAPL' }]);
+    renderMenu(['MSFT', 'AAPL'], { onSuccess });
+
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Portfolio' }));
+
+    await waitFor(() => expect(onSuccess).toHaveBeenCalledWith({
+      added: ['AAPL'], alreadyPresent: [], skipped: [], unconfirmed: ['MSFT'],
+    }));
+  });
+
+  it('calls the submitting callback when a pending bulk add finishes after props change', async () => {
+    const firstOnSuccess = vi.fn();
+    const secondOnSuccess = vi.fn();
+    let resolveBulk;
+    api.getWatchlistMemberships
+      .mockResolvedValueOnce({ memberships: { MSFT: [], AAPL: [] } })
+      .mockResolvedValueOnce({ memberships: { NVDA: [], AMD: [] } });
+    api.bulkAddItems.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveBulk = resolve;
+    }));
+    const { rerender } = renderMenu(['MSFT', 'AAPL'], { onSuccess: firstOnSuccess });
+
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Portfolio' }));
+    await waitFor(() => expect(api.bulkAddItems).toHaveBeenCalledWith(1, ['MSFT', 'AAPL']));
+
+    rerender(
+      <AddToWatchlistMenu
+        symbols={['NVDA', 'AMD']}
+        trigger={<button type="button">Add to Watchlist</button>}
+        onSuccess={secondOnSuccess}
+      />,
+    );
+    await waitFor(() => expect(api.getWatchlistMemberships).toHaveBeenCalledWith(['NVDA', 'AMD']));
+
+    await act(async () => {
+      resolveBulk([
+        { id: 10, watchlist_id: 1, symbol: 'MSFT' },
+        { id: 11, watchlist_id: 1, symbol: 'AAPL' },
+      ]);
+    });
+
+    await waitFor(() => expect(firstOnSuccess).toHaveBeenCalledWith({
+      added: ['MSFT', 'AAPL'], alreadyPresent: [], skipped: [],
+    }));
+    expect(secondOnSuccess).not.toHaveBeenCalled();
   });
 
   it('reports a single add as saved', async () => {

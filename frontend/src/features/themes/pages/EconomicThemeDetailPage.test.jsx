@@ -689,6 +689,17 @@ describe('screening and saving a theme\'s companies', () => {
     const semis = await screen.findByRole('region', { name: 'Screen and save companies' });
     expect(within(semis).getByRole('button', { name: 'All companies (4)' })).toHaveAttribute('aria-pressed', 'true');
     expect(within(semis).getByText('2 symbols in HK')).toBeInTheDocument();
+
+    fireEvent.click(within(semis).getByRole('button', { name: 'Selected securities (0)' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select 0700.HK' }));
+    fireEvent.click(screen.getByRole('button', { name: 'History back' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'AI Memory' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Companies' }));
+
+    const restored = await screen.findByRole('region', { name: 'Screen and save companies' });
+    expect(within(restored).getByRole('button', { name: 'Selected securities (1)' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(restored).getByText('1 symbol in US')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Select MU' })).toBeChecked();
   });
 
   it('selects every company with a symbol at once, and clears them', async () => {
