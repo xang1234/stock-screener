@@ -23,7 +23,6 @@ import { scanBootstrapQuery as latestScanBootstrapQuery } from '../../../pageBoo
 import { DEFAULT_SCAN_DEFAULTS } from '../../../constants/scanDefaults';
 import { buildDefaultScanFilters } from '../defaultFilters';
 import { normalizeScanFilterOptions } from '../filterOptions';
-import { MAX_CUSTOM_UNIVERSE_SYMBOLS } from '../constants';
 import ScanControlBar from '../components/ScanControlBar';
 import ScanResultsSection from '../components/ScanResultsSection';
 import GuidedFilterBuilderDialog from '../components/GuidedFilterBuilderDialog';
@@ -50,6 +49,7 @@ import { canOfferLastPublished, describePublishedSource } from '../publishedSour
 import {
   buildUniverseDef,
   parseLegacyUniverseDefault,
+  readScanSymbols,
 } from '../universeSelection';
 import {
   buildRuntimeUniverseSelections,
@@ -106,12 +106,12 @@ function normalizeScanWarnings(warnings) {
   return Array.isArray(warnings) ? warnings : [];
 }
 
-function importedSymbolList(value) {
-  return [...new Set(String(value || '').split(',')
-    .map((symbol) => symbol.trim().replace(/^\$+/, '').toUpperCase())
-    .filter((symbol) => /^[A-Z0-9][A-Z0-9.-]{0,19}$/.test(symbol)))]
-    .slice(0, MAX_CUSTOM_UNIVERSE_SYMBOLS);
-}
+const SYMBOL_HANDOFF_FAILURES = {
+  storage: 'This browser blocked the storage that holds the symbol list for this scan.',
+  missing: 'The symbol list for this scan is no longer available.',
+  expired: 'The symbol list for this scan expired.',
+  market: 'The symbol list for this scan belongs to another market.',
+};
 
 function ScanPage() {
   const { runtimeReady, scanDefaults, universeOptions, features } = useRuntime();
@@ -128,10 +128,8 @@ function ScanPage() {
   globalMarketRef.current = globalMarket;
   const scanHistoryRef = useRef([]);
   const queryClient = useQueryClient();
-  const [importedSymbols, setImportedSymbols] = useState(() => {
-    if (typeof window === 'undefined') return [];
-    return importedSymbolList(new URLSearchParams(window.location.search).get('symbols'));
-  });
+  const [imported, setImported] = useState(() => readScanSymbols(window.location.search));
+  const importedSymbols = imported.symbols;
 
   const [currentScanId, setCurrentScanId] = useState(null);
   const [scanStatus, setScanStatus] = useState(null);
@@ -665,6 +663,9 @@ function ScanPage() {
   // so those memoized children skip re-rendering on unrelated page updates
   // (status polls, result fetches, chart modal state).
   const scanRequest = useMemo(() => {
+    if (imported.failure) {
+      return null;
+    }
     const universeDef = importedSymbols.length
       ? { type: 'custom', symbols: importedSymbols }
       : buildUniverseDef(universeMarket, universeScope, pickerSelections);
@@ -684,6 +685,7 @@ function ScanPage() {
   }, [
     compositeMethod,
     customFilters,
+    imported.failure,
     importedSymbols,
     includeVcp,
     pickerSelections,
@@ -842,9 +844,10 @@ function ScanPage() {
   const handleClearCustomSymbols = useCallback(() => {
     const next = new URLSearchParams(window.location.search);
     next.delete('symbols');
+    next.delete('symbols_ref');
     const search = next.toString();
     window.history.replaceState(null, '', `${window.location.pathname}${search ? `?${search}` : ''}`);
-    setImportedSymbols([]);
+    setImported({ symbols: [], failure: null });
   }, []);
 
   const handleRowHover = useScanResultsPrefetch({
@@ -904,6 +907,16 @@ function ScanPage() {
         onUseLastPublished={handleUseLastPublished}
       />
 
+      {imported.failure && (
+        <Alert
+          severity="error"
+          sx={{ mb: 2 }}
+          action={<Button color="inherit" size="small" onClick={handleClearCustomSymbols}>Clear</Button>}
+        >
+          {SYMBOL_HANDOFF_FAILURES[imported.failure]} Nothing was scanned. Send the list to Scan again,
+          or clear it to pick a universe here.
+        </Alert>
+      )}
       {lateCreatedScanId && (
         <Alert
           severity="info"

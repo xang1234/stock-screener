@@ -13,6 +13,7 @@ import {
   selectTheme,
   themeMeasurementClient,
 } from '../features/themes/measurement/themeSession';
+import { scanSymbolsPath } from '../features/scan/universeSelection';
 import { renderWithProviders } from '../test/renderWithProviders';
 
 const runtimeState = {
@@ -157,7 +158,7 @@ describe('ScanPage', () => {
 
     renderWithProviders(<ScanPage />);
 
-    expect(await screen.findByText('Social selection: 2 symbols')).toBeInTheDocument();
+    expect(await screen.findByText('Selected symbols: 2')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Scan' }));
     await waitFor(() => expect(scanApi.createScan.mock.calls[0][0]).toEqual(
       expect.objectContaining({
@@ -286,7 +287,64 @@ describe('ScanPage', () => {
 
     renderWithProviders(<ScanPage />);
 
-    expect(await screen.findByText('Social selection: 2000 symbols')).toBeInTheDocument();
+    expect(await screen.findByText('Selected symbols: 2000')).toBeInTheDocument();
+  });
+
+  describe('a symbol list handed over by reference', () => {
+    const hkSymbols = Array.from({ length: 400 }, (_, index) => `${String(index).padStart(4, '0')}.HK`);
+    const openHandoff = () => window.history.replaceState(null, '', scanSymbolsPath('HK', hkSymbols));
+
+    beforeEach(() => {
+      sessionStorage.clear();
+      runtimeState.runtimeReady = true;
+      // A default universe that could be scanned, so a fallback to it would show.
+      runtimeState.scanDefaults = { ...DEFAULT_SCAN_DEFAULTS, universe: 'nyse', screeners: ['canslim'] };
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it('loads the list without scanning it, then scans it with the chosen strategy', async () => {
+      openHandoff();
+      scanApi.createScan.mockResolvedValueOnce({ scan_id: 'theme-scan', status: 'queued' });
+
+      renderWithProviders(<ScanPage />);
+
+      expect(await screen.findByText('Selected symbols: 400')).toBeInTheDocument();
+      expect(scanApi.createScan).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Scan' }));
+      await waitFor(() => expect(scanApi.createScan.mock.calls[0][0]).toEqual(expect.objectContaining({
+        universe_def: { type: 'custom', symbols: hkSymbols },
+        screeners: ['canslim'],
+      })));
+    });
+
+    it.each([
+      ['expired', () => {
+        const stored = JSON.parse(sessionStorage.getItem('scan.symbolHandoff.v1'));
+        sessionStorage.setItem('scan.symbolHandoff.v1', JSON.stringify({ ...stored, expiresAt: Date.now() - 1 }));
+      }, /expired/],
+      ['for another market', () => {
+        window.history.replaceState(null, '', window.location.search.replace('market=HK', 'market=US'));
+      }, /another market/],
+      ['gone', () => sessionStorage.clear(), /no longer available/],
+      ['unreadable', () => vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+        throw new DOMException('blocked', 'SecurityError');
+      }), /blocked/],
+    ])('scans nothing when the list is %s, until the user clears it', async (_, arrange, message) => {
+      openHandoff();
+      arrange();
+
+      renderWithProviders(<ScanPage />);
+
+      expect(await screen.findByText(message)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Scan' })).toBeDisabled();
+      expect(screen.queryByText(/Selected symbols/)).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+      expect(screen.queryByText(message)).not.toBeInTheDocument();
+      expect(window.location.search).not.toContain('symbols_ref');
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Scan' })).toBeEnabled());
+      expect(scanApi.createScan).not.toHaveBeenCalled();
+    });
   });
 
   it('renders without a temporal-dead-zone crash before runtime bootstrap completes', () => {

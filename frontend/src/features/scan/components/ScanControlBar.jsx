@@ -159,7 +159,7 @@ function ScanControlBar({
         {hasCustomSymbols ? (
           <Chip
             color="primary"
-            label={`Social selection: ${customSymbols.length} symbols`}
+            label={`Selected symbols: ${customSymbols.length}`}
             onDelete={onClearCustomSymbols}
           />
         ) : null}

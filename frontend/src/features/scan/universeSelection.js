@@ -5,6 +5,71 @@ import {
   WATCHLIST_MARKET,
 } from './constants';
 
+/** Scan's symbol rule: uppercase, no leading `$`, leading zeros kept. Null when invalid. */
+export function normalizeScanSymbol(value) {
+  const symbol = String(value ?? '').trim().replace(/^\$+/, '').toUpperCase();
+  return /^[A-Z0-9][A-Z0-9.-]{0,19}$/.test(symbol) ? symbol : null;
+}
+
+/** The `symbols` query parameter as a deduplicated list, capped at the custom universe limit. */
+function importedSymbolList(value) {
+  return [...new Set(String(value || '').split(',').map(normalizeScanSymbol).filter(Boolean))]
+    .slice(0, MAX_CUSTOM_UNIVERSE_SYMBOLS);
+}
+
+// A list too long for a link waits in this tab's sessionStorage. One slot: a
+// newer handoff replaces it, and the link's ref must match the stored one.
+const HANDOFF_KEY = 'scan.symbolHandoff.v1';
+const HANDOFF_TTL_MS = 15 * 60 * 1000;
+const MAX_LINK_LENGTH = 1800;
+
+/**
+ * The Scan link for a single-market symbol list. Throws when the list is too
+ * long for a link and sessionStorage refuses it, so no caller can hand Scan a
+ * truncated list.
+ */
+export function scanSymbolsPath(market, symbols) {
+  const inline = `/scan?${new URLSearchParams({ market, symbols: symbols.join(',') })}`;
+  if (inline.length <= MAX_LINK_LENGTH) return inline;
+  const ref = globalThis.crypto.randomUUID();
+  globalThis.sessionStorage.setItem(
+    HANDOFF_KEY,
+    JSON.stringify({ ref, market, symbols, expiresAt: Date.now() + HANDOFF_TTL_MS }),
+  );
+  return `/scan?${new URLSearchParams({ market, symbols_ref: ref })}`;
+}
+
+const failed = (failure) => ({ symbols: [], failure });
+
+function storedSymbols(params) {
+  let stored;
+  try {
+    stored = JSON.parse(globalThis.sessionStorage.getItem(HANDOFF_KEY));
+  } catch {
+    return failed('storage');
+  }
+  if (stored?.ref !== params.get('symbols_ref') || !Array.isArray(stored.symbols)) return failed('missing');
+  if (!(Date.now() < stored.expiresAt)) return failed('expired');
+  if (stored.market !== params.get('market')) return failed('market');
+  const symbols = stored.symbols.map(normalizeScanSymbol);
+  if (symbols.length === 0 || symbols.length > MAX_CUSTOM_UNIVERSE_SYMBOLS || !symbols.every(Boolean)) {
+    return failed('missing');
+  }
+  return { symbols, failure: null };
+}
+
+/**
+ * The custom universe a Scan URL carries: `symbols`, or a `symbols_ref` to a
+ * stored list. A ref that cannot be read yields no symbols and a `failure`
+ * (storage, missing, expired, market), never a fallback universe.
+ */
+export function readScanSymbols(search) {
+  const params = new URLSearchParams(search);
+  return params.has('symbols_ref')
+    ? storedSymbols(params)
+    : { symbols: importedSymbolList(params.get('symbols')), failure: null };
+}
+
 function findRuntimeScopeOption(market, scope, universeSelections) {
   return universeSelections?.scopesByMarket?.[market]?.find((option) => option.value === scope) ?? null;
 }
