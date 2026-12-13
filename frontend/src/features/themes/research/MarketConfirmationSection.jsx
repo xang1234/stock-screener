@@ -91,7 +91,7 @@ export default function MarketConfirmationSection({ themeId, generationId, marke
         Could not load market confirmation for {market}.
       </Alert>
     );
-  } else if (!result.data) {
+  } else if (!result.data || result.data.market !== market) {
     body = <TableSkeleton bare title={false} rows={3} columns={7} label={`Loading market confirmation for ${market}`} />;
   } else {
     body = <Confirmation view={result.data} />;

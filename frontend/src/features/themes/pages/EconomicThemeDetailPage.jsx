@@ -178,7 +178,6 @@ export default function EconomicThemeDetailPage() {
   const choices = companyChoices?.themeId === detail.economic_theme_id
     ? companyChoices
     : savedCompanyChoices(location.state, detail.economic_theme_id);
-  // One market for every tab, so Overview and Companies always read the same one.
   const markets = companyMarkets(theme.exposures ?? [], selectableMarkets);
   const market = defaultMarket(markets, choices.market, selectedMarket);
   const changeChoices = (change) => setCompanyChoices({ ...choices, ...change });

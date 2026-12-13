@@ -25,8 +25,6 @@ export const getEconomicThemeResearchDetail = async (
   return response.data;
 };
 
-// One market's read of a theme against a completed scan: the latest scan for
-// that market unless scanId pins one. Neither read starts a scan.
 const marketRead = (path) => async (economicThemeId, { market, generationId, scanId } = {}) => {
   const response = await apiClient.get(
     `/v1/economic-themes/${encodeURIComponent(economicThemeId)}/${path}`,

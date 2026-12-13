@@ -2,7 +2,6 @@ import { SCREENER_OPTIONS } from '../../scan/constants';
 import { companyKey } from './companyActionModel';
 import { humanize } from './researchModel';
 
-// Reason codes from the theme companies and market confirmation reads.
 const REASONS = {
   not_in_scan: 'Not in this scan',
   no_completed_market_scan: 'No completed market scan',
@@ -29,7 +28,6 @@ export const formatSpread = (value) => signed(value, ' pp');
 
 const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 
-/** Pass and Fail only on a known template result; anything else is Unknown, never Fail. */
 export function scanStatus(row) {
   if (row.status === 'matched' && typeof row.passes === 'boolean') {
     return { label: row.passes ? 'Pass' : 'Fail', reason: null };
@@ -46,7 +44,6 @@ export function setupText(setup) {
   return [setup.pattern ?? 'No pattern', score, ready].filter(Boolean).join(' · ');
 }
 
-/** A companies read's rows by company, empty unless the read is for this market. */
 export function scanRowsByCompany(view, market) {
   return new Map(view?.market === market ? view.companies.map((row) => [companyKey(row), row]) : []);
 }
@@ -90,11 +87,12 @@ export function breadthCell(metric, format) {
   };
 }
 
-/** Window, basket, benchmark, relative, top contributor share and priced members, each with its reason when missing. */
 export function horizonCells(horizon) {
   const { priced_count: priced, eligible_count: eligible, missing_count: missing } = horizon;
   return [
-    horizon.start_date && horizon.end_date ? `${horizon.start_date} to ${horizon.end_date}` : reasonText(horizon.reason),
+    horizon.start_date && horizon.end_date
+      ? `${horizon.start_date} to ${horizon.end_date}`
+      : reasonText(horizon.benchmark_reason ?? horizon.reason),
     formatReturn(horizon.basket_return) ?? reasonText(horizon.reason),
     formatReturn(horizon.benchmark_return) ?? reasonText(horizon.benchmark_reason),
     formatSpread(horizon.relative_return) ?? reasonText(horizon.reason ?? horizon.benchmark_reason),

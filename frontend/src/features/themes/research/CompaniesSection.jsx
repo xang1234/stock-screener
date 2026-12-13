@@ -62,7 +62,7 @@ function ScanContext({ market, result }) {
       </Alert>
     );
   }
-  if (!result.data) {
+  if (!result.data || result.data.market !== market) {
     return <Typography variant="body2" color="text.secondary">Loading the latest {market} scan…</Typography>;
   }
   const { scan, coverage } = result.data;
@@ -76,8 +76,8 @@ function ScanContext({ market, result }) {
   );
 }
 
-// RS, Stage, Setup and Scan cells. Only the selected market's rows are joined.
 function scanCells(group, market, row) {
+  if (!market) return ['—', '—', '—', '—'];
   if (group.market !== market) return ['—', '—', '—', group.market ? 'Other market' : '—'];
   if (!row) return ['—', '—', '—', '—'];
   const status = scanStatus(row);

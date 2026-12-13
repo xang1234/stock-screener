@@ -182,7 +182,6 @@ const scanRow = (securityId, symbol, market, fields = {}) => ({
   ...fields,
 });
 
-// A companies read; no scan unless one is given, as on a market nobody scanned yet.
 function companiesView(market, companies = [], scan = null) {
   const matched = companies.filter((row) => row.status === 'matched').length;
   return {

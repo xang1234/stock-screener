@@ -52,7 +52,6 @@ export function companyMarkets(groups, enabledMarkets) {
     .sort((left, right) => right.count - left.count || left.market.localeCompare(right.market));
 }
 
-/** The first preferred market that is listed and enabled, else the largest enabled one. */
 export function defaultMarket(markets, ...preferred) {
   const enabled = markets.filter((row) => row.enabled).map((row) => row.market);
   return preferred.find((market) => enabled.includes(market)) ?? enabled[0] ?? null;
