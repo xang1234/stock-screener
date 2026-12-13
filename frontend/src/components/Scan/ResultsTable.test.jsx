@@ -1,5 +1,8 @@
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { getEconomicThemeExposures } from '../../api/economicThemes';
+import useScanEconomicThemes from '../../features/themes/research/useScanEconomicThemes';
 import { renderWithProviders } from '../../test/renderWithProviders';
 import {
   fullSeRow,
@@ -42,6 +45,7 @@ vi.mock('./PriceSparkline', () => ({
     <span data-testid="price-sparkline">Price:{data?.length ?? 'none'}:{trend}:{change1d}</span>
   ),
 }));
+vi.mock('../../api/economicThemes', () => ({ getEconomicThemeExposures: vi.fn() }));
 vi.mock('../common/AddToWatchlistMenu', async (importOriginal) => ({
   ...(await importOriginal()),
   default: ({ symbols, anchorEl, onClose }) => (
@@ -896,5 +900,107 @@ describe('ResultsTable', () => {
     zeros.forEach((cell) => expect(cell.className).not.toMatch(/rt-heat/));
     // The generated rule paints the tint (success.main at step 5).
     expect(screen.getByText('95.4')).toHaveStyle({ backgroundColor: 'rgba(46, 189, 133, 0.5)' });
+  });
+});
+
+describe('ResultsTable economic themes', () => {
+  const GENERATION = '30000000-0000-4000-8000-000000000001';
+  const MEMORY = '20000000-0000-4000-8000-000000000001';
+  const GRID = '20000000-0000-4000-8000-000000000002';
+  const rows = ['0700.HK', 'MU', 'AAPL'].map((symbol) => ({ ...fullSeRow, symbol }));
+  const theme = (id, name, kinds) => ({
+    economic_theme_id: id, display_name: name, lifecycle: 'active', exposure_kinds: kinds, max_strength: null,
+  });
+  const lookup = (authority = 'economic') => ({
+    generation_id: GENERATION,
+    authority_mode: authority,
+    exposures_by_symbol: {
+      '0700.HK': [theme(MEMORY, 'AI Memory', ['supplier']), theme(GRID, 'Grid Buildout', ['customer'])],
+      MU: [theme(MEMORY, 'AI Memory', ['constituent'])],
+      AAPL: [],
+    },
+  });
+
+  function ScanTable({ enabled = true }) {
+    const renderEconomicThemesCell = useScanEconomicThemes(rows, enabled);
+    return <ResultsTable {...defaultProps} results={rows} renderEconomicThemesCell={renderEconomicThemesCell} />;
+  }
+
+  function ThemeProbe() {
+    const location = useLocation();
+    return <output data-testid="theme-location">{`${location.pathname}${location.search} ${JSON.stringify(location.state)}`}</output>;
+  }
+
+  const renderScan = (props) => renderWithProviders(
+    <MemoryRouter initialEntries={['/scan']}>
+      <Routes>
+        <Route path="/scan" element={<ScanTable {...props} />} />
+        <Route path="/themes/:themeId" element={<ThemeProbe />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  const rowOf = (symbol) => screen.getAllByText(symbol)[0].closest('tr');
+
+  beforeEach(() => {
+    getEconomicThemeExposures.mockReset();
+    defaultProps.onOpenChart.mockClear();
+    window.history.replaceState(null, '', '/scan?symbols=0700.HK');
+  });
+
+  it('adds the column only for a cell renderer, apart from market themes', () => {
+    const { rerender } = renderWithProviders(<ResultsTable {...defaultProps} />);
+    expect(screen.queryByRole('columnheader', { name: 'Economic Themes' })).not.toBeInTheDocument();
+
+    rerender(<ResultsTable {...defaultProps} renderEconomicThemesCell={() => 'Rendered theme'} />);
+    expect(screen.getByRole('columnheader', { name: 'Economic Themes' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Themes' })).toBeInTheDocument();
+    expect(screen.getByText('Rendered theme')).toBeInTheDocument();
+  });
+
+  it('looks a page up once and opens a theme pinned to its publication, remembering Scan', async () => {
+    getEconomicThemeExposures.mockResolvedValue(lookup());
+    renderScan();
+
+    const hkRow = rowOf('0700.HK');
+    fireEvent.click(await within(hkRow).findByRole('button', { name: 'AI Memory' }));
+
+    expect(getEconomicThemeExposures.mock.calls).toEqual([[['0700.HK', 'AAPL', 'MU']]]);
+    expect(defaultProps.onOpenChart).not.toHaveBeenCalled();
+    expect(screen.getByTestId('theme-location')).toHaveTextContent(
+      `/themes/${MEMORY}?generation=${GENERATION} {"from":"/scan?symbols=0700.HK","fromLabel":"Scan"}`,
+    );
+  });
+
+  it('lists every theme of a row behind its overflow chip', async () => {
+    getEconomicThemeExposures.mockResolvedValue(lookup());
+    renderScan();
+
+    expect(await within(rowOf('MU')).findByRole('button', { name: 'AI Memory' })).toBeInTheDocument();
+    expect(within(rowOf('AAPL')).queryByRole('button', { name: 'AI Memory' })).not.toBeInTheDocument();
+    fireEvent.click(within(rowOf('0700.HK')).getByRole('button', { name: 'All 2 economic themes' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Grid Buildout' }));
+
+    expect(defaultProps.onOpenChart).not.toHaveBeenCalled();
+    expect(screen.getByTestId('theme-location')).toHaveTextContent(`/themes/${GRID}?generation=${GENERATION}`);
+  });
+
+  it.each([
+    ['the lookup fails', () => getEconomicThemeExposures.mockRejectedValue(new Error('Network Error'))],
+    ['authority is not economic', () => getEconomicThemeExposures.mockResolvedValue(lookup('dual'))],
+  ])('shows scan rows without the column when %s', async (_, arrange) => {
+    arrange();
+    renderScan();
+
+    await waitFor(() => expect(getEconomicThemeExposures).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    expect(screen.queryByRole('columnheader', { name: 'Economic Themes' })).not.toBeInTheDocument();
+    expect(rowOf('0700.HK')).toBeInTheDocument();
+  });
+
+  it('makes no lookup while the themes feature is off', () => {
+    renderScan({ enabled: false });
+
+    expect(getEconomicThemeExposures).not.toHaveBeenCalled();
+    expect(screen.queryByRole('columnheader', { name: 'Economic Themes' })).not.toBeInTheDocument();
   });
 });

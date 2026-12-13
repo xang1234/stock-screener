@@ -5,6 +5,7 @@ import { expressionSummary } from '../filterExpressionBuilder';
 import { TableSkeleton } from '../../../components/common/LoadingSkeletons';
 import SocialEvidenceDrawer from '../../socialSignals/SocialEvidenceDrawer';
 import useScanSocialColumn from '../../socialSignals/useScanSocialColumn';
+import useScanEconomicThemes from '../../themes/research/useScanEconomicThemes';
 
 export default function ScanResultsSection({
   resultsLoading,
@@ -24,8 +25,10 @@ export default function ScanResultsSection({
   onRowHover,
   onRetry,
   showSocialSignals = false,
+  showEconomicThemes = false,
 }) {
   const social = useScanSocialColumn(resultsData?.results, showSocialSignals);
+  const renderEconomicThemesCell = useScanEconomicThemes(resultsData?.results, showEconomicThemes);
   const errorMessage = resultsError?.response?.data?.detail
     || resultsError?.message
     || 'The results request failed. Your previous results are still shown.';
@@ -90,6 +93,7 @@ export default function ScanResultsSection({
           showOpportunityState={resultsData.capabilities?.opportunity_state === true}
           opportunityTelemetrySurface="scan"
           renderSocialCell={social.renderCell}
+          renderEconomicThemesCell={renderEconomicThemesCell}
         />
         <SocialEvidenceDrawer
           {...social.drawer}

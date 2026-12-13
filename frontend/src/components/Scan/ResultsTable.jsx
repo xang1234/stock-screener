@@ -173,6 +173,7 @@ const MOBILE_SORT_FIELDS = [
 const SYMBOL_COLUMN_WIDTH = 210;
 const OPPORTUNITY_COLUMNS_WIDTH = 153;
 const SOCIAL_COLUMN_WIDTH = 110;
+const ECONOMIC_THEMES_COLUMN_WIDTH = 180;
 const TABLE_MIN_WIDTH = Object.freeze({
   WITH_ACTIONS: 2673,
   WITHOUT_ACTIONS: 2613,
@@ -218,6 +219,7 @@ const columns = [
   { id: 'gics_sector', label: 'Sector', sortable: true, width: 80 },
   { id: 'ibd_industry_group', label: 'IBD Industry', sortable: true, width: 140 },
   { id: 'market_themes', label: 'Themes', sortable: false, width: 180 },
+  { id: 'economic_themes', label: 'Economic Themes', sortable: false, width: ECONOMIC_THEMES_COLUMN_WIDTH },
   { id: 'ibd_group_rank', label: 'Grp', sortable: true, width: 45 },
   { id: 'composite_score', label: 'Comp', sortable: true, width: 50 },
   { id: 'minervini_score', label: 'Min', sortable: true, width: 45 },
@@ -417,6 +419,7 @@ const VirtualTableRow = memo(function VirtualTableRow({
   showOpportunityState,
   onOpenOpportunity,
   renderSocialCell,
+  renderEconomicThemesCell,
   onOpenPopup,
 }) {
   const statusChip = getStatusChipProps(row);
@@ -562,6 +565,12 @@ const VirtualTableRow = memo(function VirtualTableRow({
           onShowAll={popupOpener(onOpenPopup, 'themes', row)}
         />
       </TableCell>
+
+      {renderEconomicThemesCell ? (
+        <TableCell align="left" className="rt-c-text-secondary rt-w180 rt-py4">
+          {renderEconomicThemesCell(row)}
+        </TableCell>
+      ) : null}
 
       <TableCell
         align="center"
@@ -783,6 +792,7 @@ function ResultsTable({
   showOpportunityState = false,
   opportunityTelemetrySurface,
   renderSocialCell = null,
+  renderEconomicThemesCell = null,
 }) {
   const parentRef = useRef(null);
   // MCap column display mode — kept as local state; scan-level persistence
@@ -801,14 +811,15 @@ function ResultsTable({
     const base = columns.filter((column) => (
       (showActions || column.id !== 'chart') &&
       (showOpportunityState || !['resilience_score', 'action_state'].includes(column.id)) &&
-      (renderSocialCell || column.id !== 'social')
+      (renderSocialCell || column.id !== 'social') &&
+      (renderEconomicThemesCell || column.id !== 'economic_themes')
     ));
     return base.map((column) =>
       column.id === 'market_cap'
         ? { ...column, label: mcapDisplay === MCAP_DISPLAY.USD ? 'MCap ($)' : 'MCap (local)' }
         : column,
     );
-  }, [showActions, showOpportunityState, renderSocialCell, mcapDisplay]);
+  }, [showActions, showOpportunityState, renderSocialCell, renderEconomicThemesCell, mcapDisplay]);
 
   const toggleMcapDisplay = useCallback(() => {
     setMcapDisplay((mode) =>
@@ -1071,7 +1082,8 @@ function ResultsTable({
               ? TABLE_MIN_WIDTH.WITH_ACTIONS
               : TABLE_MIN_WIDTH.WITHOUT_ACTIONS) +
               (showOpportunityState ? OPPORTUNITY_COLUMNS_WIDTH : 0) +
-              (renderSocialCell ? SOCIAL_COLUMN_WIDTH : 0),
+              (renderSocialCell ? SOCIAL_COLUMN_WIDTH : 0) +
+              (renderEconomicThemesCell ? ECONOMIC_THEMES_COLUMN_WIDTH : 0),
           }}
         >
           <TableHead>
@@ -1126,6 +1138,7 @@ function ResultsTable({
                   showOpportunityState={showOpportunityState}
                   onOpenOpportunity={handleOpenOpportunity}
                   renderSocialCell={renderSocialCell}
+                  renderEconomicThemesCell={renderEconomicThemesCell}
                   onOpenPopup={openPopup}
                 />
               );
@@ -1163,6 +1176,7 @@ export default memo(ResultsTable, (prevProps, nextProps) => {
     prevProps.sortingEnabled === nextProps.sortingEnabled &&
     prevProps.showOpportunityState === nextProps.showOpportunityState &&
     prevProps.opportunityTelemetrySurface === nextProps.opportunityTelemetrySurface &&
-    prevProps.renderSocialCell === nextProps.renderSocialCell
+    prevProps.renderSocialCell === nextProps.renderSocialCell &&
+    prevProps.renderEconomicThemesCell === nextProps.renderEconomicThemesCell
   );
 });
