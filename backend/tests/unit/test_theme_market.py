@@ -77,6 +77,7 @@ def _scan(
     completed_at=None,
     started_at=None,
     run=None,
+    published_source=None,
 ):
     completed_at = completed_at or _after_close(FRIDAY)
     scan = Scan(
@@ -89,6 +90,9 @@ def _scan(
         started_at=started_at or completed_at - timedelta(minutes=10),
         completed_at=completed_at if status == "completed" else None,
         feature_run_id=run.id if run is not None else None,
+        metadata_json=None
+        if published_source is None
+        else {"published_source": published_source},
     )
     db.add(scan)
     db.flush()
@@ -164,6 +168,7 @@ def test_a_market_read_lists_only_that_markets_members_against_its_own_scan(
         "market_securities": 3,
         "matched_in_scan": 2,
         "missing_from_scan": 1,
+        "symbol_unavailable_in_market": 0,
         "unresolved_exposure_count": 1,
         "excluded_other_market_count": 1,
         "reason": None,
@@ -254,6 +259,75 @@ def test_no_completed_market_scan_lists_every_member_unknown(db_session, publish
     assert len(view["companies"]) == 3
     assert view["coverage"]["matched_in_scan"] is None
     assert view["coverage"]["missing_from_scan"] is None
+
+
+def test_a_market_member_without_a_symbol_is_unknown_for_that_reason(
+    db_session, scaffold
+):
+    theme = str(uuid4())
+    members = [_member(1, "MU"), _member(2, "nvda"), _member(3, "AMD"), _member(4, None)]
+    _publish(
+        db_session,
+        scaffold,
+        [_theme(theme, "Chips", members)],
+        published_at=NOW - timedelta(days=1),
+    )
+
+    def statuses(view):
+        return [
+            (row["canonical_symbol"], row["status"], row["reason"])
+            for row in view["companies"]
+        ]
+
+    unscanned = read_theme_companies(db_session, theme, market="US", now=NOW)
+    _scan(db_session, rows=[("MU", _row()), ("NVDA", _row())])
+    view = read_theme_companies(db_session, theme, market="US", now=NOW)
+
+    assert statuses(unscanned)[-1] == (None, "unknown", "symbol_unavailable")
+    assert statuses(view) == [
+        ("MU", "matched", None),
+        ("nvda", "matched", None),
+        ("AMD", "unknown", "not_in_scan"),
+        (None, "unknown", "symbol_unavailable"),
+    ]
+    assert view["coverage"] == {
+        "total_theme_securities": 4,
+        "market_securities": 4,
+        "matched_in_scan": 2,
+        "missing_from_scan": 1,
+        "symbol_unavailable_in_market": 1,
+        "unresolved_exposure_count": 1,
+        "excluded_other_market_count": 0,
+        "reason": None,
+    }
+
+
+def test_unpublished_exposures_leave_every_count_unknown_beside_a_scan(
+    db_session, scaffold
+):
+    theme = str(uuid4())
+    _publish(
+        db_session,
+        scaffold,
+        [_theme(theme, "Chips", constituents=None)],
+        published_at=NOW - timedelta(days=1),
+    )
+    _scan(db_session, rows=[("MU", _row())])
+
+    view = read_theme_companies(db_session, theme, market="US", now=NOW)
+
+    assert view["scan_status"] == "available"
+    assert view["companies"] == []
+    assert view["coverage"] == {
+        "total_theme_securities": None,
+        "market_securities": None,
+        "matched_in_scan": None,
+        "missing_from_scan": None,
+        "symbol_unavailable_in_market": None,
+        "unresolved_exposure_count": None,
+        "excluded_other_market_count": None,
+        "reason": "exposures_not_published",
+    }
 
 
 def test_auto_selection_skips_unfinished_failed_and_symbol_list_scans(
@@ -347,6 +421,30 @@ def test_a_scan_finished_before_the_close_dates_to_the_prior_session(
     )
 
 
+def test_a_snapshot_scan_dates_to_its_published_session_not_its_completion(
+    db_session, published
+):
+    # A last_published scan finished today from a run three sessions old.
+    _scan(
+        db_session,
+        completed_at=_after_close(FRIDAY),
+        published_source={
+            "data_mode": "last_published",
+            "market": "US",
+            "as_of_date": "2026-12-08",
+        },
+    )
+
+    scan = _read(db_session)["scan"]
+
+    assert (
+        scan["as_of_date"],
+        scan["missed_sessions"],
+        scan["is_stale"],
+        scan["stale_reason"],
+    ) == ("2026-12-08", 3, True, "stale_after_missed_session")
+
+
 def test_staleness_is_unknown_when_the_calendar_cannot_answer(db_session, published):
     class ExpiredCalendar:
         def last_completed_trading_day(self, market, now=None):
@@ -379,6 +477,28 @@ def test_a_pinned_scan_replaces_the_latest_one(db_session, published):
     assert _by_symbol(pinned)["AMD"]["status"] == "matched"
     assert watchlist["scan"]["universe_type"] == "custom"
     assert watchlist["coverage"]["matched_in_scan"] == 1
+
+
+def test_a_pinned_symbol_list_scan_takes_its_market_from_its_published_source(
+    db_session, published
+):
+    tagged = _scan(
+        db_session,
+        None,
+        universe_type="custom",
+        rows=[("MU", _row())],
+        published_source={"market": "US", "as_of_date": "2026-12-11"},
+    )
+    untagged = _scan(db_session, None, universe_type="custom", rows=[("MU", _row())])
+
+    view = _read(db_session, scan_id=tagged.scan_id)
+    with pytest.raises(ScanIncompatible) as raised:
+        _read(db_session, scan_id=untagged.scan_id)
+
+    assert view["scan"]["scan_id"] == tagged.scan_id
+    assert view["scan"]["as_of_date"] == "2026-12-11"
+    assert view["coverage"]["matched_in_scan"] == 1
+    assert str(raised.value) == "scan_market_mismatch"
 
 
 @pytest.mark.parametrize(
