@@ -720,6 +720,25 @@ describe('screening and saving a theme\'s companies', () => {
     })));
   });
 
+  it('drops a save summary once the companies to save change', async () => {
+    withCompanies([hkCompany(700), hkCompany(5), hkCompany(9988)]);
+    watchlistServer({ saved: ['9988.HK'] });
+    apiClient.post.mockResolvedValue({ data: [{ id: 10, watchlist_id: 1, symbol: '0700.HK' }] });
+    const actions = await openCompanies();
+
+    fireEvent.click(within(actions).getByRole('button', { name: 'Add to watchlist' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Leaders' }));
+    expect(await within(actions).findByText(/^Saved 1 of 3\./)).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
+    expect(within(actions).getByText(/^Saved 1 of 3\./)).toBeInTheDocument();
+    fireEvent.click(within(actions).getByRole('button', { name: 'Selected securities (0)' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select 0700.HK' }));
+
+    expect(within(actions).getByText('1 symbol in HK')).toBeInTheDocument();
+    expect(within(actions).queryByText(/^Saved/)).not.toBeInTheDocument();
+  });
+
   it('shows a failed save instead of a result', async () => {
     withCompanies([hkCompany(700), hkCompany(5)]);
     watchlistServer();

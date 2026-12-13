@@ -69,7 +69,10 @@ export default function CompanyActionBar({
   onDismissHandoffFailure,
 }) {
   const [watchlistAnchor, setWatchlistAnchor] = useState(null);
-  const [saveResult, setSaveResult] = useState(null);
+  // A save summary describes the symbols it saved, so a new selection hides it.
+  const symbolsKey = preflight.symbols.join(',');
+  const [save, setSave] = useState(null);
+  const saveResult = save?.symbolsKey === symbolsKey ? save.result : null;
   const blocked = Boolean(preflight.blocker);
   const exclusions = EXCLUSIONS
     .filter(([key]) => preflight.excluded[key] > 0)
@@ -134,7 +137,7 @@ export default function CompanyActionBar({
           </Button>
         </Stack>
         {saveResult && (
-          <Alert severity={saveResult.skipped.length > 0 ? 'warning' : 'success'} onClose={() => setSaveResult(null)}>
+          <Alert severity={saveResult.skipped.length > 0 ? 'warning' : 'success'} onClose={() => setSave(null)}>
             {saveSummary(saveResult)}
           </Alert>
         )}
@@ -143,7 +146,7 @@ export default function CompanyActionBar({
         symbols={preflight.symbols}
         anchorEl={watchlistAnchor}
         onClose={() => setWatchlistAnchor(null)}
-        onSuccess={setSaveResult}
+        onSuccess={(result) => setSave({ symbolsKey, result })}
       />
     </Paper>
   );
