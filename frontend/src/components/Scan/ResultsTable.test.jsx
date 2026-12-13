@@ -940,6 +940,8 @@ describe('ResultsTable economic themes', () => {
     </MemoryRouter>,
   );
   const rowOf = (symbol) => screen.getAllByText(symbol)[0].closest('tr');
+  const columnHeader = (name) => within(document.querySelector('thead')).queryByRole('columnheader', { name });
+  const findColumnHeader = (name) => within(document.querySelector('thead')).findByRole('columnheader', { name }, { timeout: 5000 });
 
   beforeEach(() => {
     getEconomicThemeExposures.mockReset();
@@ -949,11 +951,11 @@ describe('ResultsTable economic themes', () => {
 
   it('adds the column only for a cell renderer, apart from market themes', () => {
     const { rerender } = renderWithProviders(<ResultsTable {...defaultProps} />);
-    expect(screen.queryByRole('columnheader', { name: 'Economic Themes' })).not.toBeInTheDocument();
+    expect(columnHeader('Economic Themes')).not.toBeInTheDocument();
 
     rerender(<ResultsTable {...defaultProps} renderEconomicThemesCell={() => 'Rendered theme'} />);
-    expect(screen.getByRole('columnheader', { name: 'Economic Themes' })).toBeInTheDocument();
-    expect(screen.getByRole('columnheader', { name: 'Themes' })).toBeInTheDocument();
+    expect(columnHeader('Economic Themes')).toBeInTheDocument();
+    expect(columnHeader('Themes')).toBeInTheDocument();
     expect(screen.getByText('Rendered theme')).toBeInTheDocument();
   });
 
@@ -993,7 +995,7 @@ describe('ResultsTable economic themes', () => {
 
     await waitFor(() => expect(getEconomicThemeExposures).toHaveBeenCalledTimes(1));
     await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 0); }); });
-    expect(screen.queryByRole('columnheader', { name: 'Economic Themes' })).not.toBeInTheDocument();
+    expect(columnHeader('Economic Themes')).not.toBeInTheDocument();
     expect(rowOf('0700.HK')).toBeInTheDocument();
   });
 
@@ -1001,6 +1003,28 @@ describe('ResultsTable economic themes', () => {
     renderScan({ enabled: false });
 
     expect(getEconomicThemeExposures).not.toHaveBeenCalled();
-    expect(screen.queryByRole('columnheader', { name: 'Economic Themes' })).not.toBeInTheDocument();
+    expect(columnHeader('Economic Themes')).not.toBeInTheDocument();
+  });
+
+  it('hides cached economic themes when a refetch fails and restores them once it recovers', async () => {
+    getEconomicThemeExposures
+      .mockResolvedValueOnce(lookup())
+      .mockRejectedValueOnce(new Error('503'))
+      .mockResolvedValueOnce(lookup());
+    const { queryClient } = renderScan();
+
+    expect(await findColumnHeader('Economic Themes')).toBeInTheDocument();
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ['scanEconomicThemes'] });
+    });
+    await waitFor(
+      () => expect(columnHeader('Economic Themes')).not.toBeInTheDocument(),
+      { timeout: 5000 },
+    );
+
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ['scanEconomicThemes'] });
+    });
+    expect(await findColumnHeader('Economic Themes')).toBeInTheDocument();
   });
 });

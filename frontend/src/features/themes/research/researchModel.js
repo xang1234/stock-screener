@@ -28,10 +28,22 @@ export function backTarget(state) {
     : { to: '/themes', label: 'Economic Themes', state: undefined };
 }
 
+const parseTimestamp = (value) => {
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? null : parsed;
+};
+
 export function splitByDate(rows, field) {
   const dated = rows.filter((row) => row[field]);
   return {
-    dated: dated.sort((left, right) => right[field].localeCompare(left[field])),
+    dated: dated.sort((left, right) => {
+      const rightTime = parseTimestamp(right[field]);
+      const leftTime = parseTimestamp(left[field]);
+      if (rightTime !== null && leftTime !== null && rightTime !== leftTime) {
+        return rightTime - leftTime;
+      }
+      return right[field].localeCompare(left[field]);
+    }),
     undated: rows.filter((row) => !row[field]),
   };
 }

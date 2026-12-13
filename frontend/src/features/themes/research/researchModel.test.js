@@ -24,14 +24,15 @@ describe('research model', () => {
     expect(backTarget(null)).toEqual({ to: '/themes', label: 'Economic Themes', state: undefined });
   });
 
-  it('dates only rows with a published date, newest first', () => {
+  it('dates only rows with a published date, newest first including fractional seconds', () => {
     const rows = [
       { id: 'old', at: '2026-11-30T10:00:00+00:00' },
       { id: 'undated', at: null },
-      { id: 'new', at: '2026-12-01T10:00:00+00:00' },
+      { id: 'whole', at: '2026-12-01T10:00:00+00:00' },
+      { id: 'fractional', at: '2026-12-01T10:00:00.100000+00:00' },
     ];
     const { dated, undated } = splitByDate(rows, 'at');
-    expect(dated.map((row) => row.id)).toEqual(['new', 'old']);
+    expect(dated.map((row) => row.id)).toEqual(['fractional', 'whole', 'old']);
     expect(undated.map((row) => row.id)).toEqual(['undated']);
   });
 

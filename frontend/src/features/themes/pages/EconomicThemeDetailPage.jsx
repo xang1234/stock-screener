@@ -36,6 +36,7 @@ const detailQuery = (themeId, generationId) => ({
   queryKey: ['economicThemeResearchDetail', themeId, generationId ?? null],
   queryFn: () => getEconomicThemeResearchDetail(themeId, { generationId }),
   staleTime: generationId ? Infinity : 0,
+  refetchOnMount: generationId ? true : 'always',
   retry: false,
 });
 
@@ -90,8 +91,14 @@ export default function EconomicThemeDetailPage() {
 
   useEffect(() => { window.scrollTo(0, 0); }, [themeId]);
 
+  const awaitingCurrent = !generationId && detailResult.isFetching;
   useEffect(() => {
-    if (!detail || (generationId && detail.economic_theme_id === themeId)) return;
+    if (
+      !detail
+      || awaitingCurrent
+      || detailResult.isError
+      || (generationId && detail.economic_theme_id === themeId)
+    ) return;
     queryClient.setQueryData(detailQuery(detail.economic_theme_id, detail.generation_id).queryKey, detail);
     navigate(themePath(detail.economic_theme_id, detail.generation_id, section), {
       replace: true,
@@ -99,10 +106,20 @@ export default function EconomicThemeDetailPage() {
         ? location.state
         : { ...location.state, mergedFrom: themeId, mergedTo: detail.economic_theme_id },
     });
-  }, [detail, generationId, location.state, navigate, queryClient, section, themeId]);
+  }, [
+    awaitingCurrent,
+    detail,
+    detailResult.isError,
+    generationId,
+    location.state,
+    navigate,
+    queryClient,
+    section,
+    themeId,
+  ]);
 
   const enteredRef = useRef(null);
-  const loaded = Boolean(detail?.theme) && !detailResult.isError;
+  const loaded = Boolean(detail?.theme) && !detailResult.isError && !awaitingCurrent;
   useEffect(() => {
     if (loaded) return;
     enteredRef.current = null;
@@ -116,6 +133,13 @@ export default function EconomicThemeDetailPage() {
     const theme = { economic_theme_id: detail.economic_theme_id, constituents: detail.theme.exposures ?? [] };
     if (openTheme(theme, detail.generation_id)) enteredRef.current = key;
   }, [detail, economicAuthority, loaded, pageVisible]);
+
+  const currentTime = Date.parse(current?.published_at ?? '');
+  const detailTime = Date.parse(detail?.published_at ?? '');
+  const currentIsOlder = !Number.isNaN(currentTime) && !Number.isNaN(detailTime) && currentTime < detailTime;
+  useEffect(() => {
+    if (currentIsOlder) queryClient.invalidateQueries({ queryKey: ['economicThemeResearch', 'current'] });
+  }, [currentIsOlder, detail?.generation_id, queryClient]);
 
   const backLink = (
     <Button component={RouterLink} to={back.to} state={back.state} startIcon={<ArrowBackIcon />} sx={{ mb: 1 }}>
@@ -146,7 +170,7 @@ export default function EconomicThemeDetailPage() {
       </Container>
     );
   }
-  if (!detail) {
+  if (!detail || awaitingCurrent) {
     return (
       <Container maxWidth="xl" sx={{ mt: 2, mb: 4 }}>
         {backLink}
@@ -165,6 +189,7 @@ export default function EconomicThemeDetailPage() {
   const authority = current?.generation?.authority_mode ?? detail.generation?.authority_mode;
   const newerGeneration = current?.generation?.authority_mode === 'economic'
     && current.generation_id !== detail.generation_id
+    && !currentIsOlder
     ? current.generation_id
     : null;
   const openCompany = (symbol) => {
