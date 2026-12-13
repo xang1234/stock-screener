@@ -124,6 +124,43 @@ export function selectTheme(theme, generationId) {
   });
 }
 
+const isSelected = (selection, themeId, generationId) => (
+  selection?.themeId === themeId && selection.generationId === generationId
+);
+
+/**
+ * Selects a theme whose research opened. The report counts actions on a
+ * theme only after its session opened it, so a new session enters on the
+ * theme and a live one records the open, unless the theme is already selected
+ * (the overview recorded the open, or the page reloaded). False while
+ * measurement is off, so a caller can retry once it is on.
+ */
+export function openTheme(theme, generationId) {
+  const measurement = enabledClient();
+  if (!measurement) return false;
+  const fields = { themeId: theme.economic_theme_id, generationId };
+  if (
+    !measurement.record('entry', 'detail', fields)
+    && !isSelected(liveSelection(Date.now()), fields.themeId, generationId)
+  ) {
+    recordThemeEvent('theme_open', 'detail', fields);
+  }
+  selectTheme(theme, generationId);
+  return true;
+}
+
+/** Drops the selection unless it is `themeId` at `generationId`. */
+export function clearThemeSelectionExcept(themeId, generationId) {
+  if (isSelected(read(SELECTION_KEY), themeId, generationId)) return;
+  memory[SELECTION_KEY] = null;
+  try {
+    globalThis.sessionStorage.removeItem(SELECTION_KEY);
+    unsaved.delete(SELECTION_KEY);
+  } catch {
+    unsaved.add(SELECTION_KEY); // blocked storage: the in-memory null holds
+  }
+}
+
 /**
  * Starts an explicit action: snapshots the selection so a later one cannot
  * change the attribution, and returns `attribute(symbols)`, the event fields

@@ -15,8 +15,9 @@ import {
 } from '../../../api/economicThemes';
 import { PageSkeleton } from '../../../components/common/LoadingSkeletons';
 import {
+  clearThemeSelectionExcept,
+  openTheme,
   recordThemeEvent,
-  selectTheme,
   startThemeAction,
   useDocumentVisible,
   useThemeMeasurement,
@@ -93,25 +94,28 @@ export default function EconomicThemeDetailPage() {
       replace: true,
       state: detail.economic_theme_id === themeId
         ? location.state
-        : { ...location.state, mergedFrom: themeId },
+        : { ...location.state, mergedFrom: themeId, mergedTo: detail.economic_theme_id },
     });
   }, [detail, generationId, location.state, navigate, queryClient, section, themeId]);
 
-  // Opening a theme's research selects it, pinned to the shown generation.
+  // While a theme loads or fails, no other theme stays selected.
   const enteredRef = useRef(null);
+  const loaded = Boolean(detail?.theme) && !detailResult.isError;
   useEffect(() => {
-    if (!pageVisible || !detail?.theme) return;
+    if (loaded) return;
+    enteredRef.current = null;
+    clearThemeSelectionExcept(themeId, generationId);
+  }, [generationId, loaded, themeId]);
+
+  // Opening a theme's research selects it, pinned to the shown generation.
+  useEffect(() => {
+    if (!pageVisible || !loaded) return;
     const key = `${detail.economic_theme_id}@${detail.generation_id}`;
     if (enteredRef.current === key) return;
-    const fields = { themeId: detail.economic_theme_id, generationId: detail.generation_id };
-    // A live session ignores the entry; false until measurement is configured.
-    if (!recordThemeEvent('entry', 'detail', fields)) return;
-    enteredRef.current = key;
-    selectTheme(
-      { economic_theme_id: detail.economic_theme_id, constituents: detail.theme.exposures ?? [] },
-      detail.generation_id,
-    );
-  }, [detail, economicAuthority, pageVisible]);
+    const theme = { economic_theme_id: detail.economic_theme_id, constituents: detail.theme.exposures ?? [] };
+    // False until measurement is configured.
+    if (openTheme(theme, detail.generation_id)) enteredRef.current = key;
+  }, [detail, economicAuthority, loaded, pageVisible]);
 
   const backLink = (
     <Button component={RouterLink} to={back.to} state={back.state} startIcon={<ArrowBackIcon />} sx={{ mb: 1 }}>
@@ -153,6 +157,9 @@ export default function EconomicThemeDetailPage() {
 
   const { theme } = detail;
   const fields = { themeId: detail.economic_theme_id, generationId: detail.generation_id };
+  // The merge notice belongs to the theme the link resolved to, not to the
+  // related themes opened from it.
+  const { mergedFrom, mergedTo, ...linkState } = location.state ?? {};
   const newerGeneration = current?.generation?.authority_mode === 'economic'
     && current.generation_id !== detail.generation_id
     ? current.generation_id
@@ -172,7 +179,7 @@ export default function EconomicThemeDetailPage() {
       <RelationshipsSection
         theme={theme}
         generationId={detail.generation_id}
-        linkState={location.state}
+        linkState={linkState}
         onOpenRelationship={(target) => recordThemeEvent(
           'relationship_open', 'detail', { themeId: target, generationId: detail.generation_id },
         )}
@@ -199,7 +206,7 @@ export default function EconomicThemeDetailPage() {
           Newer publication available. This page stays on the publication it opened with.
         </Alert>
       )}
-      {location.state?.mergedFrom && (
+      {mergedFrom && mergedTo === detail.economic_theme_id && (
         <Alert severity="info" sx={{ mb: 2 }}>
           The theme in your link was merged into this one.
         </Alert>
