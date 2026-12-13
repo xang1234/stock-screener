@@ -5,7 +5,8 @@ an in-flight refresh fails when its unpublished artifacts are pruned, and
 VACUUM FULL holds an exclusive lock on each table while it rewrites it.
 --apply first copies every uncaptured publication into theme history and
 refuses to prune while a capture fails, so it never drops a generation history
-could still capture. Bundles that fail verification are reported and pruned.
+could still capture. Bundles that fail verification are recorded as history
+gaps, then pruned; it refuses to prune if recording one fails.
 """
 
 from __future__ import annotations
@@ -20,10 +21,11 @@ backend_dir = Path(__file__).parent.parent
 sys.path.insert(0, str(backend_dir))
 
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.database import SessionLocal, engine
 from app.services.economic_taxonomy_gc import prune_economic_storage
-from app.services.theme_history import catch_up
+from app.services.theme_history import catch_up, record_gaps
 
 # Largest expected reclaim first, so free disk grows before the later rewrites.
 VACUUM_TABLES = (
@@ -104,6 +106,14 @@ def main(argv: list[str] | None = None) -> int:
                 "refusing to prune: history capture failed for "
                 + json.dumps(failed)
                 + "; fix it and rerun",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            record_gaps(SessionLocal, history["unavailable"])
+        except (LookupError, SQLAlchemyError) as exc:
+            print(
+                f"refusing to prune: recording history gaps failed: {exc}; fix it and rerun",
                 file=sys.stderr,
             )
             return 1

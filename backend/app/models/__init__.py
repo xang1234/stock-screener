@@ -19,7 +19,11 @@ from .provider_snapshot import ProviderSnapshotRun, ProviderSnapshotRow, Provide
 from .market_telemetry import MarketTelemetryEvent
 from .market_telemetry_alert import MarketTelemetryAlert
 from .theme_event import ThemeEvent
-from .theme_history import EconomicThemeHistoryGeneration, EconomicThemeHistoryObservation
+from .theme_history import (
+    EconomicThemeHistoryGap,
+    EconomicThemeHistoryGeneration,
+    EconomicThemeHistoryObservation,
+)
 from .theme import (
     ContentSource,
     ContentItem,
@@ -279,6 +283,7 @@ __all__ = [
     # Per-market telemetry alerts (bead asia.10.2)
     "MarketTelemetryAlert",
     "ThemeEvent",
+    "EconomicThemeHistoryGap",
     "EconomicThemeHistoryGeneration",
     "EconomicThemeHistoryObservation",
     # Theme discovery models
