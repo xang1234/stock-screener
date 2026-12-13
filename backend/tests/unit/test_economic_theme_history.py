@@ -1249,6 +1249,42 @@ def test_window_cap_counts_uncaptured_publications(db_session, scaffold, monkeyp
         read_history(db_session, UUID(MEMORY), as_of=T0 + timedelta(days=4), days=3)
 
 
+def test_uncaptured_publications_before_the_window_do_not_count_toward_the_cap(
+    db_session, scaffold, monkeypatch
+):
+    anchor = _publish(db_session, scaffold, [_theme(MEMORY, "AI Memory")], published_at=T0)
+    catch_up(SessionLocal, limit=10)
+    first_uncaptured, *_ = (
+        _publish(
+            db_session, scaffold, [_theme(MEMORY, "AI Memory")],
+            published_at=T0 + timedelta(days=day),
+        )
+        for day in (1, 2, 3, 4)
+    )
+    inside = _publish(
+        db_session, scaffold, [_theme(MEMORY, "AI Memory")],
+        published_at=T0 + timedelta(days=6),
+    )
+    capture_generation(SessionLocal, inside, source="test")
+    monkeypatch.setattr(theme_history, "MAX_GENERATIONS", 2)
+
+    history = read_history(db_session, UUID(MEMORY), as_of=T0 + timedelta(days=7), days=2)
+
+    assert [
+        (row["generation_id"], row["available_until"]) for row in history["generations"]
+    ] == [(str(anchor), (T0 + timedelta(days=1)).isoformat()), (str(inside), None)]
+    # The run of uncaptured releases before the window is one gap, up to the
+    # window's first release.
+    assert history["gaps"] == [
+        {
+            "start": (T0 + timedelta(days=1)).isoformat(),
+            "end": (T0 + timedelta(days=6)).isoformat(),
+            "reason": "generation_not_captured",
+            "generation_id": str(first_uncaptured),
+        }
+    ]
+
+
 @pytest.mark.asyncio
 async def test_far_past_as_of_with_an_offset_is_not_found(client, db_session, scaffold):
     _publish(db_session, scaffold, [_theme(MEMORY, "AI Memory")], published_at=T0)

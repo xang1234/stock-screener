@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 from itertools import pairwise
 from uuid import UUID
 
-from sqlalchemy import exists, func, null, select, text, union_all
+from sqlalchemy import exists, func, null, select, text, tuple_, union_all
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -239,14 +239,17 @@ def _read_history(db: Session, theme_id: UUID, *, as_of: datetime, days: int) ->
         start = as_of - timedelta(days=days)
     except OverflowError:  # an as_of near year 1 predates any history
         raise ThemeHistoryNotFound("economic_theme_history_not_found") from None
-    in_window = list(
-        db.scalars(
-            select(Generation)
-            .where(Generation.published_at > start, Generation.published_at <= as_of)
-            .order_by(Generation.published_at, Generation.generation_id)
-            .limit(MAX_GENERATIONS + 1)
-        )
+    releases = _releases()
+    ordered = (
+        select(releases.c.published_at, releases.c.generation_id, Generation)
+        .select_from(releases)
+        .outerjoin(Generation, Generation.generation_id == releases.c.generation_id)
+        .order_by(releases.c.published_at, releases.c.generation_id)
     )
+    in_window = db.execute(
+        ordered.where(releases.c.published_at > start, releases.c.published_at <= as_of)
+        .limit(MAX_GENERATIONS + 1)
+    ).all()
     if len(in_window) > MAX_GENERATIONS:
         raise ThemeHistoryWindowTooLarge("history_window_too_large")
     anchor = db.scalars(
@@ -255,7 +258,19 @@ def _read_history(db: Session, theme_id: UUID, *, as_of: datetime, days: int) ->
         .order_by(Generation.published_at.desc(), Generation.generation_id.desc())
         .limit(1)
     ).first()
-    timeline = ([anchor] if anchor else []) + in_window
+    points = []
+    if anchor is not None:
+        # Every release between the anchor and the window is uncaptured, and the
+        # first one's gap runs to the window's first release, so it alone is read.
+        points = [(anchor.published_at, anchor.generation_id, anchor)] + db.execute(
+            ordered.where(
+                tuple_(releases.c.published_at, releases.c.generation_id)
+                > (anchor.published_at, anchor.generation_id),
+                releases.c.published_at <= start,
+            ).limit(1)
+        ).all()
+    points = [(as_aware_utc(moment), *rest) for moment, *rest in points + in_window]
+    timeline = [header for *_, header in points if header is not None]
 
     canonical, lineage = _lineage(timeline, str(theme_id))
     rows: dict = {}
@@ -277,37 +292,19 @@ def _read_history(db: Session, theme_id: UUID, *, as_of: datetime, days: int) ->
     ):
         raise ThemeHistoryNotFound("economic_theme_history_not_found")
 
-    # From the anchor, or the window start when nothing was captured before it.
-    floor = anchor.published_at if anchor else start
-    missing = _uncaptured_releases()
-    uncaptured = db.execute(
-        select(missing.c.generation_id, missing.c.published_at)
-        .where(missing.c.published_at > floor, missing.c.published_at <= as_of)
-        .order_by(missing.c.published_at, missing.c.generation_id)
-        .limit(MAX_GENERATIONS + 1)
-    ).all()
-    if len(in_window) + len(uncaptured) > MAX_GENERATIONS:
-        raise ThemeHistoryWindowTooLarge("history_window_too_large")
     parents = {header.parent_generation_id for header in timeline} - {None}
-    captured_parents = set(
-        db.scalars(select(Generation.generation_id).where(Generation.generation_id.in_(parents)))
+    known = set(
+        db.scalars(select(releases.c.generation_id).where(releases.c.generation_id.in_(parents)))
     )
-    known = captured_parents | {row.generation_id for row in uncaptured}
 
-    points = sorted(
-        [(as_aware_utc(header.published_at), header) for header in timeline]
-        + [(as_aware_utc(row.published_at), row.generation_id) for row in uncaptured],
-        key=lambda point: point[0],
-    )
-    releases = [moment for moment, _ in points]
     generations, gaps = [], []
-    if not timeline or (anchor is None and start < releases[0]):
-        gaps.append(_gap(start, releases[0] if releases else as_of, "history_unavailable"))
+    if anchor is None:
+        gaps.append(_gap(start, points[0][0] if points else as_of, "history_unavailable"))
     previous = None
-    for index, (moment, point) in enumerate(points):
-        until = releases[index + 1] if index + 1 < len(points) else None
-        if not isinstance(point, Generation):
-            gaps.append(_gap(moment, until or as_of, "generation_not_captured", point))
+    for index, (moment, generation_id, point) in enumerate(points):
+        until = points[index + 1][0] if index + 1 < len(points) else None
+        if point is None:
+            gaps.append(_gap(moment, until or as_of, "generation_not_captured", generation_id))
             continue
         if (
             previous is not None
@@ -434,6 +431,16 @@ def _uncaptured_releases():
             Gap.generation_id.not_in(captured),
             event_pruned,
         ),
+    ).subquery()
+
+
+def _releases():
+    """Every publication history knows of, captured or not."""
+
+    missing = _uncaptured_releases()
+    return union_all(
+        select(Generation.generation_id, Generation.published_at),
+        select(missing.c.generation_id, missing.c.published_at),
     ).subquery()
 
 
