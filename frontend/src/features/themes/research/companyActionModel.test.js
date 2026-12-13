@@ -94,6 +94,8 @@ describe('company markets', () => {
 
     expect(defaultMarket(markets, 'US')).toBe('US');
     expect(defaultMarket(markets, 'JP')).toBe('HK');
+    expect(defaultMarket(markets, 'JP', 'US')).toBe('US');
+    expect(defaultMarket(markets, null, 'KR')).toBe('HK');
     expect(defaultMarket(companyMarkets(groups, ['KR']), 'KR')).toBeNull();
   });
 });

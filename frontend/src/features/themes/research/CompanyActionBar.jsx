@@ -52,6 +52,25 @@ function saveSummary({ added, alreadyPresent, skipped }) {
   ].filter(Boolean).join(' ');
 }
 
+export function MarketSelect({ markets, market, onChange }) {
+  return (
+    <TextField
+      select
+      size="small"
+      label="Market"
+      value={market ?? ''}
+      onChange={(event) => onChange(event.target.value)}
+      sx={{ minWidth: 240 }}
+    >
+      {markets.map((row) => (
+        <MenuItem key={row.market} value={row.market} disabled={!row.enabled}>
+          {`${row.market} · ${plural(row.count, 'company', 'companies')}${row.enabled ? '' : ' · not enabled'}`}
+        </MenuItem>
+      ))}
+    </TextField>
+  );
+}
+
 export default function CompanyActionBar({
   scope,
   scopeCounts,
@@ -90,20 +109,7 @@ export default function CompanyActionBar({
               </ToggleButton>
             ))}
           </ToggleButtonGroup>
-          <TextField
-            select
-            size="small"
-            label="Market"
-            value={market ?? ''}
-            onChange={(event) => onMarketChange(event.target.value)}
-            sx={{ minWidth: 240 }}
-          >
-            {markets.map((row) => (
-              <MenuItem key={row.market} value={row.market} disabled={!row.enabled}>
-                {`${row.market} · ${plural(row.count, 'company', 'companies')}${row.enabled ? '' : ' · not enabled'}`}
-              </MenuItem>
-            ))}
-          </TextField>
+          <MarketSelect markets={markets} market={market} onChange={onMarketChange} />
         </Stack>
         {market && (
           <Typography variant="body2" fontWeight={600}>

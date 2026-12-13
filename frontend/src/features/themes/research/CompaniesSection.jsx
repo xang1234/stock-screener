@@ -20,8 +20,6 @@ import { scanSymbolsPath } from '../../scan/universeSelection';
 import CompanyActionBar from './CompanyActionBar';
 import {
   companyKey,
-  companyMarkets,
-  defaultMarket,
   isDirect,
   preflightCompanies,
   symbolOf,
@@ -40,18 +38,16 @@ function ExposureChip({ exposure }) {
   return <Chip size="small" variant="outlined" label={parts.filter(Boolean).join(' · ')} />;
 }
 
-function Companies({ theme, choices, onChoicesChange, onOpenCompany }) {
+function Companies({ theme, markets, market, choices, onChoicesChange, onOpenCompany }) {
   const groups = theme.exposures;
   const navigate = useNavigate();
   const location = useLocation();
-  const { selectableMarkets, selectedMarket } = useMarket();
+  const { selectableMarkets } = useMarket();
   const { scope } = choices;
   const selectedKeys = useMemo(() => new Set(choices.selected), [choices.selected]);
   const [chartSymbol, setChartSymbol] = useState(null);
   const [handoffFailed, setHandoffFailed] = useState(false);
 
-  const markets = useMemo(() => companyMarkets(groups, selectableMarkets), [groups, selectableMarkets]);
-  const market = choices.market ?? defaultMarket(markets, selectedMarket);
   const preflight = useMemo(
     () => preflightCompanies(groups, { scope, selectedKeys, market, enabledMarkets: selectableMarkets }),
     [groups, market, scope, selectableMarkets, selectedKeys],
@@ -191,7 +187,7 @@ function Companies({ theme, choices, onChoicesChange, onOpenCompany }) {
   );
 }
 
-export default function CompaniesSection({ theme, choices, onChoicesChange, onOpenCompany }) {
+export default function CompaniesSection({ theme, ...props }) {
   const groups = theme.exposures;
   if (!Array.isArray(groups)) {
     return <Typography color="text.secondary">Companies were not published for this theme.</Typography>;
@@ -208,7 +204,7 @@ export default function CompaniesSection({ theme, choices, onChoicesChange, onOp
         {exposure.markets?.length ? ` in ${exposure.markets.join(', ')}` : ''}.
         {unresolved > 0 && ` ${unresolved} ${unresolved === 1 ? 'exposure' : 'exposures'} could not be matched to a listed security.`}
       </Typography>
-      <Companies theme={theme} choices={choices} onChoicesChange={onChoicesChange} onOpenCompany={onOpenCompany} />
+      <Companies theme={theme} {...props} />
     </Stack>
   );
 }
