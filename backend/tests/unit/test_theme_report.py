@@ -161,15 +161,19 @@ def test_stale_theme_context_and_non_members_do_not_convert():
 
 
 def test_actions_confirmed_after_another_theme_opens_keep_their_start_theme():
-    # Session 1 opens theme A, starts adding an A member, then opens theme B
-    # before the addition is confirmed. Session 2 enters on A's detail page,
-    # submits a scan, and opens B before the submission settles.
+    company_open_id = 4
+    watchlist_add_id = 5
     events = _replace(
-        _golden(), 4, event="theme_open", surface="overview", reason=None, theme_id=OTHER_THEME
+        _golden(),
+        company_open_id,
+        event="theme_open",
+        surface="overview",
+        reason=None,
+        theme_id=OTHER_THEME,
     )
-    session_2_entry = events[5]
+    detail_entry = next(e for e in events if e.event == "entry" and e.surface == "detail")
     events.append(_validated_copy(
-        session_2_entry,
+        detail_entry,
         event_id=_id(97),
         event="theme_open",
         surface="overview",
@@ -178,12 +182,24 @@ def test_actions_confirmed_after_another_theme_opens_keep_their_start_theme():
     ))
 
     report = _report(events)
-    unopened = _report(_replace(events, 5, theme_id=UNOPENED_THEME))
+    unopened = _report(_replace(events, watchlist_add_id, theme_id=UNOPENED_THEME))
 
     assert _counts(report) == {**GOLDEN_COUNTS, "stock_open": 0}
     assert report["secondary"]["confirmed_additions_per_entry"]["numerator"] == 1
     assert _counts(unopened)["watchlist_add"] == 0
     assert unopened["secondary"]["confirmed_additions_per_entry"]["numerator"] == 0
+
+
+def test_a_bulk_addition_counts_every_member_it_created():
+    watchlist_add_id = 5
+    report = _report(_replace(_golden(), watchlist_add_id, eligible_count=150))
+
+    assert report["secondary"]["confirmed_additions_per_entry"]["numerator"] == 150
+    assert _counts(report) == GOLDEN_COUNTS
+
+    zero = _report(_replace(_golden(), watchlist_add_id, eligible_count=0))
+    assert zero["secondary"]["confirmed_additions_per_entry"]["numerator"] == 0
+    assert _counts(zero)["watchlist_add"] == 0
 
 
 def test_equal_timestamps_order_entry_then_theme_open_then_action():

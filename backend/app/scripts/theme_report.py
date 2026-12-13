@@ -15,7 +15,9 @@ starts at its first ``entry``, ends after 30 idle minutes or 4 hours, and
 converts once if it holds a member stock open, a confirmed new member
 watchlist add, or a member-only scan that both completed and was viewed
 inside the session. Each action carries the theme selected when it started,
-and counts when the session explicitly opened that theme before it.
+and counts when the session explicitly opened that theme before it. A
+watchlist add's ``eligible_count`` is the number of items it created; an
+event without one, from an older client, stands for a single item.
 """
 
 from __future__ import annotations
@@ -137,7 +139,6 @@ def _evaluate_session(events: list[StoredEvent]) -> SessionResult | None:
         in_session.append(event)
         last = event.occurred_at
 
-    # A direct detail entry opens its theme.
     opened = {entry.theme_id} if entry.surface == "detail" and entry.theme_id else set()
     result.theme_opens = len(opened)
     submissions: dict[UUID, datetime] = {}
@@ -163,8 +164,10 @@ def _evaluate_session(events: list[StoredEvent]) -> SessionResult | None:
         elif kind == "company_open" and qualifies(event):
             result.act("stock_open", event.occurred_at)
         elif kind == "watchlist_added" and qualifies(event):
-            result.additions += 1
-            result.act("watchlist_add", event.occurred_at)
+            count = 1 if event.eligible_count is None else event.eligible_count
+            if count > 0:
+                result.additions += count
+                result.act("watchlist_add", event.occurred_at)
         elif kind == "scan_submitted" and qualifies(event) and event.correlation_id:
             submissions.setdefault(event.correlation_id, event.occurred_at)
         elif kind == "scan_completed" and event.correlation_id and event.reason in RECEIPT_REASONS:

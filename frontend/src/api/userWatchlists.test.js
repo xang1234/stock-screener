@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import apiClient from './client';
 import { postThemeEvents } from './telemetry';
@@ -22,6 +22,8 @@ const theme = (id, symbols) => ({
 const sent = () => postThemeEvents.mock.calls.flatMap(([batch]) => batch)
   .filter((event) => event.event !== 'entry');
 const settle = () => new Promise((resolve) => { setTimeout(resolve, 0); });
+const symbols = (prefix, count) => Array.from({ length: count }, (_, index) => `${prefix}${index}`);
+const items = (list) => list.map((symbol) => ({ symbol }));
 
 function measure() {
   themeMeasurementClient({
@@ -38,8 +40,9 @@ describe('watchlist additions', () => {
   beforeEach(() => {
     sessionStorage.clear();
     apiClient.post.mockReset();
-    postThemeEvents.mockClear();
+    postThemeEvents.mockReset();
   });
+  afterEach(() => vi.useRealTimers());
 
   it('records a confirmed new member addition', async () => {
     measure();
@@ -48,7 +51,8 @@ describe('watchlist additions', () => {
     await expect(addItem(7, { symbol: 'mu' })).resolves.toEqual({ id: 1, symbol: 'MU' });
     await settle();
     expect(sent()).toMatchObject([{
-      event: 'watchlist_added', surface: 'watchlist', theme_id: MEMORY, generation_id: GEN, reason: 'member',
+      event: 'watchlist_added', surface: 'watchlist', theme_id: MEMORY, generation_id: GEN,
+      reason: 'member', eligible_count: 1,
     }]);
   });
 
@@ -79,28 +83,53 @@ describe('watchlist additions', () => {
     ]);
   });
 
-  it('keeps a member addition from a bulk add larger than the event queue', async () => {
+  it('counts every item a bulk add created, members first', async () => {
     measure();
-    const created = ['MU', ...Array.from({ length: 250 }, (_, index) => `X${index}`)]
-      .map((symbol) => ({ symbol }));
+    const members = symbols('M', 150);
+    selectTheme(theme(MEMORY, members), GEN);
+    const created = items([...symbols('X', 101), ...members]);
     apiClient.post.mockResolvedValue({ data: created });
 
     await bulkAddItems(7, created.map(({ symbol }) => symbol));
     await settle();
 
-    const reasons = sent().map(({ reason }) => reason);
-    expect(reasons).toHaveLength(100);
-    expect(reasons[0]).toBe('member');
+    expect(sent().map(({ reason, eligible_count: count }) => [reason, count])).toEqual([
+      ['member', 150], ['non_member', 101],
+    ]);
   });
 
-  it('records each member a bulk add created', async () => {
+  it('keeps events queued behind a stalled flush when a bulk add lands', async () => {
+    let release;
+    postThemeEvents.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
     measure();
-    apiClient.post.mockResolvedValue({ data: [{ symbol: 'MU' }, { symbol: 'AAPL' }, { symbol: '0700.HK' }] });
+    for (let i = 0; i < 150; i += 1) recordThemeEvent('evidence_open', 'detail');
+    await settle();
+    expect(postThemeEvents).toHaveBeenCalledTimes(1);
+    const created = items(symbols('X', 2000));
+    apiClient.post.mockResolvedValue({ data: created });
 
-    await bulkAddItems(7, ['MU', 'AAPL', '0700.HK']);
+    await bulkAddItems(7, created.map(({ symbol }) => symbol));
+    release({ status: 'stored' });
     await settle();
 
-    expect(sent().map(({ reason }) => reason)).toEqual(['member', 'member', 'non_member']);
+    expect(sent().filter(({ event }) => event === 'evidence_open')).toHaveLength(150);
+    expect(sent().filter(({ event }) => event === 'watchlist_added')).toMatchObject([
+      { reason: 'non_member', eligible_count: 2000 },
+    ]);
+  });
+
+  it('completes a bulk add while telemetry is down and stops retrying', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    postThemeEvents.mockRejectedValue(new Error('offline'));
+    measure();
+    const created = items(symbols('X', 2000));
+    apiClient.post.mockResolvedValue({ data: created });
+
+    await expect(bulkAddItems(7, created.map(({ symbol }) => symbol))).resolves.toBe(created);
+    await vi.runAllTimersAsync();
+
+    expect(vi.getTimerCount()).toBe(0);
+    expect(new Set(sent().map(({ event_id: id }) => id)).size).toBe(1);
   });
 
   it('sends nothing without a measurement session', async () => {
