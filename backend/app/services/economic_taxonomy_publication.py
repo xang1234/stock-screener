@@ -322,6 +322,17 @@ class EconomicTaxonomyPublicationCoordinator:
                             else None
                         )
                         authority.writes_fenced = False
+                        if previous_id is not None:
+                            self._append_generation_event(
+                                session,
+                                previous_id,
+                                "superseded",
+                                principal.subject,
+                                {"by_generation_id": str(generation.id)},
+                            )
+                        # Last statement before commit: readers see the
+                        # generation from about now, not from when this
+                        # transaction began and waited on locks.
                         self._append_generation_event(
                             session,
                             generation.id,
@@ -334,15 +345,10 @@ class EconomicTaxonomyPublicationCoordinator:
                                     generation.generation_input_manifest_id
                                 ),
                             },
+                            created_at=func.clock_timestamp()
+                            if session.get_bind().dialect.name == "postgresql"
+                            else None,
                         )
-                        if previous_id is not None:
-                            self._append_generation_event(
-                                session,
-                                previous_id,
-                                "superseded",
-                                principal.subject,
-                                {"by_generation_id": str(generation.id)},
-                            )
                         if before_commit is not None:
                             before_commit()
                         result = PublishedGeneration(
@@ -470,6 +476,8 @@ class EconomicTaxonomyPublicationCoordinator:
         event_type: str,
         actor: str,
         details: Mapping[str, Any],
+        *,
+        created_at=None,
     ) -> ServingGenerationEvent:
         latest = session.scalar(
             select(func.max(ServingGenerationEvent.sequence_number)).where(
@@ -483,6 +491,8 @@ class EconomicTaxonomyPublicationCoordinator:
             actor=actor,
             details=dict(details),
         )
+        if created_at is not None:
+            event.created_at = created_at
         session.add(event)
         session.flush()
         return event
