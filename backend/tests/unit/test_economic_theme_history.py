@@ -988,9 +988,14 @@ async def test_history_endpoint_bounds_window_and_reports_missing(client, db_ses
 async def test_history_endpoint_pages_by_cursor_and_refuses_bad_pages(
     client, db_session, scaffold
 ):
-    window, *_ = rich_history(db_session, scaffold)
+    window, captured, *_ = rich_history(db_session, scaffold)
     url = f"/v1/economic-themes/{MEMORY}/history"
     params = {"as_of": window["as_of"].isoformat(), "days": window["days"]}
+    boundary = (T0 + timedelta(days=2), captured[1])
+    tampered = [
+        theme_history._encode_cursor(*boundary, predecessor)
+        for predecessor in (uuid4(), captured[2])  # unknown, and released after the boundary
+    ]
 
     async with client:
         whole = (await client.get(url, params=params)).json()
@@ -1012,10 +1017,13 @@ async def test_history_endpoint_pages_by_cursor_and_refuses_bad_pages(
             await client.get(url, params={**params, "limit": limit})
             for limit in (0, theme_history.MAX_GENERATIONS + 1)
         ]
+        bad_predecessors = [
+            await client.get(url, params={**params, "cursor": cursor}) for cursor in tampered
+        ]
 
     assert len(pages) == 3
     assert_pages_join_to_one_read(pages, whole)
-    for refused in (garbage, cursor_past_window):
+    for refused in (garbage, cursor_past_window, *bad_predecessors):
         assert refused.status_code == 422
         assert refused.json()["detail"]["code"] == "invalid_cursor"
     assert [response.status_code for response in limits] == [422, 422]
@@ -1370,6 +1378,40 @@ def test_pages_join_to_the_unpaged_read(db_session, scaffold, limit, page_count)
     assert whole["canonical_economic_theme_id"] == MEMORY
     assert whole["lineage_theme_ids"] == sorted([MEMORY, DUPLICATE])
     assert len(pages) == page_count
+    assert_pages_join_to_one_read(pages, whole)
+
+
+def test_releases_captured_between_pages_keep_the_walk_equal_to_its_first_read(
+    db_session, scaffold
+):
+    for day, formula, capture in [
+        (1, "metrics-v1", False),
+        (2, "metrics-v1", True),
+        (3, "metrics-v2", False),
+        (4, "metrics-v2", True),
+    ]:
+        generation_id = _publish(
+            db_session, scaffold, [_theme(MEMORY, "AI Memory")],
+            published_at=T0 + timedelta(days=day), formula=formula,
+        )
+        if capture:
+            capture_generation(SessionLocal, generation_id, source="test")
+    window = {"as_of": T0 + timedelta(days=5), "days": 5}
+    whole = read_history(db_session, UUID(MEMORY), **window)
+
+    pages = [read_history(db_session, UUID(MEMORY), **window, limit=1)]
+    while pages[-1]["has_more"]:
+        # Catch-up captures each release the walk has just reported as a gap.
+        for gap in pages[-1]["gaps"]:
+            if gap["reason"] == "generation_not_captured":
+                capture_generation(SessionLocal, UUID(gap["generation_id"]), source="test")
+        pages.append(
+            read_history(
+                db_session, UUID(MEMORY), **window, limit=1, cursor=pages[-1]["next_cursor"]
+            )
+        )
+
+    assert [row["methodology_changed"] for row in whole["generations"]] == [None, True]
     assert_pages_join_to_one_read(pages, whole)
 
 

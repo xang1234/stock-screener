@@ -260,7 +260,7 @@ def _read_history(
         raise ThemeHistoryNotFound("economic_theme_history_not_found") from None
     if not 1 <= limit <= MAX_GENERATIONS:
         raise ValueError("invalid_limit")
-    after = None if cursor is None else _decode_cursor(cursor, start, as_of)
+    after, predecessor_id = (None, None) if cursor is None else _decode_cursor(cursor, start, as_of)
 
     def past_boundary(published_at, generation_id):
         if after is None:
@@ -281,14 +281,24 @@ def _read_history(
         ).limit(limit + 1)
     ).all()
     has_more = len(page) > limit
-    anchor = db.scalars(_latest_captured(Generation.published_at <= start)).first()
-    cursor_predecessor = (
-        None
-        if after is None
-        else db.scalars(
-            _latest_captured(tuple_(Generation.published_at, Generation.generation_id) <= after)
+    anchor = db.scalars(
+        select(Generation)
+        .where(Generation.published_at <= start)
+        .order_by(Generation.published_at.desc(), Generation.generation_id.desc())
+        .limit(1)
+    ).first()
+    # The cursor names the last captured generation the caller was shown, since
+    # a release captured between page requests must not become the predecessor.
+    cursor_predecessor = None
+    if predecessor_id is not None:
+        cursor_predecessor = db.scalars(
+            select(Generation).where(
+                Generation.generation_id == predecessor_id,
+                tuple_(Generation.published_at, Generation.generation_id) <= after,
+            )
         ).first()
-    )
+        if cursor_predecessor is None:
+            raise ThemeHistoryInvalidCursor("invalid_cursor")
     lead = []
     if after is None and anchor is not None:
         first_uncaptured_before_window = db.execute(
@@ -394,34 +404,34 @@ def _read_history(
         "generations": generations,
         "gaps": gaps,
         "has_more": has_more,
-        "next_cursor": _encode_cursor(*shown[-1][:2]) if has_more else None,
+        "next_cursor": (
+            _encode_cursor(*shown[-1][:2], previous.generation_id if previous else None)
+            if has_more
+            else None
+        ),
     }
 
 
-def _latest_captured(condition):
-    return (
-        select(Generation)
-        .where(condition)
-        .order_by(Generation.published_at.desc(), Generation.generation_id.desc())
-        .limit(1)
-    )
-
-
-def _encode_cursor(published_at: datetime, generation_id: UUID) -> str:
-    raw = f"{published_at.isoformat()} {generation_id}".encode()
+def _encode_cursor(
+    published_at: datetime, generation_id: UUID, predecessor_id: UUID | None
+) -> str:
+    raw = f"{published_at.isoformat()} {generation_id} {predecessor_id or '-'}".encode()
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
-def _decode_cursor(cursor: str, start: datetime, as_of: datetime) -> tuple[datetime, UUID]:
+def _decode_cursor(
+    cursor: str, start: datetime, as_of: datetime
+) -> tuple[tuple[datetime, UUID], UUID | None]:
     try:
         raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
-        published_at, generation_id = raw.split(" ")
+        published_at, generation_id, predecessor = raw.split(" ")
         after = (as_aware_utc(datetime.fromisoformat(published_at)), UUID(generation_id))
+        predecessor_id = None if predecessor == "-" else UUID(predecessor)
     except (ValueError, OverflowError):
         raise ThemeHistoryInvalidCursor("invalid_cursor") from None
     if not start < after[0] <= as_of:
         raise ThemeHistoryInvalidCursor("invalid_cursor")
-    return after
+    return after, predecessor_id
 
 
 def gap_manifest(db: Session, *, verify: bool = False) -> dict:
