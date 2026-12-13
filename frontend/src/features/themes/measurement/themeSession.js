@@ -124,6 +124,35 @@ export function selectTheme(theme, generationId) {
   });
 }
 
+const isSelected = (selection, themeId, generationId) => (
+  Boolean(selection) && selection.themeId === themeId && selection.generationId === generationId
+);
+
+export function openTheme(theme, generationId) {
+  const measurement = enabledClient();
+  if (!measurement) return false;
+  const fields = { themeId: theme.economic_theme_id, generationId };
+  if (
+    !measurement.record('entry', 'detail', fields)
+    && !isSelected(liveSelection(Date.now()), fields.themeId, generationId)
+  ) {
+    recordThemeEvent('theme_open', 'detail', fields);
+  }
+  selectTheme(theme, generationId);
+  return true;
+}
+
+export function clearThemeSelectionExcept(themeId, generationId) {
+  if (isSelected(read(SELECTION_KEY), themeId, generationId)) return;
+  memory[SELECTION_KEY] = null;
+  try {
+    globalThis.sessionStorage.removeItem(SELECTION_KEY);
+    unsaved.delete(SELECTION_KEY);
+  } catch {
+    unsaved.add(SELECTION_KEY);
+  }
+}
+
 /**
  * Starts an explicit action: snapshots the selection so a later one cannot
  * change the attribution, and returns `attribute(symbols)`, the event fields

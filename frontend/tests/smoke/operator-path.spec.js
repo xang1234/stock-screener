@@ -579,6 +579,12 @@ test('single-tenant operator smoke path (assistant -> scan -> themes review -> a
       }, 503);
     }
 
+    if (path === '/v1/economic-themes/exposures' && method === 'POST') {
+      return jsonResponse(route, {
+        detail: { code: 'serving_generation_unavailable' },
+      }, 503);
+    }
+
     if (path === '/v1/filter-presets' && method === 'GET') {
       return jsonResponse(route, { presets: [] });
     }

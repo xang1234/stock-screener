@@ -1,8 +1,9 @@
 import { StrictMode } from 'react';
-import { MemoryRouter, useLocation } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import ThemesPage from './ThemesPage';
+import EconomicThemeDetailPage from '../features/themes/pages/EconomicThemeDetailPage';
 import { postThemeEvents } from '../api/telemetry';
 import { renderWithProviders } from '../test/renderWithProviders';
 
@@ -190,10 +191,17 @@ function LocationProbe() {
   return <output data-testid="location">{useLocation().search}</output>;
 }
 
+const themeRoutes = (
+  <Routes>
+    <Route path="/themes" element={<ThemesPage />} />
+    <Route path="/themes/:themeId" element={<EconomicThemeDetailPage />} />
+  </Routes>
+);
+
 function renderPage(entry = '/themes') {
   return renderWithProviders(
     <MemoryRouter initialEntries={[entry]}>
-      <ThemesPage />
+      {themeRoutes}
       <LocationProbe />
     </MemoryRouter>,
   );
@@ -201,6 +209,7 @@ function renderPage(entry = '/themes') {
 
 describe('ThemesPage', () => {
   beforeEach(() => {
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
     localStorage.clear();
     sessionStorage.clear();
     postThemeEvents.mockReset();
@@ -363,14 +372,19 @@ describe('ThemesPage', () => {
     expect(rowNames()).toEqual(['AI Memory']);
     expect(screen.getByLabelText('Search themes')).toHaveValue('memory ');
 
+    window.scrollY = 640;
     fireEvent.click(screen.getByRole('button', { name: 'AI Memory' }));
     expect(await screen.findByText('AI-driven memory demand.')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByTestId('location')).toHaveTextContent('?generation=generation-1');
+    window.scrollTo.mockClear();
+    fireEvent.click(screen.getByRole('link', { name: 'Back to Economic Themes' }));
+    expect(await screen.findByRole('table', { name: 'Economic themes' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'AI Memory' }).closest('tr')).toHaveClass('Mui-selected');
     expect(screen.getByTestId('location')).toHaveTextContent(
       '?q=memory+&market=HK&sort=display_name&dir=desc',
     );
+    expect(window.scrollTo).toHaveBeenLastCalledWith(0, 640);
+    window.scrollY = 0;
   });
 
   it('restores filters and layout from the URL and clears them', async () => {
@@ -445,7 +459,7 @@ describe('ThemesPage', () => {
     vi.useRealTimers();
   });
 
-  it('refreshes an open economic-theme detail with the new generation', async () => {
+  it('offers an open theme the new generation once it publishes', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const original = researchTheme();
     const renamed = researchTheme({ name: 'AI Memory Infrastructure', lifecycle: 'established' });
@@ -460,21 +474,17 @@ describe('ThemesPage', () => {
 
     const { unmount } = renderPage();
     fireEvent.click(await screen.findByText('AI Memory'));
-    await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent('Original definition.'));
-    expect(screen.getByRole('dialog')).toHaveTextContent('Generation generation-1');
+    expect(await screen.findByText('Original definition.')).toBeInTheDocument();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000);
     });
 
-    await waitFor(() => {
-      expect(screen.getByRole('dialog')).toHaveTextContent(
-        'AI Memory Infrastructure',
-      );
-    });
-    expect(screen.getByRole('dialog')).toHaveTextContent('Generation generation-2');
-    expect(screen.getByRole('dialog')).toHaveTextContent('Updated definition.');
-    expect(screen.getByRole('dialog')).not.toHaveTextContent('Original definition.');
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'AI Memory Infrastructure' })).toBeInTheDocument();
+    expect(screen.getByText('Updated definition.')).toBeInTheDocument();
+    expect(screen.queryByText('Original definition.')).not.toBeInTheDocument();
+    expect(screen.getByTestId('location')).toHaveTextContent('?generation=generation-2');
 
     unmount();
     vi.useRealTimers();
@@ -528,6 +538,7 @@ describe('ThemesPage measurement', () => {
   let visibility;
 
   beforeEach(() => {
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
     localStorage.clear();
     sessionStorage.clear();
     postThemeEvents.mockReset();
@@ -564,13 +575,13 @@ describe('ThemesPage measurement', () => {
       .mockResolvedValue(catalog(GEN_2, ['NVDA']));
 
     const { unmount } = renderWithProviders(
-      <StrictMode><MemoryRouter><ThemesPage /></MemoryRouter></StrictMode>,
+      <StrictMode><MemoryRouter initialEntries={['/themes']}>{themeRoutes}</MemoryRouter></StrictMode>,
     );
     fireEvent.click(await screen.findByText('AI Memory'));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000);
     });
-    await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent(`Generation ${GEN_2}`));
+    expect(await screen.findByText(/Newer publication available/)).toBeInTheDocument();
 
     await waitFor(() => expect(sentNames()).toEqual(['entry', 'catalog_ready', 'theme_open']));
     expect(sent()[1]).toMatchObject({ generation_id: GEN_1, eligible_count: 1 });
@@ -580,6 +591,27 @@ describe('ThemesPage measurement', () => {
     });
     unmount();
     vi.useRealTimers();
+  });
+
+  it('also records the canonical theme when the opened one was merged into it', async () => {
+    const COPPER = '20000000-0000-4000-8000-000000000002';
+    economicApi.getEconomicThemeResearch.mockResolvedValue(catalog(GEN_1, ['MU']));
+    economicApi.getEconomicThemeResearchDetail.mockResolvedValue({
+      ...researchDetail(GEN_1, researchTheme({ id: COPPER, name: 'Copper Supply' }), { symbols: ['FCX'] }),
+      requested_economic_theme_id: MEMORY,
+    });
+
+    renderPage();
+    fireEvent.click(await screen.findByText('AI Memory'));
+    expect(await screen.findByText(/merged into this one/)).toBeInTheDocument();
+
+    await waitFor(() => expect(selection()).toMatchObject({ themeId: COPPER, generationId: GEN_1, members: ['FCX'] }));
+    await waitFor(() => expect(sent().map(({ event, surface, theme_id: themeId }) => [event, surface, themeId])).toEqual([
+      ['entry', 'overview', undefined],
+      ['catalog_ready', 'overview', undefined],
+      ['theme_open', 'overview', MEMORY],
+      ['theme_open', 'detail', COPPER],
+    ]));
   });
 
   it('enters a hidden page only once it becomes visible', async () => {
@@ -623,9 +655,9 @@ describe('ThemesPage measurement', () => {
 
     const { unmount } = renderPage();
     fireEvent.click(await screen.findByText('AI Memory'));
-    expect(screen.getByRole('dialog')).toHaveTextContent('AI Memory');
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(await screen.findByRole('heading', { level: 1, name: 'AI Memory' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('link', { name: 'Back to Economic Themes' }));
+    expect(await screen.findByRole('table', { name: 'Economic themes' })).toBeInTheDocument();
 
     // Retries are bounded and end without touching the page.
     await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
@@ -710,6 +742,7 @@ describe('ThemesPage measurement', () => {
     await waitFor(() => expect(selection()).toMatchObject({
       themeId: MEMORY, generationId: GEN_1, members: ['MU', '0700.HK'],
     }));
+    expect(sentNames()).toEqual(['entry', 'catalog_ready', 'theme_open']);
   });
 
   it('replaces the previous theme selection immediately when a newly opened theme detail fails', async () => {
@@ -727,10 +760,9 @@ describe('ThemesPage measurement', () => {
     await waitFor(() => expect(selection()).toMatchObject({
       themeId: MEMORY, generationId: GEN_1, members: ['MU'],
     }));
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole('link', { name: 'Back to Economic Themes' }));
 
-    fireEvent.click(screen.getByText('Copper Supply'));
+    fireEvent.click(await screen.findByText('Copper Supply'));
     await screen.findByRole('button', { name: 'Retry' });
     expect(selection()).toMatchObject({
       themeId: COPPER, generationId: GEN_1, members: [],

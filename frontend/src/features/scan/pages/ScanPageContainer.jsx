@@ -963,6 +963,7 @@ function ScanPage() {
       {viewScanFinished && (
         <ScanResultsSection
           showSocialSignals={features?.social_signals === true}
+          showEconomicThemes={features?.themes === true}
           resultsLoading={resultsLoading || opportunityStateCleanupPending}
           resultsData={displayedResultsData}
           expression={displayedQuery.expression}

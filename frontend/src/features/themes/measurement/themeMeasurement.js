@@ -197,30 +197,31 @@ export function createThemeMeasurement({
   }
 
   function record(event, surface, fields = {}) {
-    if (!enabled || !THEME_EVENTS.includes(event) || !THEME_SURFACES.includes(surface)) return;
-    if (event === 'entry' && !ENTRY_SURFACES.includes(surface)) return;
-    if (fields.market != null && !supportedMarkets.includes(fields.market)) return;
+    if (!enabled || !THEME_EVENTS.includes(event) || !THEME_SURFACES.includes(surface)) return false;
+    if (event === 'entry' && !ENTRY_SURFACES.includes(surface)) return false;
+    if (fields.market != null && !supportedMarkets.includes(fields.market)) return false;
     const invalid = ([name, [, valid]]) => fields[name] != null && !valid(fields[name]);
-    if (Object.entries(OPTIONAL_FIELDS).some(invalid)) return;
+    if (Object.entries(OPTIONAL_FIELDS).some(invalid)) return false;
     const at = now();
     const session = readSession();
     const live = Boolean(session) && isLive(session, at);
     if (event === 'entry') {
-      if (globalThis.document?.visibilityState === 'hidden') return; // prefetch
+      if (globalThis.document?.visibilityState === 'hidden') return false; // prefetch
       // A refresh of an entered session sends nothing, so it must not move the
       // idle clock the report rebuilds from sent events.
-      if (live) return;
+      if (live) return false;
       const started = { id: globalThis.crypto.randomUUID(), startedAt: at, lastActivityAt: at };
       saveSession(started);
       enqueue(event, surface, fields, started.id, at);
-      return;
+      return true;
     }
-    if (!session) return;
+    if (!session) return false;
     // Strictly increasing within a live session, even across a refresh, so
     // the report reads same-millisecond calls in the order they were made.
     const stamped = live ? Math.max(at, session.lastActivityAt + 1) : at;
     if (live) saveSession({ ...session, lastActivityAt: stamped });
     enqueue(event, surface, fields, session.id, stamped);
+    return true;
   }
 
   async function sendWithRetry(batch) {

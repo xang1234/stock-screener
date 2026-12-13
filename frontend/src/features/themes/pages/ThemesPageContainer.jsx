@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
@@ -25,7 +26,6 @@ import {
 import {
   getEconomicTaxonomyReview,
   getEconomicThemeResearch,
-  getEconomicThemeResearchDetail,
 } from '../../../api/economicThemes';
 import EconomicTaxonomyReview from '../../../components/Themes/EconomicTaxonomyReview';
 import ThemeSourcesModal from '../../../components/Themes/ThemeSourcesModal';
@@ -38,7 +38,6 @@ import { usePipeline } from '../../../contexts/usePipeline';
 import { useRuntime } from '../../../contexts/RuntimeContext';
 import { DEFAULT_SOURCE_TYPES } from '../constants';
 import ThemeDetailModal from '../components/ThemeDetailModal';
-import EconomicThemeDetailModal from '../components/EconomicThemeDetailModal';
 import EconomicManageDrawer from '../catalog/EconomicManageDrawer';
 import EconomicThemesOverview from '../catalog/EconomicThemesOverview';
 import ThemeInsightsCards from '../components/ThemeInsightsCards';
@@ -51,17 +50,12 @@ import {
   useDocumentVisible,
   useThemeMeasurement,
 } from '../measurement/themeSession';
+import { openedFrom, themePath } from '../research/researchModel';
 import SocialThemePulse from '../../socialSignals/SocialThemePulse';
 import { useMarket } from '../../../contexts/MarketContext';
 
 const PAGE_SIZE = 50;
 const VALID_THEME_VIEWS = new Set(['grouped', 'flat']);
-const economicDetailOptions = (themeId, generationId) => ({
-  queryKey: ['economicThemeResearchDetail', themeId, generationId],
-  queryFn: () => getEconomicThemeResearchDetail(themeId, { generationId }),
-  staleTime: Infinity,
-  retry: false,
-});
 
 function ThemesPage() {
   const [selectedTab, setSelectedTab] = useState('all');
@@ -85,13 +79,9 @@ function ThemesPage() {
   const [categoryFilter, setCategoryFilter] = useState(null);
   const [bootstrapSettledVariants, setBootstrapSettledVariants] = useState({});
   const [dismissingAlertId, setDismissingAlertId] = useState(null);
-  const [selectedEconomicTheme, setSelectedEconomicTheme] = useState(null);
-  const [economicDetailOpen, setEconomicDetailOpen] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
-  const economicOpenSeqRef = useRef(0);
-  useEffect(() => () => {
-    economicOpenSeqRef.current += 1;
-  }, []);
+  const location = useLocation();
+  const navigate = useNavigate();
 
   const { runtimeReady, features = {} } = useRuntime();
   const { selectedMarket } = useMarket();
@@ -136,41 +126,23 @@ function ThemesPage() {
       ? recordThemeEvent('catalog_ready', 'overview', { generationId, eligibleCount: themeCount })
       : recordThemeEvent('catalog_error', 'overview');
   }, [catalogSettled, economicMode, generationId, pageVisible, themeCount]);
-  const pinEconomicSelection = (seq, themeId, detail, pinnedGenerationId) => {
-    if (seq !== economicOpenSeqRef.current || !detail?.theme) return;
-    selectTheme(
-      { economic_theme_id: themeId, constituents: detail.theme.exposures ?? [] },
-      detail.generation_id ?? pinnedGenerationId,
-    );
-  };
   const openEconomicTheme = (row) => {
     recordThemeEvent('entry', 'overview');
     recordThemeEvent('theme_open', 'overview', { themeId: row.id, generationId });
     selectTheme({ economic_theme_id: row.id, constituents: [] }, generationId);
-    setSelectedEconomicTheme(row);
-    setEconomicDetailOpen(true);
-    const seq = ++economicOpenSeqRef.current;
-    queryClient.fetchQuery(economicDetailOptions(row.id, generationId)).then(
-      (detail) => pinEconomicSelection(seq, row.id, detail, generationId),
-      () => {},
-    );
-  };
-  const retryEconomicDetail = () => {
-    if (!selectedEconomicTheme) return;
-    const seq = economicOpenSeqRef.current;
-    const themeId = selectedEconomicTheme.id;
-    const pinnedGenerationId = generationId;
-    economicDetail.refetch().then((result) => {
-      if (result.data) pinEconomicSelection(seq, themeId, result.data, pinnedGenerationId);
+    const returnState = { scrollY: window.scrollY, selectedThemeId: row.id };
+    navigate(`${location.pathname}${location.search}`, {
+      replace: true,
+      state: { ...location.state, ...returnState },
+    });
+    navigate(themePath(row.id, generationId), {
+      state: openedFrom(location, 'Economic Themes', returnState),
     });
   };
-  const economicDetail = useQuery({
-    ...economicDetailOptions(selectedEconomicTheme?.id, generationId),
-    enabled: economicDetailOpen && Boolean(generationId),
-    placeholderData: (previous) => (
-      previous?.requested_economic_theme_id === selectedEconomicTheme?.id ? previous : undefined
-    ),
-  });
+  const returnScrollY = location.state?.scrollY;
+  useEffect(() => {
+    if (economicMode && returnScrollY != null) window.scrollTo(0, returnScrollY);
+  }, [economicMode, returnScrollY]);
   const reviewVisible = !economicMode || manageOpen;
   const economicReviewQuery = useQuery({
     queryKey: ['economicTaxonomyReview', economicCatalog?.generation_id],
@@ -503,17 +475,9 @@ function ThemesPage() {
           catalog={economicCatalog}
           refreshFailed={economicCatalogQuery.isError}
           onRetry={() => economicCatalogQuery.refetch()}
-          selectedThemeId={selectedEconomicTheme?.id}
+          selectedThemeId={location.state?.selectedThemeId}
           onOpenTheme={openEconomicTheme}
           onManage={() => setManageOpen(true)}
-        />
-        <EconomicThemeDetailModal
-          open={economicDetailOpen}
-          title={selectedEconomicTheme?.name}
-          detail={economicDetail.data}
-          error={economicDetail.error}
-          onRetry={retryEconomicDetail}
-          onClose={() => setEconomicDetailOpen(false)}
         />
         <EconomicManageDrawer
           open={manageOpen}

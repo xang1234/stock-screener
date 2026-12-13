@@ -10,6 +10,8 @@ vi.mock('../../socialSignals/useScanSocialColumn', () => ({
   default: () => ({ renderCell: null, drawer: { open: false, selected: null, query: {}, onClose: () => {} } }),
 }));
 
+vi.mock('../../themes/research/useScanEconomicThemes', () => ({ default: () => null }));
+
 vi.mock('../../../components/Scan/ResultsTable', () => ({
   default: (props) => {
     resultsTableSpy(props);
