@@ -84,14 +84,14 @@ export default function EvidenceSection({ theme, onOpenEvidence }) {
         <Typography variant="h6" component="h2">Citations</Typography>
         {cited.length === 0 ? (
           <Typography color="text.secondary">No citations published.</Typography>
-        ) : cited.map((development) => (
-          <Box key={development.observation_id} sx={{ mt: 1 }}>
+        ) : cited.map((development, index) => (
+          <Box key={development.observation_id ?? index} sx={{ mt: 1 }}>
             <Typography variant="subtitle2" component="h3">
               {development.facts?.summary || humanize(development.classification) || 'Development'}
             </Typography>
             <List dense disablePadding>
-              {development.citations.map((citation, index) => (
-                <Citation key={`${citation.source_id}:${index}`} citation={citation} onOpen={onOpenEvidence} />
+              {development.citations.map((citation, citationIndex) => (
+                <Citation key={`${citation.source_id}:${citationIndex}`} citation={citation} onOpen={onOpenEvidence} />
               ))}
             </List>
           </Box>

@@ -85,9 +85,6 @@ def read_theme_research(db: Session, generation_id: UUID | None = None) -> Theme
 def read_theme_exposures(
     db: Session, symbols: list[str], generation_id: UUID | None = None
 ) -> dict:
-    """Live themes per symbol. Only economic authority answers a current read,
-    so a legacy deployment never reads its preview catalog for scan rows."""
-
     if generation_id is None:
         mode = EconomicThemeReader(db).select_authority().mode
         if mode != "economic":
@@ -155,13 +152,6 @@ class ThemeResearch:
         }
 
     def exposures_by_symbol(self, symbols: list[str]) -> dict:
-        """Each requested symbol's themes, one entry however many claims name it.
-
-        Symbols match the published spelling case-insensitively (``0700.HK``
-        keeps its leading zero) and come back as sent. Themes order by Broad
-        Confirmation rank, unranked last, then name.
-        """
-
         wanted = {symbol.casefold() for symbol in symbols}
         claims: dict[str, dict[str, list[dict]]] = {}
         for theme in self.catalog["themes"]:

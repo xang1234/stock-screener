@@ -25,8 +25,6 @@ export const getEconomicThemeResearchDetail = async (
   return response.data;
 };
 
-// Live themes of the current publication for each symbol, as sent. Empty
-// unless the response's authority_mode is economic.
 export const getEconomicThemeExposures = async (symbols) => {
   const response = await apiClient.post('/v1/economic-themes/exposures', { symbols });
   return response.data;

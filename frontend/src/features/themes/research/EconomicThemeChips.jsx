@@ -14,7 +14,6 @@ export default function EconomicThemeChips({ themes, generationId }) {
   const navigate = useNavigate();
   const [menuAnchor, setMenuAnchor] = useState(null);
   if (!themes.length) return '-';
-  // Read at click time: the Scan page rewrites its query string outside the router.
   const open = (theme) => (event) => {
     event.stopPropagation();
     navigate(themePath(theme.economic_theme_id, generationId), { state: openedFrom(window.location, 'Scan') });
@@ -37,6 +36,8 @@ export default function EconomicThemeChips({ themes, generationId }) {
           variant="outlined"
           label={`+${rest.length}`}
           aria-label={`All ${themes.length} economic themes`}
+          aria-haspopup="menu"
+          aria-expanded={Boolean(menuAnchor)}
           onClick={(event) => {
             event.stopPropagation();
             setMenuAnchor(event.currentTarget);

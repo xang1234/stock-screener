@@ -125,16 +125,9 @@ export function selectTheme(theme, generationId) {
 }
 
 const isSelected = (selection, themeId, generationId) => (
-  selection?.themeId === themeId && selection.generationId === generationId
+  Boolean(selection) && selection.themeId === themeId && selection.generationId === generationId
 );
 
-/**
- * Selects a theme whose research opened. The report counts actions on a
- * theme only after its session opened it, so a new session enters on the
- * theme and a live one records the open, unless the theme is already selected
- * (the overview recorded the open, or the page reloaded). False while
- * measurement is off, so a caller can retry once it is on.
- */
 export function openTheme(theme, generationId) {
   const measurement = enabledClient();
   if (!measurement) return false;
@@ -149,7 +142,6 @@ export function openTheme(theme, generationId) {
   return true;
 }
 
-/** Drops the selection unless it is `themeId` at `generationId`. */
 export function clearThemeSelectionExcept(themeId, generationId) {
   if (isSelected(read(SELECTION_KEY), themeId, generationId)) return;
   memory[SELECTION_KEY] = null;
@@ -157,7 +149,7 @@ export function clearThemeSelectionExcept(themeId, generationId) {
     globalThis.sessionStorage.removeItem(SELECTION_KEY);
     unsaved.delete(SELECTION_KEY);
   } catch {
-    unsaved.add(SELECTION_KEY); // blocked storage: the in-memory null holds
+    unsaved.add(SELECTION_KEY);
   }
 }
 

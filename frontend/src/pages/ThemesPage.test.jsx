@@ -480,7 +480,6 @@ describe('ThemesPage', () => {
       await vi.advanceTimersByTimeAsync(60_000);
     });
 
-    // A pinned page never switches on its own; it offers the new publication.
     fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
     expect(await screen.findByRole('heading', { level: 1, name: 'AI Memory Infrastructure' })).toBeInTheDocument();
     expect(screen.getByText('Updated definition.')).toBeInTheDocument();
@@ -743,7 +742,6 @@ describe('ThemesPage measurement', () => {
     await waitFor(() => expect(selection()).toMatchObject({
       themeId: MEMORY, generationId: GEN_1, members: ['MU', '0700.HK'],
     }));
-    // The overview already recorded this open.
     expect(sentNames()).toEqual(['entry', 'catalog_ready', 'theme_open']);
   });
 

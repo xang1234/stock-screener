@@ -2,7 +2,6 @@ import { Box, Chip, List, ListItem, Stack, Typography } from '@mui/material';
 import { formatPublishedAt } from '../catalog/economicCatalogModel';
 import { humanize, splitByDate } from './researchModel';
 
-// The published support value, worded; no direction is inferred from it.
 const SUPPORT_LABELS = {
   present: 'Concrete development reported',
   absent: 'No concrete development',

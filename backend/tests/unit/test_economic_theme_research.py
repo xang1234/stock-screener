@@ -755,7 +755,6 @@ def test_exposures_by_symbol_list_each_live_theme_once_by_rank():
                 ],
             ),
             _theme(grid, "Grid", constituents=[claim("e5", "0700.HK", "supplier", 0.0)]),
-            # Sorts before "AI Memory" by name, so only rank puts it last.
             _theme(unranked, "Aardvark", constituents=[claim("e6", "MU", "customer", None)]),
             _theme(_id(), "Empty"),
         ],
@@ -784,7 +783,6 @@ def test_exposures_by_symbol_list_each_live_theme_once_by_rank():
             entry(memory, "AI Memory", ["constituent"], 0.9),
             entry(unranked, "Aardvark", ["customer"], None),
         ],
-        # The published spelling keeps its leading zero.
         "700.HK": [],
         "AAPL": [],
     }

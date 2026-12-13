@@ -66,12 +66,10 @@ Symbol = Annotated[
 
 
 class ExposureLookup(BaseModel):
-    # One Scan page holds at most 100 rows.
     symbols: list[Symbol] = Field(min_length=1, max_length=200)
     generation_id: UUID | None = None
 
 
-# Declared before /{economic_theme_id} so "exposures" is never read as an ID.
 @router.post("/exposures")
 def lookup_economic_theme_exposures(
     body: ExposureLookup,

@@ -196,7 +196,6 @@ export function createThemeMeasurement({
     queueMicrotask(flush);
   }
 
-  /** Whether the event was queued: an entry into a live session is not. */
   function record(event, surface, fields = {}) {
     if (!enabled || !THEME_EVENTS.includes(event) || !THEME_SURFACES.includes(surface)) return false;
     if (event === 'entry' && !ENTRY_SURFACES.includes(surface)) return false;

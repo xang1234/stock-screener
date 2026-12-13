@@ -35,7 +35,6 @@ const PREVIEW_AUTHORITIES = new Set(['legacy', 'shadow', 'dual']);
 const detailQuery = (themeId, generationId) => ({
   queryKey: ['economicThemeResearchDetail', themeId, generationId ?? null],
   queryFn: () => getEconomicThemeResearchDetail(themeId, { generationId }),
-  // A published generation never changes; the current one is pinned on load.
   staleTime: generationId ? Infinity : 0,
   retry: false,
 });
@@ -69,7 +68,6 @@ export default function EconomicThemeDetailPage() {
 
   const detailResult = useQuery(detailQuery(themeId, generationId));
   const detail = detailResult.data;
-  // Shared with the overview, which polls it for new publications.
   const current = useQuery({
     queryKey: ['economicThemeResearch', 'current'],
     queryFn: () => getEconomicThemeResearch(),
@@ -85,8 +83,6 @@ export default function EconomicThemeDetailPage() {
 
   useEffect(() => { window.scrollTo(0, 0); }, [themeId]);
 
-  // Settle the URL on the canonical theme at the generation it loaded, so a
-  // reload or a shared link never drifts to another publication.
   useEffect(() => {
     if (!detail || (generationId && detail.economic_theme_id === themeId)) return;
     queryClient.setQueryData(detailQuery(detail.economic_theme_id, detail.generation_id).queryKey, detail);
@@ -98,7 +94,6 @@ export default function EconomicThemeDetailPage() {
     });
   }, [detail, generationId, location.state, navigate, queryClient, section, themeId]);
 
-  // While a theme loads or fails, no other theme stays selected.
   const enteredRef = useRef(null);
   const loaded = Boolean(detail?.theme) && !detailResult.isError;
   useEffect(() => {
@@ -107,13 +102,11 @@ export default function EconomicThemeDetailPage() {
     clearThemeSelectionExcept(themeId, generationId);
   }, [generationId, loaded, themeId]);
 
-  // Opening a theme's research selects it, pinned to the shown generation.
   useEffect(() => {
     if (!pageVisible || !loaded) return;
     const key = `${detail.economic_theme_id}@${detail.generation_id}`;
     if (enteredRef.current === key) return;
     const theme = { economic_theme_id: detail.economic_theme_id, constituents: detail.theme.exposures ?? [] };
-    // False until measurement is configured.
     if (openTheme(theme, detail.generation_id)) enteredRef.current = key;
   }, [detail, economicAuthority, loaded, pageVisible]);
 
@@ -157,9 +150,8 @@ export default function EconomicThemeDetailPage() {
 
   const { theme } = detail;
   const fields = { themeId: detail.economic_theme_id, generationId: detail.generation_id };
-  // The merge notice belongs to the theme the link resolved to, not to the
-  // related themes opened from it.
   const { mergedFrom, mergedTo, ...linkState } = location.state ?? {};
+  const authority = current?.generation?.authority_mode ?? detail.generation?.authority_mode;
   const newerGeneration = current?.generation?.authority_mode === 'economic'
     && current.generation_id !== detail.generation_id
     ? current.generation_id
@@ -211,7 +203,7 @@ export default function EconomicThemeDetailPage() {
           The theme in your link was merged into this one.
         </Alert>
       )}
-      {PREVIEW_AUTHORITIES.has(detail.generation?.authority_mode) && (
+      {PREVIEW_AUTHORITIES.has(authority) && (
         <Alert severity="info" sx={{ mb: 2 }}>
           Economic Taxonomy preview: production themes still use the legacy view.
         </Alert>

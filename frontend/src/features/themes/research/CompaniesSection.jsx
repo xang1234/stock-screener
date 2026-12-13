@@ -17,7 +17,6 @@ function ExposureChip({ exposure }) {
   const strength = formatStrength(exposure.exposure_strength);
   const parts = [
     humanize(exposure.exposure_kind) ?? 'Unclassified',
-    // Never rated is not the same as weak: a rated 0.00 shows its number.
     strength === null ? 'strength not rated' : `strength ${strength}`,
     humanize(exposure.directness),
   ];

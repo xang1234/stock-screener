@@ -4,14 +4,8 @@ import { getEconomicThemeExposures } from '../../../api/economicThemes';
 import { useIsMobileShell } from '../../../components/Layout/shellNav';
 import EconomicThemeChips from './EconomicThemeChips';
 
-/**
- * The Economic Themes cell for a page of scan rows: one batch lookup per
- * page, apart from the rows' legacy market_themes. A failed lookup or a
- * non-economic authority renders no column, so Scan never waits on it.
- */
 export default function useScanEconomicThemes(rows, enabled) {
   const isMobile = useIsMobileShell();
-  // Phone cards have no theme cell, so they make no lookup.
   const symbols = useMemo(() => (enabled && !isMobile
     ? [...new Set((rows ?? []).map((row) => row.symbol).filter(Boolean))].sort()
     : []), [rows, enabled, isMobile]);

@@ -361,7 +361,6 @@ describe('EconomicThemeDetailPage', () => {
     expect(location()).toBe(`/themes/${MEMORY}?generation=${GEN_1}&section=relationships`);
     fireEvent.click(screen.getByRole('link', { name: 'Semiconductors' }));
 
-    // The report counts actions on a theme only after the session opened it.
     await waitFor(() => expect(sent().map((event) => [event.event, event.theme_id, event.generation_id])).toEqual([
       ['entry', MEMORY, GEN_1],
       ['evidence_open', MEMORY, GEN_1],

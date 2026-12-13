@@ -543,7 +543,6 @@ async def test_exposure_lookup_reads_the_serving_generation(db_session):
     assert payload["generation_id"] == str(seeded["generation"].id)
     assert payload["authority_mode"] == "economic"
     assert payload["published_at"].endswith("+00:00")
-    # The fixture publishes no constituents: every symbol is looked up, none match.
     assert payload["exposures_by_symbol"] == {"MU": [], "0700.HK": []}
 
 

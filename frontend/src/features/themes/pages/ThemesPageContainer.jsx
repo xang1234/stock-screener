@@ -126,7 +126,6 @@ function ThemesPage() {
       ? recordThemeEvent('catalog_ready', 'overview', { generationId, eligibleCount: themeCount })
       : recordThemeEvent('catalog_error', 'overview');
   }, [catalogSettled, economicMode, generationId, pageVisible, themeCount]);
-  // Replaces any earlier selection now; the research page adds the members.
   const openEconomicTheme = (row) => {
     recordThemeEvent('entry', 'overview');
     recordThemeEvent('theme_open', 'overview', { themeId: row.id, generationId });
@@ -135,7 +134,6 @@ function ThemesPage() {
       state: openedFrom(location, 'Economic Themes', { scrollY: window.scrollY, selectedThemeId: row.id }),
     });
   };
-  // Back from a theme's research: the URL restores filters, sort and page.
   const returnScrollY = location.state?.scrollY;
   useEffect(() => {
     if (economicMode && returnScrollY != null) window.scrollTo(0, returnScrollY);

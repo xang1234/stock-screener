@@ -1,5 +1,5 @@
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { getEconomicThemeExposures } from '../../api/economicThemes';
 import useScanEconomicThemes from '../../features/themes/research/useScanEconomicThemes';
@@ -992,7 +992,7 @@ describe('ResultsTable economic themes', () => {
     renderScan();
 
     await waitFor(() => expect(getEconomicThemeExposures).toHaveBeenCalledTimes(1));
-    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 0); }); });
     expect(screen.queryByRole('columnheader', { name: 'Economic Themes' })).not.toBeInTheDocument();
     expect(rowOf('0700.HK')).toBeInTheDocument();
   });
