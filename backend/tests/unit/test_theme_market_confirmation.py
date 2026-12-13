@@ -11,7 +11,7 @@ from app.models.stock import StockPrice
 from app.services.theme_market_confirmation import read_theme_market_confirmation
 from app.wiring.bootstrap import get_market_calendar_service
 from tests.unit.test_economic_theme_history import _member, _publish, _scaffold, _theme
-from tests.unit.test_theme_market import FRIDAY, NOW, _after_close, _row, _scan
+from tests.unit.test_theme_market import FRIDAY, NOW, _after_close, _get, _row, _scan
 
 THEME = str(uuid4())
 THURSDAY = date(2026, 12, 10)
@@ -255,3 +255,59 @@ def test_query_count_does_not_grow_with_company_count(db_session, scaffold, sess
 
     assert (small_priced, large_priced) == (10, 100)
     assert small_count == large_count
+
+
+@pytest.mark.asyncio
+async def test_endpoint_follows_a_merge_to_the_target_theme(db_session, scaffold, sessions):
+    target = str(uuid4())
+    _publish(
+        db_session,
+        scaffold,
+        [_theme(THEME, "Memory", [_member(1, "MU")]), _theme(target, "Chips", [_member(2, "INTC")])],
+        published_at=NOW - timedelta(days=2),
+    )
+    _publish(
+        db_session,
+        scaffold,
+        [_theme(target, "Chips", [_member(2, "INTC")])],
+        published_at=NOW - timedelta(days=1),
+        redirects=[(THEME, target)],
+    )
+    _price(db_session, sessions, "INTC", {5: 100.0, 0: 105.0})
+    _price(db_session, sessions, BENCHMARK, {5: 400.0, 0: 404.0})
+
+    response = await _get(
+        db_session, f"/api/v1/economic-themes/{THEME}/market-confirmation", {"market": "us"}
+    )
+
+    body = response.json()
+    assert response.status_code == 200
+    assert body["market_confirmation_contract_version"] == "economic-theme-market-confirmation-v1"
+    assert (body["requested_economic_theme_id"], body["economic_theme_id"]) == (THEME, target)
+    assert body["market"] == "US"
+    assert body["horizons"]["5"]["basket_return"] == pytest.approx(5.0)
+    assert body["horizons"]["5"]["relative_return"] == pytest.approx(4.0)
+
+
+@pytest.mark.asyncio
+async def test_endpoint_reports_each_refusal_with_a_code(db_session, scaffold):
+    _publish_theme(db_session, scaffold, ["MU"])
+    hk_scan = _scan(db_session, "HK")
+    path = f"/api/v1/economic-themes/{THEME}/market-confirmation"
+
+    cases = [
+        ({"market": "XX"}, 422, "unsupported_market"),
+        ({"market": "US", "generation_id": str(uuid4())}, 404, "generation_not_found"),
+        ({"market": "US", "scan_id": "missing"}, 404, "scan_not_found"),
+        ({"market": "US", "scan_id": hk_scan.scan_id}, 422, "scan_market_mismatch"),
+    ]
+    for params, status, code in cases:
+        response = await _get(db_session, path, params)
+        assert (response.status_code, response.json()["detail"]) == (status, {"code": code})
+    unknown = await _get(
+        db_session, f"/api/v1/economic-themes/{uuid4()}/market-confirmation", {"market": "US"}
+    )
+    assert (unknown.status_code, unknown.json()["detail"]) == (
+        404,
+        {"code": "economic_theme_not_found"},
+    )
