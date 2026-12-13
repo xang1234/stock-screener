@@ -138,7 +138,6 @@ function ThemeResearch({ detail }) {
   );
 }
 
-/** One theme's research detail; `title` names it while the detail loads. */
 export default function EconomicThemeDetailModal({
   open,
   title,

@@ -7,7 +7,6 @@ const ranked = (percentile, rank) => ({
   eligible: true, reason: null, percentile, rank, tied_count: 1, rank_reason: null,
 });
 
-// A research detail response (backend/app/services/theme_research.py).
 const detail = {
   generation_id: 'generation-1',
   requested_economic_theme_id: 'theme-1',

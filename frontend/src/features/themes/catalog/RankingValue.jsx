@@ -1,6 +1,5 @@
 import { Box, Tooltip, Typography } from '@mui/material';
 
-/** One presented ranking. `compact` shows the percentile alone, as channel columns do. */
 export default function RankingValue({ metric, ranking, compact = false }) {
   const caption = [ranking.percentile, ranking.cohort].filter(Boolean).join(' · ');
   return (

@@ -90,8 +90,7 @@ export default function EconomicThemesTable({ rows, query, onSort, onOpen, selec
             >
               <TableCell sx={{ minWidth: 240, maxWidth: 420 }}>
                 <Stack direction="row" spacing={1} alignItems="center">
-                  {/* No handler: Enter or a click bubbles to the row. */}
-                  <Link component="button" color="inherit" underline="hover" variant="subtitle2" fontWeight={700} textAlign="left">
+                  <Link component="button" type="button" color="inherit" underline="hover" variant="subtitle2" fontWeight={700} textAlign="left">
                     {row.name ?? 'Unnamed theme'}
                   </Link>
                   <Chip size="small" variant="outlined" label={row.lifecycle ?? 'Lifecycle unavailable'} />

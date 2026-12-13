@@ -20,7 +20,6 @@ import EconomicThemesCards from './EconomicThemesCards';
 import EconomicThemesFilters from './EconomicThemesFilters';
 import EconomicThemesTable from './EconomicThemesTable';
 
-/** The ranked overview; its filters, sort, page and layout live in the URL. */
 export default function EconomicThemesOverview({
   catalog,
   refreshFailed,

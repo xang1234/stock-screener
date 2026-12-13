@@ -127,7 +127,6 @@ const ineligible = (reason) => ({
   eligible: false, reason, percentile: null, rank: null, tied_count: null, rank_reason: 'not_eligible',
 });
 
-// A research list summary (backend/app/services/theme_research.py).
 function researchTheme({
   id = 'theme-1',
   name = 'AI Memory',
@@ -489,7 +488,6 @@ describe('ThemesPage measurement', () => {
   const GEN_2 = '30000000-0000-4000-8000-000000000002';
   const MEMORY = '20000000-0000-4000-8000-000000000001';
   const memory = researchTheme({ id: MEMORY });
-  // Members live in the detail, so each publication registers its own.
   const membersByGeneration = {};
   const catalog = (generationId, symbols, authority = 'economic') => {
     membersByGeneration[generationId] = symbols;
@@ -668,6 +666,21 @@ describe('ThemesPage measurement', () => {
     expect(sentNames()).toEqual(['entry', 'catalog_ready', 'catalog_error']);
     unmount();
     vi.useRealTimers();
+  });
+
+  it('pins the theme selection when a failed detail load succeeds on retry', async () => {
+    economicApi.getEconomicThemeResearch.mockResolvedValue(catalog(GEN_1, ['MU', '0700.HK']));
+    economicApi.getEconomicThemeResearchDetail.mockRejectedValueOnce(new Error('detail down'));
+
+    renderPage();
+    fireEvent.click(await screen.findByText('AI Memory'));
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    expect(selection()).toBeNull();
+
+    fireEvent.click(retry);
+    await waitFor(() => expect(selection()).toMatchObject({
+      themeId: MEMORY, generationId: GEN_1, members: ['MU', '0700.HK'],
+    }));
   });
 
   it('records a failed catalog load in a tab that saw economic authority', async () => {

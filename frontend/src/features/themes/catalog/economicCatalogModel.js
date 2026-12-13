@@ -1,6 +1,3 @@
-// The economic themes overview as data: the URL query, how each ranking is
-// presented, and the filtered, sorted page that the table and cards render.
-
 export const PAGE_SIZE = 25;
 
 export const METRICS = [
@@ -51,8 +48,6 @@ export const DEFAULT_QUERY = {
   view: 'table',
 };
 
-// Backend reason codes (economic_theme_metrics_service, theme_research) and
-// how an investor reads them.
 const REASONS = {
   lifecycle_not_emerging: ['not_applicable', 'Only provisional and reactivated themes get an Emerging score.'],
   no_selected_support: ['limited_evidence', 'No supporting evidence in the scoring window.'],
@@ -82,7 +77,6 @@ export function parseCatalogQuery(searchParams) {
   const dir = ['asc', 'desc'].includes(text('dir')) ? text('dir') : SORTS[sort].dir;
   const page = Number(text('page'));
   return {
-    // Untrimmed: the search box writes here on every keystroke.
     q: searchParams.get('q') ?? '',
     lifecycle: text('lifecycle'),
     category: text('category'),
@@ -94,7 +88,6 @@ export function parseCatalogQuery(searchParams) {
   };
 }
 
-/** Search params holding only what differs from the defaults. */
 export function serializeCatalogQuery(query) {
   const defaults = { ...DEFAULT_QUERY, dir: SORTS[query.sort].dir };
   return new URLSearchParams(
@@ -104,7 +97,6 @@ export function serializeCatalogQuery(query) {
   );
 }
 
-/** A filter or sort change goes back to page 1; a new sort takes its own direction. */
 export function nextCatalogQuery(query, patch) {
   const next = { ...query, ...patch };
   if (patch.sort && patch.sort !== query.sort && !patch.dir) next.dir = SORTS[patch.sort].dir;
@@ -112,7 +104,6 @@ export function nextCatalogQuery(query, patch) {
   return next;
 }
 
-/** How one ranking view reads for one theme; only a verified rank sorts. */
 export function presentRanking(ranking, cohort) {
   const percentile = finite(ranking?.percentile);
   if (ranking?.eligible === true && ranking.rank != null && percentile !== null) {
@@ -146,7 +137,8 @@ function catalogOptions(themes) {
     if (theme.lifecycle) lifecycles.add(theme.lifecycle);
     for (const market of theme.exposure?.markets ?? []) markets.add(market);
     for (const facet of theme.facets ?? []) {
-      categories.set(facetKey(facet), `${capitalize(facet.dimension)}: ${facet.display_value || facet.value}`);
+      const dimensionLabel = capitalize(facet.dimension).replaceAll('_', ' ');
+      categories.set(facetKey(facet), `${dimensionLabel}: ${facet.display_value || facet.value}`);
     }
   }
   return {
@@ -194,9 +186,8 @@ function compareRows(sort, dir) {
   return (a, b) => {
     const left = value(a);
     const right = value(b);
-    // Missing values go last whichever way the sort runs.
-    const missing = (left === null) - (right === null);
-    if (missing) return missing;
+    const nullsLast = (left === null) - (right === null);
+    if (nullsLast) return nullsLast;
     if (left !== null) {
       const order = typeof left === 'string' ? collator.compare(left, right) : left - right;
       if (order) return sign * order;
@@ -205,11 +196,6 @@ function compareRows(sort, dir) {
   };
 }
 
-/**
- * The page the overview renders. Filter values the catalog does not offer are
- * dropped, and `query` is the query actually applied. A market narrows stock
- * counts and membership only: ranks stay global.
- */
 export function buildCatalogView(catalog, requested) {
   const themes = catalog?.themes ?? [];
   const options = catalogOptions(themes);
@@ -230,7 +216,7 @@ export function buildCatalogView(catalog, requested) {
   );
   const rows = themes
     .filter(matches)
-    .map((theme) => toRow(theme, catalog.ranking_cohorts, query.market))
+    .map((theme) => toRow(theme, catalog?.ranking_cohorts, query.market))
     .sort(compareRows(query.sort, query.dir));
   const pageCount = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
   const page = Math.min(query.page, pageCount);
@@ -245,7 +231,6 @@ export function buildCatalogView(catalog, requested) {
   };
 }
 
-/** A publication time in UTC, or null when there is none to show. */
 export function formatPublishedAt(value) {
   const date = value ? new Date(value) : null;
   if (!date || Number.isNaN(date.getTime())) return null;

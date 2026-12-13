@@ -9,7 +9,6 @@ import {
 import EconomicTaxonomyReview from '../../../components/Themes/EconomicTaxonomyReview';
 import ManageSourcesModal from '../../../components/Themes/ManageSourcesModal';
 
-/** Administration kept off the investor overview: sources and taxonomy review. */
 export default function EconomicManageDrawer({
   open,
   onClose,
@@ -35,7 +34,6 @@ export default function EconomicManageDrawer({
           Generation {generationId}
         </Typography>
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ mb: 2 }}>
-          {/* Ingested sources still feed economic evidence (#471). */}
           <Button variant="outlined" onClick={() => setSourcesOpen(true)}>
             Content sources
           </Button>
