@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.domain.markets.registry import market_registry
 from app.services.economic_theme_read_service import (
     EconomicThemeReader,
     EconomicThemeReadError,
@@ -23,6 +24,11 @@ from app.services.theme_history import (
     ThemeHistoryInvalidCursor,
     ThemeHistoryNotFound,
     read_history,
+)
+from app.services.theme_market import (
+    ScanIncompatible,
+    ScanNotFound,
+    read_theme_companies,
 )
 from app.services.theme_research import read_theme_research
 from app.utils.datetime_utils import as_aware_utc
@@ -134,3 +140,35 @@ def get_economic_theme_history(
         raise HTTPException(status_code=404, detail={"code": str(exc)}) from exc
     except ThemeHistoryInvalidCursor as exc:
         raise HTTPException(status_code=422, detail={"code": str(exc)}) from exc
+
+
+@router.get("/{economic_theme_id}/companies")
+def get_economic_theme_companies(
+    economic_theme_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    market: Annotated[str, Query()],
+    generation_id: Annotated[UUID | None, Query()] = None,
+    scan_id: Annotated[str | None, Query()] = None,
+):
+    market = market.strip().upper()
+    if market not in market_registry.supported_market_codes():
+        raise HTTPException(status_code=422, detail={"code": "unsupported_market"})
+    try:
+        view = read_theme_companies(
+            db,
+            str(economic_theme_id),
+            market=market,
+            generation_id=generation_id,
+            scan_id=scan_id,
+        )
+    except EconomicThemeReadError as exc:
+        raise _read_error(exc) from exc
+    except ScanNotFound as exc:
+        raise HTTPException(status_code=404, detail={"code": str(exc)}) from exc
+    except ScanIncompatible as exc:
+        raise HTTPException(status_code=422, detail={"code": str(exc)}) from exc
+    if view is None:
+        raise HTTPException(
+            status_code=404, detail={"code": "economic_theme_not_found"}
+        )
+    return view
