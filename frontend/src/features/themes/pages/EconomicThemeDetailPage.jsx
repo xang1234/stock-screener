@@ -36,6 +36,7 @@ const detailQuery = (themeId, generationId) => ({
   queryKey: ['economicThemeResearchDetail', themeId, generationId ?? null],
   queryFn: () => getEconomicThemeResearchDetail(themeId, { generationId }),
   staleTime: generationId ? Infinity : 0,
+  refetchOnMount: generationId ? true : 'always',
   retry: false,
 });
 
@@ -83,8 +84,14 @@ export default function EconomicThemeDetailPage() {
 
   useEffect(() => { window.scrollTo(0, 0); }, [themeId]);
 
+  const awaitingCurrent = !generationId && detailResult.isFetching;
   useEffect(() => {
-    if (!detail || (generationId && detail.economic_theme_id === themeId)) return;
+    if (
+      !detail
+      || awaitingCurrent
+      || detailResult.isError
+      || (generationId && detail.economic_theme_id === themeId)
+    ) return;
     queryClient.setQueryData(detailQuery(detail.economic_theme_id, detail.generation_id).queryKey, detail);
     navigate(themePath(detail.economic_theme_id, detail.generation_id, section), {
       replace: true,
@@ -92,10 +99,20 @@ export default function EconomicThemeDetailPage() {
         ? location.state
         : { ...location.state, mergedFrom: themeId, mergedTo: detail.economic_theme_id },
     });
-  }, [detail, generationId, location.state, navigate, queryClient, section, themeId]);
+  }, [
+    awaitingCurrent,
+    detail,
+    detailResult.isError,
+    generationId,
+    location.state,
+    navigate,
+    queryClient,
+    section,
+    themeId,
+  ]);
 
   const enteredRef = useRef(null);
-  const loaded = Boolean(detail?.theme) && !detailResult.isError;
+  const loaded = Boolean(detail?.theme) && !detailResult.isError && !awaitingCurrent;
   useEffect(() => {
     if (loaded) return;
     enteredRef.current = null;
@@ -139,7 +156,7 @@ export default function EconomicThemeDetailPage() {
       </Container>
     );
   }
-  if (!detail) {
+  if (!detail || awaitingCurrent) {
     return (
       <Container maxWidth="xl" sx={{ mt: 2, mb: 4 }}>
         {backLink}

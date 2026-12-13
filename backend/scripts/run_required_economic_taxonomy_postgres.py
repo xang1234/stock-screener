@@ -25,7 +25,7 @@ READER_CONTRACT_FILES = (
     BACKEND_ROOT / "tests/unit/test_economic_theme_read_service.py",
     REPOSITORY_ROOT / "frontend/src/api/economicThemes.test.js",
     REPOSITORY_ROOT
-    / "frontend/src/features/themes/components/EconomicThemeDetailModal.test.jsx",
+    / "frontend/src/features/themes/pages/EconomicThemeDetailPage.test.jsx",
     REPOSITORY_ROOT
     / "frontend/src/components/Themes/EconomicTaxonomyReview.test.jsx",
     REPOSITORY_ROOT / "frontend/src/pages/ThemesPage.test.jsx",
@@ -247,7 +247,7 @@ def run_reader_release_checks() -> int:
                 "test:run",
                 "--",
                 "src/api/economicThemes.test.js",
-                "src/features/themes/components/EconomicThemeDetailModal.test.jsx",
+                "src/features/themes/pages/EconomicThemeDetailPage.test.jsx",
                 "src/components/Themes/EconomicTaxonomyReview.test.jsx",
                 "src/pages/ThemesPage.test.jsx",
             ],
