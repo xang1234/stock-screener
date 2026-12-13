@@ -39,12 +39,12 @@ export default function EconomicThemesCards({ rows, onOpen, selectedId }) {
                 </Typography>
                 <Stack direction="row" justifyContent="space-between" alignItems="flex-start" sx={{ mb: 1 }}>
                   <Typography variant="body2">Global Broad Confirmation</Typography>
-                  <RankingValue metric={BROAD} ranking={row.rankings[BROAD.key]} />
+                  <RankingValue focusable={false} metric={BROAD} ranking={row.rankings[BROAD.key]} />
                 </Stack>
                 {CHANNELS.map((metric) => (
-                  <Stack direction="row" justifyContent="space-between" key={metric.key}>
+                  <Stack direction="row" justifyContent="space-between" alignItems="flex-start" gap={1} key={metric.key}>
                     <Typography variant="body2">{metric.label}</Typography>
-                    <RankingValue compact metric={metric} ranking={row.rankings[metric.key]} />
+                    <RankingValue compact focusable={false} metric={metric} ranking={row.rankings[metric.key]} />
                   </Stack>
                 ))}
                 <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>

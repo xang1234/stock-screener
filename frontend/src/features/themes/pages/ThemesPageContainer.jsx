@@ -46,6 +46,7 @@ import ThemesPageHeader from '../components/ThemesPageHeader';
 import ThemesRankingsTable from '../components/ThemesRankingsTable';
 import {
   recordThemeEvent,
+  selectTheme,
   useDocumentVisible,
   useThemeMeasurement,
 } from '../measurement/themeSession';
@@ -125,10 +126,11 @@ function ThemesPage() {
       ? recordThemeEvent('catalog_ready', 'overview', { generationId, eligibleCount: themeCount })
       : recordThemeEvent('catalog_error', 'overview');
   }, [catalogSettled, economicMode, generationId, pageVisible, themeCount]);
-  // The research page selects the theme once it loads its members.
+  // Replaces any earlier selection now; the research page adds the members.
   const openEconomicTheme = (row) => {
     recordThemeEvent('entry', 'overview');
     recordThemeEvent('theme_open', 'overview', { themeId: row.id, generationId });
+    selectTheme({ economic_theme_id: row.id, constituents: [] }, generationId);
     navigate(themePath(row.id, generationId), {
       state: openedFrom(location, 'Economic Themes', { scrollY: window.scrollY, selectedThemeId: row.id }),
     });
