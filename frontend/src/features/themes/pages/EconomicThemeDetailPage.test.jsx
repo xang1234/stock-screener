@@ -1,5 +1,5 @@
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import EconomicThemeDetailPage from './EconomicThemeDetailPage';
 import EconomicThemeChips from '../research/EconomicThemeChips';
@@ -721,6 +721,62 @@ describe('EconomicThemeDetailPage', () => {
       expect(economicApi.getEconomicThemeMarketConfirmation).not.toHaveBeenCalled();
     });
   });
+
+  it('waits for a fresh current publication instead of pinning a cached unpinned detail', async () => {
+    const EXPIRED = '30000000-0000-4000-8000-000000000099';
+    let unpinnedCalls = 0;
+    let resolveFresh;
+    economicApi.getEconomicThemeResearchDetail.mockImplementation((id, { generationId }) => {
+      if (generationId === EXPIRED) {
+        return Promise.reject(Object.assign(new Error('expired'), {
+          response: { status: 404, data: { detail: { code: 'generation_not_found' } } },
+        }));
+      }
+      if (!generationId) {
+        unpinnedCalls += 1;
+        if (unpinnedCalls === 1) return Promise.resolve(detailOf(GEN_1, memoryTheme()));
+        return new Promise((resolve) => { resolveFresh = resolve; });
+      }
+      return Promise.resolve(detailOf(generationId, memoryTheme()));
+    });
+
+    const { rerender } = renderAt(`/themes/${MEMORY}`);
+    await waitFor(() => expect(location()).toBe(`/themes/${MEMORY}?generation=${GEN_1}`));
+
+    rerender(
+      <MemoryRouter key="expired" initialEntries={[`/themes/${MEMORY}?generation=${EXPIRED}`]}>
+        <LocationProbe />
+        <Routes>
+          <Route path="/themes/:themeId" element={<EconomicThemeDetailPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Open current publication' }));
+    await waitFor(() => expect(unpinnedCalls).toBe(2));
+    expect(location()).toBe(`/themes/${MEMORY}`);
+
+    await act(async () => { resolveFresh(detailOf(GEN_2, memoryTheme({ display_name: 'AI Memory v2' }))); });
+    await waitFor(() => expect(location()).toBe(`/themes/${MEMORY}?generation=${GEN_2}`));
+    expect(await screen.findByRole('heading', { level: 1, name: 'AI Memory v2' })).toBeInTheDocument();
+  });
+
+  it('does not offer a backward refresh when the cached current catalog is older than the loaded detail', async () => {
+    economicApi.getEconomicThemeResearch.mockResolvedValue({
+      generation_id: GEN_1,
+      published_at: '2026-12-12T14:30:00+00:00',
+      generation: { authority_mode: 'economic' },
+      themes: [],
+    });
+    economicApi.getEconomicThemeResearchDetail.mockResolvedValue({
+      ...detailOf(GEN_2, memoryTheme()),
+      published_at: '2026-12-12T14:35:00+00:00',
+    });
+
+    renderAt(`/themes/${MEMORY}?generation=${GEN_2}`);
+    expect(await screen.findByRole('heading', { level: 1, name: 'AI Memory' })).toBeInTheDocument();
+    await waitFor(() => expect(economicApi.getEconomicThemeResearch).toHaveBeenCalled());
+    expect(screen.queryByText(/Newer publication available/)).not.toBeInTheDocument();
+  });
 });
 
 describe('screening and saving a theme\'s companies', () => {
@@ -891,6 +947,17 @@ describe('screening and saving a theme\'s companies', () => {
     const semis = await screen.findByRole('region', { name: 'Screen and save companies' });
     expect(within(semis).getByRole('button', { name: 'All companies (4)' })).toHaveAttribute('aria-pressed', 'true');
     expect(within(semis).getByText('2 symbols in HK')).toBeInTheDocument();
+
+    fireEvent.click(within(semis).getByRole('button', { name: 'Selected securities (0)' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select 0700.HK' }));
+    fireEvent.click(screen.getByRole('button', { name: 'History back' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'AI Memory' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Companies' }));
+
+    const restored = await screen.findByRole('region', { name: 'Screen and save companies' });
+    expect(within(restored).getByRole('button', { name: 'Selected securities (1)' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(restored).getByText('1 symbol in US')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Select MU' })).toBeChecked();
   });
 
   it('selects every company with a symbol at once, and clears them', async () => {

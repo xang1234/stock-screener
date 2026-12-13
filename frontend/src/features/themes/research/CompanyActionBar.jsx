@@ -43,12 +43,13 @@ function listSymbols(symbols) {
   return symbols.length > 10 ? `${shown} and ${symbols.length - 10} more` : shown;
 }
 
-function saveSummary({ added, alreadyPresent, skipped }) {
-  const total = added.length + alreadyPresent.length + skipped.length;
+function saveSummary({ added, alreadyPresent, skipped, unconfirmed = [] }) {
+  const total = added.length + alreadyPresent.length + skipped.length + unconfirmed.length;
   return [
     `Saved ${added.length} of ${total}.`,
     alreadyPresent.length > 0 && `${alreadyPresent.length} already in the watchlist.`,
     skipped.length > 0 && `Skipped ${skipped.length} not in the active stock universe: ${listSymbols(skipped)}.`,
+    unconfirmed.length > 0 && `Could not confirm ${unconfirmed.length}: ${listSymbols(unconfirmed)}.`,
   ].filter(Boolean).join(' ');
 }
 
@@ -138,7 +139,10 @@ export default function CompanyActionBar({
           </Button>
         </Stack>
         {saveResult && (
-          <Alert severity={saveResult.skipped.length > 0 ? 'warning' : 'success'} onClose={() => setSave(null)}>
+          <Alert
+            severity={saveResult.skipped.length > 0 || (saveResult.unconfirmed?.length ?? 0) > 0 ? 'warning' : 'success'}
+            onClose={() => setSave(null)}
+          >
             {saveSummary(saveResult)}
           </Alert>
         )}

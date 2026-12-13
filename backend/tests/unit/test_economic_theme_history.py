@@ -40,7 +40,6 @@ from app.services.economic_theme_metrics_service import (
 )
 from app.services.theme_history import (
     ThemeHistoryNotFound,
-    ThemeHistoryWindowTooLarge,
     capture_generation,
     catch_up,
     gap_manifest,
@@ -985,6 +984,51 @@ async def test_history_endpoint_bounds_window_and_reports_missing(client, db_ses
     assert missing.json()["detail"]["code"] == "economic_theme_history_not_found"
 
 
+@pytest.mark.asyncio
+async def test_history_endpoint_pages_by_cursor_and_refuses_bad_pages(
+    client, db_session, scaffold
+):
+    window, captured, *_ = rich_history(db_session, scaffold)
+    url = f"/v1/economic-themes/{MEMORY}/history"
+    params = {"as_of": window["as_of"].isoformat(), "days": window["days"]}
+    boundary = (T0 + timedelta(days=2), captured[1])
+    tampered = [
+        theme_history._encode_cursor(*boundary, predecessor)
+        for predecessor in (uuid4(), captured[2])  # unknown, and released after the boundary
+    ]
+
+    async with client:
+        whole = (await client.get(url, params=params)).json()
+        pages = [(await client.get(url, params={**params, "limit": 2})).json()]
+        while pages[-1]["has_more"]:
+            cursor = pages[-1]["next_cursor"]
+            pages.append(
+                (await client.get(url, params={**params, "limit": 2, "cursor": cursor})).json()
+            )
+        garbage = await client.get(url, params={**params, "cursor": "not-a-cursor"})
+        cursor_past_window = await client.get(
+            url,
+            params={
+                "as_of": (T0 + timedelta(days=2)).isoformat(),
+                "cursor": pages[0]["next_cursor"],
+            },
+        )
+        limits = [
+            await client.get(url, params={**params, "limit": limit})
+            for limit in (0, theme_history.MAX_GENERATIONS + 1)
+        ]
+        bad_predecessors = [
+            await client.get(url, params={**params, "cursor": cursor}) for cursor in tampered
+        ]
+
+    assert len(pages) == 3
+    assert_pages_join_to_one_read(pages, whole)
+    for refused in (garbage, cursor_past_window, *bad_predecessors):
+        assert refused.status_code == 422
+        assert refused.json()["detail"]["code"] == "invalid_cursor"
+    assert [response.status_code for response in limits] == [422, 422]
+
+
 def _refresh(db_session):
     """Publish one generation through the real refresh job; returns (result, parent)."""
     from app.infra.db.repositories.economic_taxonomy_publication_repo import (
@@ -1235,18 +1279,200 @@ def test_uncaptured_publication_before_the_first_captured_one_is_a_gap(db_sessio
     ]
 
 
-def test_window_cap_counts_uncaptured_publications(db_session, scaffold, monkeypatch):
-    _publish(db_session, scaffold, [_theme(MEMORY, "AI Memory")], published_at=T0)
-    catch_up(SessionLocal, limit=10)
-    for day in (2, 3):
+def _walk(db, theme_id, **window):
+    pages = [read_history(db, theme_id, **window)]
+    while pages[-1]["has_more"]:
+        pages.append(read_history(db, theme_id, **window, cursor=pages[-1]["next_cursor"]))
+    return pages
+
+
+def _releases_by_page(pages):
+    return [
+        [
+            generation_id
+            for _, generation_id in sorted(
+                [(row["published_at"], row["generation_id"]) for row in page["generations"]]
+                + [
+                    (gap["start"], gap["generation_id"])
+                    for gap in page["gaps"]
+                    if gap["reason"] == "generation_not_captured"
+                ]
+            )
+        ]
+        for page in pages
+    ]
+
+
+from typing import NamedTuple
+
+
+class RichHistory(NamedTuple):
+    window: dict
+    captured: list
+    uncaptured: list
+    pruned: UUID
+
+
+def rich_history(db, scaffold) -> RichHistory:
+    def publish(day, themes, capture=True, **fields):
+        generation_id = _publish(
+            db, scaffold, themes, published_at=T0 + timedelta(days=day), **fields
+        )
+        if capture:
+            capture_generation(SessionLocal, generation_id, source="test")
+        return generation_id
+
+    both = lambda: [  # noqa: E731
+        _theme(MEMORY, "AI Memory", [_member(1, "MU")]),
+        _theme(DUPLICATE, "HBM Duplicate", [_member(5, "SKH")]),
+    ]
+    memory = lambda: [_theme(MEMORY, "AI Memory", [_member(1, "MU")])]  # noqa: E731
+    captured, uncaptured = [publish(0, both())], [publish(0.5, both(), capture=False)]
+    captured.append(publish(2, both()))
+    uncaptured.append(publish(3, both(), capture=False))
+    captured.append(publish(4, both(), formula="metrics-v2"))
+    pruned = publish(4.5, both(), capture=False, formula="metrics-v2")
+    captured += [
+        publish(5, both(), formula="metrics-v2"),
+        publish(6, memory(), formula="metrics-v2", redirects=[(DUPLICATE, MEMORY)]),
+        publish(7, memory(), formula="metrics-v2", redirects=[(DUPLICATE, MEMORY)]),
+    ]
+    record_gaps(
+        SessionLocal,
+        [{"generation_id": str(gap), "reason": HASH_MISMATCH} for gap in uncaptured],
+    )
+    prune_economic_storage(db, keep_published_generations=1, dry_run=False)
+    db.commit()
+    window = {"as_of": T0 + timedelta(days=8), "days": 7}
+    return RichHistory(window=window, captured=captured, uncaptured=uncaptured, pruned=pruned)
+
+
+def assert_pages_join_to_one_read(pages, whole):
+    paged = ("generations", "gaps", "has_more", "next_cursor")
+    for page in pages:
+        assert {key: page[key] for key in page if key not in paged} == {
+            key: whole[key] for key in whole if key not in paged
+        }
+    assert [row for page in pages for row in page["generations"]] == whole["generations"]
+    assert [gap for page in pages for gap in page["gaps"]] == whole["gaps"]
+    assert (pages[-1]["has_more"], pages[-1]["next_cursor"]) == (False, None)
+    assert (whole["has_more"], whole["next_cursor"]) == (False, None)
+
+
+@pytest.mark.parametrize(("limit", "page_count"), [(1, 6), (2, 3)])
+def test_pages_join_to_the_unpaged_read(db_session, scaffold, limit, page_count):
+    window, captured, uncaptured, pruned = rich_history(db_session, scaffold)
+
+    whole = read_history(db_session, UUID(DUPLICATE), **window)
+    pages = _walk(db_session, UUID(DUPLICATE), **window, limit=limit)
+
+    assert [row["generation_id"] for row in whole["generations"]] == list(map(str, captured))
+    assert [row["methodology_changed"] for row in whole["generations"]] == [
+        None, False, True, False, False, False,
+    ]
+    assert [(gap["reason"], gap["generation_id"]) for gap in whole["gaps"]] == [
+        ("generation_not_captured", str(uncaptured[0])),
+        ("generation_not_captured", str(uncaptured[1])),
+        ("parent_generation_unavailable", str(pruned)),
+    ]
+    assert whole["canonical_economic_theme_id"] == MEMORY
+    assert whole["lineage_theme_ids"] == sorted([MEMORY, DUPLICATE])
+    assert len(pages) == page_count
+    assert_pages_join_to_one_read(pages, whole)
+
+
+def test_releases_captured_between_pages_keep_the_walk_equal_to_its_first_read(
+    db_session, scaffold
+):
+    for day, formula, capture in [
+        (1, "metrics-v1", False),
+        (2, "metrics-v1", True),
+        (3, "metrics-v2", False),
+        (4, "metrics-v2", True),
+    ]:
+        generation_id = _publish(
+            db_session, scaffold, [_theme(MEMORY, "AI Memory")],
+            published_at=T0 + timedelta(days=day), formula=formula,
+        )
+        if capture:
+            capture_generation(SessionLocal, generation_id, source="test")
+    window = {"as_of": T0 + timedelta(days=5), "days": 5}
+    whole = read_history(db_session, UUID(MEMORY), **window)
+
+    pages = [read_history(db_session, UUID(MEMORY), **window, limit=1)]
+    while pages[-1]["has_more"]:
+        # Catch-up captures each release the walk has just reported as a gap.
+        for gap in pages[-1]["gaps"]:
+            if gap["reason"] == "generation_not_captured":
+                capture_generation(SessionLocal, UUID(gap["generation_id"]), source="test")
+        pages.append(
+            read_history(
+                db_session, UUID(MEMORY), **window, limit=1, cursor=pages[-1]["next_cursor"]
+            )
+        )
+
+    assert [row["methodology_changed"] for row in whole["generations"]] == [None, True]
+    assert_pages_join_to_one_read(pages, whole)
+
+
+def test_window_longer_than_the_page_cap_is_walked_by_cursor(db_session, scaffold, monkeypatch):
+    ids = [
         _publish(
             db_session, scaffold, [_theme(MEMORY, "AI Memory")],
             published_at=T0 + timedelta(days=day),
         )
-    monkeypatch.setattr(theme_history, "MAX_GENERATIONS", 1)
+        for day in range(1, 6)
+    ]
+    for generation_id in ids[::2]:
+        capture_generation(SessionLocal, generation_id, source="test")
+    monkeypatch.setattr(theme_history, "MAX_GENERATIONS", 2)
+    window = {"as_of": T0 + timedelta(days=6), "days": 6}
 
-    with pytest.raises(ThemeHistoryWindowTooLarge):
-        read_history(db_session, UUID(MEMORY), as_of=T0 + timedelta(days=4), days=3)
+    pages = _walk(db_session, UUID(MEMORY), **window)
+
+    assert _releases_by_page(pages) == [
+        [str(ids[0]), str(ids[1])],
+        [str(ids[2]), str(ids[3])],
+        [str(ids[4])],
+    ]
+    for limit in (0, 3):
+        with pytest.raises(ValueError, match="invalid_limit"):
+            read_history(db_session, UUID(MEMORY), **window, limit=limit)
+
+
+def test_uncaptured_publications_before_the_window_do_not_count_toward_the_cap(
+    db_session, scaffold, monkeypatch
+):
+    anchor = _publish(db_session, scaffold, [_theme(MEMORY, "AI Memory")], published_at=T0)
+    catch_up(SessionLocal, limit=10)
+    first_uncaptured, *_ = (
+        _publish(
+            db_session, scaffold, [_theme(MEMORY, "AI Memory")],
+            published_at=T0 + timedelta(days=day),
+        )
+        for day in (1, 2, 3, 4)
+    )
+    inside = _publish(
+        db_session, scaffold, [_theme(MEMORY, "AI Memory")],
+        published_at=T0 + timedelta(days=6),
+    )
+    capture_generation(SessionLocal, inside, source="test")
+    monkeypatch.setattr(theme_history, "MAX_GENERATIONS", 2)
+
+    history = read_history(db_session, UUID(MEMORY), as_of=T0 + timedelta(days=7), days=2)
+
+    assert (history["has_more"], history["next_cursor"]) == (False, None)
+    assert [
+        (row["generation_id"], row["available_until"]) for row in history["generations"]
+    ] == [(str(anchor), (T0 + timedelta(days=1)).isoformat()), (str(inside), None)]
+    assert history["gaps"] == [
+        {
+            "start": (T0 + timedelta(days=1)).isoformat(),
+            "end": (T0 + timedelta(days=6)).isoformat(),
+            "reason": "generation_not_captured",
+            "generation_id": str(first_uncaptured),
+        }
+    ]
 
 
 @pytest.mark.asyncio

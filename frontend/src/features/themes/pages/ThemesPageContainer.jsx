@@ -130,8 +130,13 @@ function ThemesPage() {
     recordThemeEvent('entry', 'overview');
     recordThemeEvent('theme_open', 'overview', { themeId: row.id, generationId });
     selectTheme({ economic_theme_id: row.id, constituents: [] }, generationId);
+    const returnState = { scrollY: window.scrollY, selectedThemeId: row.id };
+    navigate(`${location.pathname}${location.search}`, {
+      replace: true,
+      state: { ...location.state, ...returnState },
+    });
     navigate(themePath(row.id, generationId), {
-      state: openedFrom(location, 'Economic Themes', { scrollY: window.scrollY, selectedThemeId: row.id }),
+      state: openedFrom(location, 'Economic Themes', returnState),
     });
   };
   const returnScrollY = location.state?.scrollY;

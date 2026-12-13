@@ -9,7 +9,7 @@ export default function useScanEconomicThemes(rows, enabled) {
   const symbols = useMemo(() => (enabled && !isMobile
     ? [...new Set((rows ?? []).map((row) => row.symbol).filter(Boolean))].sort()
     : []), [rows, enabled, isMobile]);
-  const { data, isPlaceholderData } = useQuery({
+  const { data, isError, isPlaceholderData } = useQuery({
     queryKey: ['scanEconomicThemes', symbols],
     queryFn: () => getEconomicThemeExposures(symbols),
     enabled: symbols.length > 0,
@@ -18,7 +18,7 @@ export default function useScanEconomicThemes(rows, enabled) {
     placeholderData: keepPreviousData,
   });
   return useMemo(() => {
-    if (!symbols.length || data?.authority_mode !== 'economic') return null;
+    if (!symbols.length || isError || data?.authority_mode !== 'economic') return null;
     return function renderEconomicThemesCell(row) {
       if (isPlaceholderData) return '…';
       return (
@@ -28,5 +28,5 @@ export default function useScanEconomicThemes(rows, enabled) {
         />
       );
     };
-  }, [data, isPlaceholderData, symbols.length]);
+  }, [data, isError, isPlaceholderData, symbols.length]);
 }
