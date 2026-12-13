@@ -89,6 +89,9 @@ function ThemesPage() {
   const [economicDetailOpen, setEconomicDetailOpen] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
   const economicOpenSeqRef = useRef(0);
+  useEffect(() => () => {
+    economicOpenSeqRef.current += 1;
+  }, []);
 
   const { runtimeReady, features = {} } = useRuntime();
   const { selectedMarket } = useMarket();

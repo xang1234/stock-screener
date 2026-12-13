@@ -281,6 +281,35 @@ describe('ThemesPage', () => {
     expect(economicApi.getEconomicTaxonomyReview).not.toHaveBeenCalled();
   });
 
+  it('exposes limited-evidence ranking explanations to keyboard users in table and card views', async () => {
+    economicApi.getEconomicThemeResearch.mockResolvedValue(researchList('generation-1', [
+      researchTheme({
+        rankings: {
+          broad_confirmation: ranked(89, 1),
+          fundamental_attention: ineligible('requires_two_channels_and_two_direct_source_families'),
+        },
+      }),
+    ]));
+
+    const first = renderPage();
+    const limited = await screen.findByText('Limited evidence');
+    const trigger = limited.closest('[tabindex="0"]');
+    expect(trigger).not.toBeNull();
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    act(() => { trigger.focus(); });
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(
+      'Needs two channels backed by two independent direct source families.',
+    );
+    first.unmount();
+
+    renderPage('/themes?view=cards');
+    const cardButton = (await screen.findByRole('heading', { name: 'AI Memory' })).closest('button');
+    expect(cardButton).toHaveTextContent(
+      'Needs two channels backed by two independent direct source families.',
+    );
+    expect(cardButton.querySelector('[tabindex="0"]')).toBeNull();
+  });
+
   it('keeps sources and taxonomy review reachable under Manage', async () => {
     // #471: ingested sources still feed economic evidence after cutover.
     economicApi.getEconomicThemeResearch.mockResolvedValue(researchList('generation-1', []));
@@ -681,6 +710,38 @@ describe('ThemesPage measurement', () => {
     await waitFor(() => expect(selection()).toMatchObject({
       themeId: MEMORY, generationId: GEN_1, members: ['MU', '0700.HK'],
     }));
+  });
+
+  it('ignores a late theme detail from an unmounted page so it cannot overwrite a newer selection', async () => {
+    const COPPER = '20000000-0000-4000-8000-000000000002';
+    const copper = researchTheme({ id: COPPER, name: 'Copper Supply' });
+    economicApi.getEconomicThemeResearch.mockResolvedValue(researchList(GEN_1, [memory, copper]));
+
+    let resolveMemory;
+    economicApi.getEconomicThemeResearchDetail.mockImplementation((id, { generationId }) => {
+      if (id === MEMORY) {
+        return new Promise((resolve) => { resolveMemory = resolve; });
+      }
+      return Promise.resolve(researchDetail(generationId, copper, { symbols: ['FCX'] }));
+    });
+
+    const first = renderPage();
+    fireEvent.click(await screen.findByText('AI Memory'));
+    first.unmount();
+
+    const second = renderPage();
+    fireEvent.click(await screen.findByText('Copper Supply'));
+    await waitFor(() => expect(selection()).toMatchObject({
+      themeId: COPPER, generationId: GEN_1, members: ['FCX'],
+    }));
+
+    await act(async () => {
+      resolveMemory(researchDetail(GEN_1, memory, { symbols: ['MU'] }));
+    });
+    expect(selection()).toMatchObject({
+      themeId: COPPER, generationId: GEN_1, members: ['FCX'],
+    });
+    second.unmount();
   });
 
   it('records a failed catalog load in a tab that saw economic authority', async () => {
