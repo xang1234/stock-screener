@@ -1,0 +1,361 @@
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import EconomicThemeDetailPage from './EconomicThemeDetailPage';
+import { postThemeEvents } from '../../../api/telemetry';
+import { renderWithProviders } from '../../../test/renderWithProviders';
+
+const economicApi = vi.hoisted(() => ({
+  getEconomicThemeResearch: vi.fn(),
+  getEconomicThemeResearchDetail: vi.fn(),
+}));
+const runtimeState = vi.hoisted(() => ({}));
+
+vi.mock('../../../api/economicThemes', () => economicApi);
+vi.mock('../../../api/telemetry', () => ({ postThemeEvents: vi.fn() }));
+vi.mock('../../../contexts/RuntimeContext', () => ({ useRuntime: () => runtimeState }));
+
+const GEN_1 = '30000000-0000-4000-8000-000000000001';
+const GEN_2 = '30000000-0000-4000-8000-000000000002';
+const MEMORY = '20000000-0000-4000-8000-000000000001';
+const SEMIS = '20000000-0000-4000-8000-000000000002';
+const MERGED = '20000000-0000-4000-8000-000000000003';
+
+const ranked = (percentile, rank) => ({
+  eligible: true, reason: null, percentile, rank, tied_count: 1, rank_reason: null,
+});
+
+function memoryTheme(overrides = {}) {
+  return {
+    economic_theme_id: MEMORY,
+    display_name: 'AI Memory',
+    definition: 'Memory demand caused by AI infrastructure investment.',
+    mechanism: 'Accelerator deployments increase high-bandwidth memory demand.',
+    lifecycle: 'active',
+    aliases: ['HBM'],
+    facets: [{ dimension: 'technology', value: 'ai', display_value: 'AI' }],
+    rankings: {
+      broad_confirmation: ranked(88, 2),
+      technical_attention: ranked(91, 1),
+      fundamental_attention: {
+        eligible: false, reason: 'no_selected_support', percentile: null, rank: null, tied_count: null, rank_reason: 'not_eligible',
+      },
+      narrative_attention: {
+        eligible: null, reason: 'not_computed', percentile: null, rank: null, tied_count: null, rank_reason: 'eligibility_unknown',
+      },
+      emerging: {
+        eligible: false, reason: 'lifecycle_not_emerging', percentile: null, rank: null, tied_count: null, rank_reason: 'not_eligible',
+      },
+    },
+    evidence: {
+      direct_observation_count: 4,
+      derived_observation_count: 0,
+      source_family_count: null,
+      development_count: 2,
+      signal_count: 2,
+      latest_signal_at: '2026-12-01T10:00:00+00:00',
+      development_support_counts: { present: 1, absent: 1 },
+      source_family_count_by_channel: {
+        technical: { count: null, window_days: null, reason: 'no_selected_support' },
+        fundamental: { count: 2, window_days: 90, reason: null },
+        narrative: { count: 0, window_days: 14, reason: null },
+      },
+    },
+    exposure: { security_count: 2, markets: ['HK', 'US'], unresolved_exposure_count: 1 },
+    exposures: [
+      {
+        security_id: 7,
+        canonical_symbol: '0700.HK',
+        market: 'HK',
+        exposures: [
+          { exposure_id: 'e1', exposure_kind: 'supplier', exposure_strength: 0, directness: 'direct' },
+          { exposure_id: 'e2', exposure_kind: 'customer', exposure_strength: null, directness: null },
+        ],
+      },
+      {
+        security_id: 8,
+        canonical_symbol: 'MU',
+        market: 'US',
+        exposures: [{ exposure_id: 'e3', exposure_kind: 'constituent', exposure_strength: 0.35 }],
+      },
+      {
+        security_id: null,
+        canonical_symbol: null,
+        market: null,
+        exposures: [{ exposure_id: 'e4', exposure_kind: 'constituent', exposure_strength: 0.9 }],
+      },
+    ],
+    signals: [
+      { signal_id: 's1', signal_kind: 'breakout', canonical_symbol: 'MU', available_at: '2026-12-01T10:00:00+00:00' },
+      { signal_id: 's2', signal_kind: 'volume_surge', canonical_symbol: '0700.HK', available_at: null },
+    ],
+    developments: [
+      {
+        observation_id: 'd1',
+        analysis_channel: 'narrative',
+        development_support: 'present',
+        classification: 'capacity_expansion',
+        published_at: '2026-12-02T08:00:00+00:00',
+        facts: { actor: 'SK Hynix', action: 'expands', object: 'HBM capacity', status: 'confirmed', summary: 'Hynix expands HBM capacity.', quantities: ['+20% wafers'] },
+        citations: [{ source_id: 'src-1', quote: 'Capacity rises 20%.', url: 'https://example.com/hbm', url_reason: null }],
+      },
+      {
+        observation_id: 'd2',
+        analysis_channel: 'fundamental',
+        development_support: 'absent',
+        classification: null,
+        published_at: null,
+        facts: { actor: 'Vendor', action: 'denies', object: 'order', status: 'denied', summary: '<img src=x onerror=alert(1)>' },
+        citations: [
+          { source_id: 'src-2', quote: 'No order exists.', url: null, url_reason: 'url_unavailable' },
+          { source_id: 'src-3', quote: 'Script link.', url: 'javascript:alert(1)', url_reason: null },
+        ],
+      },
+    ],
+    relationships: [
+      {
+        relationship_id: 'r1', kind: 'specialization', related_canonical_theme_id: SEMIS,
+        related_display_name: 'Semiconductors', related_status: 'live',
+      },
+      {
+        relationship_id: 'r2', kind: 'distinct', related_canonical_theme_id: null,
+        related_display_name: null, related_status: 'unavailable',
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function detailOf(generationId, theme, requested = theme.economic_theme_id) {
+  return {
+    generation_id: generationId,
+    published_at: '2026-12-12T14:30:00+00:00',
+    generation: { authority_mode: 'economic' },
+    requested_economic_theme_id: requested,
+    economic_theme_id: theme.economic_theme_id,
+    ranking_cohorts: { broad_confirmation: { status: 'known', size: 12 } },
+    theme,
+  };
+}
+
+const semisTheme = () => memoryTheme({
+  economic_theme_id: SEMIS, display_name: 'Semiconductors', exposures: [], relationships: [],
+});
+const catalog = (generationId) => ({ generation_id: generationId, generation: { authority_mode: 'economic' }, themes: [] });
+
+function LocationProbe() {
+  const location = useLocation();
+  return <output data-testid="location">{`${location.pathname}${location.search}`}</output>;
+}
+
+function renderAt(entry) {
+  return renderWithProviders(
+    <MemoryRouter initialEntries={[entry]}>
+      <Routes>
+        <Route path="/themes/:themeId" element={<EconomicThemeDetailPage />} />
+        <Route path="/themes" element={<p>Economic Themes overview</p>} />
+        <Route path="/scan" element={<p>Scan page</p>} />
+        <Route path="/stocks/:ticker" element={<p>Stock page</p>} />
+      </Routes>
+      <LocationProbe />
+    </MemoryRouter>,
+  );
+}
+
+const location = () => screen.getByTestId('location').textContent;
+const sent = () => postThemeEvents.mock.calls.flatMap(([batch]) => batch);
+const selection = () => JSON.parse(sessionStorage.getItem('themeMeasurement.selection.v1'));
+
+describe('EconomicThemeDetailPage', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    postThemeEvents.mockReset();
+    postThemeEvents.mockResolvedValue({ status: 'stored' });
+    Object.assign(runtimeState, {
+      runtimeReady: true,
+      features: { themes: true },
+      supportedMarkets: ['US', 'HK'],
+      capabilities: {
+        theme_measurement: {
+          enabled: true, workspace_stage: 'control', schema_version: 1, environment: 'production',
+          release: 'test', device_keys_allowed: false, experiment_salt: null,
+        },
+      },
+    });
+    economicApi.getEconomicThemeResearch.mockReset();
+    economicApi.getEconomicThemeResearch.mockResolvedValue(catalog(GEN_1));
+    economicApi.getEconomicThemeResearchDetail.mockReset();
+    economicApi.getEconomicThemeResearchDetail.mockImplementation(async (id, { generationId }) => (
+      detailOf(generationId ?? GEN_1, id === SEMIS ? semisTheme() : memoryTheme())
+    ));
+  });
+
+  it('pins a direct link to the publication it loaded, headed by name with all five global ranks', async () => {
+    renderAt(`/themes/${MEMORY}`);
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'AI Memory' })).toBeInTheDocument();
+    await waitFor(() => expect(location()).toBe(`/themes/${MEMORY}?generation=${GEN_1}`));
+    expect(economicApi.getEconomicThemeResearchDetail).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByRole('heading').map((heading) => heading.textContent).join(' ')).not.toContain(MEMORY);
+    expect(screen.getByText(/Also known as HBM/)).toBeInTheDocument();
+    expect(screen.getByText('Technology: AI')).toBeInTheDocument();
+    expect(screen.getByText(/ranks are global across markets/)).toBeInTheDocument();
+    expect(screen.getByTestId('ranking-broad_confirmation')).toHaveTextContent('#288 pct · of 12');
+    expect(screen.getByTestId('ranking-fundamental_attention')).toHaveTextContent('Limited evidence');
+    expect(screen.getByTestId('ranking-narrative_attention')).toHaveTextContent('Unavailable');
+    expect(screen.getByTestId('ranking-emerging')).toHaveTextContent('Not applicable');
+    expect(screen.getByText('Accelerator deployments increase high-bandwidth memory demand.')).toBeInTheDocument();
+    const breadth = screen.getByText('Evidence breadth').parentElement;
+    expect(within(breadth).getByText('Derived observations').nextSibling).toHaveTextContent('0');
+    expect(within(breadth).getByText('Independent source families').nextSibling).toHaveTextContent('Unavailable');
+    expect(screen.getByRole('link', { name: 'Back to Economic Themes' })).toHaveAttribute('href', '/themes');
+  });
+
+  it('groups companies by security, keeping HK zeros and telling unrated from weak', async () => {
+    renderAt(`/themes/${MEMORY}?generation=${GEN_1}&section=companies`);
+
+    const table = await screen.findByRole('table', { name: 'Companies exposed to this theme' });
+    const hk = within(table).getByRole('link', { name: '0700.HK' });
+    expect(hk).toHaveAttribute('href', '/stocks/0700.HK');
+    const hkRow = hk.closest('tr');
+    expect(within(hkRow).getByText('Supplier · strength 0.00 · Direct')).toBeInTheDocument();
+    expect(within(hkRow).getByText('Customer · strength not rated')).toBeInTheDocument();
+    expect(within(table).getByText('Symbol unavailable')).toBeInTheDocument();
+    expect(screen.getByText(/2 stocks in HK, US\. 1 exposure could not be matched/)).toBeInTheDocument();
+  });
+
+  it('separates dated from undated records and shows published facts as text', async () => {
+    const { container } = renderAt(`/themes/${MEMORY}?generation=${GEN_1}&section=developments`);
+
+    expect(await screen.findByText('Hynix expands HBM capacity.')).toBeInTheDocument();
+    expect(screen.getByText('Dec 2, 2026, 08:00 UTC')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Undated developments' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Undated signals' })).toBeInTheDocument();
+    expect(screen.getByText('<img src=x onerror=alert(1)>')).toBeInTheDocument();
+    expect(container.querySelector('img')).toBeNull();
+    expect(screen.getByText('Status: denied')).toBeInTheDocument();
+    expect(screen.getByText('No concrete development')).toBeInTheDocument();
+    expect(screen.getByText('Concrete development reported')).toBeInTheDocument();
+    expect(screen.getByText(/Volume surge · 0700\.HK/)).toBeInTheDocument();
+  });
+
+  it('links only http citations, in a new tab without an opener', async () => {
+    renderAt(`/themes/${MEMORY}?generation=${GEN_1}&section=evidence`);
+
+    const link = await screen.findByRole('link', { name: 'example.com' });
+    expect(link).toHaveAttribute('href', 'https://example.com/hbm');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(screen.getAllByText('Source link unavailable')).toHaveLength(2);
+    expect(screen.queryByRole('link', { name: /alert/ })).toBeNull();
+    const channels = screen.getByRole('table', { name: 'Direct source families by channel' });
+    expect(within(channels).getByText('No selected support')).toBeInTheDocument();
+    expect(within(channels).getByText('2 in 90 days')).toBeInTheDocument();
+    expect(within(channels).getByText('0 in 14 days')).toBeInTheDocument();
+  });
+
+  it('opens a related theme on the same publication and keeps the way back to Scan', async () => {
+    renderWithProviders(
+      <MemoryRouter initialEntries={[
+        '/scan?symbols=0700.HK',
+        { pathname: `/themes/${MEMORY}`, search: `?generation=${GEN_1}&section=relationships`, state: { from: '/scan?symbols=0700.HK', fromLabel: 'Scan' } },
+      ]}
+      >
+        <Routes>
+          <Route path="/themes/:themeId" element={<EconomicThemeDetailPage />} />
+          <Route path="/scan" element={<p>Scan page</p>} />
+        </Routes>
+        <LocationProbe />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Retired or unavailable theme')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('link', { name: 'Semiconductors' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Semiconductors' })).toBeInTheDocument();
+    expect(location()).toBe(`/themes/${SEMIS}?generation=${GEN_1}`);
+    expect(economicApi.getEconomicThemeResearchDetail).toHaveBeenLastCalledWith(SEMIS, { generationId: GEN_1 });
+
+    fireEvent.click(screen.getByRole('link', { name: 'Back to Scan' }));
+    expect(await screen.findByText('Scan page')).toBeInTheDocument();
+    expect(location()).toBe('/scan?symbols=0700.HK');
+  });
+
+  it('offers a newer publication without leaving the pinned one on its own', async () => {
+    economicApi.getEconomicThemeResearch.mockResolvedValue(catalog(GEN_2));
+    economicApi.getEconomicThemeResearchDetail.mockImplementation(async (id, { generationId }) => (
+      detailOf(generationId, memoryTheme({ definition: `Definition at ${generationId}.` }))
+    ));
+    renderAt(`/themes/${MEMORY}?generation=${GEN_1}`);
+
+    expect(await screen.findByText(/Newer publication available/)).toBeInTheDocument();
+    expect(screen.getByText(`Definition at ${GEN_1}.`)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText(`Definition at ${GEN_2}.`)).toBeInTheDocument();
+    expect(location()).toBe(`/themes/${MEMORY}?generation=${GEN_2}`);
+    expect(screen.queryByText(/Newer publication available/)).not.toBeInTheDocument();
+  });
+
+  it('follows a merged link to its canonical theme and says so', async () => {
+    economicApi.getEconomicThemeResearchDetail.mockImplementation(async (id, { generationId }) => (
+      detailOf(generationId, semisTheme(), id)
+    ));
+    renderAt(`/themes/${MERGED}?generation=${GEN_1}&section=evidence`);
+
+    expect(await screen.findByText(/merged into this one/)).toBeInTheDocument();
+    await waitFor(() => expect(location()).toBe(`/themes/${SEMIS}?generation=${GEN_1}&section=evidence`));
+    expect(screen.getByRole('heading', { level: 1, name: 'Semiconductors' })).toBeInTheDocument();
+    expect(economicApi.getEconomicThemeResearchDetail).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['generation_not_found', /no longer available/],
+    ['economic_theme_not_found', /not in the publication this link was pinned to/],
+  ])('offers the current publication when a pinned read is %s', async (code, message) => {
+    economicApi.getEconomicThemeResearchDetail.mockImplementation(async (id, { generationId }) => {
+      if (generationId === GEN_2) throw Object.assign(new Error('gone'), { response: { status: 404, data: { detail: { code } } } });
+      return detailOf(GEN_1, memoryTheme());
+    });
+    renderAt(`/themes/${MEMORY}?generation=${GEN_2}`);
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Open current publication' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'AI Memory' })).toBeInTheDocument();
+    await waitFor(() => expect(location()).toBe(`/themes/${MEMORY}?generation=${GEN_1}`));
+  });
+
+  it('retries a failed load, then selects the theme and records research actions', async () => {
+    economicApi.getEconomicThemeResearchDetail.mockRejectedValueOnce(new Error('Network Error'));
+    renderAt(`/themes/${MEMORY}?generation=${GEN_1}&section=companies`);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    fireEvent.click(await screen.findByRole('link', { name: '0700.HK' }));
+    expect(await screen.findByText('Stock page')).toBeInTheDocument();
+
+    expect(selection()).toMatchObject({ themeId: MEMORY, generationId: GEN_1, members: ['0700.HK', 'MU'] });
+    await waitFor(() => expect(sent().map((event) => [event.event, event.surface, event.reason])).toEqual([
+      ['entry', 'detail', undefined],
+      ['company_open', 'detail', 'member'],
+    ]));
+    expect(sent()[0]).toMatchObject({ theme_id: MEMORY, generation_id: GEN_1 });
+  });
+
+  it('records evidence and relationship opens against the pinned publication', async () => {
+    renderAt(`/themes/${MEMORY}?generation=${GEN_1}&section=evidence`);
+
+    fireEvent.click(await screen.findByRole('link', { name: 'example.com' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Relationships' }));
+    expect(location()).toBe(`/themes/${MEMORY}?generation=${GEN_1}&section=relationships`);
+    fireEvent.click(screen.getByRole('link', { name: 'Semiconductors' }));
+
+    await waitFor(() => expect(sent().map((event) => [event.event, event.theme_id, event.generation_id])).toEqual([
+      ['entry', MEMORY, GEN_1],
+      ['evidence_open', MEMORY, GEN_1],
+      ['relationship_open', SEMIS, GEN_1],
+    ]));
+    await waitFor(() => expect(selection()).toMatchObject({ themeId: SEMIS, generationId: GEN_1 }));
+  });
+});

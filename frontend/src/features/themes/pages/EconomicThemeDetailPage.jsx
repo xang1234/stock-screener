@@ -1,0 +1,230 @@
+import { useEffect, useRef } from 'react';
+import {
+  Link as RouterLink,
+  useLocation,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Alert, Box, Button, Container, Tab, Tabs } from '@mui/material';
+import ArrowBackIcon from '@mui/icons-material/ArrowBack';
+import {
+  getEconomicThemeResearch,
+  getEconomicThemeResearchDetail,
+} from '../../../api/economicThemes';
+import { PageSkeleton } from '../../../components/common/LoadingSkeletons';
+import {
+  recordThemeEvent,
+  selectTheme,
+  startThemeAction,
+  useDocumentVisible,
+  useThemeMeasurement,
+} from '../measurement/themeSession';
+import CompaniesSection from '../research/CompaniesSection';
+import DevelopmentsSection from '../research/DevelopmentsSection';
+import EvidenceSection from '../research/EvidenceSection';
+import OverviewSection from '../research/OverviewSection';
+import RelationshipsSection from '../research/RelationshipsSection';
+import ResearchHeader from '../research/ResearchHeader';
+import { SECTIONS, backTarget, parseSection, themePath } from '../research/researchModel';
+
+const PREVIEW_AUTHORITIES = new Set(['legacy', 'shadow', 'dual']);
+
+const detailQuery = (themeId, generationId) => ({
+  queryKey: ['economicThemeResearchDetail', themeId, generationId ?? null],
+  queryFn: () => getEconomicThemeResearchDetail(themeId, { generationId }),
+  // A published generation never changes; the current one is pinned on load.
+  staleTime: generationId ? Infinity : 0,
+  retry: false,
+});
+
+function loadFailure(error, pinned) {
+  const status = error?.response?.status;
+  const code = error?.response?.data?.detail?.code;
+  if (status === 404 && code?.startsWith('generation_')) {
+    return { message: 'The publication this link was pinned to is no longer available.' };
+  }
+  if (status === 404) {
+    return {
+      message: pinned
+        ? 'This theme is not in the publication this link was pinned to.'
+        : 'This theme is not in the current publication.',
+    };
+  }
+  if (status === 422) return { message: 'This theme link is not valid.' };
+  return { message: 'Could not load this theme’s research.', retry: true };
+}
+
+export default function EconomicThemeDetailPage() {
+  const { themeId } = useParams();
+  const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const generationId = searchParams.get('generation') || undefined;
+  const section = parseSection(searchParams.get('section'));
+  const back = backTarget(location.state);
+
+  const detailResult = useQuery(detailQuery(themeId, generationId));
+  const detail = detailResult.data;
+  // Shared with the overview, which polls it for new publications.
+  const current = useQuery({
+    queryKey: ['economicThemeResearch', 'current'],
+    queryFn: () => getEconomicThemeResearch(),
+    retry: false,
+    refetchInterval: 60_000,
+    staleTime: 60_000,
+  }).data;
+  const economicAuthority = current ? current.generation?.authority_mode === 'economic' : undefined;
+  useThemeMeasurement(economicAuthority);
+  const pageVisible = useDocumentVisible();
+
+  const go = (path) => navigate(path, { replace: true, state: location.state });
+
+  useEffect(() => { window.scrollTo(0, 0); }, [themeId]);
+
+  // Settle the URL on the canonical theme at the generation it loaded, so a
+  // reload or a shared link never drifts to another publication.
+  useEffect(() => {
+    if (!detail || (generationId && detail.economic_theme_id === themeId)) return;
+    queryClient.setQueryData(detailQuery(detail.economic_theme_id, detail.generation_id).queryKey, detail);
+    navigate(themePath(detail.economic_theme_id, detail.generation_id, section), {
+      replace: true,
+      state: detail.economic_theme_id === themeId
+        ? location.state
+        : { ...location.state, mergedFrom: themeId },
+    });
+  }, [detail, generationId, location.state, navigate, queryClient, section, themeId]);
+
+  // Opening a theme's research selects it, pinned to the shown generation.
+  const enteredRef = useRef(null);
+  useEffect(() => {
+    if (!pageVisible || !detail?.theme) return;
+    const key = `${detail.economic_theme_id}@${detail.generation_id}`;
+    if (enteredRef.current === key) return;
+    const fields = { themeId: detail.economic_theme_id, generationId: detail.generation_id };
+    // A live session ignores the entry; false until measurement is configured.
+    if (!recordThemeEvent('entry', 'detail', fields)) return;
+    enteredRef.current = key;
+    selectTheme(
+      { economic_theme_id: detail.economic_theme_id, constituents: detail.theme.exposures ?? [] },
+      detail.generation_id,
+    );
+  }, [detail, economicAuthority, pageVisible]);
+
+  const backLink = (
+    <Button component={RouterLink} to={back.to} state={back.state} startIcon={<ArrowBackIcon />} sx={{ mb: 1 }}>
+      Back to {back.label}
+    </Button>
+  );
+
+  if (detailResult.isError) {
+    const failure = loadFailure(detailResult.error, Boolean(generationId));
+    return (
+      <Container maxWidth="xl" sx={{ mt: 2, mb: 4 }}>
+        {backLink}
+        <Alert
+          severity={failure.retry ? 'error' : 'warning'}
+          action={(
+            <>
+              {failure.retry && <Button color="inherit" onClick={() => detailResult.refetch()}>Retry</Button>}
+              {generationId && (
+                <Button color="inherit" onClick={() => go(themePath(themeId, null, section))}>
+                  Open current publication
+                </Button>
+              )}
+            </>
+          )}
+        >
+          {failure.message}
+        </Alert>
+      </Container>
+    );
+  }
+  if (!detail) {
+    return (
+      <Container maxWidth="xl" sx={{ mt: 2, mb: 4 }}>
+        {backLink}
+        <PageSkeleton label="Loading theme research" />
+      </Container>
+    );
+  }
+
+  const { theme } = detail;
+  const fields = { themeId: detail.economic_theme_id, generationId: detail.generation_id };
+  const newerGeneration = current?.generation?.authority_mode === 'economic'
+    && current.generation_id !== detail.generation_id
+    ? current.generation_id
+    : null;
+  const openCompany = (symbol) => {
+    const attribute = startThemeAction();
+    if (attribute) recordThemeEvent('company_open', 'detail', attribute([symbol]));
+  };
+  const sections = {
+    overview: <OverviewSection theme={theme} />,
+    companies: <CompaniesSection theme={theme} onOpenCompany={openCompany} />,
+    developments: <DevelopmentsSection theme={theme} />,
+    evidence: (
+      <EvidenceSection theme={theme} onOpenEvidence={() => recordThemeEvent('evidence_open', 'detail', fields)} />
+    ),
+    relationships: (
+      <RelationshipsSection
+        theme={theme}
+        generationId={detail.generation_id}
+        linkState={location.state}
+        onOpenRelationship={(target) => recordThemeEvent(
+          'relationship_open', 'detail', { themeId: target, generationId: detail.generation_id },
+        )}
+      />
+    ),
+  };
+
+  return (
+    <Container maxWidth="xl" sx={{ mt: 2, mb: 4 }}>
+      {backLink}
+      {newerGeneration && (
+        <Alert
+          severity="info"
+          sx={{ mb: 2 }}
+          action={(
+            <Button
+              color="inherit"
+              onClick={() => go(themePath(detail.economic_theme_id, newerGeneration, section))}
+            >
+              Refresh
+            </Button>
+          )}
+        >
+          Newer publication available. This page stays on the publication it opened with.
+        </Alert>
+      )}
+      {location.state?.mergedFrom && (
+        <Alert severity="info" sx={{ mb: 2 }}>
+          The theme in your link was merged into this one.
+        </Alert>
+      )}
+      {PREVIEW_AUTHORITIES.has(detail.generation?.authority_mode) && (
+        <Alert severity="info" sx={{ mb: 2 }}>
+          Economic Taxonomy preview: production themes still use the legacy view.
+        </Alert>
+      )}
+      <ResearchHeader detail={detail} />
+      <Tabs
+        value={section}
+        onChange={(_, next) => go(themePath(detail.economic_theme_id, detail.generation_id, next))}
+        variant="scrollable"
+        allowScrollButtonsMobile
+        aria-label="Theme research sections"
+        sx={{ borderBottom: 1, borderColor: 'divider', mb: 2 }}
+      >
+        {SECTIONS.map(({ key, label }) => (
+          <Tab key={key} value={key} label={label} id={`theme-tab-${key}`} aria-controls="theme-tabpanel" />
+        ))}
+      </Tabs>
+      <Box role="tabpanel" id="theme-tabpanel" aria-labelledby={`theme-tab-${section}`}>
+        {sections[section]}
+      </Box>
+    </Container>
+  );
+}

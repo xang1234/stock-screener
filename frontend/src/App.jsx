@@ -54,6 +54,7 @@ const BreadthPage = lazy(loadBreadthPage);
 const GroupRankingsPage = lazy(loadGroupRankingsPage);
 const ValidationPage = lazy(loadValidationPage);
 const ThemesPage = lazy(loadThemesPage);
+const EconomicThemeDetailPage = lazy(() => import('./features/themes/pages/EconomicThemeDetailPage'));
 const ChatbotPage = lazy(loadChatbotPage);
 const OperationsPage = lazy(loadOperationsPage);
 const OptionsPage = lazy(loadOptionsPage);
@@ -238,6 +239,7 @@ function AppShell() {
               <Route path="/groups" element={<GroupRankingsPage />} />
               <Route path="/validation" element={<ValidationPage />} />
               {features.themes && <Route path="/themes" element={<ThemesPage />} />}
+              {features.themes && <Route path="/themes/:themeId" element={<EconomicThemeDetailPage />} />}
               {features.chatbot && <Route path="/chatbot" element={<ChatbotPage />} />}
               <Route path="/options" element={<LiveOptionsRoute />} />
               <Route path="/options/:symbol" element={<LiveOptionsRoute detail />} />
