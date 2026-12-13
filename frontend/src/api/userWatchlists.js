@@ -10,13 +10,7 @@ import {
 } from '../features/themes/measurement/themeSession';
 
 const BASE_PATH = '/v1/user-watchlists';
-const MAX_ADDITION_EVENTS = 100;
 
-/**
- * Posts an addition and records each item the server created (it rejects or
- * skips symbols already listed) as a theme measurement outcome, attributed to
- * the selection when the request started.
- */
 async function postAddition(path, body) {
   const attribute = startThemeAction();
   let response;
@@ -28,14 +22,18 @@ async function postAddition(path, body) {
     }
     throw error;
   }
-  const additions = (attribute ? [response.data].flat() : [])
-    .map((item) => attribute([item.symbol]))
-    .sort((a, b) => Number(b.reason === 'member') - Number(a.reason === 'member'));
-  // ponytail: members first and at most 100 per request, so a bulk add of up
-  // to 2000 symbols cannot overflow the 200-event queue; beyond 100 created
-  // items the per-addition metric undercounts. Batch events if that matters.
-  for (const fields of additions.slice(0, MAX_ADDITION_EVENTS)) {
-    recordThemeEvent('watchlist_added', 'watchlist', fields);
+  const byReason = new Map();
+  for (const item of attribute ? [response.data].flat() : []) {
+    const fields = attribute([item.symbol]);
+    const group = byReason.get(fields.reason) ?? { fields, count: 0 };
+    group.count += 1;
+    byReason.set(fields.reason, group);
+  }
+  const ordered = [...byReason.entries()].sort(
+    ([a], [b]) => Number(b === 'member') - Number(a === 'member'),
+  );
+  for (const [, { fields, count }] of ordered) {
+    recordThemeEvent('watchlist_added', 'watchlist', { ...fields, eligibleCount: count });
   }
   return response.data;
 }
