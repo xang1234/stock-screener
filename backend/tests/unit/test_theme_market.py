@@ -1,0 +1,441 @@
+"""Theme companies joined to their market's latest completed scan."""
+
+from __future__ import annotations
+
+from datetime import date, datetime, time, timedelta, timezone
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import event
+
+from app.infra.db.models.feature_store import FeatureRun, StockFeatureDaily
+from app.models.scan_result import Scan, ScanResult
+from app.models.stock_universe import StockUniverse
+from app.services.theme_market import (
+    ScanIncompatible,
+    ScanNotFound,
+    read_theme_companies,
+)
+from tests.unit.test_economic_theme_history import _member, _publish, _scaffold, _theme
+
+# Friday 2026-12-11, after the US and HK closes.
+NOW = datetime(2026, 12, 11, 23, 0, tzinfo=timezone.utc)
+FRIDAY = date(2026, 12, 11)
+THEME = str(uuid4())
+MEMBERS = [
+    _member(1, "MU", kind="constituent"),
+    _member(1, "MU", kind="supplier", family="family-2"),
+    _member(2, "NVDA"),
+    _member(3, "AMD"),
+    _member(4, "0700.HK", market="HK"),
+    _member(None, None, market=None),
+]
+
+
+def _after_close(day: date) -> datetime:
+    return datetime.combine(day, time(22, 0), tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def scaffold(db_session):
+    return _scaffold(db_session)
+
+
+@pytest.fixture
+def published(db_session, scaffold):
+    db_session.add_all(
+        [
+            StockUniverse(symbol="MU", name="Micron", market="US", currency="USD"),
+            StockUniverse(
+                symbol="0700.HK",
+                name="Tencent",
+                market="HK",
+                currency="HKD",
+                timezone="Asia/Hong_Kong",
+            ),
+        ]
+    )
+    return _publish(
+        db_session,
+        scaffold,
+        [_theme(THEME, "AI Memory", MEMBERS)],
+        published_at=NOW - timedelta(days=2),
+    )
+
+
+def _scan(
+    db,
+    market="US",
+    *,
+    rows=(),
+    status="completed",
+    universe_type="market",
+    completed_at=None,
+    started_at=None,
+    run=None,
+):
+    completed_at = completed_at or _after_close(FRIDAY)
+    scan = Scan(
+        scan_id=str(uuid4()),
+        status=status,
+        universe_type=universe_type,
+        universe_market=market,
+        screener_types=["minervini"],
+        composite_method="weighted_average",
+        started_at=started_at or completed_at - timedelta(minutes=10),
+        completed_at=completed_at if status == "completed" else None,
+        feature_run_id=run.id if run is not None else None,
+    )
+    db.add(scan)
+    db.flush()
+    db.add_all(
+        ScanResult(scan_id=scan.scan_id, symbol=symbol, **fields) for symbol, fields in rows
+    )
+    db.commit()
+    return scan
+
+
+def _row(*, rs=88.0, stage=2, rating="Buy", passes=True, price=101.5, score=82.0):
+    return {
+        "rs_rating": rs,
+        "stage": stage,
+        "rating": rating,
+        "price": price,
+        "composite_score": score,
+        "details": {
+            "passes_template": passes,
+            "stage_name": f"Stage {stage}",
+            "setup_engine": {
+                "pattern_primary": "cup_with_handle",
+                "setup_score": 74.0,
+                "setup_ready": True,
+                "pivot_price": 104.0,
+            },
+        },
+    }
+
+
+def _published_run(db, as_of, rows):
+    run = FeatureRun(as_of_date=as_of, run_type="daily_snapshot", status="published")
+    db.add(run)
+    db.flush()
+    db.add_all(
+        StockFeatureDaily(
+            run_id=run.id,
+            symbol=symbol,
+            as_of_date=as_of,
+            composite_score=details.pop("composite_score", None),
+            details_json=details,
+        )
+        for symbol, details in rows
+    )
+    db.flush()
+    return run
+
+
+def _read(db, market="US", **kwargs):
+    return read_theme_companies(db, THEME, market=market, now=NOW, **kwargs)
+
+
+def _by_symbol(view):
+    return {row["canonical_symbol"]: row for row in view["companies"]}
+
+
+def test_a_market_read_lists_only_that_markets_members_against_its_own_scan(
+    db_session, published
+):
+    us_scan = _scan(db_session, "US", rows=[("MU", _row()), ("NVDA", _row(rs=91.0))])
+    hk_scan = _scan(db_session, "HK", rows=[("0700.HK", _row(price=402.6))])
+
+    us = _read(db_session, "US")
+    hk = _read(db_session, "HK")
+
+    assert us["generation_id"] == str(published)
+    assert us["economic_theme_id"] == THEME
+    assert us["market"] == "US"
+    assert us["scan"]["scan_id"] == us_scan.scan_id
+    assert [row["canonical_symbol"] for row in us["companies"]] == ["MU", "NVDA", "AMD"]
+    assert us["coverage"] == {
+        "total_theme_securities": 4,
+        "market_securities": 3,
+        "matched_in_scan": 2,
+        "missing_from_scan": 1,
+        "unresolved_exposure_count": 1,
+        "excluded_other_market_count": 1,
+        "reason": None,
+    }
+    assert hk["scan"]["scan_id"] == hk_scan.scan_id
+    assert [
+        (row["canonical_symbol"], row["market"], row["price"], row["currency"])
+        for row in hk["companies"]
+    ] == [("0700.HK", "HK", 402.6, "HKD")]
+    assert _by_symbol(us)["MU"]["currency"] == "USD"
+
+
+def test_duplicate_claims_on_one_security_make_one_row_with_every_kind(
+    db_session, published
+):
+    _scan(db_session, rows=[("MU", _row())])
+
+    rows = [row for row in _read(db_session)["companies"] if row["security_id"] == 1]
+
+    assert len(rows) == 1
+    assert sorted(item["exposure_kind"] for item in rows[0]["exposures"]) == [
+        "constituent",
+        "supplier",
+    ]
+
+
+def test_a_matched_member_carries_the_scans_own_values(db_session, published):
+    _scan(
+        db_session,
+        rows=[
+            ("MU", _row()),
+            ("NVDA", _row(rs=0.0, score=0.0, passes=False, rating="Pass", stage=1)),
+        ],
+    )
+
+    rows = _by_symbol(_read(db_session))
+
+    assert {key: rows["MU"][key] for key in ("status", "reason", "passes")} == {
+        "status": "matched",
+        "reason": None,
+        "passes": True,
+    }
+    assert rows["MU"]["setup"] == {
+        "pattern": "cup_with_handle",
+        "score": 74.0,
+        "ready": True,
+        "pivot_price": 104.0,
+    }
+    assert (rows["MU"]["stage"], rows["MU"]["stage_name"], rows["MU"]["rating"]) == (
+        2,
+        "Stage 2",
+        "Buy",
+    )
+    # Zero is a value; a failed template is False, not unknown.
+    assert (rows["NVDA"]["rs_rating"], rows["NVDA"]["composite_score"]) == (0.0, 0.0)
+    assert rows["NVDA"]["passes"] is False
+
+
+def test_a_member_missing_from_the_scan_is_unknown_never_failed(db_session, published):
+    _scan(db_session, rows=[("MU", _row())])
+
+    amd = _by_symbol(_read(db_session))["AMD"]
+
+    assert amd["status"] == "unknown"
+    assert amd["reason"] == "not_in_scan"
+    assert amd["passes"] is None
+    assert [amd[key] for key in ("rs_rating", "stage", "composite_score", "setup")] == [
+        None,
+        None,
+        None,
+        None,
+    ]
+
+
+def test_no_completed_market_scan_lists_every_member_unknown(db_session, published):
+    _scan(db_session, "HK", rows=[("0700.HK", _row())])
+    _scan(db_session, "US", status="failed")
+
+    view = _read(db_session)
+
+    assert view["scan"] is None
+    assert view["scan_status"] == "unavailable"
+    assert view["scan_reason"] == "no_completed_market_scan"
+    assert {
+        (row["status"], row["reason"], row["passes"], row["rs_rating"])
+        for row in view["companies"]
+    } == {("unknown", "no_completed_market_scan", None, None)}
+    assert len(view["companies"]) == 3
+    assert view["coverage"]["matched_in_scan"] is None
+    assert view["coverage"]["missing_from_scan"] is None
+
+
+def test_auto_selection_skips_unfinished_failed_and_symbol_list_scans(
+    db_session, published
+):
+    market = _scan(db_session, completed_at=_after_close(FRIDAY - timedelta(days=1)))
+    later = _after_close(FRIDAY)
+    _scan(db_session, status="failed", started_at=later)
+    _scan(db_session, status="running", started_at=later)
+    _scan(db_session, universe_type="custom", rows=[("MU", _row())], completed_at=later)
+    _scan(db_session, universe_type="test", rows=[("MU", _row())], completed_at=later)
+
+    view = _read(db_session)
+
+    assert view["scan"]["scan_id"] == market.scan_id
+    assert view["scan_status"] == "available"
+
+
+def test_a_feature_run_scan_reads_the_published_run_rows(db_session, published):
+    run = _published_run(
+        db_session,
+        FRIDAY,
+        [
+            (
+                "MU",
+                {
+                    "rs_rating": 93.0,
+                    "stage": 2,
+                    "rating": "Strong Buy",
+                    "passes_template": True,
+                    "current_price": 99.0,
+                    "composite_score": 90.0,
+                },
+            )
+        ],
+    )
+    scan = _scan(db_session, run=run)
+    scan.completed_at = None
+    db_session.commit()
+
+    view = _read(db_session)
+    mu = _by_symbol(view)["MU"]
+
+    assert view["scan"]["feature_run_id"] == run.id
+    assert view["scan"]["as_of_date"] == "2026-12-11"
+    assert (mu["rs_rating"], mu["rating"], mu["price"], mu["composite_score"]) == (
+        93.0,
+        "Strong Buy",
+        99.0,
+        90.0,
+    )
+    assert mu["passes"] is True
+    assert mu["setup"] is None
+    assert _by_symbol(view)["NVDA"]["reason"] == "not_in_scan"
+
+
+@pytest.mark.parametrize(
+    ("completed_on", "missed", "stale", "reason"),
+    [
+        (FRIDAY, 0, False, None),
+        (FRIDAY - timedelta(days=1), 1, True, "stale_after_missed_session"),
+        (FRIDAY - timedelta(days=4), 4, True, "stale_after_missed_session"),
+    ],
+)
+def test_a_scan_is_stale_after_one_missed_market_session(
+    db_session, published, completed_on, missed, stale, reason
+):
+    _scan(db_session, completed_at=_after_close(completed_on))
+
+    scan = _read(db_session)["scan"]
+
+    assert scan["as_of_date"] == completed_on.isoformat()
+    assert (scan["missed_sessions"], scan["is_stale"], scan["stale_reason"]) == (
+        missed,
+        stale,
+        reason,
+    )
+
+
+def test_a_scan_finished_before_the_close_dates_to_the_prior_session(
+    db_session, published
+):
+    _scan(db_session, completed_at=datetime(2026, 12, 11, 15, 0, tzinfo=timezone.utc))
+
+    scan = _read(db_session)["scan"]
+
+    assert (scan["as_of_date"], scan["missed_sessions"], scan["is_stale"]) == (
+        "2026-12-10",
+        1,
+        True,
+    )
+
+
+def test_staleness_is_unknown_when_the_calendar_cannot_answer(db_session, published):
+    class ExpiredCalendar:
+        def last_completed_trading_day(self, market, now=None):
+            raise RuntimeError("calendar coverage expired")
+
+    _scan(db_session)
+
+    scan = _read(db_session, calendar=ExpiredCalendar())["scan"]
+
+    assert (scan["is_stale"], scan["missed_sessions"], scan["stale_reason"]) == (
+        None,
+        None,
+        "calendar_unavailable",
+    )
+
+
+def test_a_pinned_scan_replaces_the_latest_one(db_session, published):
+    older = _scan(
+        db_session,
+        rows=[("AMD", _row())],
+        completed_at=_after_close(FRIDAY - timedelta(days=1)),
+    )
+    _scan(db_session)
+    custom = _scan(db_session, universe_type="custom", rows=[("MU", _row())])
+
+    pinned = _read(db_session, scan_id=older.scan_id)
+    watchlist = _read(db_session, scan_id=custom.scan_id)
+
+    assert pinned["scan"]["scan_id"] == older.scan_id
+    assert _by_symbol(pinned)["AMD"]["status"] == "matched"
+    assert watchlist["scan"]["universe_type"] == "custom"
+    assert watchlist["coverage"]["matched_in_scan"] == 1
+
+
+@pytest.mark.parametrize(
+    ("scan_kwargs", "error", "code"),
+    [
+        ({"market": "HK"}, ScanIncompatible, "scan_market_mismatch"),
+        ({"status": "running"}, ScanIncompatible, "scan_not_completed"),
+        (None, ScanNotFound, "scan_not_found"),
+    ],
+)
+def test_an_unusable_pinned_scan_is_refused(
+    db_session, published, scan_kwargs, error, code
+):
+    scan_id = _scan(db_session, **scan_kwargs).scan_id if scan_kwargs else "missing"
+
+    with pytest.raises(error) as raised:
+        _read(db_session, scan_id=scan_id)
+
+    assert str(raised.value) == code
+
+
+@pytest.mark.parametrize("source", ["scan_results", "feature_run"])
+def test_query_count_does_not_grow_with_company_count(db_session, scaffold, source):
+    small, large = str(uuid4()), str(uuid4())
+    symbols = [f"S{index:03d}" for index in range(100)]
+    _publish(
+        db_session,
+        scaffold,
+        [
+            _theme(small, "Small", [_member(i, s) for i, s in enumerate(symbols[:10])]),
+            _theme(large, "Large", [_member(i, s) for i, s in enumerate(symbols)]),
+        ],
+        published_at=NOW - timedelta(days=1),
+    )
+    if source == "feature_run":
+        _scan(
+            db_session,
+            run=_published_run(db_session, FRIDAY, [(s, {"stage": 2}) for s in symbols]),
+        )
+    else:
+        _scan(db_session, rows=[(symbol, _row()) for symbol in symbols])
+    engine = db_session.get_bind()
+
+    def statements(theme_id):
+        db_session.expunge_all()
+        executed = []
+
+        def record(*args):
+            executed.append(args[2])
+
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            view = read_theme_companies(db_session, theme_id, market="US", now=NOW)
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        return view["coverage"]["matched_in_scan"], len(executed)
+
+    statements(large)  # warm process-level caches
+    small_matched, small_count = statements(small)
+    large_matched, large_count = statements(large)
+
+    assert (small_matched, large_matched) == (10, 100)
+    assert small_count == large_count
+
