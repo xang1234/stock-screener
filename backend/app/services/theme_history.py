@@ -11,14 +11,15 @@ metric date, so a late publication stays invisible until it was published.
 
 from __future__ import annotations
 
+import base64
 import logging
-
+from collections.abc import Iterable
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from itertools import pairwise
 from uuid import UUID
 
-from sqlalchemy import exists, func, null, select, text, union_all
+from sqlalchemy import exists, func, null, or_, select, text, tuple_, union_all
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -48,8 +49,6 @@ logger = logging.getLogger(__name__)
 HISTORY_CONTRACT_VERSION = "economic-theme-history-v1"
 DEFAULT_DAYS = 90
 MAX_DAYS = 366
-# ponytail: a window above this many publications is refused, not paged;
-# add a cursor if a client needs longer dense windows.
 MAX_GENERATIONS = 500
 
 
@@ -57,7 +56,7 @@ class ThemeHistoryNotFound(LookupError):
     pass
 
 
-class ThemeHistoryWindowTooLarge(ValueError):
+class ThemeHistoryInvalidCursor(ValueError):
     pass
 
 
@@ -228,36 +227,105 @@ def _one_snapshot(db: Session):
         yield snapshot
 
 
-def read_history(db: Session, theme_id: UUID, *, as_of: datetime, days: int) -> dict:
+def read_history(
+    db: Session,
+    theme_id: UUID,
+    *,
+    as_of: datetime,
+    days: int,
+    limit: int | None = None,
+    cursor: str | None = None,
+) -> dict:
+    """One page of the releases in the window, captured or not, oldest first.
+
+    A page holds up to ``limit`` releases (``MAX_GENERATIONS`` by default).
+    Pass a page's ``next_cursor`` back with the same ``as_of`` and ``days``
+    for the next one; joined, the pages equal one read of the whole window.
+    """
+
+    limit = MAX_GENERATIONS if limit is None else limit
     with _one_snapshot(db) as snapshot:
-        return _read_history(snapshot, theme_id, as_of=as_of, days=days)
+        return _read_history(
+            snapshot, theme_id, as_of=as_of, days=days, limit=limit, cursor=cursor
+        )
 
 
-def _read_history(db: Session, theme_id: UUID, *, as_of: datetime, days: int) -> dict:
+def _read_history(
+    db: Session, theme_id: UUID, *, as_of: datetime, days: int, limit: int, cursor: str | None
+) -> dict:
     as_of = as_aware_utc(as_of)
     try:
         start = as_of - timedelta(days=days)
     except OverflowError:  # an as_of near year 1 predates any history
         raise ThemeHistoryNotFound("economic_theme_history_not_found") from None
-    in_window = list(
-        db.scalars(
-            select(Generation)
-            .where(Generation.published_at > start, Generation.published_at <= as_of)
-            .order_by(Generation.published_at, Generation.generation_id)
-            .limit(MAX_GENERATIONS + 1)
-        )
+    if not 1 <= limit <= MAX_GENERATIONS:
+        raise ValueError("invalid_limit")
+    after, predecessor_id = (None, None) if cursor is None else _decode_cursor(cursor, start, as_of)
+
+    def past_boundary(published_at, generation_id):
+        if after is None:
+            return published_at > start
+        return tuple_(published_at, generation_id) > after
+
+    releases = _captured_and_uncaptured_releases()
+    ordered = (
+        select(releases.c.published_at, releases.c.generation_id, Generation)
+        .select_from(releases)
+        .outerjoin(Generation, Generation.generation_id == releases.c.generation_id)
+        .order_by(releases.c.published_at, releases.c.generation_id)
     )
-    if len(in_window) > MAX_GENERATIONS:
-        raise ThemeHistoryWindowTooLarge("history_window_too_large")
+    page = db.execute(
+        ordered.where(
+            past_boundary(releases.c.published_at, releases.c.generation_id),
+            releases.c.published_at <= as_of,
+        ).limit(limit + 1)
+    ).all()
+    has_more = len(page) > limit
     anchor = db.scalars(
         select(Generation)
         .where(Generation.published_at <= start)
         .order_by(Generation.published_at.desc(), Generation.generation_id.desc())
         .limit(1)
     ).first()
-    timeline = ([anchor] if anchor else []) + in_window
+    # The cursor names the last captured generation the caller was shown, since
+    # a release captured between page requests must not become the predecessor.
+    cursor_predecessor = None
+    if predecessor_id is not None:
+        cursor_predecessor = db.scalars(
+            select(Generation).where(
+                Generation.generation_id == predecessor_id,
+                tuple_(Generation.published_at, Generation.generation_id) <= after,
+            )
+        ).first()
+        if cursor_predecessor is None:
+            raise ThemeHistoryInvalidCursor("invalid_cursor")
+    lead = []
+    if after is None and anchor is not None:
+        first_uncaptured_before_window = db.execute(
+            ordered.where(
+                tuple_(releases.c.published_at, releases.c.generation_id)
+                > (anchor.published_at, anchor.generation_id),
+                releases.c.published_at <= start,
+            ).limit(1)
+        ).all()
+        lead = [(anchor.published_at, anchor.generation_id, anchor)] + first_uncaptured_before_window
+    points = [(as_aware_utc(moment), *rest) for moment, *rest in lead + page]
+    shown = points[:-1] if has_more else points
+    timeline = [header for *_, header in shown if header is not None]
 
-    canonical, lineage = _lineage(timeline, str(theme_id))
+    window_filter = (
+        or_(Generation.published_at > start, Generation.generation_id == anchor.generation_id)
+        if anchor is not None
+        else Generation.published_at > start
+    )
+    canonical, lineage = _lineage(
+        db.scalars(
+            select(Generation.redirects)
+            .where(window_filter, Generation.published_at <= as_of)
+            .order_by(Generation.published_at, Generation.generation_id)
+        ),
+        str(theme_id),
+    )
     rows: dict = {}
     for row in db.scalars(
         select(Observation).where(
@@ -277,37 +345,19 @@ def _read_history(db: Session, theme_id: UUID, *, as_of: datetime, days: int) ->
     ):
         raise ThemeHistoryNotFound("economic_theme_history_not_found")
 
-    # From the anchor, or the window start when nothing was captured before it.
-    floor = anchor.published_at if anchor else start
-    missing = _uncaptured_releases()
-    uncaptured = db.execute(
-        select(missing.c.generation_id, missing.c.published_at)
-        .where(missing.c.published_at > floor, missing.c.published_at <= as_of)
-        .order_by(missing.c.published_at, missing.c.generation_id)
-        .limit(MAX_GENERATIONS + 1)
-    ).all()
-    if len(in_window) + len(uncaptured) > MAX_GENERATIONS:
-        raise ThemeHistoryWindowTooLarge("history_window_too_large")
     parents = {header.parent_generation_id for header in timeline} - {None}
-    captured_parents = set(
-        db.scalars(select(Generation.generation_id).where(Generation.generation_id.in_(parents)))
+    known = set(
+        db.scalars(select(releases.c.generation_id).where(releases.c.generation_id.in_(parents)))
     )
-    known = captured_parents | {row.generation_id for row in uncaptured}
 
-    points = sorted(
-        [(as_aware_utc(header.published_at), header) for header in timeline]
-        + [(as_aware_utc(row.published_at), row.generation_id) for row in uncaptured],
-        key=lambda point: point[0],
-    )
-    releases = [moment for moment, _ in points]
     generations, gaps = [], []
-    if not timeline or (anchor is None and start < releases[0]):
-        gaps.append(_gap(start, releases[0] if releases else as_of, "history_unavailable"))
-    previous = None
-    for index, (moment, point) in enumerate(points):
-        until = releases[index + 1] if index + 1 < len(points) else None
-        if not isinstance(point, Generation):
-            gaps.append(_gap(moment, until or as_of, "generation_not_captured", point))
+    if after is None and anchor is None:
+        gaps.append(_gap(start, points[0][0] if points else as_of, "history_unavailable"))
+    previous = cursor_predecessor
+    for index, (moment, generation_id, point) in enumerate(shown):
+        until = points[index + 1][0] if index + 1 < len(points) else None
+        if point is None:
+            gaps.append(_gap(moment, until or as_of, "generation_not_captured", generation_id))
             continue
         if (
             previous is not None
@@ -353,7 +403,35 @@ def _read_history(db: Session, theme_id: UUID, *, as_of: datetime, days: int) ->
         "days": days,
         "generations": generations,
         "gaps": gaps,
+        "has_more": has_more,
+        "next_cursor": (
+            _encode_cursor(*shown[-1][:2], previous.generation_id if previous else None)
+            if has_more
+            else None
+        ),
     }
+
+
+def _encode_cursor(
+    published_at: datetime, generation_id: UUID, predecessor_id: UUID | None
+) -> str:
+    raw = f"{published_at.isoformat()} {generation_id} {predecessor_id or '-'}".encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _decode_cursor(
+    cursor: str, start: datetime, as_of: datetime
+) -> tuple[tuple[datetime, UUID], UUID | None]:
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
+        published_at, generation_id, predecessor = raw.split(" ")
+        after = (as_aware_utc(datetime.fromisoformat(published_at)), UUID(generation_id))
+        predecessor_id = None if predecessor == "-" else UUID(predecessor)
+    except (ValueError, OverflowError):
+        raise ThemeHistoryInvalidCursor("invalid_cursor") from None
+    if not start < after[0] <= as_of:
+        raise ThemeHistoryInvalidCursor("invalid_cursor")
+    return after, predecessor_id
 
 
 def gap_manifest(db: Session, *, verify: bool = False) -> dict:
@@ -434,6 +512,14 @@ def _uncaptured_releases():
             Gap.generation_id.not_in(captured),
             event_pruned,
         ),
+    ).subquery()
+
+
+def _captured_and_uncaptured_releases():
+    missing = _uncaptured_releases()
+    return union_all(
+        select(Generation.generation_id, Generation.published_at),
+        select(missing.c.generation_id, missing.c.published_at),
     ).subquery()
 
 
@@ -521,7 +607,7 @@ def _source_refs(theme: dict) -> dict:
     }
 
 
-def _lineage(timeline, theme_id: str) -> tuple[str, set[str]]:
+def _lineage(ordered_redirect_lists: Iterable[list[dict]], theme_id: str) -> tuple[str, set[str]]:
     """The canonical ID at the window's end and every ID merged into it.
 
     Only redirects published by then count, so a later merge never rewrites
@@ -529,8 +615,8 @@ def _lineage(timeline, theme_id: str) -> tuple[str, set[str]]:
     """
 
     target_of: dict[str, str] = {}
-    for header in timeline:
-        for row in header.redirects:
+    for redirects in ordered_redirect_lists:
+        for row in redirects:
             target_of[row["source_theme_id"]] = row["target_theme_id"]
 
     def follow(value: str) -> str:
