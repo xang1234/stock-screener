@@ -270,6 +270,7 @@ async def test_endpoint_follows_a_merge_to_the_target_theme(db_session, scaffold
         published_at=NOW - timedelta(days=1),
         redirects=[(THEME, target)],
     )
+    _scan(db_session, "US", completed_at=_after_close(FRIDAY))
     _price(db_session, sessions, "INTC", {5: 100.0, 0: 105.0})
     _price(db_session, sessions, BENCHMARK, {5: 400.0, 0: 404.0})
 
@@ -353,12 +354,12 @@ def test_calendar_failure_and_empty_market_degrade_cleanly(db_session, scaffold)
 
 
 def test_exact_ten_percent_drawdown_counts_as_within_52w_high(db_session, scaffold, sessions):
-    symbols = [f"S{i}" for i in range(5)]
-    _publish_theme(db_session, scaffold, symbols)
-    for symbol in symbols:
-        closes = {back: 7.0 for back in range(1, 252)}
-        closes[0] = 6.3
+    cases = [("S0", 7.0, 6.3), ("S1", 9.9, 8.91), ("S2", 9.9, 8.91), ("S3", 7.0, 6.3), ("S4", 9.9, 8.90)]
+    _publish_theme(db_session, scaffold, [symbol for symbol, _, _ in cases])
+    for symbol, high, last in cases:
+        closes = {back: high for back in range(1, 252)}
+        closes[0] = last
         _price(db_session, sessions, symbol, closes)
 
     view = _read(db_session)
-    assert view["breadth"]["within_10pct_of_52w_high_pct"]["value"] == pytest.approx(100.0)
+    assert view["breadth"]["within_10pct_of_52w_high_pct"]["value"] == pytest.approx(80.0)

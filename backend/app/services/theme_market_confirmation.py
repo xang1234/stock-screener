@@ -13,6 +13,7 @@ import math
 from collections import defaultdict
 from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from statistics import fmean, median
 from uuid import UUID
 
@@ -123,7 +124,8 @@ def read_theme_market_confirmation(
             "above_sma50_pct": price_metric(50, lambda closes: closes[-1] > fmean(closes)),
             "above_sma200_pct": price_metric(200, lambda closes: closes[-1] > fmean(closes)),
             "within_10pct_of_52w_high_pct": price_metric(
-                _WINDOW, lambda closes: 10 * closes[-1] >= 9 * max(closes)
+                _WINDOW,
+                lambda closes: Decimal(str(closes[-1])) * 10 >= Decimal(str(max(closes))) * 9,
             ),
         },
         "horizons": {
