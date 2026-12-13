@@ -100,6 +100,33 @@ describe('AddToWatchlistMenu', () => {
       .not.toBeInTheDocument();
   });
 
+  it('reports which symbols a bulk add saved, found already saved, or skipped', async () => {
+    const onSuccess = vi.fn();
+    api.getWatchlistMemberships.mockResolvedValueOnce({
+      memberships: { MSFT: [], AAPL: [1, 2], ZZZZ: [2] },
+    });
+    api.bulkAddItems.mockResolvedValueOnce([{ id: 10, watchlist_id: 1, symbol: 'MSFT' }]);
+    renderMenu(['MSFT', 'AAPL', 'ZZZZ'], { onSuccess });
+
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Portfolio' }));
+
+    await waitFor(() => expect(onSuccess).toHaveBeenCalledWith({
+      added: ['MSFT'], alreadyPresent: ['AAPL'], skipped: ['ZZZZ'],
+    }));
+  });
+
+  it('reports a single add as saved', async () => {
+    const onSuccess = vi.fn();
+    api.getWatchlistMemberships.mockResolvedValueOnce({ memberships: { MSFT: [] } });
+    renderMenu('MSFT', { onSuccess });
+
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Growth' }));
+
+    await waitFor(() => expect(onSuccess).toHaveBeenCalledWith({
+      added: ['MSFT'], alreadyPresent: [], skipped: [],
+    }));
+  });
+
   it('records a pending single add under the submitted symbol after props change', async () => {
     const onSuccess = vi.fn();
     let resolveAdd;
