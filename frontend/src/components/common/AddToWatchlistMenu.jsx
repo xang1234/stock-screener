@@ -149,11 +149,13 @@ function AddToWatchlistMenu({
       const added = addedItems.map((item) => item.symbol);
       invalidateWatchlistItems(queryClient, variables.watchlistId);
       recordMembership(variables.watchlistId, variables.symbols, added);
-      const missed = variables.symbols.filter((symbol) => !added.includes(symbol));
+      const addedSet = new Set(added);
+      const saved = new Set(variables.saved);
+      const missed = variables.symbols.filter((symbol) => !addedSet.has(symbol));
       onSuccess?.({
         added,
-        alreadyPresent: missed.filter((symbol) => variables.saved.includes(symbol)),
-        skipped: missed.filter((symbol) => !variables.saved.includes(symbol)),
+        alreadyPresent: missed.filter((symbol) => saved.has(symbol)),
+        skipped: missed.filter((symbol) => !saved.has(symbol)),
       });
     },
   });
