@@ -107,7 +107,10 @@ function Companies({ theme, themeId, generationId, markets, market, choices, onC
     enabled: Boolean(market),
     staleTime: 60_000,
   });
-  const scanRows = useMemo(() => scanRowsByCompany(scanJoin.data, market), [scanJoin.data, market]);
+  const scanRows = useMemo(
+    () => (scanJoin.isError ? new Map() : scanRowsByCompany(scanJoin.data, market)),
+    [scanJoin.data, scanJoin.isError, market],
+  );
 
   const preflight = useMemo(
     () => preflightCompanies(groups, { scope, selectedKeys, market, enabledMarkets: selectableMarkets }),

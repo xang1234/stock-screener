@@ -1174,5 +1174,29 @@ describe('screening and saving a theme\'s companies', () => {
       expect(await within(rowOf(table, '0700.HK')).findByText('12')).toBeInTheDocument();
       expect(within(rowOf(table, '0700.HK')).getByText('Fail')).toBeInTheDocument();
     });
+
+    it('clears stale scan cells when a background refresh fails, and restores them on Retry', async () => {
+      const hkView = companiesView('HK', [scanRow(7, '0700.HK', 'HK', { passes: true, rs_rating: 91 })], scanOf('HK'));
+      economicApi.getEconomicThemeCompanies
+        .mockResolvedValueOnce(hkView)
+        .mockRejectedValueOnce(new Error('Network Error'))
+        .mockResolvedValueOnce(hkView);
+      const { queryClient } = renderAt(companiesPath);
+      const table = await companiesTable();
+      expect(await within(rowOf(table, '0700.HK')).findByText('Pass')).toBeInTheDocument();
+      expect(within(rowOf(table, '0700.HK')).getByText('91')).toBeInTheDocument();
+
+      await act(async () => {
+        await queryClient.refetchQueries({ queryKey: ['economicThemeCompanies'] });
+      });
+
+      expect(await screen.findByText(/Could not load scan results for HK/)).toBeInTheDocument();
+      expect(within(rowOf(table, '0700.HK')).queryByText('Pass')).not.toBeInTheDocument();
+      expect(within(rowOf(table, '0700.HK')).queryByText('91')).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(await within(rowOf(table, '0700.HK')).findByText('Pass')).toBeInTheDocument();
+      expect(within(rowOf(table, '0700.HK')).getByText('91')).toBeInTheDocument();
+    });
   });
 });
