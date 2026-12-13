@@ -1003,4 +1003,23 @@ describe('ResultsTable economic themes', () => {
     expect(getEconomicThemeExposures).not.toHaveBeenCalled();
     expect(screen.queryByRole('columnheader', { name: 'Economic Themes' })).not.toBeInTheDocument();
   });
+
+  it('hides cached economic themes when a refetch fails and restores them once it recovers', async () => {
+    getEconomicThemeExposures
+      .mockResolvedValueOnce(lookup())
+      .mockRejectedValueOnce(new Error('503'))
+      .mockResolvedValueOnce(lookup());
+    const { queryClient } = renderScan();
+
+    expect(await screen.findByRole('columnheader', { name: 'Economic Themes' })).toBeInTheDocument();
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ['scanEconomicThemes'] });
+    });
+    await waitFor(() => expect(screen.queryByRole('columnheader', { name: 'Economic Themes' })).not.toBeInTheDocument());
+
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ['scanEconomicThemes'] });
+    });
+    expect(await screen.findByRole('columnheader', { name: 'Economic Themes' })).toBeInTheDocument();
+  });
 });
