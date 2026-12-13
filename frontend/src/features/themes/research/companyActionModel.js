@@ -52,7 +52,7 @@ export function companyMarkets(groups, enabledMarkets) {
     .sort((left, right) => right.count - left.count || left.market.localeCompare(right.market));
 }
 
-export function defaultMarket(markets, preferred) {
-  const enabled = markets.filter((row) => row.enabled);
-  return (enabled.find((row) => row.market === preferred) ?? enabled[0])?.market ?? null;
+export function defaultMarket(markets, ...preferred) {
+  const enabled = markets.filter((row) => row.enabled).map((row) => row.market);
+  return preferred.find((market) => enabled.includes(market)) ?? enabled[0] ?? null;
 }

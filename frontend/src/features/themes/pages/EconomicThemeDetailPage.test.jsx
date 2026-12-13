@@ -10,6 +10,8 @@ import { renderWithProviders } from '../../../test/renderWithProviders';
 const economicApi = vi.hoisted(() => ({
   getEconomicThemeResearch: vi.fn(),
   getEconomicThemeResearchDetail: vi.fn(),
+  getEconomicThemeCompanies: vi.fn(),
+  getEconomicThemeMarketConfirmation: vi.fn(),
 }));
 const runtimeState = vi.hoisted(() => ({}));
 const marketState = vi.hoisted(() => ({}));
@@ -146,6 +148,121 @@ function detailOf(generationId, theme, requested = theme.economic_theme_id) {
   };
 }
 
+const scanOf = (market, fields = {}) => ({
+  scan_id: `scan-${market}`,
+  completed_at: '2026-12-11T09:00:00+00:00',
+  as_of_date: '2026-12-11',
+  universe_type: 'market',
+  universe_market: market,
+  screener_types: ['minervini'],
+  composite_method: 'weighted_average',
+  feature_run_id: 3,
+  is_stale: false,
+  missed_sessions: 0,
+  stale_reason: null,
+  ...fields,
+});
+
+const scanRow = (securityId, symbol, market, fields = {}) => ({
+  security_id: securityId,
+  canonical_symbol: symbol,
+  market,
+  exposures: [],
+  status: 'matched',
+  reason: null,
+  passes: null,
+  rating: null,
+  composite_score: null,
+  rs_rating: null,
+  stage: null,
+  stage_name: null,
+  price: null,
+  currency: null,
+  setup: null,
+  ...fields,
+});
+
+function companiesView(market, companies = [], scan = null) {
+  const matched = companies.filter((row) => row.status === 'matched').length;
+  return {
+    companies_contract_version: 'economic-theme-companies-v1',
+    generation_id: GEN_1,
+    market,
+    scan_status: scan ? 'available' : 'unavailable',
+    scan_reason: scan ? null : 'no_completed_market_scan',
+    scan,
+    coverage: {
+      total_theme_securities: 2,
+      market_securities: companies.length,
+      matched_in_scan: scan ? matched : null,
+      missing_from_scan: scan ? companies.length - matched : null,
+      symbol_unavailable_in_market: 0,
+      unresolved_exposure_count: 1,
+      excluded_other_market_count: 1,
+      reason: null,
+    },
+    companies,
+  };
+}
+
+const metric = (value, fields = {}) => ({ value, valid_count: 6, eligible_count: 8, reason: null, ...fields });
+
+const horizon = (fields = {}) => ({
+  start_date: '2026-12-04',
+  end_date: '2026-12-11',
+  eligible_count: 8,
+  priced_count: 8,
+  missing_count: 0,
+  basket_return: 1.5,
+  reason: null,
+  benchmark_return: 0.5,
+  benchmark_reason: null,
+  relative_return: 1,
+  top_contributor_share: 0.25,
+  top_contributor_reason: null,
+  ...fields,
+});
+
+function confirmationView(market, { scan = scanOf(market), breadth = {}, horizons = {}, ...fields } = {}) {
+  return {
+    market_confirmation_contract_version: 'economic-theme-market-confirmation-v1',
+    methodology: 'current_constituents_snapshot',
+    generation_id: GEN_1,
+    published_at: '2026-12-12T14:30:00+00:00',
+    requested_economic_theme_id: MEMORY,
+    economic_theme_id: MEMORY,
+    market,
+    as_of_date: '2026-12-11',
+    price_convention: 'adj_close',
+    return_unit: 'percent',
+    benchmark_symbol: market === 'HK' ? '2800.HK' : 'SPY',
+    scan,
+    scan_reason: scan ? null : 'no_completed_market_scan',
+    coverage: {
+      total_theme_securities: 10,
+      market_securities: 8,
+      matched_in_scan: 6,
+      missing_from_scan: 2,
+      symbol_unavailable_in_market: 0,
+      unresolved_exposure_count: 0,
+      excluded_other_market_count: 2,
+      reason: null,
+      coverage_ratio: 0.75,
+    },
+    breadth: {
+      median_rs_rating: metric(80),
+      stage_2_pct: metric(50),
+      passes_template_pct: metric(50),
+      above_sma50_pct: metric(50),
+      above_sma200_pct: metric(50),
+      within_10pct_of_52w_high_pct: metric(50),
+      ...breadth,
+    },
+    horizons: { 5: horizon(), 21: horizon(), 63: horizon(), ...horizons },
+    ...fields,
+  };
+}
+
 const semisTheme = () => memoryTheme({
   economic_theme_id: SEMIS, display_name: 'Semiconductors', exposures: [], relationships: [],
 });
@@ -204,6 +321,10 @@ describe('EconomicThemeDetailPage', () => {
     Object.assign(marketState, { selectableMarkets: ['US', 'HK'], selectedMarket: 'HK' });
     economicApi.getEconomicThemeResearch.mockReset();
     economicApi.getEconomicThemeResearch.mockResolvedValue(catalog(GEN_1));
+    economicApi.getEconomicThemeMarketConfirmation.mockReset();
+    economicApi.getEconomicThemeMarketConfirmation.mockImplementation(async (id, { market }) => confirmationView(market));
+    economicApi.getEconomicThemeCompanies.mockReset();
+    economicApi.getEconomicThemeCompanies.mockImplementation(async (id, { market }) => companiesView(market));
     economicApi.getEconomicThemeResearchDetail.mockReset();
     economicApi.getEconomicThemeResearchDetail.mockImplementation(async (id, { generationId }) => (
       detailOf(generationId ?? GEN_1, id === SEMIS ? semisTheme() : memoryTheme())
@@ -468,6 +589,139 @@ describe('EconomicThemeDetailPage', () => {
     expect(screen.queryByText(/merged into this one/)).not.toBeInTheDocument();
   });
 
+  describe('market confirmation on the overview', () => {
+    const overviewPath = `/themes/${MEMORY}?generation=${GEN_1}`;
+    const strip = () => screen.findByRole('region', { name: 'Market confirmation' });
+    const breadthOf = (section, key) => within(within(section).getByTestId(`breadth-${key}`));
+    const horizonRow = (table, label) => within(table).getByRole('rowheader', { name: label }).closest('tr');
+    const cellsOf = (row) => within(row).getAllByRole('cell').map((cell) => cell.textContent);
+    const chooseMarket = async (region, name) => {
+      fireEvent.mouseDown(within(region).getByRole('combobox', { name: 'Market' }));
+      fireEvent.click(await screen.findByRole('option', { name }));
+    };
+    const hkConfirmation = () => confirmationView('HK', {
+      scan: scanOf('HK', { is_stale: true, missed_sessions: 2, stale_reason: 'stale_after_missed_session' }),
+      breadth: {
+        median_rs_rating: metric(82),
+        stage_2_pct: metric(0),
+        passes_template_pct: metric(null, { valid_count: 3, reason: 'insufficient_breadth_coverage' }),
+        above_sma200_pct: metric(null, { valid_count: 0, reason: 'calendar_unavailable' }),
+      },
+      horizons: {
+        5: horizon({
+          priced_count: 7, missing_count: 1, basket_return: 3, benchmark_return: 1, relative_return: 2, top_contributor_share: 0.714,
+        }),
+        21: horizon({
+          basket_return: 0,
+          benchmark_return: null,
+          benchmark_reason: 'benchmark_data_unavailable',
+          relative_return: null,
+          top_contributor_share: null,
+          top_contributor_reason: 'zero_total_contribution',
+        }),
+        63: horizon({
+          priced_count: 0,
+          missing_count: 8,
+          basket_return: null,
+          reason: 'no_priced_members',
+          relative_return: null,
+          top_contributor_share: null,
+          top_contributor_reason: 'no_priced_members',
+        }),
+      },
+    });
+
+    it('discloses the snapshot method and shows six breadth measures, keeping zeros and explaining gaps', async () => {
+      economicApi.getEconomicThemeMarketConfirmation.mockResolvedValue(hkConfirmation());
+      renderAt(overviewPath);
+      const section = await strip();
+
+      expect(await within(section).findByText(
+        /^Current constituents snapshot: .* today in HK, not the companies it held on past dates\.$/,
+      )).toBeInTheDocument();
+      expect(within(section).getByText('As of 2026-12-11 · Benchmark 2800.HK · Adjusted closes · 6 of 8 in the scan (75.0%)'))
+        .toBeInTheDocument();
+      expect(within(section).getByText('Stale: 2 missed sessions')).toBeInTheDocument();
+      expect(breadthOf(section, 'median_rs_rating').getByText('Median RS')).toBeInTheDocument();
+      expect(breadthOf(section, 'median_rs_rating').getByText('82')).toBeInTheDocument();
+      expect(breadthOf(section, 'median_rs_rating').getByText('6 of 8 with data')).toBeInTheDocument();
+      expect(breadthOf(section, 'stage_2_pct').getByText('0.0%')).toBeInTheDocument();
+      expect(breadthOf(section, 'passes_template_pct').getByText('Needs ≥5 stocks and ≥80% coverage')).toBeInTheDocument();
+      expect(breadthOf(section, 'passes_template_pct').getByText('3 of 8 with data')).toBeInTheDocument();
+      expect(breadthOf(section, 'above_sma50_pct').getByText('50.0%')).toBeInTheDocument();
+      expect(breadthOf(section, 'above_sma200_pct').getByText('Market calendar unavailable')).toBeInTheDocument();
+      expect(breadthOf(section, 'within_10pct_of_52w_high_pct').getByText('Within 10% of 52w high')).toBeInTheDocument();
+      expect(economicApi.getEconomicThemeMarketConfirmation).toHaveBeenCalledWith(MEMORY, { market: 'HK', generationId: GEN_1 });
+    });
+
+    it('shows each horizon against the benchmark, keeping zero returns and explaining gaps', async () => {
+      economicApi.getEconomicThemeMarketConfirmation.mockResolvedValue(hkConfirmation());
+      renderAt(overviewPath);
+      const table = await within(await strip()).findByRole('table', { name: 'Theme returns by horizon' });
+
+      expect(within(table).getByRole('columnheader', { name: '2800.HK' })).toBeInTheDocument();
+      expect(within(table).getByRole('columnheader', { name: 'Relative to 2800.HK' })).toBeInTheDocument();
+      expect(cellsOf(horizonRow(table, '5 sessions'))).toEqual([
+        '2026-12-04 to 2026-12-11', '+3.0%', '+1.0%', '+2.0 pp', '71.4%', '7 of 8 (1 missing)',
+      ]);
+      expect(cellsOf(horizonRow(table, '21 sessions'))).toEqual([
+        '2026-12-04 to 2026-12-11', '0.0%', 'Benchmark data unavailable', 'Benchmark data unavailable',
+        'Every member returned 0.0%', '8 of 8',
+      ]);
+      expect(cellsOf(horizonRow(table, '63 sessions'))).toEqual([
+        '2026-12-04 to 2026-12-11', 'No priced members', '+0.5%', 'No priced members', 'No priced members', '0 of 8 (8 missing)',
+      ]);
+    });
+
+    it('follows the market chosen here or on Companies, never showing the last market while the next loads', async () => {
+      let serveUs;
+      economicApi.getEconomicThemeMarketConfirmation.mockImplementation((id, { market }) => (market === 'HK'
+        ? Promise.resolve(confirmationView('HK'))
+        : new Promise((resolve) => { serveUs = () => resolve(confirmationView('US')); })));
+      renderAt(overviewPath);
+      let section = await strip();
+      expect(await within(section).findByText(/Benchmark 2800\.HK/)).toBeInTheDocument();
+
+      await chooseMarket(section, 'US · 1 company');
+
+      expect(await within(section).findByText('Loading market confirmation for US')).toBeInTheDocument();
+      expect(within(section).queryByText(/Benchmark 2800\.HK/)).not.toBeInTheDocument();
+      serveUs();
+      expect(await within(section).findByText(/Benchmark SPY/)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('tab', { name: 'Companies' }));
+      const actions = await screen.findByRole('region', { name: 'Screen and save companies' });
+      expect(within(actions).getByText('1 symbol in US')).toBeInTheDocument();
+      await chooseMarket(actions, 'HK · 1 company');
+      fireEvent.click(screen.getByRole('tab', { name: 'Overview' }));
+
+      section = await strip();
+      expect(await within(section).findByText(/Benchmark 2800\.HK/)).toBeInTheDocument();
+      expect(within(section).getByRole('combobox', { name: 'Market' })).toHaveTextContent('HK · 1 company');
+    });
+
+    it('keeps the overview when market confirmation fails, and retries it', async () => {
+      economicApi.getEconomicThemeMarketConfirmation.mockRejectedValueOnce(new Error('Network Error'));
+      renderAt(overviewPath);
+      const section = await strip();
+
+      expect(await within(section).findByText('Could not load market confirmation for HK.')).toBeInTheDocument();
+      expect(screen.getByText('Accelerator deployments increase high-bandwidth memory demand.')).toBeInTheDocument();
+      fireEvent.click(within(section).getByRole('button', { name: 'Retry' }));
+      expect(await within(section).findByText(/^As of 2026-12-11/)).toBeInTheDocument();
+      expect(within(section).queryByText(/Could not load/)).not.toBeInTheDocument();
+    });
+
+    it('reads nothing when no enabled market has companies in the theme', async () => {
+      Object.assign(marketState, { selectableMarkets: ['JP'], selectedMarket: 'JP' });
+      renderAt(overviewPath);
+      const section = await strip();
+
+      expect(within(section).getByText('No market enabled here has companies in this theme.')).toBeInTheDocument();
+      expect(economicApi.getEconomicThemeMarketConfirmation).not.toHaveBeenCalled();
+    });
+  });
+
   it('waits for a fresh current publication instead of pinning a cached unpinned detail', async () => {
     const EXPIRED = '30000000-0000-4000-8000-000000000099';
     let unpinnedCalls = 0;
@@ -580,6 +834,10 @@ describe('screening and saving a theme\'s companies', () => {
     Object.assign(marketState, { selectableMarkets: ['US', 'HK'], selectedMarket: 'HK' });
     economicApi.getEconomicThemeResearch.mockReset();
     economicApi.getEconomicThemeResearch.mockResolvedValue(catalog(GEN_1));
+    economicApi.getEconomicThemeMarketConfirmation.mockReset();
+    economicApi.getEconomicThemeMarketConfirmation.mockImplementation(async (id, { market }) => confirmationView(market));
+    economicApi.getEconomicThemeCompanies.mockReset();
+    economicApi.getEconomicThemeCompanies.mockImplementation(async (id, { market }) => companiesView(market));
     economicApi.getEconomicThemeResearchDetail.mockReset();
     economicApi.getEconomicThemeResearchDetail.mockResolvedValue(detailOf(GEN_1, memoryTheme()));
   });
@@ -819,5 +1077,126 @@ describe('screening and saving a theme\'s companies', () => {
 
     expect(await screen.findByText('Watchlist store unavailable')).toBeInTheDocument();
     expect(within(actions).queryByText(/^Saved/)).not.toBeInTheDocument();
+  });
+
+  describe('joined to the latest market scan', () => {
+    const companiesTable = () => screen.findByRole('table', { name: 'Companies exposed to this theme' });
+    const rowOf = (table, symbol) => within(table).getByRole('link', { name: symbol }).closest('tr');
+    const serveCompanies = (views) => economicApi.getEconomicThemeCompanies
+      .mockImplementation(async (id, { market }) => views[market] ?? companiesView(market));
+
+    it('shows RS, stage, setup and Pass or Fail for the market\'s companies, keeping zeros', async () => {
+      serveCompanies({
+        HK: companiesView('HK', [scanRow(7, '0700.HK', 'HK', {
+          passes: false, rs_rating: 0, stage: 2, stage_name: 'Stage 2', setup: { pattern: 'VCP', score: 0, ready: false, pivot_price: null },
+        })], scanOf('HK', { is_stale: true, missed_sessions: 2, stale_reason: 'stale_after_missed_session' })),
+      });
+      await openCompanies();
+      const table = await companiesTable();
+
+      const hk = rowOf(table, '0700.HK');
+      expect(await within(hk).findByText('Fail')).toBeInTheDocument();
+      expect(within(hk).getByText('0')).toBeInTheDocument();
+      expect(within(hk).getByText('Stage 2')).toBeInTheDocument();
+      expect(within(hk).getByText('VCP · score 0.0 · Not ready')).toBeInTheDocument();
+      expect(within(rowOf(table, 'MU')).getByText('Other market')).toBeInTheDocument();
+      expect(screen.getByText('Scan of 2026-12-11 · Min · 1 of 1 matched · 0 missing')).toBeInTheDocument();
+      expect(screen.getByText('Stale: 2 missed sessions')).toBeInTheDocument();
+      expect(economicApi.getEconomicThemeCompanies).toHaveBeenCalledWith(MEMORY, { market: 'HK', generationId: GEN_1 });
+    });
+
+    it.each([
+      ['not_in_scan', 'Not in this scan'],
+      ['symbol_unavailable', 'Symbol unavailable'],
+    ])('says Unknown, not Fail, for a company %s', async (reason, text) => {
+      serveCompanies({
+        HK: companiesView('HK', [scanRow(7, '0700.HK', 'HK', { status: 'unknown', reason })], scanOf('HK')),
+      });
+      await openCompanies();
+      const hk = rowOf(await companiesTable(), '0700.HK');
+
+      expect(await within(hk).findByText('Unknown')).toBeInTheDocument();
+      expect(within(hk).getByText(text)).toBeInTheDocument();
+      expect(within(hk).queryByText('Fail')).not.toBeInTheDocument();
+      expect(within(hk).getAllByText('—')).toHaveLength(3);
+    });
+
+    it('lists every company when the market has no completed scan', async () => {
+      serveCompanies({
+        HK: companiesView('HK', [scanRow(7, '0700.HK', 'HK', { status: 'unknown', reason: 'no_completed_market_scan' })]),
+      });
+      await openCompanies();
+      const table = await companiesTable();
+
+      expect(await screen.findByText('No completed market scan in HK. Scan columns show Unknown.')).toBeInTheDocument();
+      expect(within(rowOf(table, '0700.HK')).getByText('No completed market scan')).toBeInTheDocument();
+      expect(within(rowOf(table, 'MU')).getByText('Other market')).toBeInTheDocument();
+    });
+
+    it('keeps the companies, Screen and Watchlist working when the scan read fails, and retries it', async () => {
+      economicApi.getEconomicThemeCompanies.mockRejectedValueOnce(new Error('Network Error'));
+      serveCompanies({
+        HK: companiesView('HK', [scanRow(7, '0700.HK', 'HK', { passes: true, rs_rating: 91 })], scanOf('HK')),
+      });
+      const actions = await openCompanies();
+
+      expect(await screen.findByText(/Could not load scan results for HK/)).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: '0700.HK' })).toBeInTheDocument();
+      expect(within(actions).getByRole('button', { name: 'Add to watchlist' })).toBeEnabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(await within(rowOf(await companiesTable(), '0700.HK')).findByText('Pass')).toBeInTheDocument();
+      expect(screen.queryByText(/Could not load scan results/)).not.toBeInTheDocument();
+
+      fireEvent.click(within(actions).getByRole('button', { name: 'Screen in Scan' }));
+      await waitFor(() => expect(location()).toBe('/scan?market=HK&symbols=0700.HK'));
+    });
+
+    it('never shows the last market\'s scan rows while the next market loads', async () => {
+      Object.assign(marketState, { selectedMarket: 'US' });
+      let serveHk;
+      economicApi.getEconomicThemeCompanies.mockImplementation((id, { market }) => (market === 'US'
+        ? Promise.resolve(companiesView('US', [scanRow(8, 'MU', 'US', { passes: true, rs_rating: 77 })], scanOf('US')))
+        : new Promise((resolve) => {
+          serveHk = () => resolve(companiesView('HK', [scanRow(7, '0700.HK', 'HK', { passes: false, rs_rating: 12 })], scanOf('HK')));
+        })));
+      const actions = await openCompanies();
+      const table = await companiesTable();
+      expect(await within(rowOf(table, 'MU')).findByText('77')).toBeInTheDocument();
+      expect(within(rowOf(table, '0700.HK')).getByText('Other market')).toBeInTheDocument();
+
+      await pickMarket(actions, 'HK · 1 company');
+
+      expect(await screen.findByText('Loading the latest HK scan…')).toBeInTheDocument();
+      expect(within(table).queryByText('77')).not.toBeInTheDocument();
+      expect(within(table).queryByText('Pass')).not.toBeInTheDocument();
+      expect(within(rowOf(table, 'MU')).getByText('Other market')).toBeInTheDocument();
+      serveHk();
+      expect(await within(rowOf(table, '0700.HK')).findByText('12')).toBeInTheDocument();
+      expect(within(rowOf(table, '0700.HK')).getByText('Fail')).toBeInTheDocument();
+    });
+
+    it('clears stale scan cells when a background refresh fails, and restores them on Retry', async () => {
+      const hkView = companiesView('HK', [scanRow(7, '0700.HK', 'HK', { passes: true, rs_rating: 91 })], scanOf('HK'));
+      economicApi.getEconomicThemeCompanies
+        .mockResolvedValueOnce(hkView)
+        .mockRejectedValueOnce(new Error('Network Error'))
+        .mockResolvedValueOnce(hkView);
+      const { queryClient } = renderAt(companiesPath);
+      const table = await companiesTable();
+      expect(await within(rowOf(table, '0700.HK')).findByText('Pass')).toBeInTheDocument();
+      expect(within(rowOf(table, '0700.HK')).getByText('91')).toBeInTheDocument();
+
+      await act(async () => {
+        await queryClient.refetchQueries({ queryKey: ['economicThemeCompanies'] });
+      });
+
+      expect(await screen.findByText(/Could not load scan results for HK/)).toBeInTheDocument();
+      expect(within(rowOf(table, '0700.HK')).queryByText('Pass')).not.toBeInTheDocument();
+      expect(within(rowOf(table, '0700.HK')).queryByText('91')).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(await within(rowOf(table, '0700.HK')).findByText('Pass')).toBeInTheDocument();
+      expect(within(rowOf(table, '0700.HK')).getByText('91')).toBeInTheDocument();
+    });
   });
 });

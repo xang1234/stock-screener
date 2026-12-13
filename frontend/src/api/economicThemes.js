@@ -25,6 +25,18 @@ export const getEconomicThemeResearchDetail = async (
   return response.data;
 };
 
+const marketRead = (path) => async (economicThemeId, { market, generationId, scanId } = {}) => {
+  const response = await apiClient.get(
+    `/v1/economic-themes/${encodeURIComponent(economicThemeId)}/${path}`,
+    { params: { market, ...generationParams(generationId), ...(scanId ? { scan_id: scanId } : {}) } },
+  );
+  return response.data;
+};
+
+export const getEconomicThemeCompanies = marketRead('companies');
+
+export const getEconomicThemeMarketConfirmation = marketRead('market-confirmation');
+
 export const getEconomicThemeExposures = async (symbols) => {
   const response = await apiClient.post('/v1/economic-themes/exposures', { symbols });
   return response.data;

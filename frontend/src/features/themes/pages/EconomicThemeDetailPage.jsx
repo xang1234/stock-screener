@@ -7,13 +7,14 @@ import {
   useSearchParams,
 } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, Box, Button, Container, Tab, Tabs } from '@mui/material';
+import { Alert, Box, Button, Container, Stack, Tab, Tabs } from '@mui/material';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import {
   getEconomicThemeResearch,
   getEconomicThemeResearchDetail,
 } from '../../../api/economicThemes';
 import { PageSkeleton } from '../../../components/common/LoadingSkeletons';
+import { useMarket } from '../../../contexts/MarketContext';
 import {
   clearThemeSelectionExcept,
   openTheme,
@@ -23,8 +24,10 @@ import {
   useThemeMeasurement,
 } from '../measurement/themeSession';
 import CompaniesSection from '../research/CompaniesSection';
+import { companyMarkets, defaultMarket } from '../research/companyActionModel';
 import DevelopmentsSection from '../research/DevelopmentsSection';
 import EvidenceSection from '../research/EvidenceSection';
+import MarketConfirmationSection from '../research/MarketConfirmationSection';
 import OverviewSection from '../research/OverviewSection';
 import RelationshipsSection from '../research/RelationshipsSection';
 import ResearchHeader from '../research/ResearchHeader';
@@ -85,6 +88,7 @@ export default function EconomicThemeDetailPage() {
   const economicAuthority = current ? current.generation?.authority_mode === 'economic' : undefined;
   useThemeMeasurement(economicAuthority);
   const pageVisible = useDocumentVisible();
+  const { selectableMarkets, selectedMarket } = useMarket();
   const [companyChoices, setCompanyChoices] = useState(null);
 
   const go = (path) => navigate(path, { replace: true, state: location.state });
@@ -199,7 +203,9 @@ export default function EconomicThemeDetailPage() {
   const choices = companyChoices?.themeId === detail.economic_theme_id
     ? companyChoices
     : savedCompanyChoices(location.state, detail.economic_theme_id);
-  const updateCompanyChoices = (change) => {
+  const markets = companyMarkets(theme.exposures ?? [], selectableMarkets);
+  const market = defaultMarket(markets, choices.market, selectedMarket);
+  const changeChoices = (change) => {
     const next = { ...choices, ...change };
     setCompanyChoices(next);
     navigate(`${location.pathname}${location.search}`, {
@@ -208,12 +214,25 @@ export default function EconomicThemeDetailPage() {
     });
   };
   const sections = {
-    overview: <OverviewSection theme={theme} />,
+    overview: (
+      <Stack spacing={3}>
+        <OverviewSection theme={theme} />
+        <MarketConfirmationSection
+          {...fields}
+          markets={markets}
+          market={market}
+          onMarketChange={(next) => changeChoices({ market: next })}
+        />
+      </Stack>
+    ),
     companies: (
       <CompaniesSection
         theme={theme}
+        {...fields}
+        markets={markets}
+        market={market}
         choices={choices}
-        onChoicesChange={updateCompanyChoices}
+        onChoicesChange={changeChoices}
         onOpenCompany={openCompany}
       />
     ),
