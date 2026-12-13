@@ -274,6 +274,9 @@ function ScanPage() {
       viewMarketRef.current = globalMarket;
       autoLoadedMarketRef.current = NO_MARKET_AUTOLOADED;
       clearScanView();
+      // The selector rewrites ?market=, so a symbols_ref list fails closed
+      // outside its own market. A boot-time clamp leaves the URL alone.
+      setImported(readScanSymbols(window.location.search));
     }
   }, [clearScanView, globalMarket]);
 

@@ -302,6 +302,38 @@ describe('ScanPage', () => {
     });
     afterEach(() => vi.restoreAllMocks());
 
+    it('applies the list only while the header market matches the one it was handed over for', async () => {
+      // Before the runtime lists enabled markets, the header shows US for a ?market=HK link.
+      marketState.selectedMarket = 'US';
+      openHandoff();
+      scanApi.createScan.mockResolvedValueOnce({ scan_id: 'theme-scan', status: 'queued' });
+      const { rerender } = renderWithProviders(<ScanPage />);
+      // The selector rewrites ?market= when the user picks a market; settling at boot does not.
+      const selectMarket = (market, { rewrite = true } = {}) => {
+        if (rewrite) window.history.replaceState(null, '', `/scan${window.location.search.replace(/market=\w+/, `market=${market}`)}`);
+        marketState.selectedMarket = market;
+        rerender(<ScanPage />);
+      };
+
+      selectMarket('HK', { rewrite: false });
+      expect(await screen.findByText('Selected symbols: 400')).toBeInTheDocument();
+
+      selectMarket('US');
+      expect(await screen.findByText(/belongs to another market/)).toBeInTheDocument();
+      expect(screen.queryByText(/Selected symbols/)).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Scan' })).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Scan' }));
+      expect(scanApi.createScan).not.toHaveBeenCalled();
+
+      selectMarket('HK');
+      expect(await screen.findByText('Selected symbols: 400')).toBeInTheDocument();
+      expect(screen.queryByText(/belongs to another market/)).not.toBeInTheDocument();
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Scan' })).toBeEnabled());
+      fireEvent.click(screen.getByRole('button', { name: 'Scan' }));
+      await waitFor(() => expect(scanApi.createScan).toHaveBeenCalledTimes(1));
+      expect(scanApi.createScan.mock.calls[0][0].universe_def).toEqual({ type: 'custom', symbols: hkSymbols });
+    });
+
     it('loads the list without scanning it, then scans it with the chosen strategy', async () => {
       openHandoff();
       scanApi.createScan.mockResolvedValueOnce({ scan_id: 'theme-scan', status: 'queued' });
