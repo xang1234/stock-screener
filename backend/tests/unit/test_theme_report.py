@@ -15,6 +15,7 @@ GOLDEN = FIXTURES / "golden_events.jsonl"
 BOUNDARY = FIXTURES / "boundary_events.jsonl"
 MANIFEST = FIXTURES / "manifest.json"
 OTHER_THEME = "20000000-0000-4000-8000-000000000002"
+UNOPENED_THEME = "20000000-0000-4000-8000-000000000003"
 GOLDEN_EVENTS_SHA256 = "6cbfb1b6dbe90d55bf183409424e48e1376b80dc10c0053d7590e334d110d3a9"
 GOLDEN_COUNTS = {
     "entries": 6, "primary": 2, "scan": 1, "watchlist_add": 1, "stock_open": 1, "catalog_error": 1,
@@ -157,6 +158,32 @@ def test_stale_theme_context_and_non_members_do_not_convert():
     events = _replace(events, 5, reason="duplicate")
 
     assert _counts(_report(events))["primary"] == 1
+
+
+def test_actions_confirmed_after_another_theme_opens_keep_their_start_theme():
+    # Session 1 opens theme A, starts adding an A member, then opens theme B
+    # before the addition is confirmed. Session 2 enters on A's detail page,
+    # submits a scan, and opens B before the submission settles.
+    events = _replace(
+        _golden(), 4, event="theme_open", surface="overview", reason=None, theme_id=OTHER_THEME
+    )
+    session_2_entry = events[5]
+    events.append(_validated_copy(
+        session_2_entry,
+        event_id=_id(97),
+        event="theme_open",
+        surface="overview",
+        theme_id=OTHER_THEME,
+        occurred_at=_at("10:00:30"),
+    ))
+
+    report = _report(events)
+    unopened = _report(_replace(events, 5, theme_id=UNOPENED_THEME))
+
+    assert _counts(report) == {**GOLDEN_COUNTS, "stock_open": 0}
+    assert report["secondary"]["confirmed_additions_per_entry"]["numerator"] == 1
+    assert _counts(unopened)["watchlist_add"] == 0
+    assert unopened["secondary"]["confirmed_additions_per_entry"]["numerator"] == 0
 
 
 def test_equal_timestamps_order_entry_then_theme_open_then_action():

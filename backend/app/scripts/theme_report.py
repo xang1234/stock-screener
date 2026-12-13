@@ -12,9 +12,10 @@ inputs exit 2. A valid run below ``min_entries`` reports status
 
 Attribution follows the roadmap's product measurement contract: a session
 starts at its first ``entry``, ends after 30 idle minutes or 4 hours, and
-converts once if, after explicit theme selection, it holds a member stock
-open, a confirmed new member watchlist add, or a member-only scan that both
-completed and was viewed inside the session.
+converts once if it holds a member stock open, a confirmed new member
+watchlist add, or a member-only scan that both completed and was viewed
+inside the session. Each action carries the theme selected when it started,
+and counts when the session explicitly opened that theme before it.
 """
 
 from __future__ import annotations
@@ -136,19 +137,20 @@ def _evaluate_session(events: list[StoredEvent]) -> SessionResult | None:
         in_session.append(event)
         last = event.occurred_at
 
-    selected = entry.theme_id if entry.surface == "detail" else None
-    result.theme_opens = int(selected is not None)  # direct detail entry opens its theme
+    # A direct detail entry opens its theme.
+    opened = {entry.theme_id} if entry.surface == "detail" and entry.theme_id else set()
+    result.theme_opens = len(opened)
     submissions: dict[UUID, datetime] = {}
     completed: dict[UUID, datetime] = {}
     viewed: dict[UUID, datetime] = {}
 
     def qualifies(event: StoredEvent) -> bool:
-        return selected is not None and event.reason == "member" and event.theme_id == selected
+        return event.reason == "member" and event.theme_id in opened
 
     for event in in_session:
         kind = event.event
         if kind == "theme_open" and event.theme_id is not None:
-            selected = event.theme_id
+            opened.add(event.theme_id)
             result.theme_opens += 1
         elif kind == "evidence_open":
             result.evidence_opens += 1
