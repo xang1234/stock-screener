@@ -5,9 +5,13 @@ from __future__ import annotations
 from datetime import date, datetime, time, timedelta, timezone
 from uuid import uuid4
 
+import httpx
 import pytest
+from fastapi import FastAPI
 from sqlalchemy import event
 
+from app.api.v1 import economic_themes
+from app.database import get_db
 from app.infra.db.models.feature_store import FeatureRun, StockFeatureDaily
 from app.models.scan_result import Scan, ScanResult
 from app.models.stock_universe import StockUniverse
@@ -439,3 +443,82 @@ def test_query_count_does_not_grow_with_company_count(db_session, scaffold, sour
     assert (small_matched, large_matched) == (10, 100)
     assert small_count == large_count
 
+
+async def _get(db_session, path, params=None):
+    app = FastAPI()
+    app.include_router(economic_themes.router, prefix="/api/v1/economic-themes")
+
+    def session_override():
+        yield db_session
+
+    app.dependency_overrides[get_db] = session_override
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        return await client.get(path, params=params)
+
+
+@pytest.mark.asyncio
+async def test_endpoint_follows_a_merge_and_keeps_a_pinned_generation(
+    db_session, scaffold
+):
+    target = str(uuid4())
+    first = _publish(
+        db_session,
+        scaffold,
+        [_theme(THEME, "AI Memory", MEMBERS), _theme(target, "Chips", [_member(9, "INTC")])],
+        published_at=NOW - timedelta(days=2),
+    )
+    _publish(
+        db_session,
+        scaffold,
+        [_theme(target, "Chips", [_member(9, "INTC")])],
+        published_at=NOW - timedelta(days=1),
+        redirects=[(THEME, target)],
+    )
+    _scan(db_session, rows=[("INTC", _row()), ("MU", _row())])
+    path = f"/api/v1/economic-themes/{THEME}/companies"
+
+    current = await _get(db_session, path, {"market": "us"})
+    pinned = await _get(db_session, path, {"market": "US", "generation_id": str(first)})
+
+    assert current.status_code == pinned.status_code == 200
+    assert current.json()["requested_economic_theme_id"] == THEME
+    assert current.json()["economic_theme_id"] == target
+    assert current.json()["market"] == "US"
+    assert [row["canonical_symbol"] for row in current.json()["companies"]] == ["INTC"]
+    assert pinned.json()["generation_id"] == str(first)
+    assert pinned.json()["economic_theme_id"] == THEME
+    assert [row["canonical_symbol"] for row in pinned.json()["companies"]] == [
+        "MU",
+        "NVDA",
+        "AMD",
+    ]
+    assert pinned.json()["companies_contract_version"] == "economic-theme-companies-v1"
+
+
+@pytest.mark.asyncio
+async def test_endpoint_reports_each_refusal_with_a_code(db_session, published):
+    hk_scan = _scan(db_session, "HK")
+    path = f"/api/v1/economic-themes/{THEME}/companies"
+
+    cases = [
+        ({"market": "XX"}, 422, "unsupported_market"),
+        ({"market": "US", "generation_id": str(uuid4())}, 404, "generation_not_found"),
+        ({"market": "US", "scan_id": "missing"}, 404, "scan_not_found"),
+        ({"market": "US", "scan_id": hk_scan.scan_id}, 422, "scan_market_mismatch"),
+    ]
+    for params, status, code in cases:
+        response = await _get(db_session, path, params)
+        assert (response.status_code, response.json()["detail"]) == (
+            status,
+            {"code": code},
+        )
+    unknown = await _get(
+        db_session, f"/api/v1/economic-themes/{uuid4()}/companies", {"market": "US"}
+    )
+    assert (unknown.status_code, unknown.json()["detail"]) == (
+        404,
+        {"code": "economic_theme_not_found"},
+    )
+    assert (await _get(db_session, path)).status_code == 422
