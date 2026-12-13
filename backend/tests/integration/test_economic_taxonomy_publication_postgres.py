@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from threading import Event
 from uuid import UUID, uuid4
 
@@ -42,7 +42,9 @@ from app.services.economic_taxonomy_publication import (
 from app.services.economic_taxonomy_gc import prune_economic_storage
 from app.services.economic_taxonomy_processor import SYSTEM_ACTOR
 from app.services.economic_taxonomy_runtime import EconomicTaxonomyRuntimeService
-from sqlalchemy import delete, select, text, update
+from app.models.theme_history import EconomicThemeHistoryGeneration
+from app.services.theme_history import capture_generation
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import DBAPIError
 
 pytestmark = pytest.mark.skipif(
@@ -403,6 +405,37 @@ def test_precommit_crash_and_unhealthy_rollback_leave_coherent_states(seeded):
             .where(ServingGenerationEvent.event_type == "abandoned")
         ).all()
         assert abandoned_events == []
+
+
+def test_publication_time_is_taken_at_commit_not_transaction_start(seeded):
+    _taxonomy_id, capability_id = seeded
+    coordinator = _coordinator()
+    _cutoff, prepared = _prepare(coordinator, capability_id)
+    pause = timedelta(seconds=1)
+    began = {}
+
+    def slow_switch(session, _authority):
+        began["at"] = session.scalar(select(func.now()))
+        session.execute(
+            text("SELECT pg_sleep(:seconds)"), {"seconds": pause.total_seconds()}
+        )
+
+    coordinator.publish_generation(
+        prepared.id, principal=ADMIN, before_switch=slow_switch
+    )
+    capture = capture_generation(SessionLocal, prepared.id, source="test")
+
+    with SessionLocal() as session:
+        published_at = session.scalar(
+            select(ServingGenerationEvent.created_at).where(
+                ServingGenerationEvent.serving_generation_id == prepared.id,
+                ServingGenerationEvent.event_type == "published",
+            )
+        )
+        history = session.get(EconomicThemeHistoryGeneration, prepared.id)
+    assert published_at >= began["at"] + pause
+    assert capture["status"] == "captured"
+    assert history.published_at == published_at
 
 
 def test_abandoned_candidate_projection_is_never_claimed(seeded):
