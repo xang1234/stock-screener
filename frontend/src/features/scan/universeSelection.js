@@ -31,7 +31,9 @@ const MAX_LINK_LENGTH = 1800;
 export function scanSymbolsPath(market, symbols) {
   const inline = `/scan?${new URLSearchParams({ market, symbols: symbols.join(',') })}`;
   if (inline.length <= MAX_LINK_LENGTH) return inline;
-  const ref = globalThis.crypto.randomUUID();
+  // randomUUID needs a secure context; a plain-HTTP LAN host has only getRandomValues.
+  const ref = globalThis.crypto.randomUUID?.()
+    ?? Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
   globalThis.sessionStorage.setItem(
     HANDOFF_KEY,
     JSON.stringify({ ref, market, symbols, expiresAt: Date.now() + HANDOFF_TTL_MS }),

@@ -240,7 +240,10 @@ describe('scan symbol handoff', () => {
   const searchOf = (path) => new URL(path, 'http://app.test').search;
 
   beforeEach(() => sessionStorage.clear());
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
 
   it('puts a short list in the link and leaves storage alone', () => {
     const path = scanSymbolsPath('HK', ['0700.HK', '9988.HK']);
@@ -252,6 +255,16 @@ describe('scan symbol handoff', () => {
 
   it('hands 2,000 symbols over through a same-tab reference scoped to the market', () => {
     const symbols = hkSymbols(2000);
+    const path = scanSymbolsPath('HK', symbols);
+
+    expect(path).toMatch(/^\/scan\?market=HK&symbols_ref=[\w-]+$/);
+    expect(readScanSymbols(searchOf(path))).toEqual({ symbols, failure: null });
+  });
+
+  it('hands a long list over on a plain-HTTP host, where crypto has no randomUUID', () => {
+    const webCrypto = globalThis.crypto;
+    vi.stubGlobal('crypto', { getRandomValues: (bytes) => webCrypto.getRandomValues(bytes), randomUUID: undefined });
+    const symbols = hkSymbols(400);
     const path = scanSymbolsPath('HK', symbols);
 
     expect(path).toMatch(/^\/scan\?market=HK&symbols_ref=[\w-]+$/);
