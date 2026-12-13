@@ -14,11 +14,15 @@ from app.api.v1 import economic_themes
 from app.database import SessionLocal, engine
 from app.services.theme_history import capture_generation, gap_manifest, read_history
 from tests.unit.test_economic_theme_history import (
+    DUPLICATE,
     MEMORY,
     T0,
     _publish,
     _scaffold,
     _theme,
+    _walk,
+    assert_pages_join_to_one_read,
+    rich_history,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -136,3 +140,14 @@ def test_capture_committing_mid_manifest_is_not_a_parent_gap(middle_uncaptured):
         (str(middle), "capture_pending")
     ]
     assert manifest["parent_gaps"] == []
+
+
+def test_pages_join_to_the_unpaged_read():
+    with SessionLocal() as db:
+        window, *_ = rich_history(db, _scaffold(db))
+    with SessionLocal() as db:
+        whole = read_history(db, UUID(DUPLICATE), **window)
+        pages = _walk(db, UUID(DUPLICATE), **window, limit=2)
+
+    assert len(pages) == 3
+    assert_pages_join_to_one_read(pages, whole)
