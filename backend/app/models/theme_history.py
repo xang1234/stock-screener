@@ -74,3 +74,22 @@ class EconomicThemeHistoryObservation(Base):
     __table_args__ = (
         Index("ix_economic_theme_history_observations_theme", "economic_theme_id"),
     )
+
+
+class EconomicThemeHistoryGap(Base):
+    """A publication history could not capture, recorded before GC prunes it.
+
+    Its serving event is what readers otherwise find the gap from. A capture
+    that succeeds later wins: readers skip a gap whose generation is captured.
+    """
+
+    __tablename__ = "economic_theme_history_gaps"
+
+    generation_id = Column(Uuid(as_uuid=True), primary_key=True)
+    published_at = Column(DateTime(timezone=True), nullable=False)
+    reason = Column(String(120), nullable=False)
+    recorded_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        Index("ix_economic_theme_history_gaps_published_at", "published_at"),
+    )
