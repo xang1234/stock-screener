@@ -4,15 +4,8 @@ import {
   Alert,
   Box,
   Button,
-  Card,
-  CardActionArea,
-  CardContent,
-  Chip,
   CircularProgress,
   Container,
-  Grid,
-  Stack,
-  Typography,
 } from '@mui/material';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import {
@@ -31,10 +24,10 @@ import {
 } from '../../../api/themes';
 import {
   getEconomicTaxonomyReview,
-  getEconomicThemes,
+  getEconomicThemeResearch,
+  getEconomicThemeResearchDetail,
 } from '../../../api/economicThemes';
 import EconomicTaxonomyReview from '../../../components/Themes/EconomicTaxonomyReview';
-import ManageSourcesModal from '../../../components/Themes/ManageSourcesModal';
 import ThemeSourcesModal from '../../../components/Themes/ThemeSourcesModal';
 import ThemeReviewDialog from '../../../components/Themes/ThemeReviewDialog';
 import ThemeSettingsDialog from '../../../components/Themes/ThemeSettingsDialog';
@@ -46,6 +39,8 @@ import { useRuntime } from '../../../contexts/RuntimeContext';
 import { DEFAULT_SOURCE_TYPES } from '../constants';
 import ThemeDetailModal from '../components/ThemeDetailModal';
 import EconomicThemeDetailModal from '../components/EconomicThemeDetailModal';
+import EconomicManageDrawer from '../catalog/EconomicManageDrawer';
+import EconomicThemesOverview from '../catalog/EconomicThemesOverview';
 import ThemeInsightsCards from '../components/ThemeInsightsCards';
 import ThemesFiltersPanel from '../components/ThemesFiltersPanel';
 import ThemesPageHeader from '../components/ThemesPageHeader';
@@ -61,21 +56,13 @@ import { useMarket } from '../../../contexts/MarketContext';
 
 const PAGE_SIZE = 50;
 const VALID_THEME_VIEWS = new Set(['grouped', 'flat']);
-const ECONOMIC_METRICS = [
-  ['technical_attention', 'Technical Attention'],
-  ['fundamental_attention', 'Fundamental Attention'],
-  ['narrative_attention', 'Narrative Attention'],
-  ['emerging', 'Emerging'],
-  ['broad_confirmation', 'Broad Confirmation'],
-];
-
-const metricValue = (metric) => {
-  if (metric?.availability !== 'available') return 'Unavailable';
-  if (metric.percentile !== null && metric.percentile !== undefined) {
-    return `${Number(metric.percentile).toFixed(0)} pct`;
-  }
-  return metric.raw_value ?? 'Available';
-};
+// A generation's research detail never changes, so it is cached for good.
+const economicDetailOptions = (themeId, generationId) => ({
+  queryKey: ['economicThemeResearchDetail', themeId, generationId],
+  queryFn: () => getEconomicThemeResearchDetail(themeId, { generationId }),
+  staleTime: Infinity,
+  retry: false,
+});
 
 function ThemesPage() {
   const [selectedTab, setSelectedTab] = useState('all');
@@ -88,7 +75,6 @@ function ThemesPage() {
   const [reviewDialogTab, setReviewDialogTab] = useState(0);
   const [settingsDialogOpen, setSettingsDialogOpen] = useState(false);
   const [settingsDialogTab, setSettingsDialogTab] = useState(0);
-  const [sourcesManagerOpen, setSourcesManagerOpen] = useState(false);
   const [articleBrowserOpen, setArticleBrowserOpen] = useState(false);
   const [modelSettingsOpen, setModelSettingsOpen] = useState(false);
   const [selectedPipeline, setSelectedPipeline] = useState('technical');
@@ -100,7 +86,11 @@ function ThemesPage() {
   const [categoryFilter, setCategoryFilter] = useState(null);
   const [bootstrapSettledVariants, setBootstrapSettledVariants] = useState({});
   const [dismissingAlertId, setDismissingAlertId] = useState(null);
-  const [selectedEconomicThemeId, setSelectedEconomicThemeId] = useState(null);
+  // The last opened theme stays highlighted after its detail closes.
+  const [selectedEconomicTheme, setSelectedEconomicTheme] = useState(null);
+  const [economicDetailOpen, setEconomicDetailOpen] = useState(false);
+  const [manageOpen, setManageOpen] = useState(false);
+  const economicOpenSeqRef = useRef(0);
 
   const { runtimeReady, features = {} } = useRuntime();
   const { selectedMarket } = useMarket();
@@ -110,8 +100,8 @@ function ThemesPage() {
   const pipelineRefetchInterval = isPipelineRunning ? 60_000 : false;
 
   const economicCatalogQuery = useQuery({
-    queryKey: ['economicThemes', 'current'],
-    queryFn: () => getEconomicThemes(),
+    queryKey: ['economicThemeResearch', 'current'],
+    queryFn: () => getEconomicThemeResearch(),
     enabled: runtimeReady,
     retry: false,
     // Beat publishes economic generations on its own clock and retires old
@@ -120,9 +110,6 @@ function ThemesPage() {
     staleTime: 60_000,
   });
   const economicCatalog = economicCatalogQuery.data;
-  const selectedEconomicTheme = (economicCatalog?.themes || []).find(
-    (theme) => theme.economic_theme_id === selectedEconomicThemeId,
-  ) || null;
   const economicMode = economicCatalog?.generation?.authority_mode === 'economic';
   // A failed load keeps the authority this tab last saw.
   useThemeMeasurement(economicCatalog ? economicMode : undefined);
@@ -148,22 +135,41 @@ function ThemesPage() {
       ? recordThemeEvent('catalog_ready', 'overview', { generationId, eligibleCount: themeCount })
       : recordThemeEvent('catalog_error', 'overview');
   }, [catalogSettled, economicMode, generationId, pageVisible, themeCount]);
-  const openEconomicTheme = (theme) => {
+  const openEconomicTheme = (row) => {
     // A click after the session lapsed starts a new one.
     recordThemeEvent('entry', 'overview');
-    recordThemeEvent('theme_open', 'overview', {
-      themeId: theme.economic_theme_id,
-      generationId,
-    });
-    selectTheme(theme, generationId);
-    setSelectedEconomicThemeId(theme.economic_theme_id);
+    recordThemeEvent('theme_open', 'overview', { themeId: row.id, generationId });
+    setSelectedEconomicTheme(row);
+    setEconomicDetailOpen(true);
+    // The list carries no members, so the selection pins them from the
+    // detail at the clicked generation, unless another click came first.
+    const seq = ++economicOpenSeqRef.current;
+    queryClient.fetchQuery(economicDetailOptions(row.id, generationId)).then(
+      (detail) => {
+        if (seq !== economicOpenSeqRef.current) return;
+        selectTheme(
+          { economic_theme_id: row.id, constituents: detail.theme.exposures ?? [] },
+          generationId,
+        );
+      },
+      () => {}, // the dialog shows the failure and offers a retry
+    );
   };
+  // Follows the catalog to a new generation; the previous one shows until it loads.
+  const economicDetail = useQuery({
+    ...economicDetailOptions(selectedEconomicTheme?.id, generationId),
+    enabled: economicDetailOpen && Boolean(generationId),
+    placeholderData: (previous) => (
+      previous?.requested_economic_theme_id === selectedEconomicTheme?.id ? previous : undefined
+    ),
+  });
   const economicReviewQuery = useQuery({
     queryKey: ['economicTaxonomyReview', economicCatalog?.generation_id],
     queryFn: () => getEconomicTaxonomyReview({
       generationId: economicCatalog.generation_id,
     }),
-    enabled: runtimeReady && Boolean(economicCatalog?.generation_id),
+    // The economic view shows the review only under Manage.
+    enabled: runtimeReady && Boolean(economicCatalog?.generation_id) && (!economicMode || manageOpen),
     retry: false,
     staleTime: 60_000,
   });
@@ -485,84 +491,29 @@ function ThemesPage() {
   if (economicMode) {
     return (
       <Container maxWidth="xl" sx={{ mt: 4, mb: 4 }}>
-        <Stack
-          direction={{ xs: 'column', md: 'row' }}
-          justifyContent="space-between"
-          alignItems={{ xs: 'flex-start', md: 'center' }}
-          spacing={2}
-          sx={{ mb: 3 }}
-        >
-          <Box>
-            <Typography variant="h4">Economic Themes</Typography>
-            <Typography color="text.secondary">
-              Global taxonomy · generation {economicCatalog.generation_id}
-            </Typography>
-          </Box>
-          <Stack direction="row" spacing={1}>
-            {/* Ingested sources still feed economic evidence (#471). */}
-            <Button variant="outlined" onClick={() => setSourcesManagerOpen(true)}>
-              Content sources
-            </Button>
-            <Button
-              variant="outlined"
-              onClick={() => economicReviewQuery.refetch()}
-              disabled={economicReviewQuery.isFetching}
-            >
-              Refresh taxonomy review
-            </Button>
-          </Stack>
-        </Stack>
-
-        <Grid container spacing={2}>
-          {(economicCatalog.themes || []).map((theme) => (
-            <Grid item xs={12} md={6} lg={4} key={theme.economic_theme_id}>
-              <Card variant="outlined" sx={{ height: '100%' }}>
-                <CardActionArea
-                  sx={{ height: '100%', alignItems: 'stretch' }}
-                  onClick={() => openEconomicTheme(theme)}
-                >
-                  <CardContent>
-                    <Stack direction="row" justifyContent="space-between" gap={1}>
-                      <Typography variant="h6">{theme.display_name}</Typography>
-                      <Chip size="small" label={theme.lifecycle || 'unavailable'} />
-                    </Stack>
-                    <Typography color="text.secondary" sx={{ my: 1 }}>
-                      {theme.definition || 'Definition unavailable.'}
-                    </Typography>
-                    <Stack spacing={0.5}>
-                      {ECONOMIC_METRICS.map(([key, label]) => (
-                        <Stack direction="row" justifyContent="space-between" key={key}>
-                          <Typography variant="body2">{label}</Typography>
-                          <Typography variant="body2" fontWeight={700}>
-                            {metricValue(theme.metrics?.[key])}
-                          </Typography>
-                        </Stack>
-                      ))}
-                    </Stack>
-                  </CardContent>
-                </CardActionArea>
-              </Card>
-            </Grid>
-          ))}
-        </Grid>
-
-        <Box sx={{ mt: 4 }}>
-          <EconomicTaxonomyReview
-            review={economicReviewQuery.data}
-            onRefresh={() => economicReviewQuery.refetch()}
-            isRefreshing={economicReviewQuery.isFetching}
-          />
-        </Box>
-
-        <EconomicThemeDetailModal
-          open={Boolean(selectedEconomicTheme)}
-          theme={selectedEconomicTheme}
-          generationId={economicCatalog.generation_id}
-          onClose={() => setSelectedEconomicThemeId(null)}
+        <EconomicThemesOverview
+          catalog={economicCatalog}
+          refreshFailed={economicCatalogQuery.isError}
+          onRetry={() => economicCatalogQuery.refetch()}
+          selectedThemeId={selectedEconomicTheme?.id}
+          onOpenTheme={openEconomicTheme}
+          onManage={() => setManageOpen(true)}
         />
-        <ManageSourcesModal
-          open={sourcesManagerOpen}
-          onClose={() => setSourcesManagerOpen(false)}
+        <EconomicThemeDetailModal
+          open={economicDetailOpen}
+          title={selectedEconomicTheme?.name}
+          detail={economicDetail.data}
+          error={economicDetail.error}
+          onRetry={() => economicDetail.refetch()}
+          onClose={() => setEconomicDetailOpen(false)}
+        />
+        <EconomicManageDrawer
+          open={manageOpen}
+          onClose={() => setManageOpen(false)}
+          generationId={economicCatalog.generation_id}
+          review={economicReviewQuery.data}
+          onRefreshReview={() => economicReviewQuery.refetch()}
+          isRefreshingReview={economicReviewQuery.isFetching}
         />
       </Container>
     );
