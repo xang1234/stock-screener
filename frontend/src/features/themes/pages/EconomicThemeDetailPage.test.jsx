@@ -1,7 +1,8 @@
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import EconomicThemeDetailPage from './EconomicThemeDetailPage';
+import EconomicThemeChips from '../research/EconomicThemeChips';
 import { postThemeEvents } from '../../../api/telemetry';
 import { renderWithProviders } from '../../../test/renderWithProviders';
 
@@ -148,6 +149,11 @@ function LocationProbe() {
   return <output data-testid="location">{`${location.pathname}${location.search}`}</output>;
 }
 
+function HistoryBack() {
+  const navigate = useNavigate();
+  return <button type="button" onClick={() => navigate(-1)}>History back</button>;
+}
+
 function renderAt(entry) {
   return renderWithProviders(
     <MemoryRouter initialEntries={[entry]}>
@@ -158,12 +164,16 @@ function renderAt(entry) {
         <Route path="/stocks/:ticker" element={<p>Stock page</p>} />
       </Routes>
       <LocationProbe />
+      <HistoryBack />
     </MemoryRouter>,
   );
 }
 
 const location = () => screen.getByTestId('location').textContent;
 const sent = () => postThemeEvents.mock.calls.flatMap(([batch]) => batch);
+const opens = () => sent()
+  .filter(({ event }) => event === 'entry' || event === 'theme_open')
+  .map((event) => [event.event, event.surface, event.theme_id]);
 const selection = () => JSON.parse(sessionStorage.getItem('themeMeasurement.selection.v1'));
 
 describe('EconomicThemeDetailPage', () => {
@@ -351,11 +361,103 @@ describe('EconomicThemeDetailPage', () => {
     expect(location()).toBe(`/themes/${MEMORY}?generation=${GEN_1}&section=relationships`);
     fireEvent.click(screen.getByRole('link', { name: 'Semiconductors' }));
 
+    // The report counts actions on a theme only after the session opened it.
     await waitFor(() => expect(sent().map((event) => [event.event, event.theme_id, event.generation_id])).toEqual([
       ['entry', MEMORY, GEN_1],
       ['evidence_open', MEMORY, GEN_1],
       ['relationship_open', SEMIS, GEN_1],
+      ['theme_open', SEMIS, GEN_1],
     ]));
     await waitFor(() => expect(selection()).toMatchObject({ themeId: SEMIS, generationId: GEN_1 }));
+  });
+
+  it('records opening a theme from a Scan chip in a live session', async () => {
+    renderWithProviders(
+      <MemoryRouter initialEntries={[
+        '/scan',
+        { pathname: `/themes/${MEMORY}`, search: `?generation=${GEN_1}`, state: { from: '/scan', fromLabel: 'Scan' } },
+      ]}
+      >
+        <Routes>
+          <Route path="/themes/:themeId" element={<EconomicThemeDetailPage />} />
+          <Route
+            path="/scan"
+            element={(
+              <EconomicThemeChips
+                themes={[{ economic_theme_id: SEMIS, display_name: 'Semiconductors', exposure_kinds: ['constituent'] }]}
+                generationId={GEN_1}
+              />
+            )}
+          />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(selection()).toMatchObject({ themeId: MEMORY }));
+
+    fireEvent.click(screen.getByRole('link', { name: 'Back to Scan' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Semiconductors' }));
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Semiconductors' })).toBeInTheDocument();
+    await waitFor(() => expect(selection()).toMatchObject({ themeId: SEMIS, generationId: GEN_1 }));
+    await waitFor(() => expect(opens()).toEqual([
+      ['entry', 'detail', MEMORY],
+      ['theme_open', 'detail', SEMIS],
+    ]));
+  });
+
+  it('drops the selection while the next theme fails, and selects the theme again on the way back', async () => {
+    economicApi.getEconomicThemeResearchDetail.mockImplementation(async (id, { generationId }) => {
+      if (id === SEMIS) throw Object.assign(new Error('down'), { response: { status: 503 } });
+      return detailOf(generationId, memoryTheme());
+    });
+    renderAt(`/themes/${MEMORY}?generation=${GEN_1}&section=relationships`);
+    await waitFor(() => expect(selection()).toMatchObject({ themeId: MEMORY }));
+
+    fireEvent.click(screen.getByRole('link', { name: 'Semiconductors' }));
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(selection()).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'History back' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'AI Memory' })).toBeInTheDocument();
+    await waitFor(() => expect(selection()).toMatchObject({
+      themeId: MEMORY, generationId: GEN_1, members: ['0700.HK', 'MU'],
+    }));
+  });
+
+  it('selects and records a theme that loads on retry after it failed', async () => {
+    let semisDown = true;
+    economicApi.getEconomicThemeResearchDetail.mockImplementation(async (id, { generationId }) => {
+      if (id === SEMIS && semisDown) {
+        semisDown = false;
+        throw new Error('Network Error');
+      }
+      return detailOf(generationId, id === SEMIS ? semisTheme() : memoryTheme());
+    });
+    renderAt(`/themes/${MEMORY}?generation=${GEN_1}&section=relationships`);
+    await waitFor(() => expect(selection()).toMatchObject({ themeId: MEMORY }));
+
+    fireEvent.click(screen.getByRole('link', { name: 'Semiconductors' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    expect(selection()).toBeNull();
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Semiconductors' })).toBeInTheDocument();
+    await waitFor(() => expect(selection()).toMatchObject({ themeId: SEMIS, generationId: GEN_1, members: [] }));
+    await waitFor(() => expect(opens()).toEqual([
+      ['entry', 'detail', MEMORY],
+      ['theme_open', 'detail', SEMIS],
+    ]));
+  });
+
+  it('says a link was merged only on the theme it resolved to', async () => {
+    economicApi.getEconomicThemeResearchDetail.mockImplementation(async (id, { generationId }) => (
+      id === SEMIS ? detailOf(generationId, semisTheme()) : detailOf(generationId, memoryTheme(), id)
+    ));
+    renderAt(`/themes/${MERGED}?generation=${GEN_1}&section=relationships`);
+    expect(await screen.findByText(/merged into this one/)).toBeInTheDocument();
+    await waitFor(() => expect(location()).toBe(`/themes/${MEMORY}?generation=${GEN_1}&section=relationships`));
+
+    fireEvent.click(screen.getByRole('link', { name: 'Semiconductors' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Semiconductors' })).toBeInTheDocument();
+    expect(screen.queryByText(/merged into this one/)).not.toBeInTheDocument();
   });
 });

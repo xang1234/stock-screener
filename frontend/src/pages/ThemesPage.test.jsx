@@ -594,6 +594,27 @@ describe('ThemesPage measurement', () => {
     vi.useRealTimers();
   });
 
+  it('also records the canonical theme when the opened one was merged into it', async () => {
+    const COPPER = '20000000-0000-4000-8000-000000000002';
+    economicApi.getEconomicThemeResearch.mockResolvedValue(catalog(GEN_1, ['MU']));
+    economicApi.getEconomicThemeResearchDetail.mockResolvedValue({
+      ...researchDetail(GEN_1, researchTheme({ id: COPPER, name: 'Copper Supply' }), { symbols: ['FCX'] }),
+      requested_economic_theme_id: MEMORY,
+    });
+
+    renderPage();
+    fireEvent.click(await screen.findByText('AI Memory'));
+    expect(await screen.findByText(/merged into this one/)).toBeInTheDocument();
+
+    await waitFor(() => expect(selection()).toMatchObject({ themeId: COPPER, generationId: GEN_1, members: ['FCX'] }));
+    await waitFor(() => expect(sent().map(({ event, surface, theme_id: themeId }) => [event, surface, themeId])).toEqual([
+      ['entry', 'overview', undefined],
+      ['catalog_ready', 'overview', undefined],
+      ['theme_open', 'overview', MEMORY],
+      ['theme_open', 'detail', COPPER],
+    ]));
+  });
+
   it('enters a hidden page only once it becomes visible', async () => {
     visibility = 'hidden';
     economicApi.getEconomicThemeResearch.mockResolvedValue(catalog(GEN_1, ['MU']));
@@ -722,6 +743,8 @@ describe('ThemesPage measurement', () => {
     await waitFor(() => expect(selection()).toMatchObject({
       themeId: MEMORY, generationId: GEN_1, members: ['MU', '0700.HK'],
     }));
+    // The overview already recorded this open.
+    expect(sentNames()).toEqual(['entry', 'catalog_ready', 'theme_open']);
   });
 
   it('replaces the previous theme selection immediately when a newly opened theme detail fails', async () => {
