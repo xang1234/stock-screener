@@ -156,7 +156,7 @@ def seed_ranked_generation(db, theme_count, *, label="ranked"):
     return {"themes": themes, "generation": generation, "bundle": bundle}
 
 
-async def _get(db_session, path, *, params=None):
+async def _request(db_session, method, path, **kwargs):
     app = FastAPI()
     app.include_router(economic_themes.router, prefix="/api/v1/economic-themes")
 
@@ -167,7 +167,17 @@ async def _get(db_session, path, *, params=None):
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
-        return await client.get(path, params=params)
+        return await client.request(method, path, **kwargs)
+
+
+async def _get(db_session, path, *, params=None):
+    return await _request(db_session, "GET", path, params=params)
+
+
+async def _lookup(db_session, body):
+    return await _request(
+        db_session, "POST", "/api/v1/economic-themes/exposures", json=body
+    )
 
 
 @pytest.mark.asyncio
@@ -520,3 +530,60 @@ def test_research_list_query_count_does_not_grow_with_themes(db_session):
 
     assert (small_themes, large_themes) == (10, 100)
     assert small_count == large_count
+
+
+@pytest.mark.asyncio
+async def test_exposure_lookup_reads_the_serving_generation(db_session):
+    seeded = seed_generation(db_session)
+
+    response = await _lookup(db_session, {"symbols": ["MU", " 0700.HK "]})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["generation_id"] == str(seeded["generation"].id)
+    assert payload["authority_mode"] == "economic"
+    assert payload["published_at"].endswith("+00:00")
+    # The fixture publishes no constituents: every symbol is looked up, none match.
+    assert payload["exposures_by_symbol"] == {"MU": [], "0700.HK": []}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"symbols": []},
+        {"symbols": [f"S{index}" for index in range(201)]},
+        {"symbols": ["MU", "  "]},
+        {"symbols": ["MU"], "generation_id": "not-a-uuid"},
+    ],
+)
+async def test_exposure_lookup_rejects_unbounded_or_blank_symbols(db_session, body):
+    seed_generation(db_session)
+
+    assert (await _lookup(db_session, body)).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_exposure_lookup_is_empty_without_economic_authority(db_session):
+    seed_generation(db_session)
+    authority = db_session.get(TaxonomyAuthority, 1)
+    authority.mode = "dual"
+    db_session.commit()
+
+    payload = (await _lookup(db_session, {"symbols": ["MU"]})).json()
+
+    assert payload["authority_mode"] == "dual"
+    assert payload["generation_id"] is None
+    assert payload["exposures_by_symbol"] == {}
+
+
+@pytest.mark.asyncio
+async def test_exposure_lookup_never_substitutes_a_missing_generation(db_session):
+    seed_generation(db_session)
+
+    response = await _lookup(
+        db_session, {"symbols": ["MU"], "generation_id": str(uuid4())}
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == {"code": "generation_not_found"}

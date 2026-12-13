@@ -82,6 +82,25 @@ def read_theme_research(db: Session, generation_id: UUID | None = None) -> Theme
     return ThemeResearch(catalog, population)
 
 
+def read_theme_exposures(
+    db: Session, symbols: list[str], generation_id: UUID | None = None
+) -> dict:
+    """Live themes per symbol. Only economic authority answers a current read,
+    so a legacy deployment never reads its preview catalog for scan rows."""
+
+    if generation_id is None:
+        mode = EconomicThemeReader(db).select_authority().mode
+        if mode != "economic":
+            return {
+                "research_contract_version": RESEARCH_CONTRACT_VERSION,
+                "generation_id": None,
+                "published_at": None,
+                "authority_mode": mode,
+                "exposures_by_symbol": {},
+            }
+    return read_theme_research(db, generation_id).exposures_by_symbol(symbols)
+
+
 class ThemeResearch:
     def __init__(self, catalog: dict, population) -> None:
         self.catalog = catalog
@@ -132,6 +151,68 @@ class ThemeResearch:
                     if isinstance(developments := theme.get("developments"), list)
                     else None
                 ),
+            },
+        }
+
+    def exposures_by_symbol(self, symbols: list[str]) -> dict:
+        """Each requested symbol's themes, one entry however many claims name it.
+
+        Symbols match the published spelling case-insensitively (``0700.HK``
+        keeps its leading zero) and come back as sent. Themes order by Broad
+        Confirmation rank, unranked last, then name.
+        """
+
+        wanted = {symbol.casefold() for symbol in symbols}
+        claims: dict[str, dict[str, list[dict]]] = {}
+        for theme in self.catalog["themes"]:
+            for row in theme.get("constituents") or []:
+                key = str(row.get("canonical_symbol") or "").casefold()
+                if key in wanted:
+                    claims.setdefault(key, {}).setdefault(
+                        theme["economic_theme_id"], []
+                    ).append(row)
+        positions = self.cohorts["broad_confirmation"].get("positions", {})
+
+        def entry(theme_id: str, rows: list[dict]) -> dict:
+            theme = self.themes[theme_id]
+            return {
+                "economic_theme_id": theme_id,
+                "display_name": theme.get("display_name"),
+                "lifecycle": theme.get("lifecycle"),
+                "exposure_kinds": sorted(
+                    {row["exposure_kind"] for row in rows if row.get("exposure_kind")}
+                ),
+                "max_strength": max(
+                    (
+                        row["exposure_strength"]
+                        for row in rows
+                        if row.get("exposure_strength") is not None
+                    ),
+                    default=None,
+                ),
+            }
+
+        def order(row: dict) -> tuple:
+            position = positions.get(row["economic_theme_id"])
+            return (
+                position is None,
+                position.rank if position else 0,
+                str(row["display_name"] or "").casefold(),
+                row["economic_theme_id"],
+            )
+
+        found = {
+            key: sorted((entry(*item) for item in themes.items()), key=order)
+            for key, themes in claims.items()
+        }
+        generation = self.catalog["generation"]
+        return {
+            "research_contract_version": RESEARCH_CONTRACT_VERSION,
+            "generation_id": self.catalog["generation_id"],
+            "published_at": _utc(generation.get("published_at")),
+            "authority_mode": generation.get("authority_mode"),
+            "exposures_by_symbol": {
+                symbol: found.get(symbol.casefold(), []) for symbol in symbols
             },
         }
 

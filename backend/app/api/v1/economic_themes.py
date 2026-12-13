@@ -5,6 +5,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -23,7 +24,7 @@ from app.services.theme_history import (
     ThemeHistoryWindowTooLarge,
     read_history,
 )
-from app.services.theme_research import read_theme_research
+from app.services.theme_research import read_theme_exposures, read_theme_research
 from app.utils.datetime_utils import as_aware_utc
 
 router = APIRouter()
@@ -55,6 +56,29 @@ def list_economic_themes(
         if research:
             return read_theme_research(db, generation_id).list_view()
         return EconomicThemeReader(db).read_catalog(generation_id)
+    except EconomicThemeReadError as exc:
+        raise _read_error(exc) from exc
+
+
+Symbol = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32)
+]
+
+
+class ExposureLookup(BaseModel):
+    # One Scan page holds at most 100 rows.
+    symbols: list[Symbol] = Field(min_length=1, max_length=200)
+    generation_id: UUID | None = None
+
+
+# Declared before /{economic_theme_id} so "exposures" is never read as an ID.
+@router.post("/exposures")
+def lookup_economic_theme_exposures(
+    body: ExposureLookup,
+    db: Annotated[Session, Depends(get_db)],
+):
+    try:
+        return read_theme_exposures(db, body.symbols, body.generation_id)
     except EconomicThemeReadError as exc:
         raise _read_error(exc) from exc
 

@@ -726,3 +726,68 @@ def test_source_family_counts_by_channel_come_from_metric_components():
         "fundamental": {"count": None, "window_days": None, "reason": "not_published"},
         "narrative": {"count": 2, "window_days": 14, "reason": None},
     }
+
+
+def test_exposures_by_symbol_list_each_live_theme_once_by_rank():
+    memory, grid, unranked = _id(), _id(), _id()
+
+    def claim(exposure_id, symbol, kind, strength):
+        return {
+            "exposure_id": exposure_id,
+            "security_id": symbol,
+            "canonical_symbol": symbol,
+            "market": "HK" if symbol.endswith(".HK") else "US",
+            "exposure_kind": kind,
+            "exposure_strength": strength,
+            "payload": {},
+        }
+
+    catalog, population = _catalog(
+        [
+            _theme(
+                memory,
+                "AI Memory",
+                constituents=[
+                    claim("e1", "0700.HK", "supplier", 0.2),
+                    claim("e2", "0700.HK", "customer", None),
+                    claim("e3", "0700.HK", "supplier", 0.1),
+                    claim("e4", "MU", "constituent", 0.9),
+                ],
+            ),
+            _theme(grid, "Grid", constituents=[claim("e5", "0700.HK", "supplier", 0.0)]),
+            # Sorts before "AI Memory" by name, so only rank puts it last.
+            _theme(unranked, "Aardvark", constituents=[claim("e6", "MU", "customer", None)]),
+            _theme(_id(), "Empty"),
+        ],
+        raws={"broad_confirmation": {grid: 5.0, memory: 1.0}},
+    )
+
+    lookup = ThemeResearch(catalog, population).exposures_by_symbol(
+        ["0700.hk", "MU", "700.HK", "AAPL"]
+    )
+
+    def entry(theme_id, name, kinds, strength):
+        return {
+            "economic_theme_id": theme_id,
+            "display_name": name,
+            "lifecycle": "established",
+            "exposure_kinds": kinds,
+            "max_strength": strength,
+        }
+
+    assert lookup["exposures_by_symbol"] == {
+        "0700.hk": [
+            entry(grid, "Grid", ["supplier"], 0.0),
+            entry(memory, "AI Memory", ["customer", "supplier"], 0.2),
+        ],
+        "MU": [
+            entry(memory, "AI Memory", ["constituent"], 0.9),
+            entry(unranked, "Aardvark", ["customer"], None),
+        ],
+        # The published spelling keeps its leading zero.
+        "700.HK": [],
+        "AAPL": [],
+    }
+    assert lookup["generation_id"] == catalog["generation_id"]
+    assert lookup["authority_mode"] == "economic"
+    assert lookup["published_at"] == "2026-12-01T14:30:00+00:00"
