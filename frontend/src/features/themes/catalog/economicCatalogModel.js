@@ -101,7 +101,7 @@ export function parseCatalogQuery(searchParams) {
     market: text('market'),
     lens,
     sort,
-    dir: ['asc', 'desc'].includes(text('dir')) ? text('dir') : TABLE_SORTS[sort].dir,
+    dir: lens === 'all' && ['asc', 'desc'].includes(text('dir')) ? text('dir') : TABLE_SORTS[sort].dir,
     page: Number.isInteger(page) && page > 0 ? page : 1,
   };
 }

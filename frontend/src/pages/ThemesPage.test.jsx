@@ -23,6 +23,15 @@ vi.mock('../contexts/RuntimeContext', () => ({
   useRuntime: () => runtimeState,
 }));
 
+const marketState = {
+  selectableMarkets: ['US', 'HK'],
+  selectedMarket: 'US',
+};
+
+vi.mock('../contexts/MarketContext', () => ({
+  useMarket: () => marketState,
+}));
+
 const pipelineState = {
   isPipelineRunning: false,
   lastFinishedAt: 0,
@@ -371,7 +380,7 @@ describe('ThemesPage', () => {
     expect(within(gap).queryByText(/no change|place/)).not.toBeInTheDocument();
     expect(screen.getByText(/ranks are global across markets; price checks are US$/)).toBeInTheDocument();
     expect(screen.getByText('Beating SPY · 21d').parentElement).toHaveTextContent('1 of 2');
-    expect(screen.getByText('Beating SPY · 21d').parentElement).toHaveTextContent('1 of 3 over 5d');
+    expect(screen.getByText('Beating SPY · 21d').parentElement).toHaveTextContent('1 of 2 over 5d');
     expect(screen.getByText('Rank moves · 7d').parentElement).toHaveTextContent('1▲ 0▼');
     expect(screen.queryByText('Top theme')).not.toBeInTheDocument();
     expect(screen.getByText('Biggest moves · 7d').parentElement).toHaveTextContent('Inference▲3');
@@ -524,6 +533,84 @@ describe('ThemesPage', () => {
     expect(screen.queryByText(/Could not check for a newer publication/)).not.toBeInTheDocument();
     unmount();
     vi.useRealTimers();
+  });
+
+  it('keeps economic authority and offers retry when switching market filter fails', async () => {
+    const usAndHk = researchTheme({
+      exposure: {
+        exposure_count: 2,
+        security_count: 2,
+        unresolved_exposure_count: 0,
+        markets: ['US', 'HK'],
+        security_count_by_market: { US: 1, HK: 1 },
+        exposure_kind_counts: { constituent: 2 },
+      },
+    });
+    economicApi.getEconomicThemeResearch
+      .mockResolvedValueOnce(researchList('generation-1', [usAndHk]))
+      .mockRejectedValueOnce(new Error('HK fetch down'))
+      .mockResolvedValueOnce({ ...researchList('generation-1', [usAndHk]), market: 'HK' });
+
+    renderPage();
+    await screen.findByText('AI Memory');
+
+    fireEvent.change(screen.getByLabelText('Market'), { target: { value: 'HK' } });
+    expect(await screen.findByText(/Could not check for a newer publication/)).toBeInTheDocument();
+    expect(economicApi.getEconomicThemeResearch).toHaveBeenCalledWith({ market: 'HK' });
+    expect(screen.getByRole('heading', { name: 'Economic Themes' })).toBeInTheDocument();
+    expect(screen.queryByTestId('taxonomy')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByText(/Could not check for a newer publication/)).not.toBeInTheDocument());
+  });
+
+  it('uses priced counts for 5d and shows a dash when trending themes have no 21d prices', async () => {
+    const priced5Only = researchTheme({
+      id: 'theme-1',
+      name: 'AI Memory',
+      rankings: { narrative_attention: ranked(100, 1) },
+      market_summary: {
+        market: 'US',
+        as_of_date: '2026-12-11',
+        benchmark_symbol: 'SPY',
+        eligible_count: 2,
+        priced_count: 2,
+        single_stock: false,
+        rel_return_5d: 1.5,
+        rel_return_21d: null,
+        rel_return_63d: null,
+        median_rs_rating: null,
+        scan_id: null,
+        scan_is_stale: null,
+        reason: 'no_priced_members',
+      },
+    });
+    const unpriced = researchTheme({
+      id: 'theme-2',
+      name: 'Grid Buildout',
+      rankings: { narrative_attention: ranked(50, 2) },
+      market_summary: {
+        market: 'US',
+        as_of_date: '2026-12-11',
+        benchmark_symbol: 'SPY',
+        eligible_count: 1,
+        priced_count: 0,
+        single_stock: true,
+        rel_return_5d: null,
+        rel_return_21d: null,
+        rel_return_63d: null,
+        median_rs_rating: null,
+        scan_id: null,
+        scan_is_stale: null,
+        reason: 'no_priced_members',
+      },
+    });
+    economicApi.getEconomicThemeResearch.mockResolvedValue(researchList('generation-1', [priced5Only, unpriced]));
+
+    renderPage();
+    expect(await screen.findByText('Beating SPY · 21d')).toBeInTheDocument();
+    expect(screen.getByText('1 of 1 over 5d · 1 single-stock')).toBeInTheDocument();
+    expect(screen.queryByText('0 of 0')).not.toBeInTheDocument();
   });
 
   it('retries a theme detail that failed to load', async () => {

@@ -104,7 +104,14 @@ function ThemesPage() {
     refetchInterval: 60_000,
     staleTime: 60_000,
   });
-  const economicCatalog = economicCatalogQuery.data;
+  const [lastEconomicCatalog, setLastEconomicCatalog] = useState(null);
+  if (
+    economicCatalogQuery.data?.generation?.authority_mode === 'economic'
+    && lastEconomicCatalog !== economicCatalogQuery.data
+  ) {
+    setLastEconomicCatalog(economicCatalogQuery.data);
+  }
+  const economicCatalog = economicCatalogQuery.data ?? (economicCatalogQuery.isError ? lastEconomicCatalog : undefined);
   const economicMode = economicCatalog?.generation?.authority_mode === 'economic';
   // A failed load keeps the authority this tab last saw.
   useThemeMeasurement(economicCatalog ? economicMode : undefined);

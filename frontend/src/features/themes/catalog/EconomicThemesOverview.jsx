@@ -190,7 +190,16 @@ export default function EconomicThemesOverview({
         </Paper>
       );
     } else if (view.list.length === 0) {
-      ranked = view.filtered ? noMatch : null;
+      ranked = view.filtered ? (
+        <Alert
+          severity="info"
+          action={<Button color="inherit" onClick={() => update(FILTERS_CLEARED)}>Reset filters</Button>}
+        >
+          {query.lens === 'trending' && view.early.length > 0
+            ? 'No ranked themes match these filters.'
+            : 'No themes match these filters.'}
+        </Alert>
+      ) : null;
     } else {
       ranked = (
         <Paper variant="outlined">
@@ -223,7 +232,11 @@ export default function EconomicThemesOverview({
             rows={view.early}
             total={early.length}
             noStocks={early.filter((row) => row.stockCount === 0).length}
-            open={counts.trending === 0 || Boolean(query.q.trim()) || view.early.some((row) => row.id === selectedThemeId)}
+            open={
+              counts.trending === 0
+              || (view.filtered && view.early.length > 0)
+              || view.early.some((row) => row.id === selectedThemeId)
+            }
             onOpen={onOpenTheme}
           />
         ) : (

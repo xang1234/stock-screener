@@ -36,15 +36,20 @@ function stallNotice(catalog) {
 
 function priceTile(trending, rows) {
   const benchmark = rows.find((row) => row.price)?.price.benchmark ?? 'benchmark';
-  const priced = trending.filter((row) => row.price?.rel21 != null);
-  const beat21 = priced.filter((row) => row.price.rel21 > 0).length;
-  const beat5 = trending.filter((row) => row.price?.rel5 > 0).length;
+  const priced21 = trending.filter((row) => row.price?.rel21 != null);
+  const priced5 = trending.filter((row) => row.price?.rel5 != null);
+  const beat21 = priced21.filter((row) => row.price.rel21 > 0).length;
+  const beat5 = priced5.filter((row) => row.price.rel5 > 0).length;
   const single = trending.filter((row) => row.price?.singleStock).length;
+  const sub = [
+    priced5.length > 0 ? `${beat5} of ${priced5.length} over 5d` : 'no 5d prices yet',
+    single > 0 && `${single} single-stock`,
+  ].filter(Boolean).join(' · ');
   return {
     eyebrow: `Beating ${benchmark} · 21d`,
-    value: `${beat21} of ${priced.length}`,
-    sub: `${beat5} of ${trending.length} over 5d${single ? ` · ${single} single-stock` : ''}`,
-    color: beat21 ? undefined : 'error.main',
+    value: priced21.length > 0 ? `${beat21} of ${priced21.length}` : '—',
+    sub,
+    color: priced21.length > 0 && beat21 === 0 ? 'error.main' : undefined,
   };
 }
 

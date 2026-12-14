@@ -241,7 +241,10 @@ export default function EconomicThemeDetailPage() {
           {...fields}
           markets={markets}
           market={market}
-          symbols={(theme.exposures ?? []).filter((group) => group.market === market).map((group) => group.canonical_symbol)}
+          symbols={(theme.exposures ?? [])
+            .filter((group) => group.market === market)
+            .map((group) => group.canonical_symbol)
+            .filter(Boolean)}
           onMarketChange={(next) => changeChoices({ market: next })}
         />
         <CompaniesSection

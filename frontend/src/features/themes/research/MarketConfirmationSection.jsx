@@ -79,7 +79,7 @@ function Horizons({ view }) {
             <Box aria-hidden sx={{ position: 'relative', height: 14 }}>
               <Box sx={{ position: 'absolute', top: -2, bottom: -2, left: '50%', width: '1px', bgcolor: 'divider' }} />
               <Box sx={{ position: 'absolute', top: 0, height: 7, left: 0, right: 0 }}>
-                <Bar value={horizon.basket_return} max={max} color={horizon.basket_return < 0 ? 'error.main' : 'success.main'} />
+                <Bar value={horizon.basket_return} max={max} color={signColor(horizon.basket_return)} />
               </Box>
               <Box sx={{ position: 'absolute', top: 7, height: 7, left: 0, right: 0 }}>
                 <Bar value={horizon.benchmark_return} max={max} color="text.secondary" opacity={0.55} />
