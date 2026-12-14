@@ -259,11 +259,13 @@ def test_catch_up_fills_the_serving_generation(db_session, scaffold):
 
 def test_cli_prints_the_catch_up_report(db_session, scaffold, capsys):
     from app.scripts.theme_market_summary import main
+    from app.wiring.bootstrap import clear_runtime_services
 
     generation_id = _publish_themes(
         db_session, scaffold, [_theme(PAIR, "Memory", [_member(1, "MU")])]
     )
 
+    clear_runtime_services()
     assert main(["--generation-id", str(generation_id)]) == 0
     report = json.loads(capsys.readouterr().out)
     assert (report["generation_id"], report["status"]) == (str(generation_id), "captured")
