@@ -215,7 +215,7 @@ describe('price check', () => {
     expect(basketCaveat(single, 'BE')).toBe('Single-stock basket: these are BE’s own returns, not a theme-wide move.');
     expect(basketCaveat(single, null)).toBe('Single-stock basket: these are one stock’s own returns, not a theme-wide move.');
     expect(basketCaveat({ horizons: { 21: { eligible_count: 4, top_contributor_share: 0.514 } } }))
-      .toBe('One stock drives 51% of the 21-session move.');
+      .toBe('One stock accounts for 51% of absolute 21-session stock-return contributions.');
     expect(basketCaveat(view(1, 1))).toBeNull();
     expect(basketCaveat({ horizons: { 21: { eligible_count: 4, top_contributor_share: null } } })).toBeNull();
   });

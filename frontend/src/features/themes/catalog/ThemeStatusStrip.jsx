@@ -61,6 +61,9 @@ function movesTile(trending, history, stalled) {
   if (up || down) return tile(`${up}▲ ${down}▼`, 'themes changing place in their lead lens');
   if (history?.has_gap) return tile('Unknown', 'rank history has a gap');
   if (!deltas.length) return tile('Unknown', 'no earlier ranks to compare');
+  if (deltas.length < trending.length) {
+    return tile('Unknown', `${deltas.length} of ${trending.length} compared; none of those moved`);
+  }
   return tile('None', stalled ? `unchanged since ${formatShortDate(history.unchanged_since)}` : 'no theme changed place');
 }
 
@@ -113,7 +116,7 @@ export default function ThemeStatusStrip({ catalog, view, onOpen }) {
               <Typography variant="body2">
                 {`${counts.trending} of ${counts.all} themes have enough evidence to rank. `}
                 {`${joinLabels(missing)} ${missing.length === 1 ? 'has' : 'have'} no ranked themes yet`}
-                {live.length < 2 ? ', so nothing can be Confirmed. ' : '. '}
+                {live.length < 2 && counts.broad_confirmation === 0 ? ', so nothing can be Confirmed. ' : '. '}
                 These lenses fill in as earnings, filings and price signals attach to themes.
               </Typography>
             </>

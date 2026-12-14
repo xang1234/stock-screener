@@ -5,7 +5,11 @@ import { evidenceSentence, isBoilerplateDefinition } from './researchModel';
 
 function Stocks({ theme }) {
   const count = theme.exposure?.security_count;
+  const exposuresPublished = Array.isArray(theme.exposures);
   const symbols = [...new Set((theme.exposures ?? []).map((group) => group.canonical_symbol).filter(Boolean))];
+  if (!exposuresPublished && count == null) {
+    return <Typography variant="body2" color="text.secondary">Companies were not published for this theme.</Typography>;
+  }
   if (count === 0 || (count == null && symbols.length === 0)) {
     return <Typography variant="body2" color="text.secondary">No listed stocks linked yet.</Typography>;
   }

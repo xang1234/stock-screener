@@ -140,7 +140,9 @@ export function basketCaveat(view, symbol) {
     return `Single-stock basket: these are ${symbol ? `${symbol}’s` : 'one stock’s'} own returns, not a theme-wide move.`;
   }
   const share = horizon?.top_contributor_share;
-  return finite(share) && share >= 0.5 ? `One stock drives ${Math.round(share * 100)}% of the 21-session move.` : null;
+  return finite(share) && share >= 0.5
+    ? `One stock accounts for ${Math.round(share * 100)}% of absolute 21-session stock-return contributions.`
+    : null;
 }
 
 /** One line when every breadth measure is blocked for the same reason; null when tiles should show. */

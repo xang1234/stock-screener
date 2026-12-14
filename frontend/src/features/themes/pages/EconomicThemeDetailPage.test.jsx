@@ -421,21 +421,34 @@ describe('EconomicThemeDetailPage', () => {
       ranking_cohorts: { broad_confirmation: { status: 'known', size: 12 } },
       observations: observed ? [{ economic_theme_id: MEMORY, rankings: { broad_confirmation: ranking } }] : [],
     });
-    economicApi.getEconomicThemeHistory.mockResolvedValue({
-      canonical_economic_theme_id: MEMORY,
-      generations: [
-        generation('2026-12-08T01:00:00+00:00', ranked(70, 4)),
-        generation('2026-12-09T01:00:00+00:00', null, false),
-        generation('2026-12-10T01:00:00+00:00', ranked(88, 2)),
-      ],
-      gaps: [{ reason: 'generation_not_captured' }],
-    });
+    economicApi.getEconomicThemeHistory
+      .mockResolvedValueOnce({
+        canonical_economic_theme_id: MEMORY,
+        generations: [
+          generation('2026-12-08T01:00:00+00:00', ranked(70, 4)),
+          generation('2026-12-09T01:00:00+00:00', null, false),
+        ],
+        gaps: [],
+        has_more: true,
+        next_cursor: 'page-2',
+      })
+      .mockResolvedValueOnce({
+        canonical_economic_theme_id: MEMORY,
+        generations: [generation('2026-12-10T01:00:00+00:00', ranked(88, 2))],
+        gaps: [{ start: '2026-12-09T12:00:00+00:00', end: '2026-12-10T01:00:00+00:00', reason: 'generation_not_captured' }],
+        has_more: false,
+        next_cursor: null,
+      });
     const { container } = renderAt(`/themes/${MEMORY}?generation=${GEN_1}`);
     const card = await screen.findByRole('region', { name: 'Signal scorecard' });
 
     expect(await within(card).findByText(
       'Confirmed percentile · last 3 publications since Dec 8 · up 2 places · history has gaps',
     )).toBeInTheDocument();
+    expect(economicApi.getEconomicThemeHistory).toHaveBeenCalledWith(
+      MEMORY,
+      { days: 30, asOf: '2026-12-12T14:30:00+00:00', cursor: 'page-2' },
+    );
     expect(container.querySelectorAll('polyline')).toHaveLength(2);
   });
 
@@ -748,12 +761,12 @@ describe('EconomicThemeDetailPage', () => {
 
       expect(within(list).getAllByRole('listitem').map((row) => row.textContent)).toEqual([
         '5d7 of 8 (1 missing)+2.0 pp+3.0% vs 2800.HK +1.0%',
-        '21d8 of 8—Benchmark data unavailable',
-        '63d0 of 8 (8 missing)—No priced members',
+        '21d8 of 8—0.0% vs 2800.HK Benchmark data unavailable',
+        '63d0 of 8 (8 missing)—No priced members vs 2800.HK +0.5%',
       ]);
       expect(within(section).getByTestId('horizon-5')).toHaveAttribute('title', '2026-12-04 to 2026-12-11');
       expect(within(section).queryByText(/Price agrees|Price disagrees|Mixed/)).not.toBeInTheDocument();
-      expect(within(section).queryByText(/Single-stock|One stock drives/)).not.toBeInTheDocument();
+      expect(within(section).queryByText(/Single-stock|One stock accounts for/)).not.toBeInTheDocument();
     });
 
     it('gives a rule-based verdict, warns about a one-stock basket and says a blocked breadth once', async () => {

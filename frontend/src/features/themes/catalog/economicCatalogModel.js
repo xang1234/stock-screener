@@ -92,7 +92,7 @@ export function parseCatalogQuery(searchParams) {
   if (lensOf(text('lens'))) lens = text('lens');
   else if (METRICS.some(({ key }) => key === legacySort)) lens = legacySort;
   else if (Object.hasOwn(TABLE_SORTS, legacySort)) lens = 'all';
-  const sort = Object.hasOwn(TABLE_SORTS, legacySort) ? legacySort : DEFAULT_QUERY.sort;
+  const sort = lens === 'all' && Object.hasOwn(TABLE_SORTS, legacySort) ? legacySort : DEFAULT_QUERY.sort;
   const page = Number(text('page'));
   return {
     q: searchParams.get('q') ?? '',

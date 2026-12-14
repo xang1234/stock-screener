@@ -15,6 +15,23 @@ import SignalMeter from '../catalog/SignalMeter';
 import { rankHistory } from './researchModel';
 
 const HISTORY_DAYS = 30;
+const MAX_HISTORY_PAGES = 10;
+
+async function fetchFullHistory(themeId, asOf) {
+  const first = await getEconomicThemeHistory(themeId, { days: HISTORY_DAYS, asOf });
+  const generations = [...(first?.generations ?? [])];
+  const gaps = [...(first?.gaps ?? [])];
+  let cursor = first?.has_more ? first.next_cursor : null;
+  let pages = 1;
+  while (cursor && pages < MAX_HISTORY_PAGES) {
+    const next = await getEconomicThemeHistory(themeId, { days: HISTORY_DAYS, asOf, cursor });
+    generations.push(...(next?.generations ?? []));
+    gaps.push(...(next?.gaps ?? []));
+    cursor = next?.has_more ? next.next_cursor : null;
+    pages += 1;
+  }
+  return { ...first, generations, gaps, truncated: Boolean(cursor) };
+}
 
 function Sparkline({ points }) {
   const x = (index) => (points.length > 1 ? (index / (points.length - 1)) * 100 : 50);
@@ -50,7 +67,7 @@ function RankHistory({ detail, lensKey }) {
   const { label } = lensOf(lensKey);
   const result = useQuery({
     queryKey: ['economicThemeHistory', detail.economic_theme_id, detail.published_at, HISTORY_DAYS],
-    queryFn: () => getEconomicThemeHistory(detail.economic_theme_id, { days: HISTORY_DAYS, asOf: detail.published_at }),
+    queryFn: () => fetchFullHistory(detail.economic_theme_id, detail.published_at),
     staleTime: 5 * 60_000,
     retry: false,
   });
@@ -62,18 +79,22 @@ function RankHistory({ detail, lensKey }) {
     caption = 'Loading rank history…';
   } else {
     const history = rankHistory(result.data, lensKey);
-    const count = history.points.length;
+    const count = history.publications;
+    const truncated = Boolean(result.data.truncated);
     if (count === 0) {
       caption = 'No rank history captured yet.';
     } else if (history.points.every((point) => point == null)) {
-      caption = `Not ranked by ${label} in any captured publication of the last ${HISTORY_DAYS} days.`;
+      caption = truncated
+        ? `Not ranked by ${label} in the first ${plural(count, 'publication')} (partial history).`
+        : `Not ranked by ${label} in any captured publication of the last ${HISTORY_DAYS} days.`;
     } else {
       points = history.points;
       caption = [
         `${label} percentile`,
-        `last ${plural(count, 'publication')}${history.since ? ` since ${formatShortDate(history.since)}` : ''}`,
+        `${truncated ? 'first' : 'last'} ${plural(count, 'publication')}${history.since ? ` since ${formatShortDate(history.since)}` : ''}`,
         history.trend ?? 'too few ranked publications to compare',
         history.hasGaps && 'history has gaps',
+        truncated && 'partial history',
       ].filter(Boolean).join(' · ');
     }
   }

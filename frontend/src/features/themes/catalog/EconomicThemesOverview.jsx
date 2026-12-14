@@ -25,6 +25,7 @@ import {
   nextCatalogQuery,
   parseCatalogQuery,
   plural,
+  rankMove,
   serializeCatalogQuery,
 } from './economicCatalogModel';
 import EarlyMentions from './EarlyMentions';
@@ -136,7 +137,9 @@ export default function EconomicThemesOverview({
     `${plural(themeCount, 'theme')} tracked`,
     `ranks are global across markets${scope ? `; ${scope}` : ''}`,
   ].join(' · ');
-  const showMoves = view.movers.up.length + view.movers.down.length > 0;
+  const showMoves = query.lens === 'trending'
+    ? view.movers.up.length + view.movers.down.length > 0
+    : query.lens !== 'all' && view.list.some((row) => rankMove(row, query.lens));
   const noMatch = (
     <Alert
       severity="info"
@@ -178,7 +181,6 @@ export default function EconomicThemesOverview({
     const selectedIndex = view.list.findIndex((row) => row.id === selectedThemeId);
     const expanded = expandedLens === query.lens || Boolean(query.q.trim()) || selectedIndex >= PREVIEW_ROWS;
     const shown = expanded ? view.list : view.list.slice(0, PREVIEW_ROWS);
-    const early = view.rows.filter((row) => !row.ranked);
     let ranked;
     if (counts.trending === 0) {
       ranked = (
@@ -230,8 +232,8 @@ export default function EconomicThemesOverview({
         {query.lens === 'trending' ? (
           <EarlyMentions
             rows={view.early}
-            total={early.length}
-            noStocks={early.filter((row) => row.stockCount === 0).length}
+            total={view.early.length}
+            noStocks={view.early.filter((row) => row.stockCount === 0).length}
             open={
               counts.trending === 0
               || (view.filtered && view.early.length > 0)

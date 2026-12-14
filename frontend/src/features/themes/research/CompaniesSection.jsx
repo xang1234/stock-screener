@@ -124,6 +124,7 @@ function Companies({
   const hasRationale = groups.some((group) => group.exposures.some((row) => row.rationale));
   const sharedExposure = labels.size === 1 && !hasRationale ? [...labels][0] : null;
   const rs = (group) => (group.market === market ? scanRows.get(companyKey(group))?.rs_rating : null) ?? -1;
+  const hasRs = groups.some((group) => group.market === market && typeof scanRows.get(companyKey(group))?.rs_rating === 'number');
   const shown = preview ? [...groups].sort((a, b) => rs(b) - rs(a)).slice(0, PREVIEW_COMPANIES) : groups;
 
   const remember = () => navigate(`${location.pathname}${location.search}`, {
@@ -172,7 +173,7 @@ function Companies({
       {(preview || sharedExposure) && (
         <Typography variant="body2" color="text.secondary">
           {[
-            preview && `Top ${shown.length} of ${groups.length} by RS`,
+            preview && (hasRs ? `Top ${shown.length} of ${groups.length} by RS` : `Showing ${shown.length} of ${groups.length}`),
             sharedExposure && `every stock: ${sharedExposure}`,
           ].filter(Boolean).join(' · ')}
         </Typography>

@@ -56,14 +56,32 @@ export function evidenceSentence(evidence) {
  */
 export function rankHistory(history, lensKey) {
   const generations = history?.generations ?? [];
-  const points = generations.map((generation) => {
+  const captureGaps = (history?.gaps ?? []).filter((gap) => gap.reason !== 'history_unavailable');
+  const gapStarts = captureGaps.map((gap) => parseTimestamp(gap.start)).filter((time) => time !== null);
+  const points = [];
+  const ranked = [];
+  let prevTime = null;
+  for (const generation of generations) {
+    const curTime = parseTimestamp(generation.published_at);
+    if (
+      prevTime !== null
+      && curTime !== null
+      && gapStarts.some((time) => time >= prevTime && time <= curTime)
+    ) {
+      points.push(null);
+    }
     const observations = generation.observations ?? [];
     const observation = observations.find((row) => row.economic_theme_id === history.canonical_economic_theme_id)
       ?? observations[0];
     const ranking = presentRanking(observation?.rankings?.[lensKey], generation.ranking_cohorts?.[lensKey]);
-    return ranking.ranked ? { percentile: ranking.percentile, rank: ranking.rank } : null;
-  });
-  const ranked = points.filter(Boolean);
+    if (ranking.ranked) {
+      points.push(ranking.percentile);
+      ranked.push({ percentile: ranking.percentile, rank: ranking.rank });
+    } else {
+      points.push(null);
+    }
+    prevTime = curTime;
+  }
   let trend = null;
   if (ranked.length > 1) {
     const moved = ranked[0].rank - ranked.at(-1).rank;
@@ -71,9 +89,10 @@ export function rankHistory(history, lensKey) {
     else trend = ranked.every((point) => point.percentile === ranked[0].percentile) ? 'unchanged' : 'same rank';
   }
   return {
-    points: points.map((point) => point?.percentile ?? null),
+    points,
+    publications: generations.length,
     since: generations[0]?.published_at ?? null,
-    hasGaps: (history?.gaps ?? []).some((gap) => gap.reason !== 'history_unavailable'),
+    hasGaps: captureGaps.length > 0,
     trend,
   };
 }

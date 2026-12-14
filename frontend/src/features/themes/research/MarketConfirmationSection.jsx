@@ -90,7 +90,9 @@ function Horizons({ view }) {
                 {hasRelative ? formatSpread(horizon.relative_return) : '—'}
               </Typography>
               <Typography variant="caption" color="text.secondary">
-                {hasRelative ? `${basket} vs ${view.benchmark_symbol} ${benchmark}` : relative}
+                {hasRelative || finite(horizon.basket_return) || finite(horizon.benchmark_return)
+                  ? `${basket} vs ${view.benchmark_symbol} ${benchmark}`
+                  : relative}
               </Typography>
             </Box>
           </Box>

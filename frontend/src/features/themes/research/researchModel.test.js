@@ -119,18 +119,25 @@ describe('rank history', () => {
       gaps: [{ reason: 'history_unavailable' }],
     }, 'narrative_attention');
 
-    expect(history).toEqual({ points: [50, null, null, 94], since: '2026-12-08T01:00:00Z', hasGaps: false, trend: 'up 7 places' });
+    expect(history).toEqual({
+      points: [50, null, null, 94], publications: 4, since: '2026-12-08T01:00:00Z', hasGaps: false, trend: 'up 7 places',
+    });
   });
 
-  it('calls a flat line unchanged and flags holes in captured history', () => {
+  it('calls a flat line unchanged and inserts gap breaks without inflating publication count', () => {
     const flat = rankHistory({
-      generations: [generation('a', ranked(100, 1)), generation('b', ranked(100, 1))],
-      gaps: [{ reason: 'generation_not_captured' }],
+      generations: [
+        generation('2026-12-08T01:00:00Z', ranked(100, 1)),
+        generation('2026-12-10T01:00:00Z', ranked(100, 1)),
+      ],
+      gaps: [{ start: '2026-12-09T01:00:00Z', end: '2026-12-10T01:00:00Z', reason: 'generation_not_captured' }],
     }, 'narrative_attention');
-    expect(flat).toMatchObject({ trend: 'unchanged', hasGaps: true });
+    expect(flat).toMatchObject({ points: [100, null, 100], publications: 2, trend: 'unchanged', hasGaps: true });
     expect(rankHistory({ generations: [generation('a', ranked(80, 3)), generation('b', ranked(70, 5))] }, 'narrative_attention').trend)
       .toBe('down 2 places');
     expect(rankHistory({ generations: [generation('a', ranked(80, 3))] }, 'narrative_attention').trend).toBeNull();
-    expect(rankHistory(undefined, 'narrative_attention')).toEqual({ points: [], since: null, hasGaps: false, trend: null });
+    expect(rankHistory(undefined, 'narrative_attention')).toEqual({
+      points: [], publications: 0, since: null, hasGaps: false, trend: null,
+    });
   });
 });

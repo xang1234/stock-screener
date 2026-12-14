@@ -376,7 +376,9 @@ describe('catalog URL query', () => {
     expect(query('sort=broad_confirmation')).toMatchObject({ lens: 'broad_confirmation' });
     expect(query('sort=display_name&dir=desc')).toMatchObject({ lens: 'all', sort: 'display_name', dir: 'desc' });
     expect(query('sort=security_count')).toMatchObject({ lens: 'all', sort: 'security_count', dir: 'desc' });
-    expect(query('lens=emerging&sort=display_name')).toMatchObject({ lens: 'emerging', sort: 'display_name' });
+    expect(query('lens=emerging&sort=display_name')).toMatchObject({ lens: 'emerging', sort: 'lead' });
+    expect(parseCatalogQuery(serializeCatalogQuery(nextCatalogQuery(query('lens=trending&sort=display_name'), { q: 'ai' }))))
+      .toMatchObject({ lens: 'trending', q: 'ai', sort: 'lead' });
   });
 
   it('falls back to defaults for invalid params and drops the old layout param', () => {
