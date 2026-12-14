@@ -23,6 +23,7 @@ from .theme_history import (
     EconomicThemeHistoryGap,
     EconomicThemeHistoryGeneration,
     EconomicThemeHistoryObservation,
+    EconomicThemeMarketSummary,
 )
 from .theme import (
     ContentSource,
@@ -286,6 +287,7 @@ __all__ = [
     "EconomicThemeHistoryGap",
     "EconomicThemeHistoryGeneration",
     "EconomicThemeHistoryObservation",
+    "EconomicThemeMarketSummary",
     # Theme discovery models
     "ContentSource",
     "ContentItem",

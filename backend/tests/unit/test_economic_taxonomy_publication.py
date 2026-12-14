@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, func, select
 
+from app.config import settings
 from app.domain.economic_taxonomy.contracts import AdminPrincipal
 from app.domain.economic_taxonomy.policy import DEPLOYED_POLICY_VERSIONS
 from app.infra.db.repositories.economic_taxonomy_publication_repo import (
@@ -28,6 +29,8 @@ from app.models.economic_taxonomy_runtime import (
     TaxonomySourceRevisionLog,
 )
 from app.models.theme import ThemeCluster
+from app.models.theme_history import EconomicThemeMarketSummary
+from app.services import economic_taxonomy_publication as publication_module
 from app.services.economic_taxonomy_benchmark_store import (
     benchmark_anchor_version,
     register_verified_benchmark,
@@ -903,3 +906,48 @@ def test_anchor_walk_fails_closed_on_broken_or_cyclic_lineage(db_session):
     for version_id in (second.id, orphan.id, uuid4()):
         with pytest.raises(LookupError, match="benchmark_anchor_missing"):
             benchmark_anchor_version(db_session, version_id)
+
+
+def _published_theme(db_session):
+    taxonomy, capability = _seed(db_session, include_benchmark=False, mode="legacy")
+    _advance_processing_head(
+        db_session, taxonomy, actor=SYSTEM_ACTOR, theme_name="Tanker Shipping"
+    )
+    coordinator = _coordinator(db_session)
+    prepared = coordinator.prepare_generation(
+        coordinator.capture_cutoff(principal=ADMIN, selections=[]),
+        principal=ADMIN,
+        reader_capability_manifest_id=capability.id,
+        target_mode="shadow",
+    )
+    return coordinator, prepared
+
+
+def test_publish_stores_market_summaries_after_its_commit(db_session):
+    coordinator, prepared = _published_theme(db_session)
+
+    coordinator.publish_generation(prepared.id, principal=ADMIN)
+
+    with db_session.__class__(bind=db_session.get_bind()) as check:
+        rows = check.scalars(
+            select(EconomicThemeMarketSummary).where(
+                EconomicThemeMarketSummary.generation_id == prepared.id
+            )
+        ).all()
+    assert sorted((row.market, row.eligible_count, row.reason) for row in rows) == [
+        (market, 0, "no_market_members") for market in sorted(settings.enabled_markets_list)
+    ]
+
+
+def test_a_failed_market_summary_capture_keeps_the_publication(db_session, monkeypatch):
+    coordinator, prepared = _published_theme(db_session)
+
+    def fail(*_args):
+        raise RuntimeError("prices unavailable")
+
+    monkeypatch.setattr(publication_module, "catch_up_market_summaries", fail)
+    published = coordinator.publish_generation(prepared.id, principal=ADMIN)
+
+    with db_session.__class__(bind=db_session.get_bind()) as check:
+        assert check.get(TaxonomyAuthority, 1).serving_generation_id == published.id
+        assert check.scalar(select(func.count()).select_from(EconomicThemeMarketSummary)) == 0

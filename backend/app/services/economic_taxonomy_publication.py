@@ -8,6 +8,7 @@ the fenced transactions.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from functools import partial
@@ -79,6 +80,9 @@ from app.services.economic_taxonomy_publication_validation import (
 )
 from app.services.economic_taxonomy_rollback_recovery import RollbackRecovery
 from app.services.economic_taxonomy_runtime import EconomicTaxonomyRuntimeService
+from app.services.theme_market_summary import catch_up as catch_up_market_summaries
+
+logger = logging.getLogger(__name__)
 
 __all__ = (
     "BenchmarkRejected",
@@ -361,6 +365,12 @@ class EconomicTaxonomyPublicationCoordinator:
         if result is None:
             raise PublicationError("publication_result_missing")
         EconomicTaxonomyRuntimeService.notify_delivery_workers(notify_delivery_workers)
+        # After the commit and outside the fence, so a price read neither holds
+        # the fence nor undoes a publication; the Beat catch-up retries it.
+        try:
+            catch_up_market_summaries(self.session_factory, result.id)
+        except Exception:  # broad on purpose: the publication already committed
+            logger.exception("Theme market summary capture failed for %s", result.id)
         return result
 
     def abandon(

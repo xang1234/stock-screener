@@ -569,6 +569,7 @@ for _economic_taxonomy_task in (
     'app.tasks.economic_taxonomy_tasks.apply_economic_theme_lifecycle',
     'app.tasks.economic_taxonomy_tasks.calculate_economic_theme_metrics',
     'app.tasks.economic_taxonomy_tasks.capture_economic_theme_history',
+    'app.tasks.economic_taxonomy_tasks.capture_economic_theme_market_summaries',
 ):
     celery_app.conf.task_routes[_economic_taxonomy_task] = {'queue': 'celery'}
 
@@ -951,6 +952,13 @@ def _build_cache_warmup_beat_schedule(enabled_markets: list[str]) -> dict:
             'schedule': crontab(minute='*/15'),
             'options': {'queue': 'celery', 'expires': 895},
             'kwargs': {'limit': 50},
+        },
+        # Publication stores its own price summaries; this fills a capture
+        # that failed, a rollback, and a generation published before them.
+        'economic-theme-market-summary-capture': {
+            'task': 'app.tasks.economic_taxonomy_tasks.capture_economic_theme_market_summaries',
+            'schedule': crontab(minute='*/15'),
+            'options': {'queue': 'celery', 'expires': 895},
         },
 
         # Closes scheduled-task runs killed by a hard time limit or a lost
