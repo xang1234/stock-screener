@@ -1538,6 +1538,35 @@ def run_smart_price_refresh(
     )
 
 
+def _record_smart_refresh_freshness(result: dict | None, *, market: str | None) -> None:
+    """Feed the freshness gauge from a completed smart price refresh.
+
+    ``record_freshness`` was emitted only by ``weekly_full_refresh``, so
+    ``freshness_lag`` measured the age of the last weekly run instead of the
+    age of the newest data. A market that refreshed daily but had not run the
+    weekly pass kept a critical ``freshness_lag`` alert open for the rest of
+    the week. Every completed smart refresh now reports its own write, tagged
+    with ``source="smart_refresh"`` so the two paths stay distinguishable.
+    """
+    if not isinstance(result, dict):
+        return
+    if result.get("skipped") or str(result.get("status", "")).lower() == "skipped":
+        return
+    refreshed = result.get("refreshed")
+    if not isinstance(refreshed, int) or isinstance(refreshed, bool) or refreshed <= 0:
+        return
+    try:
+        from ..services.telemetry import get_telemetry
+
+        get_telemetry().record_freshness(
+            market,
+            source="smart_refresh",
+            symbols_refreshed=refreshed,
+        )
+    except Exception as exc:  # telemetry must never fail a price refresh
+        logger.debug("telemetry: freshness emit after smart refresh failed (%s)", exc)
+
+
 @serialized_data_fetch_task(
     celery_app,
     "smart_refresh_cache",
@@ -1553,13 +1582,15 @@ def smart_refresh_cache(
     ensure_group_history: bool = False,
 ):
     """Run the smart price refresh workflow behind the Celery data-fetch lock."""
-    return run_smart_price_refresh(
+    result = run_smart_price_refresh(
         task=self,
         mode=mode,
         market=market,
         activity_lifecycle=activity_lifecycle,
         ensure_group_history=ensure_group_history,
     )
+    _record_smart_refresh_freshness(result, market=market)
+    return result
 
 
 @celery_app.task(bind=True, name='app.tasks.cache_tasks.cleanup_old_price_data')
