@@ -159,7 +159,7 @@ class ThemeResearch:
                 for theme in self.catalog["themes"]
             ],
         }
-        if market is None:
+        if market is None or self.db is None:
             return view
         # theme_history imports this module.
         from app.services.theme_history import read_rank_context
@@ -273,7 +273,7 @@ class ThemeResearch:
         return canonical if canonical in self.themes else None
 
     def _published_at(self) -> datetime | None:
-        value = self.catalog["generation"].get("published_at")
+        value = _utc(self.catalog["generation"].get("published_at"))
         return as_aware_utc(datetime.fromisoformat(value)) if value else None
 
     def _first_seen(self, theme_ids: set[str] | None = None) -> dict[str, str]:

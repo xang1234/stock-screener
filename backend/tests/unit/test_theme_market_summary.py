@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import pytest
@@ -16,7 +16,7 @@ from app.services.theme_market_confirmation import read_theme_market_confirmatio
 from app.services.theme_market_summary import capture_market_summaries, catch_up
 from app.wiring.bootstrap import get_market_calendar_service
 from tests.unit.test_economic_theme_history import _member, _publish, _scaffold, _theme
-from tests.unit.test_theme_market import FRIDAY, NOW, _row, _scan
+from tests.unit.test_theme_market import FRIDAY, NOW, _after_close, _row, _scan
 from tests.unit.test_theme_market_confirmation import BENCHMARK, _price
 
 PAIR, SINGLE, EMPTY = str(uuid4()), str(uuid4()), str(uuid4())
@@ -266,3 +266,120 @@ def test_cli_prints_the_catch_up_report(db_session, scaffold, capsys):
     assert main(["--generation-id", str(generation_id)]) == 0
     report = json.loads(capsys.readouterr().out)
     assert (report["generation_id"], report["status"]) == (str(generation_id), "captured")
+
+
+def test_delayed_capture_anchors_scan_and_sessions_to_publication_time(
+    db_session, scaffold, sessions
+):
+    earlier_sessions = sessions[:-1]
+    earlier_day = earlier_sessions[-1]
+    later_day = sessions[-1]
+    published_at = _after_close(earlier_day) + timedelta(minutes=30)
+    generation_id = _publish(
+        db_session,
+        scaffold,
+        [_theme(PAIR, "Memory", [_member(1, "MU")])],
+        published_at=published_at,
+    )
+    _price(db_session, earlier_sessions, "MU", {5: 100.0, 0: 105.0})
+    _price(db_session, earlier_sessions, BENCHMARK, {5: 400.0, 0: 404.0})
+    _price(db_session, sessions, "MU", {0: 150.0})
+    _price(db_session, sessions, BENCHMARK, {0: 404.0})
+    earlier_scan = _scan(
+        db_session,
+        rows=[("MU", _row(rs=75.0))],
+        completed_at=_after_close(earlier_day),
+    )
+    _scan(
+        db_session,
+        rows=[("MU", _row(rs=95.0))],
+        completed_at=_after_close(later_day),
+    )
+
+    report = capture_market_summaries(db_session, generation_id, markets=["US"])
+    db_session.commit()
+    row = _rows(db_session, generation_id)[PAIR]
+
+    assert report["captured"] == ["US"]
+    assert row.as_of_date == earlier_day
+    assert row.scan_id == earlier_scan.scan_id
+    assert row.rel_return_5d == pytest.approx(4.0)
+
+
+def test_capture_defers_market_with_active_partial_bar_markers_until_settled(
+    db_session, scaffold, sessions, monkeypatch
+):
+    generation_id = _publish(
+        db_session,
+        scaffold,
+        [_theme(PAIR, "Memory", [_member(1, "MU")])],
+        published_at=NOW,
+    )
+    _price(db_session, sessions, "MU", {5: 100.0, 0: 110.0})
+    _price(db_session, sessions, BENCHMARK, {5: 400.0, 0: 404.0})
+
+    markers = {
+        "partial_bar:MU": json.dumps(
+            {
+                "fetch_timestamp": datetime(2026, 12, 11, 15, 0, tzinfo=timezone.utc).isoformat(),
+                "market": "US",
+                "needs_refresh_after_close": True,
+            }
+        )
+    }
+
+    class FakeRedis:
+        def mget(self, keys):
+            return [markers.get(key) for key in keys]
+
+    monkeypatch.setattr(
+        "app.services.theme_market_summary.get_coordination_redis_client",
+        lambda: FakeRedis(),
+    )
+
+    deferred = _capture(db_session, generation_id)
+    assert (deferred["captured"], deferred["deferred"]) == ([], ["US"])
+    assert _rows(db_session, generation_id) == {}
+    assert catch_up(SessionLocal, generation_id)["status"] == "deferred"
+
+    markers.clear()
+    settled = _capture(db_session, generation_id)
+    assert (settled["captured"], settled["deferred"]) == (["US"], [])
+    assert _rows(db_session, generation_id)[PAIR].rel_return_5d == pytest.approx(9.0)
+
+
+def test_partial_bar_after_summary_window_does_not_block_historical_backfill(
+    db_session, scaffold, sessions, monkeypatch
+):
+    earlier_sessions = sessions[:-1]
+    earlier_day = earlier_sessions[-1]
+    generation_id = _publish(
+        db_session,
+        scaffold,
+        [_theme(PAIR, "Memory", [_member(1, "MU")])],
+        published_at=_after_close(earlier_day) + timedelta(minutes=30),
+    )
+    _price(db_session, earlier_sessions, "MU", {5: 100.0, 0: 105.0})
+    _price(db_session, earlier_sessions, BENCHMARK, {5: 400.0, 0: 404.0})
+
+    class FakeRedis:
+        def mget(self, keys):
+            friday_intraday = json.dumps(
+                {
+                    "fetch_timestamp": datetime(2026, 12, 11, 15, 0, tzinfo=timezone.utc).isoformat(),
+                    "market": "US",
+                    "needs_refresh_after_close": True,
+                }
+            )
+            return [friday_intraday if key == "partial_bar:MU" else None for key in keys]
+
+    monkeypatch.setattr(
+        "app.services.theme_market_summary.get_coordination_redis_client",
+        lambda: FakeRedis(),
+    )
+
+    report = capture_market_summaries(db_session, generation_id, markets=["US"])
+    db_session.commit()
+
+    assert (report["captured"], report["deferred"]) == (["US"], [])
+    assert _rows(db_session, generation_id)[PAIR].as_of_date == earlier_day
