@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import pytest
+from redis.exceptions import RedisError
 from sqlalchemy import event, func, select
 
 from app.database import SessionLocal
@@ -333,7 +334,7 @@ def test_capture_defers_market_with_active_partial_bar_markers_until_settled(
             return [markers.get(key) for key in keys]
 
     monkeypatch.setattr(
-        "app.services.theme_market_summary.get_coordination_redis_client",
+        "app.services.redis_pool.get_coordination_redis_client",
         lambda: FakeRedis(),
     )
 
@@ -346,6 +347,34 @@ def test_capture_defers_market_with_active_partial_bar_markers_until_settled(
     settled = _capture(db_session, generation_id)
     assert (settled["captured"], settled["deferred"]) == (["US"], [])
     assert _rows(db_session, generation_id)[PAIR].rel_return_5d == pytest.approx(9.0)
+
+
+def test_capture_defers_when_partial_bar_check_errors(
+    db_session, scaffold, sessions, monkeypatch
+):
+    generation_id = _publish(
+        db_session,
+        scaffold,
+        [_theme(PAIR, "Memory", [_member(1, "MU")])],
+        published_at=NOW,
+    )
+    _price(db_session, sessions, "MU", {5: 100.0, 0: 110.0})
+    _price(db_session, sessions, BENCHMARK, {5: 400.0, 0: 404.0})
+
+    class FailingRedis:
+        def mget(self, keys):
+            raise RedisError("coordination redis unavailable")
+
+    monkeypatch.setattr(
+        "app.services.redis_pool.get_coordination_redis_client",
+        lambda: FailingRedis(),
+    )
+
+    report = _capture(db_session, generation_id)
+
+    assert (report["captured"], report["deferred"]) == ([], ["US"])
+    assert _rows(db_session, generation_id) == {}
+    assert catch_up(SessionLocal, generation_id)["status"] == "deferred"
 
 
 def test_partial_bar_after_summary_window_does_not_block_historical_backfill(
@@ -374,7 +403,7 @@ def test_partial_bar_after_summary_window_does_not_block_historical_backfill(
             return [friday_intraday if key == "partial_bar:MU" else None for key in keys]
 
     monkeypatch.setattr(
-        "app.services.theme_market_summary.get_coordination_redis_client",
+        "app.services.redis_pool.get_coordination_redis_client",
         lambda: FakeRedis(),
     )
 

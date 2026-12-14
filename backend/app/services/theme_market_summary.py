@@ -30,8 +30,8 @@ from app.domain.common.benchmarks import get_primary_benchmark_symbol
 from app.models.economic_taxonomy_runtime import TaxonomyAuthority
 from app.models.scan_result import Scan
 from app.models.theme_history import EconomicThemeMarketSummary as Summary
+from app.services import redis_pool
 from app.services.economic_theme_read_service import EconomicThemeReadError
-from app.services.redis_pool import get_coordination_redis_client
 from app.services.theme_market import _scan_symbol, _scan_values, _scan_view
 from app.services.theme_market_confirmation import (
     HORIZONS,
@@ -137,15 +137,20 @@ def _has_active_partial_bars(
     symbols: Iterable[str], market: str, calendar, window: list
 ) -> bool:
     keys = [f"partial_bar:{symbol.strip().upper()}" for symbol in symbols if symbol]
-    if not keys:
+    if not keys or not redis_pool.is_redis_enabled():
         return False
-    client = get_coordination_redis_client()
+    client = redis_pool.get_coordination_redis_client()
     if client is None:
         return False
     try:
         raws = client.mget(keys)
-    except (RedisError, OSError, RuntimeError):
-        return False
+    except (RedisError, OSError, RuntimeError) as exc:
+        logger.warning(
+            "Deferring theme market summary capture for market=%s because partial-bar check failed: %s",
+            market,
+            exc,
+        )
+        return True
     first_day, last_day = window[0], window[-1]
     for raw in raws or ():
         if not raw:
