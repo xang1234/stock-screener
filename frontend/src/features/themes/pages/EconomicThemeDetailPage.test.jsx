@@ -12,6 +12,7 @@ const economicApi = vi.hoisted(() => ({
   getEconomicThemeResearchDetail: vi.fn(),
   getEconomicThemeCompanies: vi.fn(),
   getEconomicThemeMarketConfirmation: vi.fn(),
+  getEconomicThemeHistory: vi.fn(),
 }));
 const runtimeState = vi.hoisted(() => ({}));
 const marketState = vi.hoisted(() => ({}));
@@ -329,9 +330,11 @@ describe('EconomicThemeDetailPage', () => {
     economicApi.getEconomicThemeResearchDetail.mockImplementation(async (id, { generationId }) => (
       detailOf(generationId ?? GEN_1, id === SEMIS ? semisTheme() : memoryTheme())
     ));
+    economicApi.getEconomicThemeHistory.mockReset();
+    economicApi.getEconomicThemeHistory.mockResolvedValue({ generations: [], gaps: [] });
   });
 
-  it('pins a direct link to the publication it loaded, headed by name with all five global ranks', async () => {
+  it('pins a direct link to the publication it loaded, headed by name with chips for ranked lenses only', async () => {
     renderAt(`/themes/${MEMORY}`);
 
     expect(await screen.findByRole('heading', { level: 1, name: 'AI Memory' })).toBeInTheDocument();
@@ -340,16 +343,113 @@ describe('EconomicThemeDetailPage', () => {
     expect(screen.getAllByRole('heading').map((heading) => heading.textContent).join(' ')).not.toContain(MEMORY);
     expect(screen.getByText(/Also known as HBM/)).toBeInTheDocument();
     expect(screen.getByText('Technology: AI')).toBeInTheDocument();
-    expect(screen.getByText(/ranks are global across markets/)).toBeInTheDocument();
-    expect(screen.getByTestId('ranking-broad_confirmation')).toHaveTextContent('#288 pct · of 12');
-    expect(screen.getByTestId('ranking-fundamental_attention')).toHaveTextContent('Limited evidence');
-    expect(screen.getByTestId('ranking-narrative_attention')).toHaveTextContent('Unavailable');
-    expect(screen.getByTestId('ranking-emerging')).toHaveTextContent('Not applicable');
-    expect(screen.getByText('Accelerator deployments increase high-bandwidth memory demand.')).toBeInTheDocument();
-    const breadth = screen.getByText('Evidence breadth').parentElement;
-    expect(within(breadth).getByText('Derived observations').nextSibling).toHaveTextContent('0');
-    expect(within(breadth).getByText('Independent source families').nextSibling).toHaveTextContent('Unavailable');
+    expect(screen.getByText('Active theme · Published Dec 12, 2026, 14:30 UTC · ranks are global across markets'))
+      .toBeInTheDocument();
+    expect(within(screen.getByTestId('rank-chips')).getAllByText(/#/).map((chip) => chip.textContent))
+      .toEqual(['Confirmed #2 of 12', 'Technicals #1']);
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent))
+      .toEqual(['Overview', 'Stocks 3', 'Developments 2', 'Evidence', 'Related 2']);
+    expect(screen.getByRole('blockquote')).toHaveTextContent('Accelerator deployments increase high-bandwidth memory demand.');
+    expect(screen.getByText('Memory demand caused by AI infrastructure investment.')).toBeInTheDocument();
+    expect(screen.getByText(
+      'Independent sources not published · 4 first-hand, 0 derived observations · 2 developments · '
+      + '2 dated signals, latest Dec 1, 2026, 10:00 UTC',
+    )).toBeInTheDocument();
+    expect(screen.getByText('2 listed stocks:').parentElement).toHaveTextContent('0700.HK');
     expect(screen.getByRole('link', { name: 'Back to Economic Themes' })).toHaveAttribute('href', '/themes');
+  });
+
+  it('scores ranked lenses and never shows a rank or percentile for a lens that is not eligible', async () => {
+    renderAt(`/themes/${MEMORY}?generation=${GEN_1}`);
+    const card = await screen.findByRole('region', { name: 'Signal scorecard' });
+
+    expect(within(card).getByTestId('score-broad_confirmation')).toHaveTextContent('Confirmed88 pct#2 of 12');
+    expect(within(card).getByTestId('score-technical_attention')).toHaveTextContent('Technicals91 pct#1');
+    const unranked = [
+      ['no_selected_support', 'Fundamentals: not ranked, no evidence in the scoring window'],
+      ['not_computed', 'News flow: not ranked, not computed for this publication'],
+      ['lifecycle_not_emerging', 'Emerging: not ranked, established themes are not scored'],
+    ];
+    for (const [reason, text] of unranked) {
+      const line = within(card).getByTestId(`unranked-${reason}`);
+      expect(line).toHaveTextContent(text);
+      expect(line.textContent).not.toMatch(/#|pct/);
+    }
+    expect(within(screen.getByTestId('rank-chips')).queryByText(/Fundamentals|News flow|Emerging/)).toBeNull();
+    for (const region of [card, screen.getByRole('banner')]) {
+      expect(within(region).queryByText(/Limited evidence|Not applicable|Unavailable/)).toBeNull();
+    }
+    expect(await within(card).findByText('No rank history captured yet.')).toBeInTheDocument();
+    expect(economicApi.getEconomicThemeHistory).toHaveBeenCalledWith(MEMORY, { days: 30, asOf: '2026-12-12T14:30:00+00:00' });
+  });
+
+  it('groups lenses unranked for the same reason and names an early mention once', async () => {
+    const notRanked = {
+      eligible: false, reason: 'no_selected_support', percentile: null, rank: null, tied_count: null, rank_reason: 'not_eligible',
+    };
+    economicApi.getEconomicThemeResearchDetail.mockResolvedValue(detailOf(GEN_1, memoryTheme({
+      definition: 'Economic exposure to AI Memory.',
+      rankings: Object.fromEntries(
+        ['broad_confirmation', 'technical_attention', 'fundamental_attention', 'narrative_attention', 'emerging']
+          .map((key) => [key, notRanked]),
+      ),
+      evidence: { source_family_count: 3, direct_observation_count: 2, derived_observation_count: 1, development_count: 0, signal_count: null },
+      exposure: { security_count: 0, markets: [] },
+      exposures: [],
+    })));
+    renderAt(`/themes/${MEMORY}?generation=${GEN_1}`);
+    const card = await screen.findByRole('region', { name: 'Signal scorecard' });
+
+    expect(within(card).getByTestId('unranked-no_selected_support')).toHaveTextContent(
+      'Confirmed · News flow · Fundamentals · Technicals · Emerging: not ranked, no evidence in the scoring window',
+    );
+    expect(screen.getByText('Early mention · not ranked in any lens')).toBeInTheDocument();
+    expect(screen.queryByText('Economic exposure to AI Memory.')).not.toBeInTheDocument();
+    expect(screen.getByText(
+      'Built from 3 independent sources: 2 first-hand, 1 derived · no developments yet · dated signals not published',
+    )).toBeInTheDocument();
+    expect(screen.getByText('No listed stocks linked yet.')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Stocks 0' })).toBeInTheDocument();
+    expect(economicApi.getEconomicThemeHistory).not.toHaveBeenCalled();
+  });
+
+  it('draws the lead lens across captured history and says how it moved', async () => {
+    const generation = (at, ranking, observed = true) => ({
+      generation_id: at,
+      published_at: at,
+      status: observed ? 'observed' : 'absent',
+      ranking_cohorts: { broad_confirmation: { status: 'known', size: 12 } },
+      observations: observed ? [{ economic_theme_id: MEMORY, rankings: { broad_confirmation: ranking } }] : [],
+    });
+    economicApi.getEconomicThemeHistory
+      .mockResolvedValueOnce({
+        canonical_economic_theme_id: MEMORY,
+        generations: [
+          generation('2026-12-08T01:00:00+00:00', ranked(70, 4)),
+          generation('2026-12-09T01:00:00+00:00', null, false),
+        ],
+        gaps: [],
+        has_more: true,
+        next_cursor: 'page-2',
+      })
+      .mockResolvedValueOnce({
+        canonical_economic_theme_id: MEMORY,
+        generations: [generation('2026-12-10T01:00:00+00:00', ranked(88, 2))],
+        gaps: [{ start: '2026-12-09T12:00:00+00:00', end: '2026-12-10T01:00:00+00:00', reason: 'generation_not_captured' }],
+        has_more: false,
+        next_cursor: null,
+      });
+    const { container } = renderAt(`/themes/${MEMORY}?generation=${GEN_1}`);
+    const card = await screen.findByRole('region', { name: 'Signal scorecard' });
+
+    expect(await within(card).findByText(
+      'Confirmed percentile · last 3 publications since Dec 8 · up 2 places · history has gaps',
+    )).toBeInTheDocument();
+    expect(economicApi.getEconomicThemeHistory).toHaveBeenCalledWith(
+      MEMORY,
+      { days: 30, asOf: '2026-12-12T14:30:00+00:00', cursor: 'page-2' },
+    );
+    expect(container.querySelectorAll('polyline')).toHaveLength(2);
   });
 
   it('groups companies by security, keeping HK zeros and telling unrated from weak', async () => {
@@ -486,7 +586,7 @@ describe('EconomicThemeDetailPage', () => {
     renderAt(`/themes/${MEMORY}?generation=${GEN_1}&section=evidence`);
 
     fireEvent.click(await screen.findByRole('link', { name: 'example.com' }));
-    fireEvent.click(screen.getByRole('tab', { name: 'Relationships' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Related 2' }));
     expect(location()).toBe(`/themes/${MEMORY}?generation=${GEN_1}&section=relationships`);
     fireEvent.click(screen.getByRole('link', { name: 'Semiconductors' }));
 
@@ -589,12 +689,10 @@ describe('EconomicThemeDetailPage', () => {
     expect(screen.queryByText(/merged into this one/)).not.toBeInTheDocument();
   });
 
-  describe('market confirmation on the overview', () => {
+  describe('price check on the overview', () => {
     const overviewPath = `/themes/${MEMORY}?generation=${GEN_1}`;
-    const strip = () => screen.findByRole('region', { name: 'Market confirmation' });
+    const strip = () => screen.findByRole('region', { name: 'Price check' });
     const breadthOf = (section, key) => within(within(section).getByTestId(`breadth-${key}`));
-    const horizonRow = (table, label) => within(table).getByRole('rowheader', { name: label }).closest('tr');
-    const cellsOf = (row) => within(row).getAllByRole('cell').map((cell) => cell.textContent);
     const chooseMarket = async (region, name) => {
       fireEvent.mouseDown(within(region).getByRole('combobox', { name: 'Market' }));
       fireEvent.click(await screen.findByRole('option', { name }));
@@ -637,8 +735,9 @@ describe('EconomicThemeDetailPage', () => {
       const section = await strip();
 
       expect(await within(section).findByText(
-        /^Current constituents snapshot: .* today in HK, not the companies it held on past dates\.$/,
+        'Current-members snapshot: today’s 8 HK members replayed over past sessions, not the members the theme had on those dates.',
       )).toBeInTheDocument();
+      expect(within(section).getByText('HK basket vs 2800.HK')).toBeInTheDocument();
       expect(within(section).getByText('As of 2026-12-11 · Benchmark 2800.HK · Adjusted closes · 6 of 8 in the scan (75.0%)'))
         .toBeInTheDocument();
       expect(within(section).getByText('Stale: 2 missed sessions')).toBeInTheDocument();
@@ -657,20 +756,44 @@ describe('EconomicThemeDetailPage', () => {
     it('shows each horizon against the benchmark, keeping zero returns and explaining gaps', async () => {
       economicApi.getEconomicThemeMarketConfirmation.mockResolvedValue(hkConfirmation());
       renderAt(overviewPath);
-      const table = await within(await strip()).findByRole('table', { name: 'Theme returns by horizon' });
+      const section = await strip();
+      const list = await within(section).findByRole('list', { name: 'Theme returns by horizon' });
 
-      expect(within(table).getByRole('columnheader', { name: '2800.HK' })).toBeInTheDocument();
-      expect(within(table).getByRole('columnheader', { name: 'Relative to 2800.HK' })).toBeInTheDocument();
-      expect(cellsOf(horizonRow(table, '5 sessions'))).toEqual([
-        '2026-12-04 to 2026-12-11', '+3.0%', '+1.0%', '+2.0 pp', '71.4%', '7 of 8 (1 missing)',
+      expect(within(list).getAllByRole('listitem').map((row) => row.textContent)).toEqual([
+        '5d7 of 8 (1 missing)+2.0 pp+3.0% vs 2800.HK +1.0%',
+        '21d8 of 8—0.0% vs 2800.HK Benchmark data unavailable',
+        '63d0 of 8 (8 missing)—No priced members vs 2800.HK +0.5%',
       ]);
-      expect(cellsOf(horizonRow(table, '21 sessions'))).toEqual([
-        '2026-12-04 to 2026-12-11', '0.0%', 'Benchmark data unavailable', 'Benchmark data unavailable',
-        'Every member returned 0.0%', '8 of 8',
-      ]);
-      expect(cellsOf(horizonRow(table, '63 sessions'))).toEqual([
-        '2026-12-04 to 2026-12-11', 'No priced members', '+0.5%', 'No priced members', 'No priced members', '0 of 8 (8 missing)',
-      ]);
+      expect(within(section).getByTestId('horizon-5')).toHaveAttribute('title', '2026-12-04 to 2026-12-11');
+      expect(within(section).queryByText(/Price agrees|Price disagrees|Mixed/)).not.toBeInTheDocument();
+      expect(within(section).queryByText(/Single-stock|One stock accounts for/)).not.toBeInTheDocument();
+    });
+
+    it('gives a rule-based verdict, warns about a one-stock basket and says a blocked breadth once', async () => {
+      const blocked = metric(null, { valid_count: 1, eligible_count: 1, reason: 'insufficient_breadth_coverage' });
+      economicApi.getEconomicThemeMarketConfirmation.mockResolvedValue(confirmationView('HK', {
+        breadth: Object.fromEntries([
+          'median_rs_rating', 'stage_2_pct', 'passes_template_pct', 'above_sma50_pct', 'above_sma200_pct',
+          'within_10pct_of_52w_high_pct',
+        ].map((key) => [key, blocked])),
+        horizons: {
+          5: horizon({ eligible_count: 1, priced_count: 1, relative_return: 0.4 }),
+          21: horizon({ eligible_count: 1, priced_count: 1, basket_return: -9.9, benchmark_return: -7.2, relative_return: -2.7 }),
+          63: horizon({ eligible_count: 1, priced_count: 1, relative_return: -33 }),
+        },
+      }));
+      renderAt(overviewPath);
+      const section = await strip();
+
+      expect(await within(section).findByText('Price disagrees')).toBeInTheDocument();
+      expect(within(section).getByText('Basket trails 2800.HK over both 21 and 63 sessions.')).toBeInTheDocument();
+      expect(within(section).getByTestId('horizon-21')).toHaveTextContent('-2.7 pp-9.9% vs 2800.HK -7.2%');
+      expect(within(section).getByText('Single-stock basket: these are 0700.HK’s own returns, not a theme-wide move.'))
+        .toBeInTheDocument();
+      expect(within(section).getByText(
+        'Breadth needs at least 5 priced stocks with 80% coverage; this theme has 1 HK stock.',
+      )).toBeInTheDocument();
+      expect(within(section).queryByTestId('breadth-median_rs_rating')).not.toBeInTheDocument();
     });
 
     it('follows the market chosen here or on Companies, never showing the last market while the next loads', async () => {
@@ -684,13 +807,14 @@ describe('EconomicThemeDetailPage', () => {
 
       await chooseMarket(section, 'US · 1 company');
 
-      expect(await within(section).findByText('Loading market confirmation for US')).toBeInTheDocument();
+      expect(await within(section).findByText('Loading the price check for US')).toBeInTheDocument();
       expect(within(section).queryByText(/Benchmark 2800\.HK/)).not.toBeInTheDocument();
       serveUs();
       expect(await within(section).findByText(/Benchmark SPY/)).toBeInTheDocument();
 
-      fireEvent.click(screen.getByRole('tab', { name: 'Companies' }));
-      const actions = await screen.findByRole('region', { name: 'Screen and save companies' });
+      fireEvent.click(screen.getByRole('tab', { name: 'Stocks 3' }));
+      await screen.findByRole('table', { name: 'Companies exposed to this theme' });
+      const actions = screen.getByRole('region', { name: 'Screen and save companies' });
       expect(within(actions).getByText('1 symbol in US')).toBeInTheDocument();
       await chooseMarket(actions, 'HK · 1 company');
       fireEvent.click(screen.getByRole('tab', { name: 'Overview' }));
@@ -705,7 +829,7 @@ describe('EconomicThemeDetailPage', () => {
       renderAt(overviewPath);
       const section = await strip();
 
-      expect(await within(section).findByText('Could not load market confirmation for HK.')).toBeInTheDocument();
+      expect(await within(section).findByText('Could not load the price check for HK.')).toBeInTheDocument();
       expect(screen.getByText('Accelerator deployments increase high-bandwidth memory demand.')).toBeInTheDocument();
       fireEvent.click(within(section).getByRole('button', { name: 'Retry' }));
       expect(await within(section).findByText(/^As of 2026-12-11/)).toBeInTheDocument();
@@ -805,11 +929,13 @@ describe('screening and saving a theme\'s companies', () => {
     fireEvent.mouseDown(within(actions).getByRole('combobox', { name: 'Market' }));
     fireEvent.click(await screen.findByRole('option', { name }));
   };
+  const stocksTab = () => screen.getByRole('tab', { name: /^Stocks/ });
   const revisitCompanies = async () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Overview' }));
-    await waitFor(() => expect(screen.queryByRole('region', { name: 'Screen and save companies' })).not.toBeInTheDocument());
-    fireEvent.click(screen.getByRole('tab', { name: 'Companies' }));
-    return screen.findByRole('region', { name: 'Screen and save companies' });
+    await screen.findByRole('region', { name: 'Price check' });
+    fireEvent.click(stocksTab());
+    await screen.findByRole('table', { name: 'Companies exposed to this theme' });
+    return screen.getByRole('region', { name: 'Screen and save companies' });
   };
 
   beforeEach(() => {
@@ -939,12 +1065,13 @@ describe('screening and saving a theme\'s companies', () => {
     await pickMarket(actions, 'US · 2 companies');
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select MU' }));
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Relationships' }));
+    fireEvent.click(screen.getByRole('tab', { name: /^Related/ }));
     fireEvent.click(await screen.findByRole('link', { name: 'Semiconductors' }));
     expect(await screen.findByRole('heading', { level: 1, name: 'Semiconductors' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('tab', { name: 'Companies' }));
+    fireEvent.click(stocksTab());
 
-    const semis = await screen.findByRole('region', { name: 'Screen and save companies' });
+    await screen.findByRole('table', { name: 'Companies exposed to this theme' });
+    const semis = screen.getByRole('region', { name: 'Screen and save companies' });
     expect(within(semis).getByRole('button', { name: 'All companies (4)' })).toHaveAttribute('aria-pressed', 'true');
     expect(within(semis).getByText('2 symbols in HK')).toBeInTheDocument();
 
@@ -952,12 +1079,49 @@ describe('screening and saving a theme\'s companies', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select 0700.HK' }));
     fireEvent.click(screen.getByRole('button', { name: 'History back' }));
     expect(await screen.findByRole('heading', { level: 1, name: 'AI Memory' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('tab', { name: 'Companies' }));
+    fireEvent.click(stocksTab());
 
-    const restored = await screen.findByRole('region', { name: 'Screen and save companies' });
+    await screen.findByRole('table', { name: 'Companies exposed to this theme' });
+    const restored = screen.getByRole('region', { name: 'Screen and save companies' });
     expect(within(restored).getByRole('button', { name: 'Selected securities (1)' })).toHaveAttribute('aria-pressed', 'true');
     expect(within(restored).getByText('1 symbol in US')).toBeInTheDocument();
     expect(screen.getByRole('checkbox', { name: 'Select MU' })).toBeChecked();
+  });
+
+  it('previews the top stocks by RS on the overview with the same actions, and opens the full list', async () => {
+    const companies = hkCompanies(8);
+    withCompanies(companies);
+    economicApi.getEconomicThemeCompanies.mockImplementation(async (id, { market }) => companiesView(
+      market,
+      companies.map((group, index) => scanRow(group.security_id, group.canonical_symbol, 'HK', { rs_rating: index * 10 })),
+      scanOf('HK'),
+    ));
+    renderAt(`/themes/${MEMORY}?generation=${GEN_1}`);
+    const preview = await screen.findByRole('region', { name: 'Stocks in this theme' });
+    const table = within(preview).getByRole('table', { name: 'Top stocks in this theme' });
+
+    await waitFor(() => expect(within(table).getAllByRole('link').map((link) => link.textContent)).toEqual([
+      '0007.HK', '0006.HK', '0005.HK', '0004.HK', '0003.HK', '0002.HK',
+    ]));
+    expect(within(preview).getByText('Top 6 of 8 by RS · every stock: Constituent · strength not rated')).toBeInTheDocument();
+    expect(within(table).queryByRole('columnheader', { name: 'Exposure' })).not.toBeInTheDocument();
+    const actions = within(preview).getByRole('region', { name: 'Screen and save companies' });
+    expect(within(actions).getByText('8 symbols in HK')).toBeInTheDocument();
+    fireEvent.click(within(preview).getByRole('button', { name: 'View all 8 in Stocks' }));
+    expect(await screen.findByRole('table', { name: 'Companies exposed to this theme' })).toBeInTheDocument();
+    expect(location()).toBe(companiesPath);
+  });
+
+  it('keeps the exposure column with each stock\'s rationale when one is published', async () => {
+    withCompanies([
+      { ...hkCompany(700), exposures: [{ exposure_id: 'r1', exposure_kind: 'constituent', exposure_strength: null, rationale: 'Runs the cloud.' }] },
+      hkCompany(5),
+    ]);
+    await openCompanies();
+    const table = screen.getByRole('table', { name: 'Companies exposed to this theme' });
+
+    expect(within(table).getByRole('columnheader', { name: 'Exposure' })).toBeInTheDocument();
+    expect(within(table).getByText('Runs the cloud.')).toBeInTheDocument();
   });
 
   it('selects every company with a symbol at once, and clears them', async () => {

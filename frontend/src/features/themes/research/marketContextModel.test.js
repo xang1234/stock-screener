@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  basketCaveat,
   breadthCell,
+  breadthSummary,
   confirmationSummary,
   formatPercent,
   formatRating,
@@ -8,12 +10,14 @@ import {
   formatShare,
   formatSpread,
   horizonCells,
+  priceVerdict,
   reasonText,
   scanFreshness,
   scanRowsByCompany,
   scanStatus,
   scanSummary,
   setupText,
+  signColor,
   stageText,
 } from './marketContextModel';
 
@@ -181,5 +185,63 @@ describe('market confirmation', () => {
       scan_reason: 'no_completed_market_scan',
       coverage: { market_securities: 8, matched_in_scan: null, coverage_ratio: null, reason: null },
     })).toBe('As of an unknown date · Benchmark SPY · Adjusted closes · No completed market scan');
+  });
+});
+
+describe('price check', () => {
+  const view = (rel21, rel63, fields = {}) => ({
+    benchmark_symbol: 'SPY',
+    horizons: {
+      5: { relative_return: 1 },
+      21: { relative_return: rel21, eligible_count: 4, top_contributor_share: 0.3 },
+      63: { relative_return: rel63 },
+    },
+    ...fields,
+  });
+
+  it('agrees or disagrees only when 21 and 63 sessions point the same way', () => {
+    expect(priceVerdict(view(2, 0.1))).toMatchObject({ label: 'Price agrees', color: 'success' });
+    expect(priceVerdict(view(-2.7, -33))).toEqual({
+      label: 'Price disagrees', color: 'error', rule: 'Basket trails SPY over both 21 and 63 sessions.',
+    });
+    expect(priceVerdict(view(1, -1))).toMatchObject({ label: 'Mixed', color: 'warning' });
+    expect(priceVerdict(view(0, 3))).toMatchObject({ label: 'Mixed' });
+    expect(priceVerdict(view(null, 3))).toBeNull();
+    expect(priceVerdict(undefined)).toBeNull();
+  });
+
+  it('warns about a single-stock basket before a concentrated one', () => {
+    const single = { horizons: { 21: { eligible_count: 1, top_contributor_share: 1 } } };
+    expect(basketCaveat(single, 'BE')).toBe('Single-stock basket: these are BE’s own returns, not a theme-wide move.');
+    expect(basketCaveat(single, null)).toBe('Single-stock basket: these are one stock’s own returns, not a theme-wide move.');
+    expect(basketCaveat({ horizons: { 21: { eligible_count: 4, top_contributor_share: 0.514 } } }))
+      .toBe('One stock accounts for 51% of absolute 21-session stock-return contributions.');
+    expect(basketCaveat(view(1, 1))).toBeNull();
+    expect(basketCaveat({ horizons: { 21: { eligible_count: 4, top_contributor_share: null } } })).toBeNull();
+  });
+
+  const breadth = (metric) => Object.fromEntries([
+    'median_rs_rating', 'stage_2_pct', 'passes_template_pct', 'above_sma50_pct', 'above_sma200_pct',
+    'within_10pct_of_52w_high_pct',
+  ].map((key, index) => [key, metric(index)]));
+
+  it('says a breadth blocked everywhere for one reason once', () => {
+    const blocked = { value: null, valid_count: 1, eligible_count: 1, reason: 'insufficient_breadth_coverage' };
+    expect(breadthSummary({ market: 'US', breadth: breadth(() => blocked) }))
+      .toBe('Breadth needs at least 5 priced stocks with 80% coverage; this theme has 1 US stock.');
+    expect(breadthSummary({ market: 'US', breadth: breadth(() => ({ ...blocked, reason: 'exposures_not_published' })) }))
+      .toBe('Breadth: companies not published.');
+  });
+
+  it('keeps the tiles when any measure has a value or the reasons differ', () => {
+    const blocked = { value: null, valid_count: 3, eligible_count: 8, reason: 'insufficient_breadth_coverage' };
+    expect(breadthSummary({ breadth: breadth((index) => (index ? blocked : { ...blocked, value: 0 })) })).toBeNull();
+    expect(breadthSummary({ breadth: breadth((index) => (index ? blocked : { ...blocked, reason: 'calendar_unavailable' })) }))
+      .toBeNull();
+    expect(breadthSummary({ breadth: {} })).toBeNull();
+  });
+
+  it('colours gains and losses and leaves zero neutral', () => {
+    expect([signColor(0.1), signColor(-0.1), signColor(0)]).toEqual(['success.main', 'error.main', 'text.primary']);
   });
 });

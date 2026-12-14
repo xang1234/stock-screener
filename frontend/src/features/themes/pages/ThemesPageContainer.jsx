@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
   Box,
@@ -84,15 +84,19 @@ function ThemesPage() {
   const navigate = useNavigate();
 
   const { runtimeReady, features = {} } = useRuntime();
-  const { selectedMarket } = useMarket();
+  const { selectableMarkets, selectedMarket } = useMarket();
   const { isPipelineRunning, lastFinishedAt = 0, startPipeline } = usePipeline();
   const queryClient = useQueryClient();
   // Rankings and observability change when the pipeline runs; idle views do not poll.
   const pipelineRefetchInterval = isPipelineRunning ? 60_000 : false;
 
+  // The overview's market filter also picks the market the list prices themes in.
+  const filterMarket = new URLSearchParams(location.search).get('market');
+  const priceMarket = selectableMarkets.includes(filterMarket) ? filterMarket : null;
   const economicCatalogQuery = useQuery({
-    queryKey: ['economicThemeResearch', 'current'],
-    queryFn: () => getEconomicThemeResearch(),
+    queryKey: ['economicThemeResearch', 'current', ...(priceMarket ? [priceMarket] : [])],
+    queryFn: () => getEconomicThemeResearch(priceMarket ? { market: priceMarket } : undefined),
+    placeholderData: keepPreviousData,
     enabled: runtimeReady,
     retry: false,
     // Beat publishes economic generations on its own clock and retires old
@@ -100,7 +104,14 @@ function ThemesPage() {
     refetchInterval: 60_000,
     staleTime: 60_000,
   });
-  const economicCatalog = economicCatalogQuery.data;
+  const [lastEconomicCatalog, setLastEconomicCatalog] = useState(null);
+  if (
+    economicCatalogQuery.data?.generation?.authority_mode === 'economic'
+    && lastEconomicCatalog !== economicCatalogQuery.data
+  ) {
+    setLastEconomicCatalog(economicCatalogQuery.data);
+  }
+  const economicCatalog = economicCatalogQuery.data ?? (economicCatalogQuery.isError ? lastEconomicCatalog : undefined);
   const economicMode = economicCatalog?.generation?.authority_mode === 'economic';
   // A failed load keeps the authority this tab last saw.
   useThemeMeasurement(economicCatalog ? economicMode : undefined);

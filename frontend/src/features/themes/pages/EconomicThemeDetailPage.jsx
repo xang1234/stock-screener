@@ -31,7 +31,14 @@ import MarketConfirmationSection from '../research/MarketConfirmationSection';
 import OverviewSection from '../research/OverviewSection';
 import RelationshipsSection from '../research/RelationshipsSection';
 import ResearchHeader from '../research/ResearchHeader';
-import { SECTIONS, backTarget, parseSection, themePath } from '../research/researchModel';
+import SignalScorecard from '../research/SignalScorecard';
+import {
+  SECTIONS,
+  backTarget,
+  parseSection,
+  sectionCounts,
+  themePath,
+} from '../research/researchModel';
 
 const PREVIEW_AUTHORITIES = new Set(['legacy', 'shadow', 'dual']);
 
@@ -213,29 +220,41 @@ export default function EconomicThemeDetailPage() {
       state: { ...location.state, companyAction: next },
     });
   };
+  const companies = {
+    theme,
+    ...fields,
+    markets,
+    market,
+    choices,
+    onChoicesChange: changeChoices,
+    onOpenCompany: openCompany,
+  };
+  const counts = sectionCounts(theme);
   const sections = {
     overview: (
-      <Stack spacing={3}>
-        <OverviewSection theme={theme} />
+      <Stack spacing={2}>
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(0, 3fr) minmax(0, 2fr)' }, gap: 2 }}>
+          <OverviewSection theme={theme} />
+          <SignalScorecard detail={detail} />
+        </Box>
         <MarketConfirmationSection
           {...fields}
           markets={markets}
           market={market}
+          symbols={(theme.exposures ?? [])
+            .filter((group) => group.market === market)
+            .map((group) => group.canonical_symbol)
+            .filter(Boolean)}
           onMarketChange={(next) => changeChoices({ market: next })}
+        />
+        <CompaniesSection
+          {...companies}
+          preview
+          onViewAll={() => go(themePath(detail.economic_theme_id, detail.generation_id, 'companies'))}
         />
       </Stack>
     ),
-    companies: (
-      <CompaniesSection
-        theme={theme}
-        {...fields}
-        markets={markets}
-        market={market}
-        choices={choices}
-        onChoicesChange={changeChoices}
-        onOpenCompany={openCompany}
-      />
-    ),
+    companies: <CompaniesSection {...companies} />,
     developments: <DevelopmentsSection theme={theme} />,
     evidence: (
       <EvidenceSection theme={theme} onOpenEvidence={() => recordThemeEvent('evidence_open', 'detail', fields)} />
@@ -291,7 +310,13 @@ export default function EconomicThemeDetailPage() {
         sx={{ borderBottom: 1, borderColor: 'divider', mb: 2 }}
       >
         {SECTIONS.map(({ key, label }) => (
-          <Tab key={key} value={key} label={label} id={`theme-tab-${key}`} aria-controls="theme-tabpanel" />
+          <Tab
+            key={key}
+            value={key}
+            label={counts[key] == null ? label : `${label} ${counts[key]}`}
+            id={`theme-tab-${key}`}
+            aria-controls="theme-tabpanel"
+          />
         ))}
       </Tabs>
       <Box role="tabpanel" id="theme-tabpanel" aria-labelledby={`theme-tab-${section}`}>

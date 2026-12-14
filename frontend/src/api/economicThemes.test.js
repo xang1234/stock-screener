@@ -5,6 +5,7 @@ import {
   getEconomicTaxonomyReview,
   getEconomicThemeCompanies,
   getEconomicThemeExposures,
+  getEconomicThemeHistory,
   getEconomicThemeMarketConfirmation,
   getEconomicThemeResearch,
   getEconomicThemeResearchDetail,
@@ -44,6 +45,34 @@ describe('Economic Theme API', () => {
       ['/v1/economic-taxonomy/review', {
         params: { generation_id: 'generation-1' },
       }],
+    ]);
+  });
+
+  it('asks the list for one market\'s price summary only when a market is given', async () => {
+    apiClient.get.mockResolvedValue({ data: {} });
+
+    await getEconomicThemeResearch({ market: 'HK' });
+    await getEconomicThemeResearch({ market: '' });
+
+    expect(apiClient.get.mock.calls).toEqual([
+      ['/v1/economic-themes', { params: { market: 'HK', research: true } }],
+      ['/v1/economic-themes', { params: { research: true } }],
+    ]);
+  });
+
+  it('reads a theme\'s rank history, sending only the window options given', async () => {
+    apiClient.get.mockResolvedValue({ data: { generations: [] } });
+
+    await expect(getEconomicThemeHistory('theme/1', { days: 30 })).resolves.toEqual({ generations: [] });
+    await getEconomicThemeHistory('theme/1', { days: 7, asOf: '2026-12-14T00:00:00Z', cursor: 'abc', limit: 50 });
+    await getEconomicThemeHistory('theme/1');
+
+    expect(apiClient.get.mock.calls).toEqual([
+      ['/v1/economic-themes/theme%2F1/history', { params: { days: 30 } }],
+      ['/v1/economic-themes/theme%2F1/history', {
+        params: { days: 7, as_of: '2026-12-14T00:00:00Z', cursor: 'abc', limit: 50 },
+      }],
+      ['/v1/economic-themes/theme%2F1/history', { params: {} }],
     ]);
   });
 
