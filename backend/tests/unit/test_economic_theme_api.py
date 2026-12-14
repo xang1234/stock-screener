@@ -335,9 +335,10 @@ async def test_research_list_and_detail_match_the_published_catalog(db_session):
         )
         for theme in seeded["themes"][:4]
     ] == [(None, None), (5, 10.0), (3, 50.0), (1, 90.0)]
+    list_only = {"top_symbols", "market_summary", "rank_change"}
     assert {
         key: value for key, value in detail["theme"].items() if key in summaries[theme_id]
-    } == summaries[theme_id]
+    } == {key: value for key, value in summaries[theme_id].items() if key not in list_only}
 
 
 @pytest.mark.asyncio

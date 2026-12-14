@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import logging
+from collections import defaultdict
 from collections.abc import Iterable
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -41,7 +42,7 @@ from app.services.economic_theme_read_service import (
     EconomicThemeReader,
     EconomicThemeReadError,
 )
-from app.services.theme_research import read_theme_research
+from app.services.theme_research import RANKING_VIEWS, read_theme_research
 from app.utils.datetime_utils import as_aware_utc
 
 logger = logging.getLogger(__name__)
@@ -50,6 +51,8 @@ HISTORY_CONTRACT_VERSION = "economic-theme-history-v1"
 DEFAULT_DAYS = 90
 MAX_DAYS = 366
 MAX_GENERATIONS = 500
+RANK_BASELINE_DAYS = 7
+RANK_WINDOW_DAYS = 30
 
 
 class ThemeHistoryNotFound(LookupError):
@@ -409,6 +412,151 @@ def _read_history(
             if has_more
             else None
         ),
+    }
+
+
+def read_rank_context(
+    db: Session,
+    *,
+    generation_id: str,
+    published_at: datetime | None,
+    ranks: dict[str, dict[str, int | None]],
+    canonical: dict[str, str],
+) -> tuple[dict, dict[str, dict]]:
+    """Compare a generation's ranks with captured history: (window, rank_change by theme).
+
+    ``ranks`` holds the generation's own rank per theme and view, and
+    ``canonical`` maps a merged theme ID to its live one. The baseline is the
+    latest captured release at least ``RANK_BASELINE_DAYS`` older, within
+    ``RANK_WINDOW_DAYS``. A release history lacks between the baseline (or the
+    7-day mark) and this one is a gap, and a gap leaves every rank change
+    unknown. ``unchanged_since`` walks back through consecutive captured
+    releases whose ranks all equal these, so it never crosses a gap;
+    ``publications_count`` counts that run, this release included.
+    """
+
+    window = {
+        "baseline_generation_id": None,
+        "baseline_published_at": None,
+        "publications_count": 1,
+        "unchanged_since": None,
+        "has_gap": False,
+        "reason": "generation_unpublished",
+    }
+    if published_at is None:
+        return window, {}
+    start = published_at - timedelta(days=RANK_WINDOW_DAYS)
+    current = UUID(generation_id)
+    releases = _captured_and_uncaptured_releases()
+    earlier = db.execute(
+        select(
+            releases.c.generation_id,
+            releases.c.published_at,
+            Generation.generation_id.is_not(None),
+        )
+        .select_from(releases)
+        .outerjoin(Generation, Generation.generation_id == releases.c.generation_id)
+        .where(
+            releases.c.published_at > start,
+            releases.c.published_at <= published_at,
+            releases.c.generation_id != current,
+        )
+        .order_by(releases.c.published_at.desc(), releases.c.generation_id.desc())
+    ).all()
+    rank_columns = [Observation.rankings[(view, "rank")].as_integer() for view in RANKING_VIEWS]
+    ranked_rows = db.execute(
+        select(Observation.generation_id, Observation.economic_theme_id, *rank_columns)
+        .join(Generation, Generation.generation_id == Observation.generation_id)
+        .where(
+            Generation.published_at > start,
+            Generation.published_at <= published_at,
+            Generation.generation_id != current,
+            or_(*(column.is_not(None) for column in rank_columns)),
+        )
+    ).all()
+
+    cutoff = published_at - timedelta(days=RANK_BASELINE_DAYS)
+    baseline = next(
+        ((release, at) for release, at, captured in earlier if captured and as_aware_utc(at) <= cutoff),
+        None,
+    )
+    gap_after = as_aware_utc(baseline[1]) if baseline else cutoff
+    has_gap = any(not captured and as_aware_utc(at) > gap_after for _, at, captured in earlier)
+
+    ranked: dict[UUID, set] = defaultdict(set)
+    previous: dict[str, dict[str, int]] = defaultdict(dict)
+    for release, theme_id, *values in ranked_rows:
+        live = canonical.get(str(theme_id), str(theme_id))
+        for view, rank in zip(RANKING_VIEWS, values):
+            if rank is None:
+                continue
+            ranked[release].add((live, view, rank))
+            if baseline and release == baseline[0]:
+                previous[live][view] = min(rank, previous[live].get(view, rank))
+    now_ranked = {
+        (theme_id, view, rank)
+        for theme_id, views in ranks.items()
+        for view, rank in views.items()
+        if rank is not None
+    }
+    count, since = 1, None
+    for release, at, captured in earlier:
+        if not captured or ranked.get(release, set()) != now_ranked:
+            break
+        count, since = count + 1, at
+
+    window = {
+        "baseline_generation_id": str(baseline[0]) if baseline else None,
+        "baseline_published_at": _iso(baseline[1]) if baseline else None,
+        "publications_count": count,
+        "unchanged_since": _iso(since),
+        "has_gap": has_gap,
+        "reason": "history_gap" if has_gap else None if baseline else "baseline_unavailable",
+    }
+    if has_gap or baseline is None:
+        return window, {}
+    return window, {
+        theme_id: {
+            view: _rank_move(previous[theme_id].get(view), rank, window["baseline_published_at"])
+            for view, rank in views.items()
+        }
+        for theme_id, views in ranks.items()
+    }
+
+
+def first_seen_at(
+    db: Session,
+    *,
+    published_at: datetime | None,
+    canonical: dict[str, str],
+    theme_ids: Iterable[str] | None = None,
+) -> dict[str, str]:
+    """Earliest captured release, by then, holding each live theme or one merged into it."""
+
+    if published_at is None:
+        return {}
+    query = (
+        select(Observation.economic_theme_id, func.min(Generation.published_at))
+        .join(Generation, Generation.generation_id == Observation.generation_id)
+        .where(Generation.published_at <= published_at)
+        .group_by(Observation.economic_theme_id)
+    )
+    if theme_ids is not None:
+        query = query.where(Observation.economic_theme_id.in_([UUID(value) for value in theme_ids]))
+    first: dict[str, datetime] = {}
+    for theme_id, at in db.execute(query):
+        live = canonical.get(str(theme_id), str(theme_id))
+        at = as_aware_utc(at)
+        if live not in first or at < first[live]:
+            first[live] = at
+    return {theme_id: at.isoformat() for theme_id, at in first.items()}
+
+
+def _rank_move(previous: int | None, current: int | None, previous_published_at: str) -> dict:
+    return {
+        "previous_rank": previous,
+        "delta": None if previous is None or current is None else previous - current,
+        "previous_published_at": previous_published_at,
     }
 
 
