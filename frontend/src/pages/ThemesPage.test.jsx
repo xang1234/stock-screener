@@ -11,6 +11,7 @@ const economicApi = vi.hoisted(() => ({
   getEconomicThemeResearch: vi.fn(),
   getEconomicThemeResearchDetail: vi.fn(),
   getEconomicTaxonomyReview: vi.fn(),
+  getEconomicThemeHistory: vi.fn(),
 }));
 
 const runtimeState = {
@@ -153,13 +154,13 @@ function researchTheme({
   };
 }
 
-function researchList(generationId, themes, authority = 'economic') {
+function researchList(generationId, themes, authority = 'economic', cohorts = {}) {
   return {
     generation_id: generationId,
     published_at: '2026-12-12T14:30:00+00:00',
     generation: { authority_mode: authority },
     ranking_cohorts: Object.fromEntries(
-      VIEWS.map((view) => [view, { status: 'known', size: themes.length }]),
+      VIEWS.map((view) => [view, { status: 'known', size: themes.length, ...cohorts[view] }]),
     ),
     themes,
   };
@@ -226,6 +227,8 @@ describe('ThemesPage', () => {
     economicApi.getEconomicThemeResearchDetail.mockReset();
     economicApi.getEconomicTaxonomyReview.mockReset();
     economicApi.getEconomicTaxonomyReview.mockResolvedValue(null);
+    economicApi.getEconomicThemeHistory.mockReset();
+    economicApi.getEconomicThemeHistory.mockResolvedValue({ generations: [], gaps: [] });
   });
 
   it('resets grouped category filter when pipeline toggles', async () => {
@@ -259,7 +262,7 @@ describe('ThemesPage', () => {
     expect(await screen.findByTestId('taxonomy')).toHaveTextContent('technical:none');
   });
 
-  it('shows the economic overview as a ranked table without UUID headings', async () => {
+  it('shows the economic overview as trending themes without UUID headings or per-row gaps', async () => {
     economicApi.getEconomicThemeResearch.mockResolvedValue(researchList('generation-1', [
       researchTheme({
         rankings: {
@@ -269,54 +272,141 @@ describe('ThemesPage', () => {
           fundamental_attention: ineligible('requires_two_channels_and_two_direct_source_families'),
         },
       }),
+      researchTheme({ id: 'theme-2', name: 'Copper Supply', markets: {} }),
     ]));
 
     renderPage();
 
     expect(await screen.findByRole('heading', { name: 'Economic Themes' })).toBeInTheDocument();
-    expect(screen.getByText(/Published Dec 12, 2026, 14:30 UTC · 1 theme/)).toBeInTheDocument();
+    expect(screen.getByText(/Updated Dec 12, 2026, 14:30 UTC · 2 themes tracked · ranks are global across markets$/))
+      .toBeInTheDocument();
     expect(screen.queryByText(/generation-1/)).not.toBeInTheDocument();
-    const table = screen.getByRole('table', { name: 'Economic themes' });
-    expect(within(table).getByRole('columnheader', { name: /Global Broad Confirmation/ })).toBeInTheDocument();
-    const [, row] = within(table).getAllByRole('row');
-    expect(row).toHaveTextContent('AI Memory');
-    expect(row).toHaveTextContent('#2 (tied · 3)');
-    expect(row).toHaveTextContent('0 pct');
-    expect(row).toHaveTextContent('Not applicable');
-    expect(row).toHaveTextContent('Limited evidence');
-    expect(row).toHaveTextContent('2 stocks');
-    expect(row).toHaveTextContent('4 direct · 2 derived');
+    expect(screen.getByRole('tab', { name: 'Trending 1', selected: true })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Fundamentals 0' })).toBeInTheDocument();
+    const [row] = within(screen.getByRole('list', { name: 'Themes ranked by Trending' })).getAllByRole('listitem');
+    expect(within(row).getByRole('button', { name: 'AI Memory' })).toBeInTheDocument();
+    expect(row).toHaveTextContent(/^2Confirmedtie ×3/);
+    expect(row).toHaveTextContent('2 stocks · 3 sources');
+    expect(within(row).getByRole('img', { name: /Technicals: #3 of 2 · 0 pct/ })).toBeInTheDocument();
+    expect(within(row).getByRole('img', { name: /Fundamentals: not ranked/ })).toBeInTheDocument();
+    expect(screen.queryByText(/Limited evidence|Not applicable/)).not.toBeInTheDocument();
+    expect(screen.getByText('1 early mention')).toBeInTheDocument();
+    expect(screen.getByText(/1 has no listed stocks/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Copper Supply: No listed stocks' })).toBeInTheDocument();
+    expect(screen.getByText('Top theme').parentElement).toHaveTextContent('AI Memory');
+    expect(screen.getByText('Top theme').parentElement).toHaveTextContent('Confirmed #2 of 2 · tie ×3 · 2 stocks');
+    expect(screen.queryByText(/21d vs/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Biggest moves/)).not.toBeInTheDocument();
     expect(screen.queryByTestId('taxonomy')).not.toBeInTheDocument();
     expect(economicApi.getEconomicTaxonomyReview).not.toHaveBeenCalled();
   });
 
-  it('exposes limited-evidence ranking explanations to keyboard users in table and card views', async () => {
+  it('explains an empty lens once with its cohort counts and leads back to trending', async () => {
     economicApi.getEconomicThemeResearch.mockResolvedValue(researchList('generation-1', [
       researchTheme({
         rankings: {
-          broad_confirmation: ranked(89, 1),
-          fundamental_attention: ineligible('requires_two_channels_and_two_direct_source_families'),
+          narrative_attention: ranked(100, 1),
+          fundamental_attention: ineligible('no_selected_support'),
         },
       }),
-    ]));
+    ], 'economic', { fundamental_attention: { size: 0, ineligible_reasons: { no_selected_support: 1 } } }));
 
-    const first = renderPage();
-    const limited = await screen.findByText('Limited evidence');
-    const trigger = limited.closest('[tabindex="0"]');
-    expect(trigger).not.toBeNull();
-    fireEvent.keyDown(document.body, { key: 'Tab' });
-    act(() => { trigger.focus(); });
-    expect(await screen.findByRole('tooltip')).toHaveTextContent(
-      'Needs two channels backed by two independent direct source families.',
-    );
-    first.unmount();
+    renderPage();
 
-    renderPage('/themes?view=cards');
-    const cardButton = (await screen.findByRole('heading', { name: 'AI Memory' })).closest('button');
-    expect(within(cardButton).getByText(
-      'Needs two channels backed by two independent direct source families.',
-    )).toBeVisible();
-    expect(cardButton.querySelector('[tabindex="0"]')).toBeNull();
+    expect(await screen.findByText(/Early read: only News flow is ranking themes so far/)).toBeInTheDocument();
+    expect(screen.getByText(/Fundamentals and Technicals have no ranked themes yet, so nothing can be Confirmed/))
+      .toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Fundamentals 0' }));
+    expect(screen.getByText('No theme is ranked by Fundamentals yet')).toBeInTheDocument();
+    expect(screen.getByText('1 theme: no evidence in the scoring window')).toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: /Themes ranked by/ })).not.toBeInTheDocument();
+    expect(screen.getByTestId('location')).toHaveTextContent('?lens=fundamental_attention');
+    fireEvent.click(screen.getByRole('button', { name: 'See 1 trending theme' }));
+    expect(screen.getByRole('list', { name: 'Themes ranked by Trending' })).toBeInTheDocument();
+    expect(screen.getByTestId('location')).toBeEmptyDOMElement();
+  });
+
+  it('shows tickers, price checks and rank moves once the list publishes them', async () => {
+    const summary = (rel21, rel5 = 0) => ({
+      market: 'US', as_of_date: '2026-12-11', benchmark_symbol: 'SPY', eligible_count: 2, priced_count: 2,
+      single_stock: false, rel_return_5d: rel5, rel_return_21d: rel21, rel_return_63d: null, reason: null,
+    });
+    economicApi.getEconomicThemeResearch.mockResolvedValue({
+      ...researchList('generation-1', [
+        researchTheme({
+          id: 'inference',
+          name: 'Inference',
+          rankings: { narrative_attention: ranked(100, 1) },
+          top_symbols: [{ symbol: 'CBRS', market: 'US' }, { symbol: 'NVDA', market: 'US' }],
+          market_summary: summary(-4, 1.5),
+          rank_change: { narrative_attention: { previous_rank: 4, delta: 3, previous_published_at: '2026-12-05T00:00:00Z' } },
+          first_seen_at: '2026-12-10T00:00:00Z',
+          channel_activity: { narrative_attention: 2, fundamental_attention: null, technical_attention: null },
+        }),
+        researchTheme({
+          id: 'optics',
+          name: 'Optics',
+          rankings: { narrative_attention: ranked(50, 2) },
+          market_summary: summary(2.5),
+          rank_change: { narrative_attention: { previous_rank: 2, delta: 0, previous_published_at: '2026-12-05T00:00:00Z' } },
+        }),
+        researchTheme({ id: 'gap', name: 'Gap Theme', rankings: { narrative_attention: ranked(0, 3) }, market_summary: null, rank_change: null }),
+      ]),
+      history_window: { unchanged_since: null, has_gap: false, publications_count: 21 },
+    });
+
+    renderPage();
+
+    const list = await screen.findByRole('list', { name: 'Themes ranked by Trending' });
+    const [inference, optics, gap] = within(list).getAllByRole('listitem');
+    expect(inference).toHaveTextContent('Inference');
+    expect(within(inference).getByText('New')).toBeInTheDocument();
+    expect(within(inference).getByText('CBRS')).toBeInTheDocument();
+    expect(within(inference).getByText('-4.0 pp')).toBeInTheDocument();
+    expect(within(inference).getByText('21d vs SPY')).toBeInTheDocument();
+    expect(within(inference).getByText('▲ 3 places')).toBeInTheDocument();
+    expect(within(inference).getByRole('img', { name: /News flow: #1 of 3 · 100 pct · active on 2 days/ })).toBeInTheDocument();
+    expect(within(optics).getByText('no change')).toBeInTheDocument();
+    expect(within(gap).getByText('no price check')).toBeInTheDocument();
+    expect(within(gap).queryByText(/no change|place/)).not.toBeInTheDocument();
+    expect(screen.getByText(/ranks are global across markets; price checks are US$/)).toBeInTheDocument();
+    expect(screen.getByText('Beating SPY · 21d').parentElement).toHaveTextContent('1 of 2');
+    expect(screen.getByText('Beating SPY · 21d').parentElement).toHaveTextContent('1 of 3 over 5d');
+    expect(screen.getByText('Rank moves · 7d').parentElement).toHaveTextContent('1▲ 0▼');
+    expect(screen.queryByText('Top theme')).not.toBeInTheDocument();
+    expect(screen.getByText('Biggest moves · 7d').parentElement).toHaveTextContent('Inference▲3');
+
+    fireEvent.change(screen.getByLabelText('Search themes'), { target: { value: 'nvda' } });
+    expect(within(screen.getByRole('list', { name: 'Themes ranked by Trending' })).getAllByRole('listitem'))
+      .toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'All mentions 3' }));
+    const table = screen.getByRole('table', { name: 'Economic themes' });
+    expect(within(table).getByRole('columnheader', { name: '21d vs SPY' })).toBeInTheDocument();
+  });
+
+  it('says ranks stalled once, and never reads a history gap as no change', async () => {
+    const theme = (rankChange) => researchTheme({ rankings: { narrative_attention: ranked(100, 1) }, rank_change: rankChange });
+    economicApi.getEconomicThemeResearch.mockResolvedValueOnce({
+      ...researchList('generation-1', [theme({ narrative_attention: { previous_rank: 1, delta: 0 } })]),
+      history_window: { unchanged_since: '2026-12-08T01:00:00Z', has_gap: false, publications_count: 21 },
+    });
+    const { unmount } = renderPage();
+    expect(await screen.findByText(
+      'No rank changes since Dec 8 (21 publications). New evidence may not be arriving.',
+    )).toBeInTheDocument();
+    expect(screen.getByText('Rank moves · 7d').parentElement).toHaveTextContent('Noneunchanged since Dec 8');
+    unmount();
+
+    economicApi.getEconomicThemeResearch.mockResolvedValueOnce({
+      ...researchList('generation-2', [theme(null)]),
+      history_window: { unchanged_since: '2026-12-08T01:00:00Z', has_gap: true, publications_count: 21 },
+    });
+    renderPage();
+    expect(await screen.findByText('Rank moves · 7d')).toBeInTheDocument();
+    expect(screen.getByText('Rank moves · 7d').parentElement).toHaveTextContent('Unknownrank history has a gap');
+    expect(screen.queryByText(/No rank changes since/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/no change/)).not.toBeInTheDocument();
   });
 
   it('keeps sources and taxonomy review reachable under Manage', async () => {
@@ -327,7 +417,8 @@ describe('ThemesPage', () => {
 
     expect(await screen.findByText('This publication has no economic themes.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Content sources' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Manage' }));
+    fireEvent.click(screen.getByText('How rankings work'));
+    fireEvent.click(screen.getByRole('button', { name: 'Manage taxonomy' }));
     await waitFor(() => expect(economicApi.getEconomicTaxonomyReview).toHaveBeenCalledWith({
       generationId: 'generation-1',
     }));
@@ -339,7 +430,7 @@ describe('ThemesPage', () => {
     expect(screen.getByRole('heading', { name: 'Manage Content Sources' })).toBeInTheDocument();
   });
 
-  it('searches, sorts and filters a market in the URL, then reopens with selection kept', async () => {
+  it('sorts All mentions, filters a market and searches in the URL, then reopens with selection kept', async () => {
     economicApi.getEconomicThemeResearch.mockResolvedValue(researchList('generation-1', [
       researchTheme({ id: 'memory', name: 'AI Memory', rankings: { broad_confirmation: ranked(90) }, markets: { HK: 1, US: 2 } }),
       researchTheme({ id: 'copper', name: 'Copper Supply', rankings: { broad_confirmation: ranked(40, 2) } }),
@@ -353,20 +444,19 @@ describe('ThemesPage', () => {
 
     renderPage();
 
-    await screen.findByRole('table', { name: 'Economic themes' });
+    fireEvent.click(await screen.findByRole('tab', { name: 'All mentions 3' }));
     expect(rowNames()).toEqual(['AI Memory', 'Copper Supply', 'Grid Buildout']);
 
-    fireEvent.change(screen.getByLabelText('Sort by'), { target: { value: 'display_name' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Ascending' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Theme' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Theme' }));
     expect(rowNames()).toEqual(['Grid Buildout', 'Copper Supply', 'AI Memory']);
-    expect(screen.getByTestId('location')).toHaveTextContent('?sort=display_name&dir=desc');
+    expect(screen.getByTestId('location')).toHaveTextContent('?lens=all&sort=display_name&dir=desc');
 
-    fireEvent.change(screen.getByLabelText('Constituent market'), { target: { value: 'HK' } });
+    fireEvent.change(screen.getByLabelText('Market'), { target: { value: 'HK' } });
     expect(rowNames()).toEqual(['Grid Buildout', 'AI Memory']);
-    expect(screen.getByText(/ranks stay global/)).toBeInTheDocument();
+    expect(screen.getByText(/ranks are global across markets; stock counts are HK$/)).toBeInTheDocument();
     const memoryRow = screen.getByRole('button', { name: 'AI Memory' }).closest('tr');
-    expect(memoryRow).toHaveTextContent('1 HK stock');
-    expect(memoryRow).toHaveTextContent('#1');
+    expect(within(memoryRow).getAllByRole('cell').map((cell) => cell.textContent).slice(2, 4)).toEqual(['Confirmed #1', '1']);
 
     fireEvent.change(screen.getByLabelText('Search themes'), { target: { value: 'memory ' } });
     expect(rowNames()).toEqual(['AI Memory']);
@@ -381,27 +471,38 @@ describe('ThemesPage', () => {
     expect(await screen.findByRole('table', { name: 'Economic themes' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'AI Memory' }).closest('tr')).toHaveClass('Mui-selected');
     expect(screen.getByTestId('location')).toHaveTextContent(
-      '?q=memory+&market=HK&sort=display_name&dir=desc',
+      '?q=memory+&market=HK&lens=all&sort=display_name&dir=desc',
     );
     expect(window.scrollTo).toHaveBeenLastCalledWith(0, 640);
     window.scrollY = 0;
   });
 
-  it('restores filters and layout from the URL and clears them', async () => {
+  it('opens a legacy sorted link on All mentions and clears its filters', async () => {
     economicApi.getEconomicThemeResearch.mockResolvedValue(researchList('generation-1', [
       researchTheme({ id: 'memory', name: 'AI Memory' }),
       researchTheme({ id: 'copper', name: 'Copper Supply' }),
     ]));
 
-    renderPage('/themes?q=nickel&view=cards&sort=bogus');
+    renderPage('/themes?q=nickel&view=cards&sort=display_name');
 
     expect(await screen.findByText('No themes match these filters.')).toBeInTheDocument();
     expect(screen.getByLabelText('Search themes')).toHaveValue('nickel');
-    expect(screen.getByRole('button', { name: 'Cards' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('tab', { name: 'All mentions 2', selected: true })).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole('button', { name: 'Reset filters' })[0]);
-    expect(await screen.findByRole('heading', { name: 'AI Memory' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Copper Supply' })).toBeInTheDocument();
-    expect(screen.getByTestId('location')).toHaveTextContent('?view=cards');
+    expect(await screen.findByRole('button', { name: 'AI Memory' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Copper Supply' })).toBeInTheDocument();
+    expect(screen.getByTestId('location')).toHaveTextContent('?lens=all&sort=display_name');
+  });
+
+  it('opens a legacy metric sort on its lens tab', async () => {
+    economicApi.getEconomicThemeResearch.mockResolvedValue(researchList('generation-1', [
+      researchTheme({ rankings: { narrative_attention: ranked(80, 1) } }),
+    ]));
+
+    renderPage('/themes?sort=narrative_attention&dir=desc');
+
+    expect(await screen.findByRole('tab', { name: 'News flow 1', selected: true })).toBeInTheDocument();
+    expect(screen.getByRole('list', { name: 'Themes ranked by News flow' })).toHaveTextContent('1of 1');
   });
 
   it('keeps economic authority and offers a retry when a refresh fails', async () => {
@@ -412,14 +513,14 @@ describe('ThemesPage', () => {
       .mockResolvedValue(researchList('generation-2', [researchTheme({ name: 'AI Memory Infrastructure' })]));
 
     const { unmount } = renderPage();
-    await screen.findByRole('button', { name: 'AI Memory' });
+    await screen.findByText('AI Memory');
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
 
     expect(await screen.findByText(/Could not check for a newer publication/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'AI Memory' })).toBeInTheDocument();
+    expect(screen.getByText('AI Memory')).toBeInTheDocument();
     expect(screen.queryByTestId('taxonomy')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByRole('button', { name: 'AI Memory Infrastructure' })).toBeInTheDocument();
+    expect(await screen.findByText('AI Memory Infrastructure')).toBeInTheDocument();
     expect(screen.queryByText(/Could not check for a newer publication/)).not.toBeInTheDocument();
     unmount();
     vi.useRealTimers();
@@ -432,7 +533,7 @@ describe('ThemesPage', () => {
       .mockImplementation(async (id, { generationId }) => researchDetail(generationId, researchTheme()));
 
     renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: 'AI Memory' }));
+    fireEvent.click(await screen.findByText('AI Memory'));
     expect(await screen.findByText(/Could not load this theme/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByText('AI-driven memory demand.')).toBeInTheDocument();
@@ -641,7 +742,7 @@ describe('ThemesPage measurement', () => {
   ])('records and stores nothing under %s', async (_, arrange) => {
     arrange();
     renderPage();
-    const card = await screen.findByText(/AI Memory|Theme Rankings|technical/, {}, { timeout: 5000 });
+    const card = await screen.findByText(/^(AI Memory|technical:none)$/, {}, { timeout: 5000 });
     if (card.textContent === 'AI Memory') fireEvent.click(card);
     await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 20); }); });
     expect(postThemeEvents).not.toHaveBeenCalled();
@@ -657,7 +758,7 @@ describe('ThemesPage measurement', () => {
     fireEvent.click(await screen.findByText('AI Memory'));
     expect(await screen.findByRole('heading', { level: 1, name: 'AI Memory' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('link', { name: 'Back to Economic Themes' }));
-    expect(await screen.findByRole('table', { name: 'Economic themes' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Economic Themes' })).toBeInTheDocument();
 
     // Retries are bounded and end without touching the page.
     await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });

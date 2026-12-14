@@ -1,43 +1,48 @@
-import { Box, Stack, Typography } from '@mui/material';
-import { formatPublishedAt } from '../catalog/economicCatalogModel';
+import { useId } from 'react';
+import { Chip, Paper, Stack, Typography } from '@mui/material';
+import { plural } from '../catalog/economicCatalogModel';
+import { evidenceSentence, isBoilerplateDefinition } from './researchModel';
+
+function Stocks({ theme }) {
+  const count = theme.exposure?.security_count;
+  const symbols = [...new Set((theme.exposures ?? []).map((group) => group.canonical_symbol).filter(Boolean))];
+  if (count === 0 || (count == null && symbols.length === 0)) {
+    return <Typography variant="body2" color="text.secondary">No listed stocks linked yet.</Typography>;
+  }
+  return (
+    <Stack direction="row" spacing={0.75} alignItems="center" useFlexGap flexWrap="wrap">
+      <Typography variant="body2" fontWeight={600}>
+        {count == null ? 'Listed stocks' : plural(count, 'listed stock')}
+        {symbols.length > 0 && ':'}
+      </Typography>
+      {symbols.slice(0, 6).map((symbol) => (
+        <Chip key={symbol} size="small" variant="outlined" label={symbol} sx={{ fontFamily: 'monospace' }} />
+      ))}
+      {symbols.length > 6 && <Typography variant="body2" color="text.secondary">+{symbols.length - 6}</Typography>}
+    </Stack>
+  );
+}
 
 export default function OverviewSection({ theme }) {
-  const evidence = theme.evidence ?? {};
-  const latestSignal = formatPublishedAt(evidence.latest_signal_at);
-  const counts = [
-    ['Direct observations', evidence.direct_observation_count],
-    ['Derived observations', evidence.derived_observation_count],
-    ['Independent source families', evidence.source_family_count],
-    ['Developments', evidence.development_count],
-    ['Signals', evidence.signal_count],
-  ];
+  const headingId = useId();
   return (
-    <Stack spacing={2}>
-      <Box>
-        <Typography variant="h6" component="h2">Definition</Typography>
-        <Typography>{theme.definition || 'Definition unavailable.'}</Typography>
-      </Box>
-      <Box>
-        <Typography variant="h6" component="h2">Economic mechanism</Typography>
-        <Typography>{theme.mechanism || 'Mechanism unavailable.'}</Typography>
-      </Box>
-      <Box>
-        <Typography variant="h6" component="h2">Evidence breadth</Typography>
-        <Box
-          component="dl"
-          sx={{ display: 'grid', gridTemplateColumns: 'max-content auto', columnGap: 2, rowGap: 0.5, my: 1 }}
-        >
-          {counts.map(([label, value]) => (
-            <Box key={label} sx={{ display: 'contents' }}>
-              <Typography component="dt" color="text.secondary">{label}</Typography>
-              <Typography component="dd" sx={{ m: 0 }}>{value ?? 'Unavailable'}</Typography>
-            </Box>
-          ))}
-        </Box>
-        <Typography variant="body2" color="text.secondary">
-          {latestSignal ? `Latest signal ${latestSignal}` : 'No dated signal published.'}
+    <Paper variant="outlined" component="section" aria-labelledby={headingId} sx={{ p: 2, height: '100%' }}>
+      <Stack spacing={1.5}>
+        <Typography id={headingId} variant="overline" component="h2" color="text.secondary" lineHeight={1.5}>
+          Why it’s on the radar
         </Typography>
-      </Box>
-    </Stack>
+        <Typography
+          component="blockquote"
+          variant="h6"
+          fontWeight={500}
+          sx={{ m: 0, pl: 1.5, borderLeft: 3, borderColor: 'primary.main' }}
+        >
+          {theme.mechanism || 'No mechanism published for this theme.'}
+        </Typography>
+        {!isBoilerplateDefinition(theme.definition) && <Typography>{theme.definition}</Typography>}
+        <Typography variant="body2">{evidenceSentence(theme.evidence)}</Typography>
+        <Stocks theme={theme} />
+      </Stack>
+    </Paper>
   );
 }

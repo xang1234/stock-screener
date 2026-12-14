@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { lazy, Suspense, useId, useMemo, useState } from 'react';
 import { Link as RouterLink, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -8,6 +8,7 @@ import {
   Chip,
   IconButton,
   Link,
+  Paper,
   Stack,
   Table,
   TableBody,
@@ -37,19 +38,11 @@ import {
   setupText,
   stageText,
 } from './marketContextModel';
-import { formatStrength, humanize } from './researchModel';
+import { exposureLabel } from './researchModel';
 
 const WatchlistChartModal = lazy(() => import('../../../components/MarketScan/WatchlistChartModal'));
 
-function ExposureChip({ exposure }) {
-  const strength = formatStrength(exposure.exposure_strength);
-  const parts = [
-    humanize(exposure.exposure_kind) ?? 'Unclassified',
-    strength === null ? 'strength not rated' : `strength ${strength}`,
-    humanize(exposure.directness),
-  ];
-  return <Chip size="small" variant="outlined" label={parts.filter(Boolean).join(' · ')} />;
-}
+const PREVIEW_COMPANIES = 6;
 
 const STATUS_COLOR = { Pass: 'success.main', Fail: 'error.main', Unknown: 'text.secondary' };
 
@@ -92,7 +85,9 @@ function scanCells(group, market, row) {
   ];
 }
 
-function Companies({ theme, themeId, generationId, markets, market, choices, onChoicesChange, onOpenCompany }) {
+function Companies({
+  theme, themeId, generationId, markets, market, choices, onChoicesChange, onOpenCompany, preview, onViewAll,
+}) {
   const groups = theme.exposures;
   const navigate = useNavigate();
   const location = useLocation();
@@ -125,6 +120,11 @@ function Companies({ theme, themeId, generationId, markets, market, choices, onC
   };
   const selecting = scope === 'selected';
   const allSelected = scopeCounts.selected > 0 && scopeCounts.selected === selectableKeys.length;
+  const labels = new Set(groups.flatMap((group) => group.exposures.map(exposureLabel)));
+  const hasRationale = groups.some((group) => group.exposures.some((row) => row.rationale));
+  const sharedExposure = labels.size === 1 && !hasRationale ? [...labels][0] : null;
+  const rs = (group) => (group.market === market ? scanRows.get(companyKey(group))?.rs_rating : null) ?? -1;
+  const shown = preview ? [...groups].sort((a, b) => rs(b) - rs(a)).slice(0, PREVIEW_COMPANIES) : groups;
 
   const remember = () => navigate(`${location.pathname}${location.search}`, {
     replace: true,
@@ -169,8 +169,16 @@ function Companies({ theme, themeId, generationId, markets, market, choices, onC
         onDismissHandoffFailure={() => setHandoffFailed(false)}
       />
       <ScanContext market={market} result={scanJoin} />
+      {(preview || sharedExposure) && (
+        <Typography variant="body2" color="text.secondary">
+          {[
+            preview && `Top ${shown.length} of ${groups.length} by RS`,
+            sharedExposure && `every stock: ${sharedExposure}`,
+          ].filter(Boolean).join(' · ')}
+        </Typography>
+      )}
       <TableContainer>
-        <Table size="small" aria-label="Companies exposed to this theme">
+        <Table size="small" aria-label={preview ? 'Top stocks in this theme' : 'Companies exposed to this theme'}>
           <TableHead>
             <TableRow>
               {selecting && (
@@ -190,11 +198,11 @@ function Companies({ theme, themeId, generationId, markets, market, choices, onC
               <TableCell>Stage</TableCell>
               <TableCell>Setup</TableCell>
               <TableCell>Scan</TableCell>
-              <TableCell>Exposure</TableCell>
+              {!sharedExposure && <TableCell>Exposure</TableCell>}
             </TableRow>
           </TableHead>
           <TableBody>
-            {groups.map((group) => {
+            {shown.map((group) => {
               const key = companyKey(group);
               const symbol = symbolOf(group);
               return (
@@ -237,19 +245,29 @@ function Companies({ theme, themeId, generationId, markets, market, choices, onC
                   {scanCells(group, market, scanRows.get(key)).map((cell, column) => (
                     <TableCell key={column}>{cell}</TableCell>
                   ))}
-                  <TableCell>
-                    <Stack direction="row" spacing={0.5} useFlexGap flexWrap="wrap">
-                      {group.exposures.map((row) => (
-                        <ExposureChip key={row.exposure_id} exposure={row} />
-                      ))}
-                    </Stack>
-                  </TableCell>
+                  {!sharedExposure && (
+                    <TableCell>
+                      <Stack spacing={0.5}>
+                        {group.exposures.map((row) => (
+                          <div key={row.exposure_id}>
+                            <Chip size="small" variant="outlined" label={exposureLabel(row)} />
+                            {row.rationale && (
+                              <Typography variant="caption" display="block" color="text.secondary">{row.rationale}</Typography>
+                            )}
+                          </div>
+                        ))}
+                      </Stack>
+                    </TableCell>
+                  )}
                 </TableRow>
               );
             })}
           </TableBody>
         </Table>
       </TableContainer>
+      {preview && shown.length < groups.length && (
+        <Button onClick={onViewAll} sx={{ alignSelf: 'flex-start' }}>View all {groups.length} in Stocks</Button>
+      )}
       {chartSymbol && (
         <Suspense fallback={null}>
           <WatchlistChartModal open onClose={() => setChartSymbol(null)} initialSymbol={chartSymbol} symbols={chartSymbols} />
@@ -259,14 +277,25 @@ function Companies({ theme, themeId, generationId, markets, market, choices, onC
   );
 }
 
-export default function CompaniesSection({ theme, ...props }) {
+export default function CompaniesSection({ theme, preview = false, ...props }) {
+  const headingId = useId();
   const groups = theme.exposures;
-  if (!Array.isArray(groups)) {
-    return <Typography color="text.secondary">Companies were not published for this theme.</Typography>;
+  let empty = null;
+  if (!Array.isArray(groups)) empty = 'Companies were not published for this theme.';
+  else if (groups.length === 0) empty = 'No companies are linked to this theme.';
+  if (preview) {
+    return (
+      <Paper variant="outlined" component="section" aria-labelledby={headingId} sx={{ p: 2 }}>
+        <Stack spacing={1.5}>
+          <Typography id={headingId} variant="h6" component="h2">Stocks in this theme</Typography>
+          {empty
+            ? <Typography color="text.secondary">{empty}</Typography>
+            : <Companies theme={theme} preview {...props} />}
+        </Stack>
+      </Paper>
+    );
   }
-  if (groups.length === 0) {
-    return <Typography color="text.secondary">No companies are linked to this theme.</Typography>;
-  }
+  if (empty) return <Typography color="text.secondary">{empty}</Typography>;
   const exposure = theme.exposure ?? {};
   const unresolved = exposure.unresolved_exposure_count;
   return (

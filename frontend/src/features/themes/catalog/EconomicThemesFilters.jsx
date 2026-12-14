@@ -1,13 +1,13 @@
+import { useState } from 'react';
 import {
+  Box,
   Button,
+  Popover,
   Stack,
   TextField,
-  ToggleButton,
-  ToggleButtonGroup,
+  Typography,
 } from '@mui/material';
-import { FILTERS_CLEARED, SORTS } from './economicCatalogModel';
-
-const SORT_OPTIONS = Object.entries(SORTS).map(([value, { label }]) => ({ value, label }));
+import { CHANNELS, FILTERS_CLEARED } from './economicCatalogModel';
 
 function FilterSelect({ id, label, value, allLabel, options, onChange }) {
   return (
@@ -22,7 +22,7 @@ function FilterSelect({ id, label, value, allLabel, options, onChange }) {
       InputLabelProps={{ shrink: true }}
       sx={{ minWidth: 160 }}
     >
-      {allLabel && <option value="">{allLabel}</option>}
+      <option value="">{allLabel}</option>
       {options.map((option) => (
         <option key={option.value} value={option.value}>{option.label}</option>
       ))}
@@ -32,7 +32,9 @@ function FilterSelect({ id, label, value, allLabel, options, onChange }) {
 
 const asOptions = (values) => values.map((value) => ({ value, label: value }));
 
-export default function EconomicThemesFilters({ query, options, filtered, onChange }) {
+export default function EconomicThemesFilters({ query, options, filtered, searchTickers, onChange }) {
+  const [anchor, setAnchor] = useState(null);
+  const more = [query.lifecycle, query.category].filter(Boolean).length;
   return (
     <Stack
       direction={{ xs: 'column', md: 'row' }}
@@ -40,66 +42,80 @@ export default function EconomicThemesFilters({ query, options, filtered, onChan
       useFlexGap
       flexWrap="wrap"
       alignItems={{ md: 'center' }}
-      sx={{ mb: 2 }}
+      sx={{ my: 2 }}
     >
       <TextField
         id="economic-themes-search"
         type="search"
         size="small"
         label="Search themes"
-        placeholder="Name, mechanism or alias"
+        placeholder={searchTickers ? 'Name, mechanism, alias or ticker' : 'Name, mechanism or alias'}
         value={query.q}
         onChange={(event) => onChange({ q: event.target.value })}
-        sx={{ minWidth: 220 }}
-      />
-      <FilterSelect
-        id="lifecycle"
-        label="Lifecycle"
-        allLabel="All lifecycles"
-        value={query.lifecycle}
-        options={asOptions(options.lifecycles)}
-        onChange={(lifecycle) => onChange({ lifecycle })}
-      />
-      <FilterSelect
-        id="category"
-        label="Category"
-        allLabel="All categories"
-        value={query.category}
-        options={options.categories}
-        onChange={(category) => onChange({ category })}
+        sx={{ minWidth: 240 }}
       />
       <FilterSelect
         id="market"
-        label="Constituent market"
+        label="Market"
         allLabel="All markets"
         value={query.market}
         options={asOptions(options.markets)}
         onChange={(market) => onChange({ market })}
       />
-      <FilterSelect
-        id="sort"
-        label="Sort by"
-        value={query.sort}
-        options={SORT_OPTIONS}
-        onChange={(sort) => onChange({ sort })}
-      />
-      <Button
-        variant="outlined"
-        onClick={() => onChange({ dir: query.dir === 'asc' ? 'desc' : 'asc' })}
-      >
-        {query.dir === 'asc' ? 'Ascending' : 'Descending'}
+      <Button variant="outlined" onClick={(event) => setAnchor(event.currentTarget)} aria-haspopup="dialog">
+        {more ? `More filters (${more})` : 'More filters'}
       </Button>
-      <ToggleButtonGroup
-        exclusive
-        size="small"
-        value={query.view}
-        onChange={(_, view) => view && onChange({ view })}
-        aria-label="Layout"
+      <Popover
+        open={Boolean(anchor)}
+        anchorEl={anchor}
+        onClose={() => setAnchor(null)}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
       >
-        <ToggleButton value="table">Table</ToggleButton>
-        <ToggleButton value="cards">Cards</ToggleButton>
-      </ToggleButtonGroup>
+        <Stack spacing={2} sx={{ p: 2 }} role="dialog" aria-label="More filters">
+          <FilterSelect
+            id="lifecycle"
+            label="Lifecycle"
+            allLabel="All lifecycles"
+            value={query.lifecycle}
+            options={asOptions(options.lifecycles)}
+            onChange={(lifecycle) => onChange({ lifecycle })}
+          />
+          <FilterSelect
+            id="category"
+            label="Category"
+            allLabel="All categories"
+            value={query.category}
+            options={options.categories}
+            onChange={(category) => onChange({ category })}
+          />
+        </Stack>
+      </Popover>
       {filtered && <Button onClick={() => onChange(FILTERS_CLEARED)}>Reset filters</Button>}
+      <Stack direction="row" spacing={1.5} sx={{ ml: { md: 'auto' } }}>
+        {CHANNELS.map(({ key, letter, label }) => (
+          <Stack key={key} direction="row" spacing={0.5} alignItems="center">
+            <Box
+              component="span"
+              aria-hidden
+              sx={{
+                width: 18,
+                height: 18,
+                borderRadius: '50%',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontSize: 10,
+                fontWeight: 700,
+                bgcolor: 'primary.main',
+                color: 'primary.contrastText',
+              }}
+            >
+              {letter}
+            </Box>
+            <Typography variant="caption" color="text.secondary">{label}</Typography>
+          </Stack>
+        ))}
+      </Stack>
     </Stack>
   );
 }

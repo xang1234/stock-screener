@@ -26,6 +26,11 @@ export const formatShare = (fraction) => (finite(fraction) ? formatPercent(fract
 export const formatReturn = (value) => signed(value, '%');
 export const formatSpread = (value) => signed(value, ' pp');
 
+export function signColor(value) {
+  if (value > 0) return 'success.main';
+  return value < 0 ? 'error.main' : 'text.primary';
+}
+
 const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 
 export function scanStatus(row) {
@@ -112,4 +117,41 @@ export function confirmationSummary(view) {
       ? `${matched} of ${total} in the scan${ratio ? ` (${ratio})` : ''}`
       : reasonText(view.coverage.reason ?? view.scan_reason),
   ].join(' · ');
+}
+
+/** Rule-based: 21- and 63-session returns relative to the benchmark both above or both below zero. */
+export function priceVerdict(view) {
+  const rel21 = view?.horizons?.[21]?.relative_return;
+  const rel63 = view?.horizons?.[63]?.relative_return;
+  if (!finite(rel21) || !finite(rel63)) return null;
+  const benchmark = view.benchmark_symbol;
+  if (rel21 > 0 && rel63 > 0) {
+    return { label: 'Price agrees', color: 'success', rule: `Basket leads ${benchmark} over both 21 and 63 sessions.` };
+  }
+  if (rel21 < 0 && rel63 < 0) {
+    return { label: 'Price disagrees', color: 'error', rule: `Basket trails ${benchmark} over both 21 and 63 sessions.` };
+  }
+  return { label: 'Mixed', color: 'warning', rule: `Basket is not ahead of or behind ${benchmark} over both 21 and 63 sessions.` };
+}
+
+export function basketCaveat(view, symbol) {
+  const horizon = view?.horizons?.[21];
+  if (horizon?.eligible_count === 1) {
+    return `Single-stock basket: these are ${symbol ? `${symbol}’s` : 'one stock’s'} own returns, not a theme-wide move.`;
+  }
+  const share = horizon?.top_contributor_share;
+  return finite(share) && share >= 0.5 ? `One stock drives ${Math.round(share * 100)}% of the 21-session move.` : null;
+}
+
+/** One line when every breadth measure is blocked for the same reason; null when tiles should show. */
+export function breadthSummary(view) {
+  const metrics = BREADTH_METRICS.map(([key]) => view?.breadth?.[key]);
+  if (metrics.some((metric) => !metric || finite(metric.value))) return null;
+  const reasons = new Set(metrics.map((metric) => metric.reason));
+  if (reasons.size !== 1) return null;
+  const [reason] = reasons;
+  if (reason !== 'insufficient_breadth_coverage') return `Breadth: ${reasonText(reason).toLowerCase()}.`;
+  const members = metrics[0].eligible_count ?? view.coverage?.market_securities;
+  return 'Breadth needs at least 5 priced stocks with 80% coverage'
+    + `${finite(members) ? `; this theme has ${plural(members, `${view.market} stock`, `${view.market} stocks`)}` : ''}.`;
 }
