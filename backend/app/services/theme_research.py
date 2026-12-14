@@ -1,6 +1,8 @@
 """Research list and detail views over one published Economic Theme generation.
 
-The catalog snapshot is the source for every theme field. Ranking cohorts come
+The catalog snapshot is the source for every theme field, except a market
+list's price summaries (stored at publication) and rank history (captured
+history), which are read as stored and never recomputed. Ranking cohorts come
 from the generation's sealed metric rows, the population the percentiles were
 ranked in. A cohort the rows cannot reproduce is reported unknown, never
 rebuilt from the themes the catalog happens to list. A rank's ``tied_count``
@@ -22,6 +24,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.economic_taxonomy_runtime import ThemeMetric
+from app.models.theme_history import EconomicThemeMarketSummary
 from app.services.economic_theme_metrics_service import (
     EconomicThemeMetricsService,
     MetricValue,
@@ -32,7 +35,7 @@ from app.services.economic_theme_read_service import (
 )
 from app.utils.datetime_utils import as_aware_utc
 
-RESEARCH_CONTRACT_VERSION = "economic-theme-research-v1"
+RESEARCH_CONTRACT_VERSION = "economic-theme-research-v2"
 RANKING_VIEWS = (
     "broad_confirmation",
     "technical_attention",
@@ -45,6 +48,22 @@ _CHANNEL_VIEWS = {
     "fundamental": "fundamental_attention",
     "narrative": "narrative_attention",
 }
+_TOP_SYMBOLS = 5
+_SUMMARY_FIELDS = (
+    "market",
+    "as_of_date",
+    "benchmark_symbol",
+    "eligible_count",
+    "priced_count",
+    "single_stock",
+    "rel_return_5d",
+    "rel_return_21d",
+    "rel_return_63d",
+    "median_rs_rating",
+    "scan_id",
+    "scan_is_stale",
+    "reason",
+)
 _PUBLISHED_FIELDS = (
     "aliases",
     "constituents",
@@ -79,7 +98,7 @@ def read_theme_research(db: Session, generation_id: UUID | None = None) -> Theme
             ThemeMetric.components,
         ).where(ThemeMetric.metrics_revision_id == UUID(catalog["metrics_revision_id"]))
     ).all()
-    return ThemeResearch(catalog, population)
+    return ThemeResearch(catalog, population, db)
 
 
 def read_theme_exposures(
@@ -99,8 +118,9 @@ def read_theme_exposures(
 
 
 class ThemeResearch:
-    def __init__(self, catalog: dict, population) -> None:
+    def __init__(self, catalog: dict, population, db: Session | None = None) -> None:
         self.catalog = catalog
+        self.db = db
         self.themes = {row["economic_theme_id"]: row for row in catalog["themes"]}
         self.canonical = _resolve_redirects(catalog.get("redirects", []))
         self.relationships = self._index_relationships()
@@ -113,8 +133,14 @@ class ThemeResearch:
             for view in RANKING_VIEWS
         }
 
-    def list_view(self) -> dict:
-        return {
+    def list_view(self, market: str | None = None) -> dict:
+        """The catalog's themes; with a market, also its price summaries and rank history.
+
+        The market fields read stored rows only: summaries persisted when the
+        generation published, and captured history.
+        """
+
+        view = {
             **self._envelope(),
             "redirects": [
                 {
@@ -125,8 +151,40 @@ class ThemeResearch:
                 }
                 for row in self.catalog.get("redirects", [])
             ],
-            "themes": [self._summary(theme) for theme in self.catalog["themes"]],
+            "themes": [
+                {
+                    **self._summary(theme),
+                    "top_symbols": _top_symbols(theme.get("constituents"), market),
+                }
+                for theme in self.catalog["themes"]
+            ],
         }
+        if market is None or self.db is None:
+            return view
+        # theme_history imports this module.
+        from app.services.theme_history import read_rank_context
+
+        published_at = self._published_at()
+        window, rank_change = read_rank_context(
+            self.db,
+            generation_id=self.catalog["generation_id"],
+            published_at=published_at,
+            ranks={
+                theme["economic_theme_id"]: {
+                    view_name: theme["rankings"][view_name]["rank"] for view_name in RANKING_VIEWS
+                }
+                for theme in view["themes"]
+            },
+            canonical=self.canonical,
+        )
+        first_seen = self._first_seen()
+        summaries = _market_summaries(self.db, self.catalog["generation_id"], market)
+        for theme in view["themes"]:
+            theme_id = theme["economic_theme_id"]
+            theme["market_summary"] = summaries.get(theme_id)
+            theme["rank_change"] = rank_change.get(theme_id)
+            theme["first_seen_at"] = first_seen.get(theme_id)
+        return {**view, "market": market, "history_window": window}
 
     def detail_view(self, theme_id: str) -> dict | None:
         canonical = self._live(theme_id)
@@ -139,6 +197,10 @@ class ThemeResearch:
             "economic_theme_id": canonical,
             "theme": {
                 **self._summary(theme),
+                "first_seen_at": self._first_seen(
+                    {canonical}
+                    | {source for source, target in self.canonical.items() if target == canonical}
+                ).get(canonical),
                 "definition": theme.get("definition"),
                 "relationships": self._relationships_of(theme),
                 "signals": _signals(theme.get("signals")),
@@ -210,6 +272,23 @@ class ThemeResearch:
         canonical = self.canonical.get(theme_id, theme_id)
         return canonical if canonical in self.themes else None
 
+    def _published_at(self) -> datetime | None:
+        value = _utc(self.catalog["generation"].get("published_at"))
+        return as_aware_utc(datetime.fromisoformat(value)) if value else None
+
+    def _first_seen(self, theme_ids: set[str] | None = None) -> dict[str, str]:
+        if self.db is None:
+            return {}
+        # theme_history imports this module.
+        from app.services.theme_history import first_seen_at
+
+        return first_seen_at(
+            self.db,
+            published_at=self._published_at(),
+            canonical=self.canonical,
+            theme_ids=theme_ids,
+        )
+
     def _envelope(self) -> dict:
         catalog = self.catalog
         generation = catalog["generation"]
@@ -264,6 +343,10 @@ class ThemeResearch:
                 ),
             },
             "exposure": _exposure_summary(constituents),
+            "channel_activity": {
+                view: _daily_contribution_count(metrics.get(view))
+                for view in _CHANNEL_VIEWS.values()
+            },
             "relationship_count": _count(self._relationships_of(theme)),
             "absent_fields": [field for field in _PUBLISHED_FIELDS if field not in theme],
         }
@@ -535,6 +618,7 @@ def _exposures_by_security(rows) -> list[dict] | None:
                 "strength_reason": None if strength is not None else "not_rated",
                 "directness": payload.get("directness"),
                 "source_family_id": payload.get("source_family_id"),
+                "rationale": payload.get("rationale"),
             }
         )
     for group in groups.values():
@@ -546,6 +630,50 @@ def _exposures_by_security(rows) -> list[dict] | None:
             )
         )
     return list(groups.values())
+
+
+def _top_symbols(rows, market: str | None) -> list[dict]:
+    """Up to five distinct symbols: ``market``'s first, then strongest, then by name."""
+
+    def order(entry: dict) -> tuple:
+        strength = entry["exposure_strength"]
+        return (entry["market"] != market, strength is None, -(strength or 0.0), entry["symbol"])
+
+    best: dict[str, dict] = {}
+    for row in rows if isinstance(rows, list) else []:
+        symbol = row.get("canonical_symbol")
+        if not symbol:
+            continue
+        entry = {
+            "symbol": symbol,
+            "market": row.get("market"),
+            "exposure_strength": row.get("exposure_strength"),
+            "directness": (row.get("payload") or {}).get("directness"),
+        }
+        if symbol not in best or order(entry) < order(best[symbol]):
+            best[symbol] = entry
+    return sorted(best.values(), key=order)[:_TOP_SYMBOLS]
+
+
+def _daily_contribution_count(published: dict | None) -> int | None:
+    value = ((published or {}).get("components") or {}).get("daily_contribution_count")
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _market_summaries(db: Session, generation_id: str, market: str) -> dict[str, dict]:
+    rows = db.scalars(
+        select(EconomicThemeMarketSummary).where(
+            EconomicThemeMarketSummary.generation_id == UUID(generation_id),
+            EconomicThemeMarketSummary.market == market,
+        )
+    )
+    return {
+        str(row.economic_theme_id): {
+            **{field: getattr(row, field) for field in _SUMMARY_FIELDS},
+            "as_of_date": row.as_of_date.isoformat() if row.as_of_date else None,
+        }
+        for row in rows
+    }
 
 
 def _signals(rows) -> list[dict] | None:

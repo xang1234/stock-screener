@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.database import get_db
 from app.domain.markets.registry import market_registry
 from app.services.economic_theme_read_service import (
@@ -38,6 +39,13 @@ from app.utils.datetime_utils import as_aware_utc
 router = APIRouter()
 
 
+def _market(value: str) -> str:
+    market = value.strip().upper()
+    if market not in market_registry.supported_market_codes():
+        raise HTTPException(status_code=422, detail={"code": "unsupported_market"})
+    return market
+
+
 def _read_error(exc: EconomicThemeReadError) -> HTTPException:
     if isinstance(exc, GenerationNotFound):
         return HTTPException(status_code=404, detail={"code": str(exc)})
@@ -54,15 +62,17 @@ def list_economic_themes(
     generation_id: Annotated[UUID | None, Query()] = None,
     interpretation_set_id: Annotated[UUID | None, Query()] = None,
     research: Annotated[bool, Query()] = False,
+    market: Annotated[str | None, Query()] = None,
 ):
     if interpretation_set_id is not None:
         raise HTTPException(
             status_code=422,
             detail={"code": "generation_id_required_for_product_read"},
         )
+    market = _market(market) if market is not None else settings.enabled_markets_list[0]
     try:
         if research:
-            return read_theme_research(db, generation_id).list_view()
+            return read_theme_research(db, generation_id).list_view(market)
         return EconomicThemeReader(db).read_catalog(generation_id)
     except EconomicThemeReadError as exc:
         raise _read_error(exc) from exc
@@ -173,9 +183,7 @@ def get_economic_theme_companies(
     generation_id: Annotated[UUID | None, Query()] = None,
     scan_id: Annotated[str | None, Query()] = None,
 ):
-    market = market.strip().upper()
-    if market not in market_registry.supported_market_codes():
-        raise HTTPException(status_code=422, detail={"code": "unsupported_market"})
+    market = _market(market)
     try:
         view = read_theme_companies(
             db,
@@ -205,9 +213,7 @@ def get_economic_theme_market_confirmation(
     generation_id: Annotated[UUID | None, Query()] = None,
     scan_id: Annotated[str | None, Query()] = None,
 ):
-    market = market.strip().upper()
-    if market not in market_registry.supported_market_codes():
-        raise HTTPException(status_code=422, detail={"code": "unsupported_market"})
+    market = _market(market)
     try:
         view = read_theme_market_confirmation(
             db,

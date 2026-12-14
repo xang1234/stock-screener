@@ -69,6 +69,7 @@ from app.services.economic_theme_lifecycle_service import EconomicThemeLifecycle
 from app.services.economic_theme_metrics_service import EconomicThemeMetricsService
 from app.services.economic_theme_resolution import InvalidResolution
 from app.services.theme_history import capture_generation, catch_up
+from app.services.theme_market_summary import catch_up as catch_up_market_summaries
 from app.utils.datetime_utils import as_aware_utc as _utc
 
 logger = logging.getLogger(__name__)
@@ -1073,6 +1074,17 @@ def capture_economic_theme_history(limit: int = 50):
     """Copy published generations that history lacks, oldest first."""
 
     return catch_up(SessionLocal, limit=_bounded_limit(limit))
+
+
+@celery_app.task(
+    name="app.tasks.economic_taxonomy_tasks.capture_economic_theme_market_summaries"
+)
+def capture_economic_theme_market_summaries(generation_id: str | None = None):
+    """Store the per-market price summaries a generation lacks, the serving one by default."""
+
+    return catch_up_market_summaries(
+        SessionLocal, UUID(generation_id) if generation_id else None
+    )
 
 
 @celery_app.task(

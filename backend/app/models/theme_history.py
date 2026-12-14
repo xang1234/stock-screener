@@ -1,16 +1,20 @@
 """Immutable point-in-time history of published Economic Theme generations.
 
 One generation row per captured publication and one observation row per theme
-in it, copied from the verified sealed bundle. Neither table has a foreign key
-to the serving tables: storage GC may prune a generation, its history stays.
+in it, copied from the verified sealed bundle, plus each theme's per-market
+price summary taken at publication. No table has a foreign key to the serving
+tables: storage GC may prune a generation, its history stays.
 """
 
 from __future__ import annotations
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     Column,
+    Date,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -87,3 +91,29 @@ class EconomicThemeHistoryGap(Base):
     __table_args__ = (
         Index("ix_economic_theme_history_gaps_published_at", "published_at"),
     )
+
+
+class EconomicThemeMarketSummary(Base):
+    """One theme's price check in one market, computed when its generation published.
+
+    The key leads with (generation, market), so a list read is one index range.
+    """
+
+    __tablename__ = "economic_theme_market_summaries"
+
+    generation_id = Column(Uuid(as_uuid=True), primary_key=True)
+    market = Column(String(16), primary_key=True)
+    economic_theme_id = Column(Uuid(as_uuid=True), primary_key=True)
+    as_of_date = Column(Date)
+    benchmark_symbol = Column(String(32))
+    eligible_count = Column(Integer, nullable=False)
+    priced_count = Column(Integer, nullable=False)
+    single_stock = Column(Boolean, nullable=False)
+    rel_return_5d = Column(Float)
+    rel_return_21d = Column(Float)
+    rel_return_63d = Column(Float)
+    median_rs_rating = Column(Float)
+    scan_id = Column(String(64))
+    scan_is_stale = Column(Boolean)
+    reason = Column(String(64))
+    computed_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
