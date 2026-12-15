@@ -709,21 +709,64 @@ def test_attachment_evidence_replays_saved_reads_with_new_attachment_text_and_no
 def test_attachment_evidence_never_reads_x_without_a_saved_generation_to_replay(tmp_path, monkeypatch):
     import asyncio
 
+    from celery.exceptions import MaxRetriesExceededError, Retry
+
+    from app.infra.db.models.social_signals import SocialSignalRun
     from app.interfaces.tasks import social_signal_tasks as tasks
 
-    engine, _, writer, refresh, provider, _ = attachment_replay_stack(tmp_path, monkeypatch)
-    skipped ={"status": "skipped", "reason_codes": ["no_resumable_generation"]}
+    engine, sessions, writer, refresh, provider, llm = attachment_replay_stack(tmp_path, monkeypatch)
+    skipped = {"status": "skipped", "reason_codes": ["no_resumable_generation"]}
 
     assert tasks.refresh_social_signals.run("attachment-evidence", NOW.isoformat()) == skipped
 
-    # A generation still reading its lists will freeze attachment evidence itself;
-    # a replay of an older one would publish over it with older reads.
+    # A generation still reading its lists froze as_of before this attachment was prepared;
+    # retry until collection settles instead of dropping the evidence or replaying older reads.
     assert asyncio.run(refresh.execute("scheduled", NOW)).published is True
     later = NOW + timedelta(hours=6)
     writer.clock = lambda: later
     writer.create_run("collecting", later)
-    writer.persist_observations(batch(1, age=6), run_id="collecting")
+    with sessions() as db:
+        source_ids = sorted(int(sid) for sid in db.get(SocialSignalRun, "collecting").application_progress_json["sources"])
+    writer.persist_observations(batch(source_ids[0], age=6), run_id="collecting")
 
-    assert tasks.refresh_social_signals.run("attachment-evidence", later.isoformat()) == skipped
+    retry_calls = []
+    real_retry = tasks.refresh_social_signals.retry
+
+    def capture_retry(*args, **kwargs):
+        retry_calls.append(kwargs)
+        return real_retry(*args, **kwargs)
+
+    monkeypatch.setattr(tasks.refresh_social_signals, "retry", capture_retry)
+    text = "Nebius ($NBIS) added rack capacity during collection."
+    prepare_attachment(sessions, later + timedelta(seconds=15), text)
+
+    with pytest.raises(Retry):
+        tasks.refresh_social_signals.run("attachment-evidence", (later + timedelta(seconds=20)).isoformat())
+    assert retry_calls == [{"countdown": 30, "max_retries": 20}]
     assert len(provider.requests) == 2
+
+    # Exhausting retries while collection never settles returns skipped instead of failing.
+    monkeypatch.setattr(
+        tasks.refresh_social_signals,
+        "retry",
+        lambda *args, **kwargs: (_ for _ in ()).throw(MaxRetriesExceededError()),
+    )
+    assert tasks.refresh_social_signals.run("attachment-evidence", (later + timedelta(minutes=10)).isoformat()) == {
+        "status": "skipped",
+        "reason_codes": ["collection_in_progress"],
+    }
+    assert len(provider.requests) == 2
+
+    # Once the second list read settles, the retried replay uses the new generation and attachment text.
+    writer.persist_observations(batch(source_ids[1], age=6), run_id="collecting")
+    retry_at = later + timedelta(seconds=50)
+    writer.clock = lambda: retry_at
+    monkeypatch.setattr(tasks.refresh_social_signals, "retry", real_retry)
+    result = tasks.refresh_social_signals.run("attachment-evidence", retry_at.isoformat())
+    assert result["published"] is True
+    assert len(provider.requests) == 2
+    assert any(text in evidence for _, evidence in llm.evidence)
+    with sessions() as db:
+        replayed = db.get(SocialSignalRun, result["run_id"])
+        assert replayed.application_progress_json["replay"]["saved_run_id"] == "collecting"
     engine.dispose()

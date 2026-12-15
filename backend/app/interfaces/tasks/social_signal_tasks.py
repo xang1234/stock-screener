@@ -42,12 +42,19 @@ def _schedule_resume(run_id, now):
     name="app.interfaces.tasks.social_signal_tasks.refresh_social_signals",
 )
 def refresh_social_signals(self, origin="scheduled", scheduled_for=None):
+    from celery.exceptions import MaxRetriesExceededError
+
     from app.wiring.use_case_factories import get_refresh_social_signals_use_case
     now = _now(scheduled_for)
     replay = {}
     if origin == "attachment-evidence":
         # New attachment text changes saved posts, not the lists, so X is not read again.
-        saved_run_id = _latest_attachment_replay_run(now)
+        saved_run_id, collecting = _latest_attachment_replay_run(now)
+        if collecting:
+            try:
+                raise self.retry(countdown=30, max_retries=20)
+            except MaxRetriesExceededError:
+                return {"status": "skipped", "reason_codes": ["collection_in_progress"]}
         if saved_run_id is None:
             return {"status": "skipped", "reason_codes": ["no_resumable_generation"]}
         replay = {"saved_run_id": saved_run_id, "refresh_prepared_evidence": True}
@@ -100,21 +107,26 @@ def _collected(run):
 def _latest_attachment_replay_run(now):
     """The newest generation, once its reads are saved.
 
-    A generation still reading its lists freezes attachment evidence itself.
-    Replaying an older one meanwhile would publish older reads over it.
+    When a newer generation is still reading its lists, the replay waits for it
+    to settle instead of publishing older reads over it or dropping the new
+    attachment evidence.
     """
     from app.database import SessionLocal
     from app.infra.db.models.social_signals import SocialSignalRun
     from app.infra.db.repositories.social_refresh_support import RETAINED_EVIDENCE
     with SessionLocal() as db:
         if not _social_enabled(db):
-            return None
+            return None, False
         run_id = db.scalar(select(SocialSignalRun.id).where(
             SocialSignalRun.status.in_(("published", "running", "staged")),
             SocialSignalRun.created_at >= now - RETAINED_EVIDENCE,
         ).order_by(SocialSignalRun.created_at.desc(), SocialSignalRun.id.desc()).limit(1))
         run = db.get(SocialSignalRun, run_id) if run_id is not None else None
-        return run.id if run is not None and _collected(run) else None
+        if run is None:
+            return None, False
+        if _collected(run):
+            return run.id, False
+        return None, run.status == "running"
 
 
 def _latest_resumable_run(now):
