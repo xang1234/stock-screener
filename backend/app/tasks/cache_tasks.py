@@ -1471,13 +1471,10 @@ def run_smart_price_refresh(
             effective_market=effective_market,
             normalize_market=normalize_market,
             market_calendar_service=get_market_calendar_service(),
-            sync_github_seed=lambda sync_db, *, market, allow_stale: (
-                get_daily_price_bundle_service().sync_from_github(
-                    sync_db,
-                    market=market,
-                    allow_stale=allow_stale,
-                    price_cache=get_price_cache(),
-                )
+            sync_github_seed=lambda sync_db, *, market, allow_stale: _sync_github_seed_and_record(
+                sync_db,
+                market=market,
+                allow_stale=allow_stale,
             ),
             recently_refreshed_filter=recently_refreshed_filter,
             ensure_group_history=ensure_group_history,
@@ -1538,6 +1535,60 @@ def run_smart_price_refresh(
     )
 
 
+def _emit_freshness(market: str | None, *, source: str, symbols: int) -> None:
+    """Write one freshness gauge; telemetry must never fail a price refresh."""
+    try:
+        from ..services.telemetry import get_telemetry
+
+        get_telemetry().record_freshness(
+            market,
+            source=source,
+            symbols_refreshed=symbols,
+        )
+    except Exception as exc:
+        logger.debug("telemetry: freshness emit (%s) failed (%s)", source, exc)
+
+
+def _record_committed_bundle_import(result: object, *, market: str | None) -> None:
+    """Record freshness the moment a GitHub bundle import has committed.
+
+    ``sync_from_github`` writes the price rows and the import revision in one
+    transaction. Coverage classification runs afterwards, so a failure there
+    used to drop the evidence of an import that really landed — and a rerun of
+    the same revision reports ``up_to_date``, which also writes nothing. A
+    committed import is a write, so it is recorded where it commits.
+    """
+    if not isinstance(result, dict):
+        return
+    if str(result.get("status") or "").lower() != "success":
+        return
+    imported = result.get("imported_symbols")
+    if not isinstance(imported, int) or isinstance(imported, bool) or imported <= 0:
+        imported = result.get("symbol_count")
+    if not isinstance(imported, int) or isinstance(imported, bool) or imported <= 0:
+        return
+    _emit_freshness(market, source="github_bundle", symbols=imported)
+
+
+def _sync_github_seed_and_record(
+    db: Any,
+    *,
+    market: str,
+    allow_stale: bool,
+) -> dict:
+    """Apply the daily price bundle and record the freshness of a real import."""
+    from ..wiring.bootstrap import get_price_cache
+
+    result = get_daily_price_bundle_service().sync_from_github(
+        db,
+        market=market,
+        allow_stale=allow_stale,
+        price_cache=get_price_cache(),
+    )
+    _record_committed_bundle_import(result, market=market)
+    return result
+
+
 def _symbols_written_in_refresh(result: dict) -> int:
     """Return how many symbols **this** refresh wrote, not how much it covered.
 
@@ -1545,34 +1596,28 @@ def _symbols_written_in_refresh(result: dict) -> int:
     sets it to ``already_fresh`` and the seeded path adds ``already_fresh`` to
     the live writes. Treating it as a write count would let a refresh that
     fetched nothing reset the freshness timestamp, which is the same false
-    signal this module exists to remove.
+    signal this module exists to remove. A committed bundle import is recorded
+    at commit time by ``_record_committed_bundle_import``, so only live writes
+    are left here.
     """
     refreshed = result.get("refreshed")
     if not isinstance(refreshed, int) or isinstance(refreshed, bool) or refreshed <= 0:
         return 0
     already_fresh = result.get("already_fresh")
     if isinstance(already_fresh, int) and not isinstance(already_fresh, bool):
-        live_writes = max(refreshed - already_fresh, 0)
-    else:
-        live_writes = refreshed
-    # ``success`` means the GitHub bundle was imported during this run, so the
-    # whole coverage landed in the database. ``up_to_date`` means an earlier
-    # run imported it and this one only re-counted already-fresh symbols.
-    if str(result.get("github_sync_status") or "").lower() == "success":
-        return refreshed
-    return live_writes
+        return max(refreshed - already_fresh, 0)
+    return refreshed
 
 
 def _record_smart_refresh_freshness(result: dict | None, *, market: str | None) -> None:
-    """Feed the freshness gauge from a completed smart price refresh.
+    """Feed the freshness gauge from the live writes of a smart price refresh.
 
     ``record_freshness`` was emitted only by ``weekly_full_refresh``, so
     ``freshness_lag`` measured the age of the last weekly run instead of the
     age of the newest data. A market that refreshed daily but had not run the
     weekly pass kept a critical ``freshness_lag`` alert open for the rest of
     the week. Every smart refresh that actually wrote data now reports its own
-    write, tagged with ``source="smart_refresh"`` so the two paths stay
-    distinguishable.
+    write, tagged with ``source="smart_refresh"``.
     """
     if not isinstance(result, dict):
         return
@@ -1581,16 +1626,7 @@ def _record_smart_refresh_freshness(result: dict | None, *, market: str | None) 
     written = _symbols_written_in_refresh(result)
     if written <= 0:
         return
-    try:
-        from ..services.telemetry import get_telemetry
-
-        get_telemetry().record_freshness(
-            market,
-            source="smart_refresh",
-            symbols_refreshed=written,
-        )
-    except Exception as exc:  # telemetry must never fail a price refresh
-        logger.debug("telemetry: freshness emit after smart refresh failed (%s)", exc)
+    _emit_freshness(market, source="smart_refresh", symbols=written)
 
 
 @serialized_data_fetch_task(

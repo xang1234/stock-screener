@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.tasks.cache_tasks import _record_smart_refresh_freshness
+from app.tasks.cache_tasks import _record_committed_bundle_import, _record_smart_refresh_freshness
 
 
 def _telemetry_patch():
@@ -134,7 +134,7 @@ class TestCoverageIsNotAWriteCount:
             "US", source="smart_refresh", symbols_refreshed=4
         )
 
-    def test_bundle_imported_in_this_run_counts_the_whole_import(self):
+    def test_bundle_import_counted_at_commit_so_the_task_stays_silent(self):
         telemetry = MagicMock()
         with _telemetry_patch() as get_telemetry:
             get_telemetry.return_value = telemetry
@@ -150,9 +150,64 @@ class TestCoverageIsNotAWriteCount:
                 market="US",
             )
 
+        telemetry.record_freshness.assert_not_called()
+
+
+class TestCommittedBundleImport:
+    """A committed bundle import is a write and is recorded where it commits.
+
+    Coverage classification runs after the import transaction, so a failure
+    there loses the import from the task result. Recording at commit time keeps
+    the gauge correct, and a later rerun that reports ``up_to_date`` changes
+    nothing.
+    """
+
+    def test_committed_import_records_the_imported_symbols(self):
+        telemetry = MagicMock()
+        with _telemetry_patch() as get_telemetry:
+            get_telemetry.return_value = telemetry
+            _record_committed_bundle_import(
+                {
+                    "status": "success",
+                    "imported_symbols": 1200,
+                    "imported_rows": 300000,
+                    "symbol_count": 1200,
+                },
+                market="US",
+            )
+
         telemetry.record_freshness.assert_called_once_with(
-            "US", source="smart_refresh", symbols_refreshed=5
+            "US", source="github_bundle", symbols_refreshed=1200
         )
+
+    def test_manifest_symbol_count_is_the_fallback(self):
+        telemetry = MagicMock()
+        with _telemetry_patch() as get_telemetry:
+            get_telemetry.return_value = telemetry
+            _record_committed_bundle_import(
+                {"status": "success", "symbol_count": 88},
+                market="DE",
+            )
+
+        telemetry.record_freshness.assert_called_once_with(
+            "DE", source="github_bundle", symbols_refreshed=88
+        )
+
+    @pytest.mark.parametrize(
+        "result",
+        [
+            {"status": "up_to_date"},
+            {"status": "stale", "reason": "as_of too old"},
+            {"status": "invalid_manifest", "error": "bad schema"},
+            {"status": "success", "imported_symbols": 0, "symbol_count": 0},
+            None,
+        ],
+    )
+    def test_import_that_did_not_commit_writes_nothing(self, result):
+        with _telemetry_patch() as get_telemetry:
+            _record_committed_bundle_import(result, market="US")
+
+        get_telemetry.return_value.record_freshness.assert_not_called()
 
 
 def test_telemetry_failure_never_escapes():
