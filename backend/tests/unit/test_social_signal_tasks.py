@@ -780,3 +780,44 @@ def test_attachment_evidence_never_reads_x_without_a_saved_generation_to_replay(
         replayed = db.get(SocialSignalRun, result["run_id"])
         assert replayed.application_progress_json["replay"]["saved_run_id"] == "collecting"
     engine.dispose()
+
+
+def test_attachment_evidence_skips_saved_generations_from_other_provider_or_source_pins(
+    tmp_path, monkeypatch
+):
+    import asyncio
+
+    from sqlalchemy import select
+
+    from app.infra.db.models.social_signals import (
+        SocialSignalRun,
+        SocialSourceConfiguration,
+        SocialSourceRegistry,
+    )
+    from app.interfaces.tasks import social_signal_tasks as tasks
+
+    engine, sessions, writer, refresh, provider, _ = attachment_replay_stack(tmp_path, monkeypatch)
+    assert asyncio.run(refresh.execute("scheduled", NOW)).published is True
+    skipped = {"status": "skipped", "reason_codes": ["no_resumable_generation"]}
+
+    later = NOW + timedelta(hours=1)
+    writer.clock = lambda: later
+    with sessions.begin() as db:
+        registry = db.get(SocialSourceRegistry, 1)
+        registry.provider = "xui"
+        registry.version += 1
+    assert tasks.refresh_social_signals.run("attachment-evidence", later.isoformat()) == skipped
+
+    with sessions.begin() as db:
+        registry = db.get(SocialSourceRegistry, 1)
+        registry.provider = "official"
+        registry.version += 1
+        source = db.scalars(select(SocialSourceConfiguration).order_by(SocialSourceConfiguration.content_source_id)).first()
+        source.version += 1
+    assert tasks.refresh_social_signals.run("attachment-evidence", (later + timedelta(minutes=5)).isoformat()) == skipped
+
+    with sessions() as db:
+        runs = db.scalars(select(SocialSignalRun)).all()
+        assert [run.id for run in runs] == ["scheduled-1200"]
+    assert len(provider.requests) == 2
+    engine.dispose()

@@ -104,6 +104,53 @@ def _collected(run):
     )
 
 
+def _current_replay_scope(db):
+    from app.infra.db.models.social_signals import (
+        SocialSourceConfiguration,
+        SocialSourceRegistry,
+    )
+    from app.models.theme import ContentSource
+
+    registry = db.get(SocialSourceRegistry, 1)
+    if registry is None or registry.mode not in {"live", "validation"} or registry.provider == "disabled":
+        return None, None
+    sources = db.scalars(
+        select(SocialSourceConfiguration)
+        .where(SocialSourceConfiguration.lifecycle_state == "enabled")
+        .order_by(SocialSourceConfiguration.content_source_id)
+    ).all()
+    if len(sources) < 2:
+        return None, None
+    pins = {}
+    for source in sources:
+        content_source = db.get(ContentSource, source.content_source_id)
+        if content_source is None:
+            return None, None
+        pins[str(source.content_source_id)] = {
+            "list_id": source.x_list_id,
+            "name": content_source.name,
+            "version": source.version,
+        }
+    return registry.provider, pins
+
+
+def _compatible_replay_run(run, provider, current_pins, *, require_observations):
+    payload = run.application_progress_json
+    provenance = payload.get("historical", {
+        "sources": payload.get("sources", {}),
+        "provider": run.provider,
+    })
+    if provenance.get("provider") != provider:
+        return False
+    saved_sources = provenance.get("sources", {})
+    observations = payload.get("observations", {})
+    return all(
+        saved_sources.get(source_id) == pin
+        and (not require_observations or source_id in observations)
+        for source_id, pin in current_pins.items()
+    )
+
+
 def _latest_attachment_replay_run(now):
     """The newest generation, once its reads are saved.
 
@@ -115,7 +162,8 @@ def _latest_attachment_replay_run(now):
     from app.infra.db.models.social_signals import SocialSignalRun
     from app.infra.db.repositories.social_refresh_support import RETAINED_EVIDENCE
     with SessionLocal() as db:
-        if not _social_enabled(db):
+        provider, current_pins = _current_replay_scope(db)
+        if provider is None:
             return None, False
         for run_id in db.scalars(select(SocialSignalRun.id).where(
             SocialSignalRun.status.in_(("published", "running", "staged", "failed")),
@@ -125,8 +173,12 @@ def _latest_attachment_replay_run(now):
             if run is None:
                 continue
             if _collected(run):
-                return run.id, False
-            if run.status == "running":
+                if _compatible_replay_run(run, provider, current_pins, require_observations=True):
+                    return run.id, False
+                continue
+            if run.status == "running" and _compatible_replay_run(
+                run, provider, current_pins, require_observations=False
+            ):
                 return None, True
         return None, False
 

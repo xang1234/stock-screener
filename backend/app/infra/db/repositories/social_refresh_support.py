@@ -244,6 +244,7 @@ class SocialScoringEvidenceReader:
                 # reads, but a replay that refreshed prepared attachment evidence
                 # pins a newer content revision for duplicate/gap matching.
                 pinned_evidence = {}
+                pinned_by_post = {}
                 for source_id in replay.get("participating_source_ids", ()):
                     if source_id not in source_ids or outcomes.get(source_id, {}).get("read_status") != "success":
                         continue
@@ -256,14 +257,17 @@ class SocialScoringEvidenceReader:
                         if (post.created_at < as_of - RETAINED_EVIDENCE
                                 or post.created_at > as_of or post.observed_at > as_of):
                             continue
-                        existing = pinned_evidence.get(post.provider_post_id)
-                        if existing is None or existing[0] <= post.observed_at:
-                            pinned_evidence[post.provider_post_id] = (
-                                post.observed_at, post.prepared_evidence, post.evidence_digest
-                            )
-                direct_post_ids.update(pinned_evidence)
+                        pin = (post.observed_at, post.prepared_evidence, post.evidence_digest)
+                        source_key = (post.provider_post_id, source_id)
+                        existing_source = pinned_evidence.get(source_key)
+                        if existing_source is None or existing_source[0] <= post.observed_at:
+                            pinned_evidence[source_key] = pin
+                        existing_post = pinned_by_post.get(post.provider_post_id)
+                        if existing_post is None or existing_post[0] <= post.observed_at:
+                            pinned_by_post[post.provider_post_id] = pin
+                        direct_post_ids.add(post.provider_post_id)
                 for key, post in list(canonical.items()):
-                    pinned = pinned_evidence.get(key[0])
+                    pinned = pinned_evidence.get(key) or pinned_by_post.get(key[0])
                     if pinned is not None and post.observed_at <= pinned[0]:
                         canonical[key] = replace(
                             post, prepared_evidence=pinned[1], evidence_digest=pinned[2]

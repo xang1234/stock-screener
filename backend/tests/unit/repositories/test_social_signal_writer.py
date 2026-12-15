@@ -812,3 +812,68 @@ def test_refreshed_replay_uses_updated_evidence_revision_for_retained_duplicate_
     assert ("official:100", "1") in evidence["US:AAA"].duplicate_posts
     scored_retained = next(post for post in evidence["US:AAA"].posts if post.provider_post_id == "100")
     assert scored_retained.evidence_digest == retained_post.evidence_digest
+
+
+def test_non_refresh_replay_keeps_per_source_evidence_revisions_separate(store):
+    from app.domain.social_signals.records import SocialAttachmentRef
+    from app.infra.db.repositories.social_refresh_support import (
+        SocialScoringEvidenceReader,
+    )
+    from app.models.stock_universe import StockUniverse
+    from app.models.theme import ContentAttachment
+
+    w = writer(store)
+    w.create_run("old", NOW)
+    image = SocialAttachmentRef("image", "https://pbs.twimg.com/media/source-split.jpg")
+    first = batch(1)
+    first = replace(first, posts=(replace(first.posts[0], attachments=(image,)),))
+    w.persist_observations(first, run_id="old")
+    content_id = dict(w.read_run_inputs("old").content_ids)["100"]
+
+    with store.begin() as db:
+        db.add(StockUniverse(symbol="AAA", name="AAA Corp", market="US", exchange="NASDAQ", is_active=True))
+        attachment = db.query(ContentAttachment).filter(ContentAttachment.content_item_id == content_id).one()
+        attachment.status = "complete"
+        attachment.prepared_at = NOW - timedelta(minutes=1)
+        attachment.original_text = "AAA slide"
+        attachment.prepared_text = "$AAA supplies cooling"
+        attachment.content_sha256 = "d" * 64
+        attachment.final_url = attachment.url
+        attachment.provenance = {"policy_version": "live-attachment-v1"}
+
+    # Re-persist source 1 with evidence A, then clear attachment before source 2 persists at the same timestamp.
+    split_at = NOW + timedelta(minutes=5)
+    w.create_run("split", split_at)
+    first_split = batch(1)
+    first_split = replace(
+        first_split,
+        request=replace(first_split.request, observed_at=split_at),
+        posts=(replace(first_split.posts[0], observed_at=split_at, attachments=(image,)),),
+    )
+    w.persist_observations(first_split, run_id="split")
+    with store.begin() as db:
+        attachment = db.query(ContentAttachment).filter(ContentAttachment.content_item_id == content_id).one()
+        attachment.status = "pending"
+        attachment.prepared_at = None
+        attachment.prepared_text = None
+    second_split = batch(2)
+    second_split = replace(
+        second_split,
+        request=replace(second_split.request, observed_at=split_at),
+        posts=(replace(second_split.posts[0], observed_at=split_at),),
+    )
+    w.persist_observations(second_split, run_id="split")
+    batches_by_source = {b.request.source_id: b.posts[0] for b in w.read_run_inputs("split").batches}
+    assert batches_by_source["1"].prepared_evidence
+    assert not batches_by_source["2"].prepared_evidence
+
+    later = NOW + timedelta(hours=1)
+    with store.begin() as db:
+        link(db, "split", saved_work(db, content_id, batches_by_source["1"], [flagged_claim("$AAA", ["99"])]), at=split_at)
+        link(db, "split", saved_work(db, content_id, batches_by_source["2"], []), at=split_at)
+    w.create_replay_run("resume", "split", later, refresh_prepared_evidence=False)
+    w.select_current_inputs("resume")
+
+    evidence = {item.candidate_key: item for item in SocialScoringEvidenceReader(store).read("resume", later)}
+
+    assert evidence["US:AAA"].duplicate_posts == (("official:100", "1"),)
