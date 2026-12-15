@@ -762,3 +762,53 @@ def test_refreshed_replay_uses_updated_evidence_revision_for_duplicate_scoring(s
 
     assert evidence["US:AAA"].duplicate_posts == (("official:100", "1"),)
     assert evidence["US:AAA"].posts[0].evidence_digest == replayed_post.evidence_digest
+
+
+def test_refreshed_replay_uses_updated_evidence_revision_for_retained_duplicate_scoring(store):
+    from app.domain.social_signals.records import SocialAttachmentRef
+    from app.infra.db.repositories.social_refresh_support import (
+        SocialScoringEvidenceReader,
+    )
+    from app.models.stock_universe import StockUniverse
+    from app.models.theme import ContentAttachment
+
+    w = writer(store)
+    w.create_run("older", NOW)
+    image = SocialAttachmentRef("image", "https://pbs.twimg.com/media/retained-dup.jpg")
+    older_batch = batch()
+    older_batch = replace(older_batch, posts=(replace(older_batch.posts[0], attachments=(image,)),))
+    w.persist_observations(older_batch, run_id="older")
+    w.persist_observations(empty_batch(2), run_id="older")
+    retained_content_id = dict(w.read_run_inputs("older").content_ids)["100"]
+
+    mid = NOW + timedelta(hours=1)
+    w.clock = lambda: mid
+    w.create_run("latest", mid)
+    w.persist_observations(batch(1, post_id="300", age=1), run_id="latest")
+    w.persist_observations(empty_batch(2), run_id="latest")
+
+    later = NOW + timedelta(hours=2)
+    with store.begin() as db:
+        db.add(StockUniverse(symbol="AAA", name="AAA Corp", market="US", exchange="NASDAQ", is_active=True))
+        attachment = db.query(ContentAttachment).filter(ContentAttachment.content_item_id == retained_content_id).one()
+        attachment.status = "complete"
+        attachment.prepared_at = mid + timedelta(minutes=30)
+        attachment.original_text = "AAA retained slide"
+        attachment.prepared_text = "$AAA supplies cooling"
+        attachment.content_sha256 = "c" * 64
+        attachment.final_url = attachment.url
+        attachment.provenance = {"policy_version": "live-attachment-v1"}
+
+    w.create_replay_run("replay", "latest", later, refresh_prepared_evidence=True)
+    reader = SocialScoringEvidenceReader(store)
+    retained_post = next(post for cid, post in reader.retained_posts("replay", later) if cid == retained_content_id)
+    assert retained_post.prepared_evidence
+    with store.begin() as db:
+        link(db, "replay", saved_work(db, retained_content_id, retained_post, [flagged_claim("$AAA", ["99"])]), at=later)
+    w.select_current_inputs("replay")
+
+    evidence = {item.candidate_key: item for item in reader.read("replay", later)}
+
+    assert ("official:100", "1") in evidence["US:AAA"].duplicate_posts
+    scored_retained = next(post for post in evidence["US:AAA"].posts if post.provider_post_id == "100")
+    assert scored_retained.evidence_digest == retained_post.evidence_digest
