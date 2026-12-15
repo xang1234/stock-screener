@@ -110,7 +110,7 @@ def _latest_attachment_replay_run(now):
         if not _social_enabled(db):
             return None
         run_id = db.scalar(select(SocialSignalRun.id).where(
-            SocialSignalRun.status.in_(("published", "running")),
+            SocialSignalRun.status.in_(("published", "running", "staged")),
             SocialSignalRun.created_at >= now - RETAINED_EVIDENCE,
         ).order_by(SocialSignalRun.created_at.desc(), SocialSignalRun.id.desc()).limit(1))
         run = db.get(SocialSignalRun, run_id) if run_id is not None else None
