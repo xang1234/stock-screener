@@ -648,7 +648,7 @@ def prepare_attachment(sessions, prepared_at, text):
         attachment.provenance = {"policy_version": "live-attachment-v1"}
 
 
-@pytest.mark.parametrize("saved_status", ["published", "running", "staged"])
+@pytest.mark.parametrize("saved_status", ["published", "running", "staged", "failed"])
 def test_attachment_evidence_replays_saved_reads_with_new_attachment_text_and_no_x_read(
     tmp_path, monkeypatch, saved_status
 ):
@@ -683,6 +683,16 @@ def test_attachment_evidence_replays_saved_reads_with_new_attachment_text_and_no
             raise RuntimeError("worker lost during publish")
         writer.publish = interrupted_publish
         with pytest.raises(RuntimeError, match="worker lost during publish"):
+            asyncio.run(refresh.execute("scheduled", NOW))
+    elif saved_status == "failed":
+        # Publication failed after staging, closing the collected run with publication_failed.
+        inner_publish = writer._publish
+
+        def failing_publish(*args, **kwargs):
+            writer._publish = inner_publish
+            raise RuntimeError("publication broke")
+        writer._publish = failing_publish
+        with pytest.raises(RuntimeError, match="publication broke"):
             asyncio.run(refresh.execute("scheduled", NOW))
     else:
         assert asyncio.run(refresh.execute("scheduled", NOW)).published is True

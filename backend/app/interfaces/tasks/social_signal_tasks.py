@@ -117,16 +117,18 @@ def _latest_attachment_replay_run(now):
     with SessionLocal() as db:
         if not _social_enabled(db):
             return None, False
-        run_id = db.scalar(select(SocialSignalRun.id).where(
-            SocialSignalRun.status.in_(("published", "running", "staged")),
+        for run_id in db.scalars(select(SocialSignalRun.id).where(
+            SocialSignalRun.status.in_(("published", "running", "staged", "failed")),
             SocialSignalRun.created_at >= now - RETAINED_EVIDENCE,
-        ).order_by(SocialSignalRun.created_at.desc(), SocialSignalRun.id.desc()).limit(1))
-        run = db.get(SocialSignalRun, run_id) if run_id is not None else None
-        if run is None:
-            return None, False
-        if _collected(run):
-            return run.id, False
-        return None, run.status == "running"
+        ).order_by(SocialSignalRun.created_at.desc(), SocialSignalRun.id.desc())):
+            run = db.get(SocialSignalRun, run_id)
+            if run is None:
+                continue
+            if _collected(run):
+                return run.id, False
+            if run.status == "running":
+                return None, True
+        return None, False
 
 
 def _latest_resumable_run(now):
