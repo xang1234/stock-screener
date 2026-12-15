@@ -1525,6 +1525,7 @@ def run_smart_price_refresh(
         ),
         raise_if_transient_database_error=raise_if_transient_database_error,
         safe_rollback=safe_rollback,
+        record_live_writes=_record_live_writes_freshness,
     )
     return PriceRefreshWorkflow(dependencies).run(
         task=task,
@@ -1589,44 +1590,11 @@ def _sync_github_seed_and_record(
     return result
 
 
-def _symbols_written_in_refresh(result: dict) -> int:
-    """Return how many symbols **this** refresh wrote, not how much it covered.
-
-    ``refreshed`` in the task result is a coverage count: the terminal path
-    sets it to ``already_fresh`` and the seeded path adds ``already_fresh`` to
-    the live writes. Treating it as a write count would let a refresh that
-    fetched nothing reset the freshness timestamp, which is the same false
-    signal this module exists to remove. A committed bundle import is recorded
-    at commit time by ``_record_committed_bundle_import``, so only live writes
-    are left here.
-    """
-    refreshed = result.get("refreshed")
-    if not isinstance(refreshed, int) or isinstance(refreshed, bool) or refreshed <= 0:
-        return 0
-    already_fresh = result.get("already_fresh")
-    if isinstance(already_fresh, int) and not isinstance(already_fresh, bool):
-        return max(refreshed - already_fresh, 0)
-    return refreshed
-
-
-def _record_smart_refresh_freshness(result: dict | None, *, market: str | None) -> None:
-    """Feed the freshness gauge from the live writes of a smart price refresh.
-
-    ``record_freshness`` was emitted only by ``weekly_full_refresh``, so
-    ``freshness_lag`` measured the age of the last weekly run instead of the
-    age of the newest data. A market that refreshed daily but had not run the
-    weekly pass kept a critical ``freshness_lag`` alert open for the rest of
-    the week. Every smart refresh that actually wrote data now reports its own
-    write, tagged with ``source="smart_refresh"``.
-    """
-    if not isinstance(result, dict):
+def _record_live_writes_freshness(market: str | None, symbols: int) -> None:
+    """Report the live price writes of a smart refresh to the freshness gauge."""
+    if symbols <= 0:
         return
-    if result.get("skipped") or str(result.get("status", "")).lower() == "skipped":
-        return
-    written = _symbols_written_in_refresh(result)
-    if written <= 0:
-        return
-    _emit_freshness(market, source="smart_refresh", symbols=written)
+    _emit_freshness(market, source="smart_refresh", symbols=symbols)
 
 
 @serialized_data_fetch_task(
@@ -1644,15 +1612,13 @@ def smart_refresh_cache(
     ensure_group_history: bool = False,
 ):
     """Run the smart price refresh workflow behind the Celery data-fetch lock."""
-    result = run_smart_price_refresh(
+    return run_smart_price_refresh(
         task=self,
         mode=mode,
         market=market,
         activity_lifecycle=activity_lifecycle,
         ensure_group_history=ensure_group_history,
     )
-    _record_smart_refresh_freshness(result, market=market)
-    return result
 
 
 @celery_app.task(bind=True, name='app.tasks.cache_tasks.cleanup_old_price_data')

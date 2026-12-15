@@ -128,6 +128,20 @@ class PriceRefreshAccounting:
             else None
         )
 
+    @property
+    def writes_this_run(self) -> int:
+        """Symbols this run wrote, not the coverage the plan reported.
+
+        ``counts.refreshed`` counts coverage: the terminal path sets it to
+        ``already_fresh`` and the seeded path adds ``already_fresh``. Only the
+        live top-up, or a plain live refresh, stands for real writes.
+        """
+        if self.live_top_up_refreshed is not None:
+            return max(self.live_top_up_refreshed, 0)
+        if self.already_fresh is not None:
+            return max(self.counts.refreshed - self.already_fresh, 0)
+        return max(self.counts.refreshed, 0)
+
     def to_finalization(self) -> PriceRefreshFinalization:
         return PriceRefreshFinalization(
             metadata_status=self.status,

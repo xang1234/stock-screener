@@ -49,6 +49,10 @@ class PriceRefreshMarketGateway:
     is_market_enabled_now: Callable[[str], bool]
 
 
+def _noop_record_live_writes(market: str | None, symbols: int) -> None:
+    """Default for :class:`PriceRefreshWorkflowDependencies`; does nothing."""
+
+
 @dataclass(frozen=True)
 class PriceRefreshWorkflowDependencies:
     session_factory: Callable[[], Any]
@@ -63,6 +67,9 @@ class PriceRefreshWorkflowDependencies:
     market_gateway: PriceRefreshMarketGateway
     raise_if_transient_database_error: Callable[[Exception], None]
     safe_rollback: Callable[[Any], None]
+    # Called once the live writes are committed and before finalization, so a
+    # later failure cannot drop the evidence of prices that are already stored.
+    record_live_writes: Callable[[str | None, int], None] = _noop_record_live_writes
 
 
 class PriceRefreshWorkflow:
@@ -473,6 +480,11 @@ class PriceRefreshWorkflow:
         if execution_result.failed_symbols:
             logger.info("  Failed symbols: %s...", execution_result.failed_symbols[:10])
         logger.info("=" * 80)
+
+        # The prices are stored at this point. Record the write before
+        # finalization, so a failing activity write cannot lose the freshness
+        # evidence for data that is already committed.
+        self._deps.record_live_writes(effective_market, accounting.writes_this_run)
 
         self._deps.activity_reporter.finalize_success(
             db,
