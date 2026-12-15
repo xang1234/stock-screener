@@ -230,6 +230,36 @@ class SocialScoringEvidenceReader:
                             canonical[key] = post
                             content_ids[post.provider_post_id] = entry["content_item_id"]
 
+            replay = current.application_progress_json.get("replay")
+            if replay:
+                # Replays are excluded above so they never count as new provider
+                # reads, but a replay that refreshed prepared attachment evidence
+                # pins a newer content revision for duplicate/gap matching.
+                pinned_evidence = {}
+                for source_id in replay.get("participating_source_ids", ()):
+                    if source_id not in source_ids or outcomes.get(source_id, {}).get("read_status") != "success":
+                        continue
+                    observation = current.application_progress_json.get("observations", {}).get(source_id, {})
+                    for entry in observation.get("inputs", ()):
+                        data = dict(entry["post"])
+                        data["created_at"] = datetime.fromisoformat(data["created_at"])
+                        data["observed_at"] = datetime.fromisoformat(data["observed_at"])
+                        post = SocialPostRecord(**data)
+                        if (post.created_at < as_of - RETAINED_EVIDENCE
+                                or post.created_at > as_of or post.observed_at > as_of):
+                            continue
+                        existing = pinned_evidence.get(post.provider_post_id)
+                        if existing is None or existing[0] <= post.observed_at:
+                            pinned_evidence[post.provider_post_id] = (
+                                post.observed_at, post.prepared_evidence, post.evidence_digest
+                            )
+                for key, post in list(canonical.items()):
+                    pinned = pinned_evidence.get(key[0])
+                    if pinned is not None and post.observed_at <= pinned[0]:
+                        canonical[key] = replace(
+                            post, prepared_evidence=pinned[1], evidence_digest=pinned[2]
+                        )
+
             canonical = self._merge_metrics_across_sources(canonical)
             # A list failed in this generation (or the saved one it replays) leaves
             # the current window unobserved, whatever an earlier read covered.

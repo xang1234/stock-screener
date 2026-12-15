@@ -721,3 +721,44 @@ def test_a_failed_close_does_not_replace_the_publication_error(store, monkeypatc
 
     with pytest.raises(RuntimeError, match="^publication broke$"):
         w.publish("run", 1)
+
+
+def test_refreshed_replay_uses_updated_evidence_revision_for_duplicate_scoring(store):
+    from app.domain.social_signals.records import SocialAttachmentRef
+    from app.infra.db.repositories.social_refresh_support import (
+        SocialScoringEvidenceReader,
+    )
+    from app.models.stock_universe import StockUniverse
+    from app.models.theme import ContentAttachment
+
+    w = writer(store)
+    w.create_run("old", NOW)
+    image = SocialAttachmentRef("image", "https://pbs.twimg.com/media/dup.jpg")
+    observed = batch()
+    observed = replace(observed, posts=(replace(observed.posts[0], attachments=(image,)),))
+    w.persist_observations(observed, run_id="old")
+    w.persist_observations(empty_batch(2), run_id="old")
+    content_id = dict(w.read_run_inputs("old").content_ids)["100"]
+    later = NOW + timedelta(hours=1)
+    with store.begin() as db:
+        db.add(StockUniverse(symbol="AAA", name="AAA Corp", market="US", exchange="NASDAQ", is_active=True))
+        attachment = db.query(ContentAttachment).filter(ContentAttachment.content_item_id == content_id).one()
+        attachment.status = "complete"
+        attachment.prepared_at = NOW + timedelta(minutes=30)
+        attachment.original_text = "AAA duplicate slide"
+        attachment.prepared_text = "$AAA supplies cooling"
+        attachment.content_sha256 = "b" * 64
+        attachment.final_url = attachment.url
+        attachment.provenance = {"policy_version": "live-attachment-v1"}
+
+    w.create_replay_run("replay", "old", later, refresh_prepared_evidence=True)
+    replayed_post = w.read_run_inputs("replay").batches[0].posts[0]
+    assert replayed_post.prepared_evidence
+    with store.begin() as db:
+        link(db, "replay", saved_work(db, content_id, replayed_post, [flagged_claim("$AAA", ["99"])]), at=later)
+    w.select_current_inputs("replay")
+
+    evidence = {item.candidate_key: item for item in SocialScoringEvidenceReader(store).read("replay", later)}
+
+    assert evidence["US:AAA"].duplicate_posts == (("official:100", "1"),)
+    assert evidence["US:AAA"].posts[0].evidence_digest == replayed_post.evidence_digest
