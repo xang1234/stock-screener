@@ -590,3 +590,130 @@ def test_resume_scan_leaves_prepared_payload_unloaded_and_publish_still_reads_it
         version = db.get(SocialSignalRun, "staged").registry_version
     assert w.publish("staged", version).published is True
     assert w.read_run_inputs("staged").work_ids == ()
+
+
+def attachment_replay_stack(tmp_path, monkeypatch):
+    """A real refresh whose first list post carries an image, wired into the task."""
+    import json
+    from dataclasses import replace
+
+    from app import database
+    from app.domain.social_signals.records import SocialAttachmentRef
+    from app.interfaces.tasks import social_signal_tasks as tasks
+    from app.wiring import use_case_factories
+    from tests.unit.use_cases.social_signals.test_refresh import (
+        FixtureLLM,
+        real_refresh,
+    )
+
+    class EvidenceLLM(FixtureLLM):
+        def __init__(self):
+            super().__init__()
+            self.evidence = []
+
+        async def completion(self, **kwargs):
+            for post in json.loads(kwargs["messages"][1]["content"])["posts"]:
+                self.evidence.append((post["post_id"], [item["text"] for item in post.get("evidence", ())]))
+            return await super().completion(**kwargs)
+
+    llm = EvidenceLLM()
+    engine, sessions, writer, refresh = real_refresh(
+        tmp_path, llm, run_id_factory=lambda origin, now: f"{origin}-{now:%H%M}",
+    )
+    provider = refresh.providers["official"]
+    read = provider.read_source
+    image = SocialAttachmentRef("image", "https://pbs.twimg.com/media/p1.jpg")
+
+    def read_with_image(request):
+        observed = read(request)
+        return replace(observed, posts=tuple(
+            replace(post, attachments=(image,)) if post.provider_post_id == "p-1" else post
+            for post in observed.posts
+        ))
+    provider.read_source = read_with_image
+    monkeypatch.setattr(database, "SessionLocal", sessions)
+    monkeypatch.setattr(use_case_factories, "get_refresh_social_signals_use_case", lambda: refresh)
+    monkeypatch.setattr(tasks, "_schedule_resume", lambda *_: (_ for _ in ()).throw(AssertionError("resume")))
+    return engine, sessions, writer, refresh, provider, llm
+
+
+def prepare_attachment(sessions, prepared_at, text):
+    from app.models.theme import ContentAttachment
+
+    with sessions.begin() as db:
+        attachment = db.query(ContentAttachment).one()
+        attachment.status, attachment.prepared_at = "complete", prepared_at
+        attachment.original_text, attachment.prepared_text = "Nebius slide", text
+        attachment.content_sha256, attachment.final_url = "a" * 64, attachment.url
+        attachment.provenance = {"policy_version": "live-attachment-v1"}
+
+
+@pytest.mark.parametrize("saved_status", ["published", "running"])
+def test_attachment_evidence_replays_saved_reads_with_new_attachment_text_and_no_x_read(
+    tmp_path, monkeypatch, saved_status
+):
+    import asyncio
+
+    from sqlalchemy import select
+
+    from app.infra.db.models.social_analysis import SocialExtractionWork
+    from app.infra.db.models.social_signals import (
+        SocialSignalRun,
+        SocialSignalRunPointer,
+    )
+    from app.interfaces.tasks import social_signal_tasks as tasks
+
+    engine, sessions, writer, refresh, provider, llm = attachment_replay_stack(tmp_path, monkeypatch)
+    if saved_status == "running":
+        # Analysis finished, but the worker died before publication.
+        read = refresh.evidence_reader.read
+
+        def interrupted(run_id, as_of):
+            refresh.evidence_reader.read = read
+            raise RuntimeError("worker lost")
+        refresh.evidence_reader.read = interrupted
+        with pytest.raises(RuntimeError, match="worker lost"):
+            asyncio.run(refresh.execute("scheduled", NOW))
+    else:
+        assert asyncio.run(refresh.execute("scheduled", NOW)).published is True
+    with sessions() as db:
+        assert db.get(SocialSignalRun, "scheduled-1200").status == saved_status
+    text = "Nebius ($NBIS) is expanding AI cloud capacity."
+    prepare_attachment(sessions, NOW + timedelta(minutes=30), text)
+    later = NOW + timedelta(hours=1)
+    writer.clock = lambda: later
+
+    result = tasks.refresh_social_signals.run("attachment-evidence", later.isoformat())
+
+    assert (result["run_id"], result["published"]) == ("attachment-evidence-1300", True)
+    assert len(provider.requests) == 2  # Only the scheduled run read X.
+    # Only the post whose attachment was prepared is analysed again, with its text.
+    assert sorted(llm.evidence[:2]) == [("p-1", []), ("p-2", [])]
+    assert llm.evidence[2:] == [("p-1", [text])]
+    with sessions() as db:
+        assert db.get(SocialSignalRunPointer, "latest_published").run_id == "attachment-evidence-1300"
+        assert len(db.scalars(select(SocialExtractionWork)).all()) == 3
+    engine.dispose()
+
+
+def test_attachment_evidence_never_reads_x_without_a_saved_generation_to_replay(tmp_path, monkeypatch):
+    import asyncio
+
+    from app.interfaces.tasks import social_signal_tasks as tasks
+
+    engine, _, writer, refresh, provider, _ = attachment_replay_stack(tmp_path, monkeypatch)
+    skipped ={"status": "skipped", "reason_codes": ["no_resumable_generation"]}
+
+    assert tasks.refresh_social_signals.run("attachment-evidence", NOW.isoformat()) == skipped
+
+    # A generation still reading its lists will freeze attachment evidence itself;
+    # a replay of an older one would publish over it with older reads.
+    assert asyncio.run(refresh.execute("scheduled", NOW)).published is True
+    later = NOW + timedelta(hours=6)
+    writer.clock = lambda: later
+    writer.create_run("collecting", later)
+    writer.persist_observations(batch(1, age=6), run_id="collecting")
+
+    assert tasks.refresh_social_signals.run("attachment-evidence", later.isoformat()) == skipped
+    assert len(provider.requests) == 2
+    engine.dispose()
