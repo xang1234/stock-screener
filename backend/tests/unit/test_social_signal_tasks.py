@@ -590,3 +590,234 @@ def test_resume_scan_leaves_prepared_payload_unloaded_and_publish_still_reads_it
         version = db.get(SocialSignalRun, "staged").registry_version
     assert w.publish("staged", version).published is True
     assert w.read_run_inputs("staged").work_ids == ()
+
+
+def attachment_replay_stack(tmp_path, monkeypatch):
+    """A real refresh whose first list post carries an image, wired into the task."""
+    import json
+    from dataclasses import replace
+
+    from app import database
+    from app.domain.social_signals.records import SocialAttachmentRef
+    from app.interfaces.tasks import social_signal_tasks as tasks
+    from app.wiring import use_case_factories
+    from tests.unit.use_cases.social_signals.test_refresh import (
+        FixtureLLM,
+        real_refresh,
+    )
+
+    class EvidenceLLM(FixtureLLM):
+        def __init__(self):
+            super().__init__()
+            self.evidence = []
+
+        async def completion(self, **kwargs):
+            for post in json.loads(kwargs["messages"][1]["content"])["posts"]:
+                self.evidence.append((post["post_id"], [item["text"] for item in post.get("evidence", ())]))
+            return await super().completion(**kwargs)
+
+    llm = EvidenceLLM()
+    engine, sessions, writer, refresh = real_refresh(
+        tmp_path, llm, run_id_factory=lambda origin, now: f"{origin}-{now:%H%M}",
+    )
+    provider = refresh.providers["official"]
+    read = provider.read_source
+    image = SocialAttachmentRef("image", "https://pbs.twimg.com/media/p1.jpg")
+
+    def read_with_image(request):
+        observed = read(request)
+        return replace(observed, posts=tuple(
+            replace(post, attachments=(image,)) if post.provider_post_id == "p-1" else post
+            for post in observed.posts
+        ))
+    provider.read_source = read_with_image
+    monkeypatch.setattr(database, "SessionLocal", sessions)
+    monkeypatch.setattr(use_case_factories, "get_refresh_social_signals_use_case", lambda: refresh)
+    monkeypatch.setattr(tasks, "_schedule_resume", lambda *_: (_ for _ in ()).throw(AssertionError("resume")))
+    return engine, sessions, writer, refresh, provider, llm
+
+
+def prepare_attachment(sessions, prepared_at, text):
+    from app.models.theme import ContentAttachment
+
+    with sessions.begin() as db:
+        attachment = db.query(ContentAttachment).one()
+        attachment.status, attachment.prepared_at = "complete", prepared_at
+        attachment.original_text, attachment.prepared_text = "Nebius slide", text
+        attachment.content_sha256, attachment.final_url = "a" * 64, attachment.url
+        attachment.provenance = {"policy_version": "live-attachment-v1"}
+
+
+@pytest.mark.parametrize("saved_status", ["published", "running", "staged", "failed"])
+def test_attachment_evidence_replays_saved_reads_with_new_attachment_text_and_no_x_read(
+    tmp_path, monkeypatch, saved_status
+):
+    import asyncio
+
+    from sqlalchemy import select
+
+    from app.infra.db.models.social_analysis import SocialExtractionWork
+    from app.infra.db.models.social_signals import (
+        SocialSignalRun,
+        SocialSignalRunPointer,
+    )
+    from app.interfaces.tasks import social_signal_tasks as tasks
+
+    engine, sessions, writer, refresh, provider, llm = attachment_replay_stack(tmp_path, monkeypatch)
+    if saved_status == "running":
+        # Analysis finished, but the worker died before publication.
+        read = refresh.evidence_reader.read
+
+        def interrupted(run_id, as_of):
+            refresh.evidence_reader.read = read
+            raise RuntimeError("worker lost")
+        refresh.evidence_reader.read = interrupted
+        with pytest.raises(RuntimeError, match="worker lost"):
+            asyncio.run(refresh.execute("scheduled", NOW))
+    elif saved_status == "staged":
+        # Preparation finished and staged the run, then the worker died before publish.
+        publish = writer.publish
+
+        def interrupted_publish(*args, **kwargs):
+            writer.publish = publish
+            raise RuntimeError("worker lost during publish")
+        writer.publish = interrupted_publish
+        with pytest.raises(RuntimeError, match="worker lost during publish"):
+            asyncio.run(refresh.execute("scheduled", NOW))
+    elif saved_status == "failed":
+        # Publication failed after staging, closing the collected run with publication_failed.
+        inner_publish = writer._publish
+
+        def failing_publish(*args, **kwargs):
+            writer._publish = inner_publish
+            raise RuntimeError("publication broke")
+        writer._publish = failing_publish
+        with pytest.raises(RuntimeError, match="publication broke"):
+            asyncio.run(refresh.execute("scheduled", NOW))
+    else:
+        assert asyncio.run(refresh.execute("scheduled", NOW)).published is True
+    with sessions() as db:
+        assert db.get(SocialSignalRun, "scheduled-1200").status == saved_status
+    text = "Nebius ($NBIS) is expanding AI cloud capacity."
+    prepare_attachment(sessions, NOW + timedelta(minutes=30), text)
+    later = NOW + timedelta(hours=1)
+    writer.clock = lambda: later
+
+    result = tasks.refresh_social_signals.run("attachment-evidence", later.isoformat())
+
+    assert (result["run_id"], result["published"]) == ("attachment-evidence-1300", True)
+    assert len(provider.requests) == 2  # Only the scheduled run read X.
+    # Only the post whose attachment was prepared is analysed again, with its text.
+    assert sorted(llm.evidence[:2]) == [("p-1", []), ("p-2", [])]
+    assert llm.evidence[2:] == [("p-1", [text])]
+    with sessions() as db:
+        assert db.get(SocialSignalRunPointer, "latest_published").run_id == "attachment-evidence-1300"
+        assert len(db.scalars(select(SocialExtractionWork)).all()) == 3
+    engine.dispose()
+
+
+def test_attachment_evidence_never_reads_x_without_a_saved_generation_to_replay(tmp_path, monkeypatch):
+    import asyncio
+
+    from celery.exceptions import MaxRetriesExceededError, Retry
+
+    from app.infra.db.models.social_signals import SocialSignalRun
+    from app.interfaces.tasks import social_signal_tasks as tasks
+
+    engine, sessions, writer, refresh, provider, llm = attachment_replay_stack(tmp_path, monkeypatch)
+    skipped = {"status": "skipped", "reason_codes": ["no_resumable_generation"]}
+
+    assert tasks.refresh_social_signals.run("attachment-evidence", NOW.isoformat()) == skipped
+
+    # A generation still reading its lists froze as_of before this attachment was prepared;
+    # retry until collection settles instead of dropping the evidence or replaying older reads.
+    assert asyncio.run(refresh.execute("scheduled", NOW)).published is True
+    later = NOW + timedelta(hours=6)
+    writer.clock = lambda: later
+    writer.create_run("collecting", later)
+    with sessions() as db:
+        source_ids = sorted(int(sid) for sid in db.get(SocialSignalRun, "collecting").application_progress_json["sources"])
+    writer.persist_observations(batch(source_ids[0], age=6), run_id="collecting")
+
+    retry_calls = []
+    real_retry = tasks.refresh_social_signals.retry
+
+    def capture_retry(*args, **kwargs):
+        retry_calls.append(kwargs)
+        return real_retry(*args, **kwargs)
+
+    monkeypatch.setattr(tasks.refresh_social_signals, "retry", capture_retry)
+    text = "Nebius ($NBIS) added rack capacity during collection."
+    prepare_attachment(sessions, later + timedelta(seconds=15), text)
+
+    with pytest.raises(Retry):
+        tasks.refresh_social_signals.run("attachment-evidence", (later + timedelta(seconds=20)).isoformat())
+    assert retry_calls == [{"countdown": 30, "max_retries": 20}]
+    assert len(provider.requests) == 2
+
+    # Exhausting retries while collection never settles returns skipped instead of failing.
+    monkeypatch.setattr(
+        tasks.refresh_social_signals,
+        "retry",
+        lambda *args, **kwargs: (_ for _ in ()).throw(MaxRetriesExceededError()),
+    )
+    assert tasks.refresh_social_signals.run("attachment-evidence", (later + timedelta(minutes=10)).isoformat()) == {
+        "status": "skipped",
+        "reason_codes": ["collection_in_progress"],
+    }
+    assert len(provider.requests) == 2
+
+    # Once the second list read settles, the retried replay uses the new generation and attachment text.
+    writer.persist_observations(batch(source_ids[1], age=6), run_id="collecting")
+    retry_at = later + timedelta(seconds=50)
+    writer.clock = lambda: retry_at
+    monkeypatch.setattr(tasks.refresh_social_signals, "retry", real_retry)
+    result = tasks.refresh_social_signals.run("attachment-evidence", retry_at.isoformat())
+    assert result["published"] is True
+    assert len(provider.requests) == 2
+    assert any(text in evidence for _, evidence in llm.evidence)
+    with sessions() as db:
+        replayed = db.get(SocialSignalRun, result["run_id"])
+        assert replayed.application_progress_json["replay"]["saved_run_id"] == "collecting"
+    engine.dispose()
+
+
+def test_attachment_evidence_skips_saved_generations_from_other_provider_or_source_pins(
+    tmp_path, monkeypatch
+):
+    import asyncio
+
+    from sqlalchemy import select
+
+    from app.infra.db.models.social_signals import (
+        SocialSignalRun,
+        SocialSourceConfiguration,
+        SocialSourceRegistry,
+    )
+    from app.interfaces.tasks import social_signal_tasks as tasks
+
+    engine, sessions, writer, refresh, provider, _ = attachment_replay_stack(tmp_path, monkeypatch)
+    assert asyncio.run(refresh.execute("scheduled", NOW)).published is True
+    skipped = {"status": "skipped", "reason_codes": ["no_resumable_generation"]}
+
+    later = NOW + timedelta(hours=1)
+    writer.clock = lambda: later
+    with sessions.begin() as db:
+        registry = db.get(SocialSourceRegistry, 1)
+        registry.provider = "xui"
+        registry.version += 1
+    assert tasks.refresh_social_signals.run("attachment-evidence", later.isoformat()) == skipped
+
+    with sessions.begin() as db:
+        registry = db.get(SocialSourceRegistry, 1)
+        registry.provider = "official"
+        registry.version += 1
+        source = db.scalars(select(SocialSourceConfiguration).order_by(SocialSourceConfiguration.content_source_id)).first()
+        source.version += 1
+    assert tasks.refresh_social_signals.run("attachment-evidence", (later + timedelta(minutes=5)).isoformat()) == skipped
+
+    with sessions() as db:
+        runs = db.scalars(select(SocialSignalRun)).all()
+        assert [run.id for run in runs] == ["scheduled-1200"]
+    assert len(provider.requests) == 2
+    engine.dispose()

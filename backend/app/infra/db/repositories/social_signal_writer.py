@@ -122,10 +122,17 @@ class SocialSignalWriter:
     @staticmethod
     def _with_prepared_evidence(db, item, post, *, as_of):
         """Freeze only evidence prepared by the generation's observation time."""
-        from app.domain.social_signals.records import SocialPreparedEvidence, prepared_provenance_json
         from app.services.live_attachment_service import attachment_snapshot
 
-        snapshot = attachment_snapshot(db, item.id, as_of=as_of)
+        return SocialSignalWriter._with_snapshot(post, attachment_snapshot(db, item.id, as_of=as_of))
+
+    @staticmethod
+    def _with_snapshot(post, snapshot):
+        from app.domain.social_signals.records import (
+            SocialPreparedEvidence,
+            prepared_provenance_json,
+        )
+
         if not snapshot["evidence"]:
             return post
         evidence = tuple(SocialPreparedEvidence(
@@ -164,7 +171,23 @@ class SocialSignalWriter:
         db.add(run)
         return run
 
-    def create_replay_run(self, run_id, saved_run_id, as_of):
+    @classmethod
+    def _refresh_prepared_evidence(cls, db, observations, as_of):
+        """Re-pin saved posts to the attachment evidence prepared by ``as_of``."""
+        from app.services.live_attachment_service import attachment_snapshots
+
+        entries = [entry for observation in observations.values() for entry in observation["inputs"]]
+        snapshots = attachment_snapshots(db, {entry["content_item_id"] for entry in entries}, as_of=as_of)
+        for entry in entries:
+            # Early observations saved no source_post beside a post with evidence.
+            base = replace(cls._post(entry.pop("source_post", entry["post"])),
+                           prepared_evidence=(), evidence_digest=None)
+            post = cls._with_snapshot(base, snapshots[entry["content_item_id"]])
+            entry["post"] = serialized(post)
+            if post != base:
+                entry["source_post"] = serialized(base)
+
+    def create_replay_run(self, run_id, saved_run_id, as_of, *, refresh_prepared_evidence=False):
         """Seed a current evaluation without asserting another collection occurred."""
         validate_utc_timestamp(as_of, "as_of")
         with self.session_factory.begin() as db:
@@ -205,6 +228,8 @@ class SocialSignalWriter:
                     missing.append((source_id, reason))
                 else:
                     observations[source_id] = deepcopy(old_payload["observations"][source_id])
+            if refresh_prepared_evidence:
+                self._refresh_prepared_evidence(db, observations, as_of)
             current, older, after = self._partition_inputs(observations, as_of)
             carry, linked = [], set()
             for work_id in historical_ids:
@@ -225,7 +250,7 @@ class SocialSignalWriter:
                 (("publication_after_evaluation",) if after else ()) +
                 (("outside_window_judgments_missing",) if older - linked else ()))
             run.application_progress_json = {**run.application_progress_json,
-                "observations": deepcopy(old_payload["observations"]),
+                "observations": {**deepcopy(old_payload["observations"]), **observations},
                 "replay": serialized(manifest), "historical": deepcopy(provenance)}
             run.source_outcomes_json = deepcopy(old.source_outcomes_json)
         return run_id

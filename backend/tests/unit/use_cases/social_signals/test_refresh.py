@@ -121,7 +121,7 @@ class Writer:
         self.created.append((run_id, as_of))
         return run_id
 
-    def create_replay_run(self, run_id, saved_run_id, as_of):
+    def create_replay_run(self, run_id, saved_run_id, as_of, *, refresh_prepared_evidence=False):
         self.events.append("writer.replay")
         self.created.append((run_id, as_of))
         return run_id

@@ -113,7 +113,10 @@ class RefreshSocialSignals:
             application_progress=progress.cursor if initial and progress else None,
         )
 
-    async def execute(self, origin: str, now: datetime, *, saved_run_id: str | None = None) -> SocialRunResult:
+    async def execute(
+        self, origin: str, now: datetime, *, saved_run_id: str | None = None,
+        refresh_prepared_evidence: bool = False,
+    ) -> SocialRunResult:
         validate_utc_timestamp(now, "now")
         if not isinstance(origin, str) or not origin.strip():
             raise ValueError("invalid_refresh_origin")
@@ -128,7 +131,9 @@ class RefreshSocialSignals:
 
         run_id = self.run_id_factory(origin, now)
         if saved_run_id is not None:
-            self.writer.create_replay_run(run_id, saved_run_id, now)
+            self.writer.create_replay_run(
+                run_id, saved_run_id, now, refresh_prepared_evidence=refresh_prepared_evidence
+            )
         else:
             existing = None
             try:

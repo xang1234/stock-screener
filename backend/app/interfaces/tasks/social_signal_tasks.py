@@ -42,9 +42,23 @@ def _schedule_resume(run_id, now):
     name="app.interfaces.tasks.social_signal_tasks.refresh_social_signals",
 )
 def refresh_social_signals(self, origin="scheduled", scheduled_for=None):
+    from celery.exceptions import MaxRetriesExceededError
+
     from app.wiring.use_case_factories import get_refresh_social_signals_use_case
     now = _now(scheduled_for)
-    result = asyncio.run(get_refresh_social_signals_use_case().execute(origin, now))
+    replay = {}
+    if origin == "attachment-evidence":
+        # New attachment text changes saved posts, not the lists, so X is not read again.
+        saved_run_id, collecting = _latest_attachment_replay_run(now)
+        if collecting:
+            try:
+                raise self.retry(countdown=30, max_retries=20)
+            except MaxRetriesExceededError:
+                return {"status": "skipped", "reason_codes": ["collection_in_progress"]}
+        if saved_run_id is None:
+            return {"status": "skipped", "reason_codes": ["no_resumable_generation"]}
+        replay = {"saved_run_id": saved_run_id, "refresh_prepared_evidence": True}
+    result = asyncio.run(get_refresh_social_signals_use_case().execute(origin, now, **replay))
     if result.processing_status == "deferred" and "analysis_incomplete" in result.reason_codes:
         _schedule_resume(result.run_id, now)
     return _run_result(result)
@@ -72,13 +86,109 @@ def _resume_superseded(run_id):
         return run.status == "running" and published_at is not None and run.created_at <= published_at
 
 
-def _latest_resumable_run(now):
+def _social_enabled(db):
+    from app.infra.db.models.social_signals import SocialSourceRegistry
+    registry = db.get(SocialSourceRegistry, 1)
+    return registry is not None and registry.mode != "off" and registry.provider != "disabled"
+
+
+def _collected(run):
+    """Every source read settled, and at least one succeeded."""
+    sources = set(run.application_progress_json.get("sources", {}))
+    outcomes = run.source_outcomes_json
+    return (
+        set(run.application_progress_json.get("observations", {})) == sources
+        and set(outcomes) == sources
+        and all(outcome.get("read_status") in {"success", "failed"} for outcome in outcomes.values())
+        and any(outcome.get("read_status") == "success" for outcome in outcomes.values())
+    )
+
+
+def _current_replay_scope(db):
+    from app.infra.db.models.social_signals import (
+        SocialSourceConfiguration,
+        SocialSourceRegistry,
+    )
+    from app.models.theme import ContentSource
+
+    registry = db.get(SocialSourceRegistry, 1)
+    if registry is None or registry.mode not in {"live", "validation"} or registry.provider == "disabled":
+        return None, None
+    sources = db.scalars(
+        select(SocialSourceConfiguration)
+        .where(SocialSourceConfiguration.lifecycle_state == "enabled")
+        .order_by(SocialSourceConfiguration.content_source_id)
+    ).all()
+    if len(sources) < 2:
+        return None, None
+    pins = {}
+    for source in sources:
+        content_source = db.get(ContentSource, source.content_source_id)
+        if content_source is None:
+            return None, None
+        pins[str(source.content_source_id)] = {
+            "list_id": source.x_list_id,
+            "name": content_source.name,
+            "version": source.version,
+        }
+    return registry.provider, pins
+
+
+def _compatible_replay_run(run, provider, current_pins, *, require_observations):
+    payload = run.application_progress_json
+    provenance = payload.get("historical", {
+        "sources": payload.get("sources", {}),
+        "provider": run.provider,
+    })
+    if provenance.get("provider") != provider:
+        return False
+    saved_sources = provenance.get("sources", {})
+    observations = payload.get("observations", {})
+    return all(
+        saved_sources.get(source_id) == pin
+        and (not require_observations or source_id in observations)
+        for source_id, pin in current_pins.items()
+    )
+
+
+def _latest_attachment_replay_run(now):
+    """The newest generation, once its reads are saved.
+
+    When a newer generation is still reading its lists, the replay waits for it
+    to settle instead of publishing older reads over it or dropping the new
+    attachment evidence.
+    """
     from app.database import SessionLocal
-    from app.infra.db.models.social_signals import SocialSignalRun, SocialSourceRegistry
+    from app.infra.db.models.social_signals import SocialSignalRun
     from app.infra.db.repositories.social_refresh_support import RETAINED_EVIDENCE
     with SessionLocal() as db:
-        registry = db.get(SocialSourceRegistry, 1)
-        if registry is None or registry.mode == "off" or registry.provider == "disabled":
+        provider, current_pins = _current_replay_scope(db)
+        if provider is None:
+            return None, False
+        for run_id in db.scalars(select(SocialSignalRun.id).where(
+            SocialSignalRun.status.in_(("published", "running", "staged", "failed")),
+            SocialSignalRun.created_at >= now - RETAINED_EVIDENCE,
+        ).order_by(SocialSignalRun.created_at.desc(), SocialSignalRun.id.desc())):
+            run = db.get(SocialSignalRun, run_id)
+            if run is None:
+                continue
+            if _collected(run):
+                if _compatible_replay_run(run, provider, current_pins, require_observations=True):
+                    return run.id, False
+                continue
+            if run.status == "running" and _compatible_replay_run(
+                run, provider, current_pins, require_observations=False
+            ):
+                return None, True
+        return None, False
+
+
+def _latest_resumable_run(now):
+    from app.database import SessionLocal
+    from app.infra.db.models.social_signals import SocialSignalRun
+    from app.infra.db.repositories.social_refresh_support import RETAINED_EVIDENCE
+    with SessionLocal() as db:
+        if not _social_enabled(db):
             return None
         recent = SocialSignalRun.created_at >= now - RETAINED_EVIDENCE
         candidates = select(SocialSignalRun.id).where(SocialSignalRun.status == "running", recent)
@@ -92,19 +202,7 @@ def _latest_resumable_run(now):
             SocialSignalRun.created_at.desc(), SocialSignalRun.id.desc()
         )).all()
         runs = (db.get(SocialSignalRun, run_id) for run_id in candidate_ids if run_id not in replayed_run_ids)
-        return next((run.id for run in runs if (
-            set(run.application_progress_json.get("observations", {}))
-            == set(run.application_progress_json.get("sources", {}))
-            and set(run.source_outcomes_json) == set(run.application_progress_json.get("sources", {}))
-            and all(
-                run.source_outcomes_json[source_id].get("read_status") in {"success", "failed"}
-                for source_id in run.source_outcomes_json
-            )
-            and any(
-                outcome.get("read_status") == "success"
-                for outcome in run.source_outcomes_json.values()
-            )
-        )), None)
+        return next((run.id for run in runs if _collected(run)), None)
 
 
 @celery_app.task(

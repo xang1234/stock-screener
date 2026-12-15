@@ -28,12 +28,12 @@ def _utc(value):
     return value.replace(tzinfo=timezone.utc) if value is not None and value.tzinfo is None else value
 
 
-def _with_latest_prepared_evidence(db, content_item_id, post, *, as_of):
-    """Make a new generation see durable prepared evidence without mutating its parent post."""
-    from app.domain.social_signals.records import SocialPreparedEvidence, prepared_provenance_json
-    from app.services.live_attachment_service import attachment_snapshot
+def _with_prepared_snapshot(post, snapshot):
+    from app.domain.social_signals.records import (
+        SocialPreparedEvidence,
+        prepared_provenance_json,
+    )
 
-    snapshot = attachment_snapshot(db, content_item_id, as_of=as_of)
     if not snapshot["evidence"]:
         return post
     evidence = tuple(SocialPreparedEvidence(
@@ -43,6 +43,13 @@ def _with_latest_prepared_evidence(db, content_item_id, post, *, as_of):
         provenance_json=prepared_provenance_json(value["provenance"]),
     ) for value in snapshot["evidence"])
     return replace(post, prepared_evidence=evidence, evidence_digest=snapshot["revision"])
+
+
+def _with_latest_prepared_evidence(db, content_item_id, post, *, as_of):
+    """Make a new generation see durable prepared evidence without mutating its parent post."""
+    from app.services.live_attachment_service import attachment_snapshot
+
+    return _with_prepared_snapshot(post, attachment_snapshot(db, content_item_id, as_of=as_of))
 
 
 class SqlSocialRefreshCatalog:
@@ -229,6 +236,63 @@ class SocialScoringEvidenceReader:
                                 })
                             canonical[key] = post
                             content_ids[post.provider_post_id] = entry["content_item_id"]
+
+            replay = current.application_progress_json.get("replay")
+            direct_post_ids = set()
+            if replay:
+                # Replays are excluded above so they never count as new provider
+                # reads, but a replay that refreshed prepared attachment evidence
+                # pins a newer content revision for duplicate/gap matching.
+                pinned_evidence = {}
+                pinned_by_post = {}
+                for source_id in replay.get("participating_source_ids", ()):
+                    if source_id not in source_ids or outcomes.get(source_id, {}).get("read_status") != "success":
+                        continue
+                    observation = current.application_progress_json.get("observations", {}).get(source_id, {})
+                    for entry in observation.get("inputs", ()):
+                        data = dict(entry["post"])
+                        data["created_at"] = datetime.fromisoformat(data["created_at"])
+                        data["observed_at"] = datetime.fromisoformat(data["observed_at"])
+                        post = SocialPostRecord(**data)
+                        if (post.created_at < as_of - RETAINED_EVIDENCE
+                                or post.created_at > as_of or post.observed_at > as_of):
+                            continue
+                        pin = (post.observed_at, post.prepared_evidence, post.evidence_digest)
+                        source_key = (post.provider_post_id, source_id)
+                        existing_source = pinned_evidence.get(source_key)
+                        if existing_source is None or existing_source[0] <= post.observed_at:
+                            pinned_evidence[source_key] = pin
+                        existing_post = pinned_by_post.get(post.provider_post_id)
+                        if existing_post is None or existing_post[0] <= post.observed_at:
+                            pinned_by_post[post.provider_post_id] = pin
+                        direct_post_ids.add(post.provider_post_id)
+                for key, post in list(canonical.items()):
+                    pinned = pinned_evidence.get(key) or pinned_by_post.get(key[0])
+                    if pinned is not None and post.observed_at <= pinned[0]:
+                        canonical[key] = replace(
+                            post, prepared_evidence=pinned[1], evidence_digest=pinned[2]
+                        )
+            else:
+                for source_id, observation in current.application_progress_json.get("observations", {}).items():
+                    if source_id not in source_ids or outcomes.get(source_id, {}).get("read_status") != "success":
+                        continue
+                    for entry in observation.get("inputs", ()):
+                        direct_post_ids.add(entry["post"]["provider_post_id"])
+
+            retained_content_ids = {
+                content_ids[post_id]
+                for post_id, _ in canonical
+                if post_id not in direct_post_ids
+            }
+            if retained_content_ids:
+                from app.services.live_attachment_service import attachment_snapshots
+
+                snapshots = attachment_snapshots(db, retained_content_ids, as_of=as_of)
+                for key, post in list(canonical.items()):
+                    if key[0] not in direct_post_ids:
+                        canonical[key] = _with_prepared_snapshot(
+                            post, snapshots[content_ids[key[0]]]
+                        )
 
             canonical = self._merge_metrics_across_sources(canonical)
             # A list failed in this generation (or the saved one it replays) leaves

@@ -647,3 +647,121 @@ def test_replacement_removes_confidence_and_alias_contributions(sessions, counte
         remove_previous_legacy_mentions(db, items[0].id, "technical")
         assert alias.evidence_count == 0
         assert alias.confidence == 0
+
+
+def seed_eligible(sessions, source_type, count):
+    from app.infra.db.models.social_signals import ContentPipelineEligibility
+    from app.models.theme import ContentSource
+
+    with sessions.begin() as db:
+        source = ContentSource(name=f"{source_type} research", source_type="substack", is_active=True)
+        db.add(source)
+        db.flush()
+        for index in range(count):
+            item = ContentItem(source_type=source_type, external_id=f"{source_type}-{index}", content="Research")
+            db.add(item)
+            db.flush()
+            db.add(ContentPipelineEligibility(
+                content_item_id=item.id, pipeline="technical", channel="legacy",
+                originating_source_id=source.id, observed_at=NOW,
+            ))
+            record_attachments(db, item, [
+                {"kind": "image", "url": f"https://pbs.twimg.com/media/{source_type}-{index}.jpg"}
+            ], NOW)
+
+
+class ReanalysisRedis:
+    def __init__(self):
+        self.keys = {}
+
+    def set(self, key, value, nx=False, ex=None):
+        if nx and key in self.keys:
+            return None
+        self.keys[key] = (value, ex)
+        return True
+
+
+class UnreachableRedis:
+    def set(self, *args, **kwargs):
+        from redis.exceptions import ConnectionError
+        raise ConnectionError("redis down")
+
+
+def social_dispatches_per_tick(sessions, monkeypatch, redis, ticks):
+    from app import database
+    from app.config import settings
+    from app.interfaces.tasks import social_signal_tasks
+    from app.services import live_attachment_preparation, redis_pool
+    from app.tasks import live_attachment_tasks
+
+    monkeypatch.setenv("LIVE_ATTACHMENT_PREPARATION_ENABLED", "true")
+    monkeypatch.setenv("OPENCODE_GO_API_KEY", "fake-key")
+    monkeypatch.setattr(settings, "feature_themes", True)
+    monkeypatch.setattr(database, "SessionLocal", sessions)
+    monkeypatch.setattr(live_attachment_preparation, "LiveAttachmentPreparer", lambda key: prepared)
+    monkeypatch.setattr(redis_pool, "get_coordination_redis_client", lambda: redis)
+    themes, social = [], []
+    monkeypatch.setattr(live_attachment_tasks.refresh_attachment_themes, "delay", themes.append)
+    monkeypatch.setattr(social_signal_tasks.refresh_social_signals, "apply_async",
+                        lambda **kwargs: social.append(kwargs))
+    counts = []
+    for _ in range(ticks):
+        before = len(social)
+        live_attachment_tasks.prepare_live_attachments.run()
+        counts.append(len(social) - before)
+    assert all(kwargs == {"kwargs": {"origin": "attachment-evidence"}, "queue": "social_ingestion"}
+               for kwargs in social)
+    return counts, themes
+
+
+@pytest.mark.parametrize(("redis", "expected"), [
+    # One replay per cooldown window mid-burst, then one when the queue drains.
+    (ReanalysisRedis(), [1, 0, 1]),
+    # Without the shared cooldown, the burst waits for its final replay.
+    (None, [0, 0, 1]),
+    (UnreachableRedis(), [0, 0, 1]),
+])
+def test_attachment_burst_coalesces_social_reanalysis_until_the_queue_drains(
+    sessions, monkeypatch, redis, expected
+):
+    seed_eligible(sessions, "twitter", 5)
+
+    counts, themes = social_dispatches_per_tick(sessions, monkeypatch, redis, 3)
+
+    assert counts == expected
+    assert sum(len(ids) for ids in themes) == 5
+
+
+def test_prepared_non_social_attachment_refreshes_themes_without_social_reanalysis(
+    sessions, monkeypatch
+):
+    seed_eligible(sessions, "substack", 1)
+
+    counts, themes = social_dispatches_per_tick(sessions, monkeypatch, None, 1)
+
+    assert counts == [0]
+    assert len(themes) == 1
+
+
+@pytest.mark.parametrize(("status", "extra"), [
+    ("failed", {"attempt_count": 1, "next_attempt_at": NOW}),
+    ("partial", {"attempt_count": 1, "next_attempt_at": NOW, "lease_until": None}),
+    ("processing", {"attempt_count": 1, "lease_until": datetime.now(timezone.utc) + timedelta(minutes=10)}),
+])
+def test_retryable_or_processing_social_attachment_keeps_reanalysis_coalesced(
+    sessions, monkeypatch, status, extra
+):
+    seed_eligible(sessions, "twitter", 3)
+    with sessions.begin() as db:
+        attachment = db.scalars(
+            select(ContentAttachment).order_by(ContentAttachment.id.desc())
+        ).first()
+        attachment.status = status
+        for key, value in extra.items():
+            setattr(attachment, key, value)
+
+    # Tick 1 prepares the two pending rows; the third is still due/processing,
+    # so without Redis the burst waits instead of treating the queue as drained.
+    counts, _ = social_dispatches_per_tick(sessions, monkeypatch, None, 1)
+
+    assert counts == [0]

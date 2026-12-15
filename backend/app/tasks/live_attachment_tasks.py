@@ -1,8 +1,10 @@
 """Durable live attachment preparation; pending DB rows are the work queue."""
 
+import logging
 import os
 from datetime import datetime, timezone
 
+from redis.exceptions import RedisError
 from sqlalchemy import func, or_, select, update
 
 from app.celery_app import celery_app
@@ -12,6 +14,70 @@ from app.services.live_attachment_eligibility import (
     authorize_attachment,
 )
 from app.tasks.opt_in_features import live_attachment_preparation_enabled
+
+logger = logging.getLogger(__name__)
+SOCIAL_REANALYSIS_COOLDOWN_KEY = "social_attachment_reanalysis:cooldown"
+SOCIAL_REANALYSIS_COOLDOWN_SECONDS = 300
+
+
+def _social_attachment(*where):
+    """An eligible attachment of a Social (X) post that matches ``where``."""
+    from app.models.theme import ContentAttachment, ContentItem
+
+    return (
+        select(ContentAttachment.id)
+        .join(ContentItem, ContentItem.id == ContentAttachment.content_item_id)
+        .where(
+            attachment_eligibility(ContentAttachment.content_item_id),
+            ContentItem.source_type == "twitter",
+            *where,
+        )
+        .limit(1)
+    )
+
+
+def _social_attachment_queued(db):
+    from app.models.theme import ContentAttachment
+    from app.services.live_attachment_worker import MAX_ATTEMPTS
+
+    now = datetime.now(timezone.utc)
+    active_or_due = or_(
+        (ContentAttachment.status == "processing")
+        & or_(
+            ContentAttachment.lease_until.is_(None),
+            ContentAttachment.lease_until > now,
+            ContentAttachment.attempt_count < MAX_ATTEMPTS,
+        ),
+        (ContentAttachment.attempt_count < MAX_ATTEMPTS)
+        & or_(
+            ContentAttachment.status.in_(["pending", "failed"])
+            & or_(
+                ContentAttachment.next_attempt_at.is_(None),
+                ContentAttachment.next_attempt_at <= now,
+            ),
+            (ContentAttachment.status == "partial")
+            & (ContentAttachment.next_attempt_at <= now)
+            & or_(
+                ContentAttachment.lease_until.is_(None),
+                ContentAttachment.lease_until <= now,
+            ),
+        ),
+    )
+    return db.scalar(_social_attachment(active_or_due)) is not None
+
+
+def _claim_social_reanalysis_window():
+    from app.services import redis_pool
+
+    try:
+        client = redis_pool.get_coordination_redis_client()
+        return bool(client and client.set(
+            SOCIAL_REANALYSIS_COOLDOWN_KEY, 1, nx=True,
+            ex=SOCIAL_REANALYSIS_COOLDOWN_SECONDS,
+        ))
+    except RedisError:
+        logger.warning("Social reanalysis cooldown unavailable; waiting for the queue to drain", exc_info=True)
+        return False
 
 
 @celery_app.task(name="app.tasks.live_attachment_tasks.refresh_attachment_themes")
@@ -113,9 +179,16 @@ def prepare_live_attachments():
                 .limit(100)
             )
         )
+        social_prepared = db.scalar(
+            _social_attachment(ContentAttachment.prepared_at >= started)
+        ) is not None
+        social_queued = social_prepared and _social_attachment_queued(db)
     if stale or prepared_ids:
         refresh_attachment_themes.delay(list(dict.fromkeys([*prepared_ids, *stale]))[:100])
-    if prepared_ids:
+    # Each Social replay re-reads every saved post's evidence, so one after the
+    # queue drains covers a whole burst. Mid-burst, the shared cooldown allows
+    # one per window; without Redis the burst waits for the drain.
+    if social_prepared and (not social_queued or _claim_social_reanalysis_window()):
         from app.interfaces.tasks.social_signal_tasks import refresh_social_signals
 
         refresh_social_signals.apply_async(
