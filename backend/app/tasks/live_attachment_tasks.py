@@ -40,14 +40,30 @@ def _social_attachment_queued(db):
     from app.models.theme import ContentAttachment
     from app.services.live_attachment_worker import MAX_ATTEMPTS
 
-    return db.scalar(_social_attachment(
-        ContentAttachment.status == "pending",
-        ContentAttachment.attempt_count < MAX_ATTEMPTS,
-        or_(
-            ContentAttachment.next_attempt_at.is_(None),
-            ContentAttachment.next_attempt_at <= datetime.now(timezone.utc),
+    now = datetime.now(timezone.utc)
+    active_or_due = or_(
+        (ContentAttachment.status == "processing")
+        & or_(
+            ContentAttachment.lease_until.is_(None),
+            ContentAttachment.lease_until > now,
+            ContentAttachment.attempt_count < MAX_ATTEMPTS,
         ),
-    )) is not None
+        (ContentAttachment.attempt_count < MAX_ATTEMPTS)
+        & or_(
+            ContentAttachment.status.in_(["pending", "failed"])
+            & or_(
+                ContentAttachment.next_attempt_at.is_(None),
+                ContentAttachment.next_attempt_at <= now,
+            ),
+            (ContentAttachment.status == "partial")
+            & (ContentAttachment.next_attempt_at <= now)
+            & or_(
+                ContentAttachment.lease_until.is_(None),
+                ContentAttachment.lease_until <= now,
+            ),
+        ),
+    )
+    return db.scalar(_social_attachment(active_or_due)) is not None
 
 
 def _claim_social_reanalysis_window():

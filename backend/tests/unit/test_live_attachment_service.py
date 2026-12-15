@@ -741,3 +741,27 @@ def test_prepared_non_social_attachment_refreshes_themes_without_social_reanalys
 
     assert counts == [0]
     assert len(themes) == 1
+
+
+@pytest.mark.parametrize(("status", "extra"), [
+    ("failed", {"attempt_count": 1, "next_attempt_at": NOW}),
+    ("partial", {"attempt_count": 1, "next_attempt_at": NOW, "lease_until": None}),
+    ("processing", {"attempt_count": 1, "lease_until": datetime.now(timezone.utc) + timedelta(minutes=10)}),
+])
+def test_retryable_or_processing_social_attachment_keeps_reanalysis_coalesced(
+    sessions, monkeypatch, status, extra
+):
+    seed_eligible(sessions, "twitter", 3)
+    with sessions.begin() as db:
+        attachment = db.scalars(
+            select(ContentAttachment).order_by(ContentAttachment.id.desc())
+        ).first()
+        attachment.status = status
+        for key, value in extra.items():
+            setattr(attachment, key, value)
+
+    # Tick 1 prepares the two pending rows; the third is still due/processing,
+    # so without Redis the burst waits instead of treating the queue as drained.
+    counts, _ = social_dispatches_per_tick(sessions, monkeypatch, None, 1)
+
+    assert counts == [0]
