@@ -1538,6 +1538,31 @@ def run_smart_price_refresh(
     )
 
 
+def _symbols_written_in_refresh(result: dict) -> int:
+    """Return how many symbols **this** refresh wrote, not how much it covered.
+
+    ``refreshed`` in the task result is a coverage count: the terminal path
+    sets it to ``already_fresh`` and the seeded path adds ``already_fresh`` to
+    the live writes. Treating it as a write count would let a refresh that
+    fetched nothing reset the freshness timestamp, which is the same false
+    signal this module exists to remove.
+    """
+    refreshed = result.get("refreshed")
+    if not isinstance(refreshed, int) or isinstance(refreshed, bool) or refreshed <= 0:
+        return 0
+    already_fresh = result.get("already_fresh")
+    if isinstance(already_fresh, int) and not isinstance(already_fresh, bool):
+        live_writes = max(refreshed - already_fresh, 0)
+    else:
+        live_writes = refreshed
+    # ``success`` means the GitHub bundle was imported during this run, so the
+    # whole coverage landed in the database. ``up_to_date`` means an earlier
+    # run imported it and this one only re-counted already-fresh symbols.
+    if str(result.get("github_sync_status") or "").lower() == "success":
+        return refreshed
+    return live_writes
+
+
 def _record_smart_refresh_freshness(result: dict | None, *, market: str | None) -> None:
     """Feed the freshness gauge from a completed smart price refresh.
 
@@ -1545,15 +1570,16 @@ def _record_smart_refresh_freshness(result: dict | None, *, market: str | None) 
     ``freshness_lag`` measured the age of the last weekly run instead of the
     age of the newest data. A market that refreshed daily but had not run the
     weekly pass kept a critical ``freshness_lag`` alert open for the rest of
-    the week. Every completed smart refresh now reports its own write, tagged
-    with ``source="smart_refresh"`` so the two paths stay distinguishable.
+    the week. Every smart refresh that actually wrote data now reports its own
+    write, tagged with ``source="smart_refresh"`` so the two paths stay
+    distinguishable.
     """
     if not isinstance(result, dict):
         return
     if result.get("skipped") or str(result.get("status", "")).lower() == "skipped":
         return
-    refreshed = result.get("refreshed")
-    if not isinstance(refreshed, int) or isinstance(refreshed, bool) or refreshed <= 0:
+    written = _symbols_written_in_refresh(result)
+    if written <= 0:
         return
     try:
         from ..services.telemetry import get_telemetry
@@ -1561,7 +1587,7 @@ def _record_smart_refresh_freshness(result: dict | None, *, market: str | None) 
         get_telemetry().record_freshness(
             market,
             source="smart_refresh",
-            symbols_refreshed=refreshed,
+            symbols_refreshed=written,
         )
     except Exception as exc:  # telemetry must never fail a price refresh
         logger.debug("telemetry: freshness emit after smart refresh failed (%s)", exc)
