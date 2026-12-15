@@ -22,7 +22,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     from app.database import SessionLocal
     from app.services.theme_market_summary import catch_up
+    from app.wiring.bootstrap import initialize_process_runtime_services
 
+    initialize_process_runtime_services(session_factory=SessionLocal)
     print(json.dumps(catch_up(SessionLocal, args.generation_id), indent=2, sort_keys=True))
     return 0
 
