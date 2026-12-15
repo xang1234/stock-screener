@@ -44,7 +44,14 @@ def _schedule_resume(run_id, now):
 def refresh_social_signals(self, origin="scheduled", scheduled_for=None):
     from app.wiring.use_case_factories import get_refresh_social_signals_use_case
     now = _now(scheduled_for)
-    result = asyncio.run(get_refresh_social_signals_use_case().execute(origin, now))
+    replay = {}
+    if origin == "attachment-evidence":
+        # New attachment text changes saved posts, not the lists, so X is not read again.
+        saved_run_id = _latest_attachment_replay_run(now)
+        if saved_run_id is None:
+            return {"status": "skipped", "reason_codes": ["no_resumable_generation"]}
+        replay = {"saved_run_id": saved_run_id, "refresh_prepared_evidence": True}
+    result = asyncio.run(get_refresh_social_signals_use_case().execute(origin, now, **replay))
     if result.processing_status == "deferred" and "analysis_incomplete" in result.reason_codes:
         _schedule_resume(result.run_id, now)
     return _run_result(result)
@@ -72,13 +79,50 @@ def _resume_superseded(run_id):
         return run.status == "running" and published_at is not None and run.created_at <= published_at
 
 
-def _latest_resumable_run(now):
+def _social_enabled(db):
+    from app.infra.db.models.social_signals import SocialSourceRegistry
+    registry = db.get(SocialSourceRegistry, 1)
+    return registry is not None and registry.mode != "off" and registry.provider != "disabled"
+
+
+def _collected(run):
+    """Every source read settled, and at least one succeeded."""
+    sources = set(run.application_progress_json.get("sources", {}))
+    outcomes = run.source_outcomes_json
+    return (
+        set(run.application_progress_json.get("observations", {})) == sources
+        and set(outcomes) == sources
+        and all(outcome.get("read_status") in {"success", "failed"} for outcome in outcomes.values())
+        and any(outcome.get("read_status") == "success" for outcome in outcomes.values())
+    )
+
+
+def _latest_attachment_replay_run(now):
+    """The newest generation, once its reads are saved.
+
+    A generation still reading its lists freezes attachment evidence itself.
+    Replaying an older one meanwhile would publish older reads over it.
+    """
     from app.database import SessionLocal
-    from app.infra.db.models.social_signals import SocialSignalRun, SocialSourceRegistry
+    from app.infra.db.models.social_signals import SocialSignalRun
     from app.infra.db.repositories.social_refresh_support import RETAINED_EVIDENCE
     with SessionLocal() as db:
-        registry = db.get(SocialSourceRegistry, 1)
-        if registry is None or registry.mode == "off" or registry.provider == "disabled":
+        if not _social_enabled(db):
+            return None
+        run_id = db.scalar(select(SocialSignalRun.id).where(
+            SocialSignalRun.status.in_(("published", "running")),
+            SocialSignalRun.created_at >= now - RETAINED_EVIDENCE,
+        ).order_by(SocialSignalRun.created_at.desc(), SocialSignalRun.id.desc()).limit(1))
+        run = db.get(SocialSignalRun, run_id) if run_id is not None else None
+        return run.id if run is not None and _collected(run) else None
+
+
+def _latest_resumable_run(now):
+    from app.database import SessionLocal
+    from app.infra.db.models.social_signals import SocialSignalRun
+    from app.infra.db.repositories.social_refresh_support import RETAINED_EVIDENCE
+    with SessionLocal() as db:
+        if not _social_enabled(db):
             return None
         recent = SocialSignalRun.created_at >= now - RETAINED_EVIDENCE
         candidates = select(SocialSignalRun.id).where(SocialSignalRun.status == "running", recent)
@@ -92,19 +136,7 @@ def _latest_resumable_run(now):
             SocialSignalRun.created_at.desc(), SocialSignalRun.id.desc()
         )).all()
         runs = (db.get(SocialSignalRun, run_id) for run_id in candidate_ids if run_id not in replayed_run_ids)
-        return next((run.id for run in runs if (
-            set(run.application_progress_json.get("observations", {}))
-            == set(run.application_progress_json.get("sources", {}))
-            and set(run.source_outcomes_json) == set(run.application_progress_json.get("sources", {}))
-            and all(
-                run.source_outcomes_json[source_id].get("read_status") in {"success", "failed"}
-                for source_id in run.source_outcomes_json
-            )
-            and any(
-                outcome.get("read_status") == "success"
-                for outcome in run.source_outcomes_json.values()
-            )
-        )), None)
+        return next((run.id for run in runs if _collected(run)), None)
 
 
 @celery_app.task(
