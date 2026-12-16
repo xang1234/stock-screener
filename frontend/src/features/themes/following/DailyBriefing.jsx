@@ -12,6 +12,7 @@ import {
   degradedNotes,
   followedSessions,
   formatSessionDate,
+  itemLinkState,
   itemPath,
   itemText,
   staleNote,
@@ -46,7 +47,7 @@ function BriefingItem({ item }) {
   return (
     <Box component="li" data-item={item.item_id} sx={{ py: 1, borderBottom: 1, borderColor: 'divider' }}>
       <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-        <Link component={RouterLink} to={itemPath(item)} fontWeight={700}>
+        <Link component={RouterLink} to={itemPath(item)} state={itemLinkState(item)} fontWeight={700}>
           {item.display_name || 'Unnamed theme'}
         </Link>
         <Chip
@@ -84,21 +85,23 @@ export default function DailyBriefing({ catalog, follows }) {
   });
 
   if (!follows.length) return <Typography>Follow a theme to see its daily briefing here.</Typography>;
-  if (reads.some((read) => read.isPending)) {
+  if (reads.every((read) => read.isPending)) {
     return <Typography variant="body2" color="text.secondary" role="status">Loading briefing…</Typography>;
   }
-  const failed = reads.filter((read) => read.isError);
-  if (failed.length) {
+  const failed = reads
+    .map((read, index) => ({ market: markets[index], read }))
+    .filter(({ read }) => read.isError);
+  const briefings = reads.map((read) => read.data).filter(Boolean);
+  if (!briefings.length && failed.length) {
     return (
       <Alert
         severity="error"
-        action={<Button color="inherit" size="small" onClick={() => failed.forEach((read) => read.refetch())}>Retry</Button>}
+        action={<Button color="inherit" size="small" onClick={() => failed.forEach(({ read }) => read.refetch())}>Retry</Button>}
       >
         Could not load the daily briefing.
       </Alert>
     );
   }
-  const briefings = reads.map((read) => read.data);
   const sessions = followedSessions(briefings, follows, catalog?.market);
   const days = briefings.find(Boolean)?.days;
   return (
@@ -106,13 +109,28 @@ export default function DailyBriefing({ catalog, follows }) {
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
         Cited changes per market session. Shown in this app only; nothing is sent to you elsewhere.
       </Typography>
+      {reads.some((read) => read.isPending) && (
+        <Typography variant="caption" color="text.secondary" role="status" display="block" sx={{ mb: 1 }}>
+          Loading remaining markets…
+        </Typography>
+      )}
+      {failed.map(({ market, read }) => (
+        <Alert
+          key={market}
+          severity="error"
+          sx={{ mb: 1 }}
+          action={<Button color="inherit" size="small" onClick={() => read.refetch()}>Retry</Button>}
+        >
+          {`Could not load the ${market} daily briefing.`}
+        </Alert>
+      ))}
       {briefings.map(staleNote).filter(Boolean).map((note) => (
         <Alert key={note} severity="warning" sx={{ mb: 1 }}>{note}</Alert>
       ))}
       {[...new Set(briefings.flatMap(degradedNotes))].map((note) => (
         <Alert key={note} severity="warning" sx={{ mb: 1 }}>{note}</Alert>
       ))}
-      {sessions.length === 0 ? (
+      {sessions.length === 0 && briefings.length > 0 ? (
         <Typography>{`No changes for the themes you follow${days ? ` in the last ${days} sessions` : ''}.`}</Typography>
       ) : sessions.map((session) => {
         const heading = `${formatSessionDate(session.sessionDate)} · ${session.market}`;

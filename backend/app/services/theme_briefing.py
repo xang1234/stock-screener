@@ -40,6 +40,10 @@ from app.models.theme_basket import EconomicThemeBasketSession as Basket
 from app.models.theme_history import EconomicThemeHistoryGeneration as Generation
 from app.models.theme_history import EconomicThemeHistoryObservation as Observation
 from app.models.theme_intelligence import ThemeDevelopmentObservation as Development
+from app.services.economic_theme_read_service import (
+    EconomicThemeReader,
+    EconomicThemeReadError,
+)
 from app.services.theme_baskets import CALC_VERSION, _session_scans
 from app.services.theme_event_state import CONFLICTING_STATUSES
 from app.services.theme_history import _uncaptured_releases
@@ -188,8 +192,10 @@ def read_briefing(
             degraded.append("history_baseline_unavailable")
             continue
         header, before = headers[index], headers[index - 1]
-        if header.parent_generation_id not in (None, before.generation_id):
+        has_intervening_gap = any(released[index - 1] < at < released[index] for at in uncaptured_times)
+        if header.parent_generation_id not in (None, before.generation_id) or has_intervening_gap:
             degraded.append("history_gap")
+            continue
         seen = defaultdict(set)
         for row in observations[before.generation_id]:
             seen[canonical.get(str(row.economic_theme_id), str(row.economic_theme_id))].update(
@@ -202,21 +208,29 @@ def read_briefing(
                 for ref in _development_ids(row)
                 if ref not in seen[theme]
             ]
+    frozen = _frozen_developments(db, {generation_id for _, generation_id, _, _ in fresh})
+    missing_refs = {ref for _, generation_id, _, ref in fresh if (generation_id, ref) not in frozen}
     developments = (
         {
             row.id: row
             for row in db.scalars(
-                select(Development).where(Development.id.in_({ref for *_, ref in fresh}))
+                select(Development).where(Development.id.in_(missing_refs))
             )
         }
-        if fresh
+        if missing_refs
         else {}
     )
     for theme_id, generation_id, day, ref in fresh:
-        row = developments.get(ref)
-        if row is None:
-            degraded.append("development_unavailable")
-        elif (evidence := _evidence(row)) is not None:
+        pinned = frozen.get((generation_id, ref))
+        if pinned is not None:
+            evidence = _evidence_from_payload(pinned)
+        else:
+            row = developments.get(ref)
+            if row is None:
+                degraded.append("development_unavailable")
+                continue
+            evidence = _evidence(row)
+        if evidence is not None:
             kind, detail = evidence
             add(theme_id, generation_id, day, kind, ref, detail)
 
@@ -267,10 +281,15 @@ def read_briefing(
                 }
             )
         now_values, then_values = values[scan.scan_id], values[before.scan_id]
+        missing_by_theme: dict[str, int] = defaultdict(int)
         for row in observations[membership[day]]:
+            theme = canonical.get(str(row.economic_theme_id), str(row.economic_theme_id))
             for member in row.members:
-                symbol = _scan_symbol(member) if member.get("market") == market else None
+                if member.get("market") != market:
+                    continue
+                symbol = _scan_symbol(member)
                 if symbol not in now_values or symbol not in then_values:
+                    missing_by_theme[theme] += 1
                     continue
                 (stage, passes), (previous_stage, previously_passed) = now_values[symbol], then_values[symbol]
                 security = {
@@ -302,6 +321,15 @@ def read_briefing(
                         {**security, "previous_scan_id": before.scan_id},
                         scan.scan_id,
                     )
+        for theme, missing_count in sorted(missing_by_theme.items()):
+            suppressed[day].append(
+                {
+                    "item_type": "stage2_entry",
+                    "reason": "member_scan_unavailable",
+                    "economic_theme_id": theme,
+                    "missing_count": missing_count,
+                }
+            )
 
     grouped = defaultdict(list)
     for item in items.values():
@@ -347,35 +375,68 @@ def _development_ids(row) -> list:
     return (row.source_refs or {}).get("development_observation_ids") or []
 
 
-def _evidence(row: Development) -> tuple[str, dict] | None:
-    """(item type, detail), or None for a development that reports nothing new."""
+def _frozen_developments(db: Session, generation_ids: set) -> dict[tuple, dict]:
+    """Read frozen development payloads from sealed generation bundles when still present."""
 
-    facts = row.facts or {}
+    if not generation_ids:
+        return {}
+    reader = EconomicThemeReader(db)
+    frozen: dict[tuple, dict] = {}
+    for generation_id in sorted(generation_ids):
+        try:
+            catalog = reader.read_catalog(generation_id)
+        except EconomicThemeReadError:
+            continue
+        for theme in catalog.get("themes", ()):
+            for dev in theme.get("developments", ()):
+                obs_id = dev.get("observation_id")
+                if obs_id is not None and "classification" in dev and "facts" in dev:
+                    frozen[(generation_id, obs_id)] = dev
+    return frozen
+
+
+def _evidence_from_payload(payload: dict) -> tuple[str, dict] | None:
+    facts = payload.get("facts") or {}
     status = facts.get("status")
+    classification = payload.get("classification")
+    support = payload.get("development_support")
     adverse = (
         "contradiction"
-        if row.classification == "contradiction"
+        if classification == "contradiction"
         else f"status_{status}"
         if status in CONFLICTING_STATUSES
         else None
     )
-    if adverse is None and (
-        row.development_support != "present" or row.classification == "repeated_coverage"
-    ):
+    if adverse is None and (support != "present" or classification == "repeated_coverage"):
         return None
-    citations = [_citation(value) for value in row.citations or []]
+    citations = [_citation(value) for value in payload.get("citations") or []]
     return "adverse_evidence" if adverse else "material_fact", {
-        "observation_id": row.id,
+        "observation_id": payload.get("observation_id"),
         "summary": facts.get("summary"),
         "status": status,
-        "classification": row.classification,
-        "analysis_channel": row.analysis_channel,
+        "classification": classification,
+        "analysis_channel": payload.get("analysis_channel"),
         "adverse_reason": adverse,
         "direction": None,
         "direction_reason": "no_validated_direction_label",
         "citations": citations,
         "citation_reason": None if citations else "citation_unavailable",
     }
+
+
+def _evidence(row: Development) -> tuple[str, dict] | None:
+    """(item type, detail), or None for a development that reports nothing new."""
+
+    return _evidence_from_payload(
+        {
+            "observation_id": row.id,
+            "analysis_channel": row.analysis_channel,
+            "development_support": row.development_support,
+            "classification": row.classification,
+            "facts": row.facts or {},
+            "citations": row.citations or [],
+        }
+    )
 
 
 def _stages_and_passes(db: Session, scan, symbols: list[str]) -> dict[str, tuple]:

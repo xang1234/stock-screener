@@ -27,6 +27,7 @@ const SUPPRESSED = {
   no_scan_for_session: 'No completed market scan for this session.',
   no_previous_session_scan: 'No scan of the previous session to compare against.',
   membership_unavailable: 'No captured theme membership for this scan.',
+  member_scan_unavailable: 'Some theme members were absent from one of the compared scans, so their stock comparisons were skipped.',
 };
 
 const DEGRADED = {
@@ -64,11 +65,21 @@ export function followedSessions(briefings, follows, catalogMarket) {
     const canonical = new Map((briefing.redirects ?? []).map((row) => [row.source_theme_id, row.canonical_theme_id]));
     const wanted = new Set(follows
       .filter((follow) => (follow.market ?? catalogMarket) === briefing.market)
-      .map((follow) => canonical.get(follow.themeId) ?? follow.themeId));
+      .flatMap((follow) => [
+        follow.themeId,
+        follow.lastSeenThemeId,
+        ...(follow.mergedFrom ?? []).map((row) => row.themeId),
+      ])
+      .filter(Boolean)
+      .map((themeId) => canonical.get(themeId) ?? themeId));
     const windowHasNoScan = Boolean(briefing.market_data?.is_stale && !briefing.market_data?.scan_id);
     for (const session of briefing.sessions ?? []) {
       const items = (session.items ?? []).filter((row) => wanted.has(row.economic_theme_id));
-      const notes = [...new Set((session.suppressed ?? []).map((row) => row.reason))]
+      const notes = [...new Set(
+        (session.suppressed ?? [])
+          .filter((row) => !row.economic_theme_id || wanted.has(row.economic_theme_id))
+          .map((row) => row.reason),
+      )]
         .filter((reason) => !(windowHasNoScan && reason === 'no_scan_for_session'))
         .map((reason) => SUPPRESSED[reason])
         .filter(Boolean);
@@ -108,6 +119,13 @@ export const adverseReason = (detail) => ADVERSE[detail?.adverse_reason] ?? null
 
 /** The pinned publication's section, under the theme ID it was published with. */
 export const itemPath = (item) => themePath(item.published_economic_theme_id, item.generation_id, SECTIONS[item.item_type]);
+
+/** Navigation state carrying the item's market to the detail page's company/market selector. */
+export const itemLinkState = (item) => (
+  item.market
+    ? { companyAction: { themeId: item.published_economic_theme_id, scope: 'all', market: item.market, selected: [] } }
+    : undefined
+);
 
 export function staleNote({ market, days, market_data: data }) {
   if (!data?.is_stale) return null;

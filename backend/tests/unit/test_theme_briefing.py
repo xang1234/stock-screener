@@ -436,6 +436,80 @@ def test_uncaptured_trailing_publication_flags_history_gap(db_session, scaffold)
     assert "history_gap" in view["degraded_reasons"]
 
 
+def test_evidence_comparison_is_skipped_across_an_uncaptured_publication(db_session, scaffold):
+    dev_id = _development(db_session, "g2-dev")
+    _release(db_session, scaffold, _before_open(d(5)), {X: ("Memory", [], [])})
+    # G2 introduces dev_id but is never captured.
+    _publish(
+        db_session,
+        scaffold,
+        [_theme(X, "Memory", [], developments=[{"observation_id": dev_id, "development_support": "present"}])],
+        published_at=_after_close(d(2)),
+    )
+    # G3 retains dev_id; its parent is G2 (uncaptured), so G3 must not be diffed against G1.
+    _release(db_session, scaffold, _after_close(d(1)), {X: ("Memory", [], [dev_id])})
+
+    view = _brief(db_session, days=3)
+
+    assert "history_gap" in view["degraded_reasons"]
+    assert _items(view, "material_fact") == []
+
+
+def test_frozen_bundle_classification_wins_over_later_mutable_development_change(
+    db_session, scaffold
+):
+    dev_id = _development(db_session, "reclassified-dev", classification="repeated_coverage")
+    _release(db_session, scaffold, _before_open(d(5)), {X: ("Memory", [], [])})
+    frozen_dev = {
+        "observation_id": dev_id,
+        "analysis_channel": "fundamental",
+        "development_support": "present",
+        "classification": "repeated_coverage",
+        "facts": {"summary": "Repeated summary", "status": "announced"},
+        "citations": [],
+    }
+    gen2 = _publish(
+        db_session,
+        scaffold,
+        [_theme(X, "Memory", [], developments=[frozen_dev])],
+        published_at=_after_close(d(1)),
+    )
+    assert capture_generation(SessionLocal, gen2, source="test")["status"] == "captured"
+    # Mutate live row to new_event after publication.
+    live_row = db_session.get(ThemeDevelopmentObservation, dev_id)
+    live_row.classification = "new_event"
+    db_session.commit()
+
+    view = _brief(db_session, days=3)
+
+    assert _items(view, "material_fact") == []
+
+
+def test_member_missing_from_a_compared_scan_emits_member_scan_unavailable(db_session, scaffold):
+    _release(
+        db_session,
+        scaffold,
+        _before_open(d(5)),
+        {X: ("Memory", [_member("MU", "MU", "US"), _member("NVDA", "NVDA", "US")], [])},
+    )
+    _scan(db_session, rows=[("MU", _row(rs=80.0, stage=2, passes=True))], completed_at=_after_close(d(2)))
+    _scan(
+        db_session,
+        rows=[("MU", _row(rs=82.0, stage=2, passes=True)), ("NVDA", _row(rs=90.0, stage=2, passes=True))],
+        completed_at=_after_close(d(1)),
+    )
+
+    view = _brief(db_session, days=3)
+    d1_session = next(s for s in view["sessions"] if s["session_date"] == d(1).isoformat())
+
+    assert {
+        "item_type": "stage2_entry",
+        "reason": "member_scan_unavailable",
+        "economic_theme_id": X,
+        "missing_count": 1,
+    } in d1_session["suppressed"]
+
+
 def test_statement_count_stays_flat_from_10_to_100_themes():
     counts = {}
     for count in (10, 100):

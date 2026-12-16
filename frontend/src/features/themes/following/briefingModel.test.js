@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  briefingMarkets, followedSessions, formatSessionDate, itemPath, itemText, staleNote,
+  briefingMarkets, followedSessions, formatSessionDate, itemLinkState, itemPath, itemText, staleNote,
 } from './briefingModel';
 
 const GEN = '30000000-0000-4000-8000-000000000002';
@@ -84,6 +84,46 @@ describe('briefingModel', () => {
       items: [],
       notes: ['No scan of the previous session to compare against.'],
     }]);
+  });
+
+  it('matches retained merge aliases and scopes member_scan_unavailable to followed themes', () => {
+    const oldId = theme(88);
+    const newId = theme(89);
+    const unrelatedId = theme(90);
+    const reconciledFollow = {
+      themeId: newId,
+      market: 'US',
+      lastSeenThemeId: oldId,
+      mergedFrom: [{ themeId: oldId, name: 'Old Name' }],
+    };
+    const result = followedSessions([
+      briefing([
+        {
+          session_date: '2026-12-11',
+          items: [item(oldId, 'material_fact', 1)],
+          suppressed: [
+            { item_type: 'stage2_entry', reason: 'member_scan_unavailable', economic_theme_id: oldId, missing_count: 1 },
+            { item_type: 'stage2_entry', reason: 'member_scan_unavailable', economic_theme_id: unrelatedId, missing_count: 2 },
+          ],
+        },
+        {
+          session_date: '2026-12-10',
+          items: [],
+          suppressed: [
+            { item_type: 'stage2_entry', reason: 'member_scan_unavailable', economic_theme_id: unrelatedId, missing_count: 1 },
+          ],
+        },
+      ], { market_data: { is_stale: false, scan_id: 'scan-1' } }),
+    ], [reconciledFollow], 'US');
+
+    expect(result).toHaveLength(1);
+    expect(result[0].items.map((row) => row.economic_theme_id)).toEqual([oldId]);
+    expect(result[0].notes).toEqual([
+      'Some theme members were absent from one of the compared scans, so their stock comparisons were skipped.',
+    ]);
+    expect(itemLinkState(item(oldId, 'stage2_entry', 5, { market: 'HK', published_economic_theme_id: oldId }))).toEqual({
+      companyAction: { themeId: oldId, scope: 'all', market: 'HK', selected: [] },
+    });
   });
 
   it('describes each change in plain words without a direction', () => {

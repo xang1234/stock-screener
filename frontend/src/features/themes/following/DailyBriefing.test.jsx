@@ -192,6 +192,32 @@ describe('DailyBriefing', () => {
     expect(screen.getByText(/Some development records could not be resolved/)).toBeInTheDocument();
   });
 
+  it('keeps loaded market briefings visible when another market fails and retries only the failed market', async () => {
+    follow(MEMORY, 'US');
+    follow(TENCENT, 'HK');
+    let failHk = true;
+    economicApi.getEconomicThemeBriefing.mockImplementation(async ({ market }) => {
+      if (market === 'US') return usBriefing;
+      if (failHk) throw Object.assign(new Error('boom'), { response: { status: 503 } });
+      return briefing('HK', [item(TENCENT, 'stage2_entry', 700, {
+        market: 'HK',
+        scan_id: 'scan-hk',
+        detail: { security_id: 700, canonical_symbol: '0700.HK', previous_stage: 1, stage: 2 },
+      })]);
+    });
+    renderInbox();
+    await openBriefing();
+
+    expect(await screen.findByText('Capacity doubled')).toBeInTheDocument();
+    expect(screen.getByText('Could not load the HK daily briefing.')).toBeInTheDocument();
+
+    failHk = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByText('0700.HK entered Stage 2 (was Stage 1)')).toBeInTheDocument();
+    expect(screen.queryByText('Could not load the HK daily briefing.')).toBeNull();
+  });
+
   it('warns about stale market data, then retries a failed read', async () => {
     follow(MEMORY);
     let fail = true;
