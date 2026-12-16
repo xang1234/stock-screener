@@ -299,6 +299,26 @@ describe('MarketHistorySection', () => {
     expect(within(history).queryByText(message)).not.toBeInTheDocument();
   });
 
+  it('renders markers for isolated basket and benchmark points on a final-session restart', async () => {
+    const finalRestart = [
+      point('2026-12-01', { basket_index: 100, benchmark_index: 100, benchmark_index_base_date: '2026-12-01' }),
+      point('2026-12-02', { basket_index: 104, benchmark_index: 101, benchmark_index_base_date: '2026-12-01' }),
+      point('2026-12-03', {
+        rebalanced: true,
+        basket_index: 100,
+        benchmark_index: 100,
+        index_base_date: '2026-12-03',
+        benchmark_index_base_date: '2026-12-03',
+      }),
+    ];
+    api.getEconomicThemeMarketHistory.mockResolvedValue(historyView('HK', { series: finalRestart }));
+    renderHistory();
+    const history = await findHistory();
+    const chart = await within(history).findByRole('img', { name: /indexed to 100/ });
+
+    expect(chart.querySelectorAll('circle.history-isolated-dot')).toHaveLength(2);
+  });
+
   it('opens the session data table from the keyboard', async () => {
     const user = userEvent.setup();
     renderHistory();

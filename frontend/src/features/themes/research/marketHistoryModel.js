@@ -36,15 +36,23 @@ export function historyChart(series) {
 }
 
 export function indexBasis(series, symbol) {
-  const [first, ...restarts] = [...new Set(series.map((point) => point.index_base_date).filter(Boolean))];
-  if (!first) return 'No basket value in this window.';
-  const benchmarkBase = series.find(
-    (point) => point.index_base_date === first && point.benchmark_index_base_date,
+  const bases = [...new Set(series.map((point) => point.index_base_date).filter(Boolean))];
+  if (!bases.length) return 'No basket value in this window.';
+  const benchmarkOf = (base) => series.find(
+    (point) => point.index_base_date === base && point.benchmark_index_base_date,
   )?.benchmark_index_base_date;
+  const [first, ...restarts] = bases;
+  const firstBench = benchmarkOf(first);
   let basis = `Basket indexed to 100 on ${first}; ${symbol} has no close to index from.`;
-  if (benchmarkBase === first) basis = `Basket and ${symbol} indexed to 100 on ${first}.`;
-  else if (benchmarkBase) basis = `Basket indexed to 100 on ${first}; ${symbol} on ${benchmarkBase}, its first close after that.`;
-  return restarts.length ? `${basis} The chain restarted at 100 on ${restarts.join(', ')}.` : basis;
+  if (firstBench === first) basis = `Basket and ${symbol} indexed to 100 on ${first}.`;
+  else if (firstBench) basis = `Basket indexed to 100 on ${first}; ${symbol} on ${firstBench}, its first close after that.`;
+  if (!restarts.length) return basis;
+  const restartLabels = restarts.map((base) => {
+    const bench = benchmarkOf(base);
+    if (!bench) return `${base} (${symbol} has no close to index from)`;
+    return bench === base ? base : `${base} (${symbol} on ${bench})`;
+  });
+  return `${basis} The chain restarted at 100 on ${restartLabels.join(', ')}.`;
 }
 
 export function gapText(series) {

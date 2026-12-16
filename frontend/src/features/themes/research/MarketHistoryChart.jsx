@@ -11,6 +11,18 @@ import {
 } from 'recharts';
 import { historyChart } from './marketHistoryModel';
 
+const finite = (value) => typeof value === 'number' && Number.isFinite(value);
+
+// Recharts draws a zero-length path for a single finite value with no neighbors
+// (such as a restart on the final session); render a dot only for isolated points.
+function isolatedDot(rows, key, fill) {
+  return function Dot({ cx, cy, index, value }) {
+    if (!finite(value) || !finite(cx) || !finite(cy)) return null;
+    if (finite(rows[index - 1]?.[key]) || finite(rows[index + 1]?.[key])) return null;
+    return <circle key={`${key}-${index}`} className="history-isolated-dot" cx={cx} cy={cy} r={3} fill={fill} />;
+  };
+}
+
 function Swatch({ color, dash, vertical = false }) {
   const [x1, y1, x2, y2] = vertical ? [12, 0, 12, 12] : [0, 6, 24, 6];
   return (
@@ -61,7 +73,7 @@ export default function MarketHistoryChart({ series, symbol }) {
                 stroke={palette.text.secondary}
                 strokeDasharray="6 4"
                 strokeWidth={1.5}
-                dot={false}
+                dot={isolatedDot(chart.rows, key, palette.text.secondary)}
                 isAnimationActive={false}
               />
             ))}
@@ -73,7 +85,7 @@ export default function MarketHistoryChart({ series, symbol }) {
                 name="Theme basket"
                 stroke={palette.primary.main}
                 strokeWidth={2}
-                dot={false}
+                dot={isolatedDot(chart.rows, key, palette.primary.main)}
                 isAnimationActive={false}
               />
             ))}

@@ -89,6 +89,28 @@ describe('indexBasis', () => {
       .toBe('Basket and SPY indexed to 100 on 2026-12-01. The chain restarted at 100 on 2026-12-03.');
   });
 
+  it('discloses when a restarted segment has a later or missing benchmark base date', () => {
+    const lateRestart = [
+      point('2026-12-01'),
+      point('2026-12-02', { basket_index: 102, benchmark_index: 101 }),
+      point('2026-12-03', {
+        rebalanced: true,
+        basket_index: 100,
+        index_base_date: '2026-12-03',
+        benchmark_index: null,
+        benchmark_index_base_date: null,
+      }),
+      point('2026-12-04', {
+        basket_index: 101,
+        index_base_date: '2026-12-03',
+        benchmark_index: 100,
+        benchmark_index_base_date: '2026-12-04',
+      }),
+    ];
+    expect(indexBasis(lateRestart, 'SPY'))
+      .toBe('Basket and SPY indexed to 100 on 2026-12-01. The chain restarted at 100 on 2026-12-03 (SPY on 2026-12-04).');
+  });
+
   it('says when the benchmark has no close in the chain, or there is no basket value at all', () => {
     expect(indexBasis([point('2026-12-01', { benchmark_index: null, benchmark_index_base_date: null })], 'SPY'))
       .toBe('Basket indexed to 100 on 2026-12-01; SPY has no close to index from.');
