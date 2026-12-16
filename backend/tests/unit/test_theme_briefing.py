@@ -421,6 +421,21 @@ def _seed_scale(db, count):
         _basket(db, theme, d(1), generation, 15.0)
 
 
+def test_uncaptured_trailing_publication_flags_history_gap(db_session, scaffold):
+    _release(db_session, scaffold, _before_open(d(5)), {X: ("Memory", [], [])})
+    # Publish a newer release in the briefing window without capturing it to history.
+    _publish(
+        db_session,
+        scaffold,
+        [_theme(X, "Memory", [])],
+        published_at=_after_close(d(1)),
+    )
+
+    view = _brief(db_session, days=3)
+
+    assert "history_gap" in view["degraded_reasons"]
+
+
 def test_statement_count_stays_flat_from_10_to_100_themes():
     counts = {}
     for count in (10, 100):

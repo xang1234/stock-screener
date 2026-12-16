@@ -42,6 +42,7 @@ from app.models.theme_history import EconomicThemeHistoryObservation as Observat
 from app.models.theme_intelligence import ThemeDevelopmentObservation as Development
 from app.services.theme_baskets import CALC_VERSION, _session_scans
 from app.services.theme_event_state import CONFLICTING_STATUSES
+from app.services.theme_history import _uncaptured_releases
 from app.services.theme_market import _scan_symbol, _scan_view
 from app.services.theme_research import _citation, _resolve_redirects
 from app.utils.datetime_utils import as_aware_utc
@@ -141,6 +142,24 @@ def read_briefing(
     items: dict[tuple, dict] = {}
     suppressed: dict[date, list[dict]] = defaultdict(list)
     degraded: list[str] = []
+
+    missing = _uncaptured_releases()
+    baseline_at = released[published[0][0] - 1] if published and published[0][0] else floor
+    uncaptured_times = [
+        as_aware_utc(at)
+        for at in db.scalars(
+            select(missing.c.published_at).where(
+                missing.c.published_at > baseline_at,
+                missing.c.published_at <= as_of,
+            )
+        )
+    ]
+    if any(
+        (published and published[0][0] and at < released[published[0][0]])
+        or calendar.last_completed_trading_day(market, at) >= sessions[1]
+        for at in uncaptured_times
+    ):
+        degraded.append("history_gap")
 
     def add(theme_id, generation_id, day, item_type, ref, detail, scan_id=None) -> None:
         theme = canonical.get(str(theme_id), str(theme_id))
