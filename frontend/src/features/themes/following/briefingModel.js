@@ -54,7 +54,8 @@ export function briefingMarkets(follows, catalogMarket) {
 /**
  * The followed themes' items in each market's briefing, one group per market
  * session, newest first. A follow of a merged theme matches its target. A
- * session without followed items shows only when a strategy change hid them.
+ * session without followed items still shows when a suppression note explains
+ * why comparisons were skipped for that session.
  */
 export function followedSessions(briefings, follows, catalogMarket) {
   const groups = [];
@@ -64,15 +65,19 @@ export function followedSessions(briefings, follows, catalogMarket) {
     const wanted = new Set(follows
       .filter((follow) => (follow.market ?? catalogMarket) === briefing.market)
       .map((follow) => canonical.get(follow.themeId) ?? follow.themeId));
+    const windowHasNoScan = Boolean(briefing.market_data?.is_stale && !briefing.market_data?.scan_id);
     for (const session of briefing.sessions ?? []) {
       const items = (session.items ?? []).filter((row) => wanted.has(row.economic_theme_id));
-      const reasons = new Set((session.suppressed ?? []).map((row) => row.reason));
-      if (!items.length && !reasons.has('strategy_changed')) continue;
+      const notes = [...new Set((session.suppressed ?? []).map((row) => row.reason))]
+        .filter((reason) => !(windowHasNoScan && reason === 'no_scan_for_session'))
+        .map((reason) => SUPPRESSED[reason])
+        .filter(Boolean);
+      if (!items.length && !notes.length) continue;
       groups.push({
         market: briefing.market,
         sessionDate: session.session_date,
         items,
-        notes: [...reasons].map((reason) => SUPPRESSED[reason]).filter(Boolean),
+        notes,
       });
     }
   }

@@ -67,6 +67,25 @@ describe('briefingModel', () => {
     expect(result[1].notes).toEqual(['Saved-profile passes not compared: the scan strategy changed.']);
   });
 
+  it('keeps missing-scan suppression notes visible when the latest scan is current', () => {
+    const result = followedSessions([
+      briefing([
+        {
+          session_date: '2026-12-11',
+          items: [],
+          suppressed: [{ item_type: 'stage2_entry', reason: 'no_previous_session_scan' }],
+        },
+      ], { market_data: { is_stale: false, scan_id: 'scan-1' } }),
+    ], [follow(theme(1))], 'US');
+
+    expect(result).toEqual([{
+      market: 'US',
+      sessionDate: '2026-12-11',
+      items: [],
+      notes: ['No scan of the previous session to compare against.'],
+    }]);
+  });
+
   it('describes each change in plain words without a direction', () => {
     expect(itemText(item(theme(1), 'material_fact', 1, { detail: { summary: 'Capacity doubled' } })))
       .toBe('Capacity doubled');
