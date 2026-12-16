@@ -29,7 +29,7 @@ from functools import cache
 from statistics import fmean, median
 from uuid import UUID
 
-from sqlalchemy import exists, func, select, update
+from sqlalchemy import case, exists, func, literal, select, text, union_all, update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session
 
@@ -106,6 +106,20 @@ class _Basket:
     reason: str | None
 
 
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _lock_market(db: Session, market: str) -> None:
+    """Serialize concurrent basket computations for the same market through commit."""
+
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"economic_theme_baskets:{market.upper()}"},
+        )
+
+
 def catch_up(session_factory, *, markets: list[str] | None = None, now: datetime | None = None) -> dict:
     """Compute each market in its own transaction, the enabled ones by default."""
 
@@ -124,8 +138,9 @@ def compute_market(db: Session, market: str, *, now: datetime | None = None, cal
     """
 
     calendar = calendar or get_market_calendar_service()
-    now = as_aware_utc(now or datetime.now(timezone.utc))
+    now = as_aware_utc(now or _utcnow())
     report = {"market": market, "calc_version": CALC_VERSION}
+    _lock_market(db, market)
     releases = _releases(db)
     captured = [release for release in releases if release.kind == "captured"]
     if not captured:
@@ -142,6 +157,8 @@ def compute_market(db: Session, market: str, *, now: datetime | None = None, cal
             releases[0].published_at.date() - timedelta(days=400),
             calendar.last_completed_trading_day(market, now),
         )
+        if not days:
+            return {**report, "status": "deferred", "reason": "no_completed_session"}
         end = len(days) - 1
         start = bisect_right(days, frontier) - RECOMPUTE_SESSIONS if frontier else end - MAX_DAYS + 1
         start = max(start, _entry(calendar, market, days, captured[0].published_at, opens))
@@ -186,6 +203,8 @@ def compute_market(db: Session, market: str, *, now: datetime | None = None, cal
             members[generation_id][theme_id] = symbols
     benchmark = get_primary_benchmark_symbol(market)
     listed = {symbol for themes in members.values() for symbols in themes.values() for symbol in symbols if symbol}
+    if _has_active_partial_bars({*listed, benchmark}, market, calendar, window[start:]):
+        return {**report, "status": "deferred", "reason": "partial_bars_active"}
     prices = _prices(db, listed | {benchmark}, window)
     latest = max((max(series) for series in prices.values() if series), default=None)
     if latest is None or latest < window[start]:
@@ -193,8 +212,6 @@ def compute_market(db: Session, market: str, *, now: datetime | None = None, cal
     # A session no close has reached yet is not ready.
     end = min(end, bisect_right(window, latest) - 1)
     window = window[: end + 1]
-    if _has_active_partial_bars({*listed, benchmark}, market, calendar, window[start:]):
-        return {**report, "status": "deferred", "reason": "partial_bars_active"}
     closes = {symbol: [prices[symbol].get(day) for day in window] for symbol in listed | {benchmark}}
 
     # Releases that entered before the lookback window only need their entry-day closes.
@@ -359,20 +376,26 @@ def read_market_history(
         ).one()
     try:
         last = calendar.last_completed_trading_day(market, as_of)
+        sessions = calendar.trading_days(market, last - timedelta(days=2 * days + 30), last)[-days:]
     except (ValueError, RuntimeError):
         raise ThemeBasketUnavailable("calendar_unavailable") from None
-    rows = db.scalars(
-        select(Row)
-        .where(
-            Row.economic_theme_id == UUID(canonical),
-            Row.market == market,
-            Row.calc_version == CALC_VERSION,
-            Row.session_date <= last,
-        )
-        .order_by(Row.session_date.desc())
-        .limit(days)
-    ).all()[::-1]
-    series = _series(rows)
+    rows = (
+        db.scalars(
+            select(Row)
+            .where(
+                Row.economic_theme_id == UUID(canonical),
+                Row.market == market,
+                Row.calc_version == CALC_VERSION,
+                Row.session_date >= sessions[0],
+                Row.session_date <= last,
+            )
+            .order_by(Row.session_date.asc())
+        ).all()
+        if sessions
+        else []
+    )
+    scan_overrides = _override_post_cutoff_scans(db, market, calendar, rows, as_of)
+    series = _series(rows, scan_overrides=scan_overrides)
     return {
         "market_history_contract_version": MARKET_HISTORY_CONTRACT_VERSION,
         "calc_version": CALC_VERSION,
@@ -399,13 +422,17 @@ def read_market_history(
 
 def _releases(db: Session) -> list[_Release]:
     missing = _uncaptured_releases()
-    rows = [
-        (generation_id, at, "captured")
-        for generation_id, at in db.execute(select(Generation.generation_id, Generation.published_at))
-    ] + [
-        (row.generation_id, row.published_at, "pending" if row.reason is None else "gap")
-        for row in db.execute(select(missing))
-    ]
+    captured_q = select(
+        Generation.generation_id.label("generation_id"),
+        Generation.published_at.label("published_at"),
+        literal("captured").label("kind"),
+    )
+    uncaptured_q = select(
+        missing.c.generation_id.label("generation_id"),
+        missing.c.published_at.label("published_at"),
+        case((missing.c.reason.is_(None), "pending"), else_="gap").label("kind"),
+    )
+    rows = db.execute(union_all(captured_q, uncaptured_q)).all()
     return sorted(
         (_Release(as_aware_utc(at), generation_id, kind) for generation_id, at, kind in rows),
         key=lambda release: (release.published_at, release.generation_id),
@@ -521,6 +548,36 @@ def _share(flags: list[bool]) -> float:
     return sum(flags) / len(flags)
 
 
+def _scan_breadth(listed: list[str], eligible: int, scanned: dict, scan_reason: str | None) -> dict:
+    values = [scanned[symbol] for symbol in listed if symbol in scanned]
+    ratings = [
+        float(rating)
+        for value in values
+        if isinstance(rating := value.get("rs_rating"), (int, float))
+        and not isinstance(rating, bool)
+        and math.isfinite(rating)
+    ]
+    return {
+        "median_rs": _metric(ratings, eligible, scan_reason, median),
+        "stage2_share": _metric(
+            [value["stage"] == 2 for value in values if value.get("stage") is not None],
+            eligible,
+            scan_reason,
+            _share,
+        ),
+        "saved_profile_pass_share": _metric(
+            [
+                value["passes_template"]
+                for value in values
+                if isinstance(value.get("passes_template"), bool)
+            ],
+            eligible,
+            scan_reason,
+            _share,
+        ),
+    }
+
+
 def _breadth(basket: _Basket, index: int, flags, scanned: dict, scan_reason: str | None) -> dict:
     eligible = len(basket.symbols)
     listed = [symbol for symbol in basket.symbols if symbol]
@@ -533,27 +590,7 @@ def _breadth(basket: _Basket, index: int, flags, scanned: dict, scan_reason: str
         )
         for k, name in enumerate(_PRICE_BREADTH)
     }
-    values = [scanned[symbol] for symbol in listed if symbol in scanned]
-    ratings = [
-        float(rating)
-        for value in values
-        if isinstance(rating := value.get("rs_rating"), (int, float))
-        and not isinstance(rating, bool)
-        and math.isfinite(rating)
-    ]
-    out["median_rs"] = _metric(ratings, eligible, scan_reason, median)
-    out["stage2_share"] = _metric(
-        [value["stage"] == 2 for value in values if value.get("stage") is not None],
-        eligible,
-        scan_reason,
-        _share,
-    )
-    out["saved_profile_pass_share"] = _metric(
-        [value["passes_template"] for value in values if isinstance(value.get("passes_template"), bool)],
-        eligible,
-        scan_reason,
-        _share,
-    )
+    out.update(_scan_breadth(listed, eligible, scanned, scan_reason))
     return out
 
 
@@ -561,19 +598,23 @@ def _breadth_change(timeline: list, index: int, flags) -> dict:
     """Change in pct_above_50ma on names held both now and _CHANGE sessions ago."""
 
     out = {"metric": "pct_above_50ma", "sessions": _CHANGE}
+    now_basket = timeline[index]
     before = timeline[index - _CHANGE] if index >= _CHANGE else None
-    if before is None:
+    unavailable_reason = (
+        "insufficient_history" if before is None else now_basket.reason or before.reason
+    )
+    if unavailable_reason is not None:
         return {
             **out,
             "value": None,
             "valid_count": 0,
             "eligible_count": None,
-            "reason": "insufficient_history",
+            "reason": unavailable_reason,
             "added_count": None,
             "removed_count": None,
         }
-    current = {symbol for symbol in timeline[index].symbols if symbol}
-    prior = {symbol for symbol in before.symbols if symbol}
+    current = set(now_basket.held)
+    prior = set(before.held)
     common = sorted(current & prior)
     pairs = [(flags(symbol, index)[0], flags(symbol, index - _CHANGE)[0]) for symbol in common]
     pairs = [pair for pair in pairs if None not in pair]
@@ -654,26 +695,95 @@ def _write(db: Session, market: str, rows: list[dict], first: date, last: date) 
     return inserted, len(changed)
 
 
-def _series(rows: list[Row]) -> list[dict]:
+def _override_post_cutoff_scans(
+    db: Session, market: str, calendar, rows: list[Row], as_of: datetime
+) -> dict[date, tuple[dict, str | None]]:
+    """Replace scan breadth on rows whose cached scan finished after ``as_of``."""
+
+    scan_ids = {row.scan_id for row in rows if row.scan_id}
+    if not scan_ids:
+        return {}
+    finished = {
+        scan_id: as_aware_utc(ts)
+        for scan_id, ts in db.execute(
+            select(Scan.scan_id, func.coalesce(Scan.completed_at, Scan.started_at)).where(
+                Scan.scan_id.in_(scan_ids)
+            )
+        )
+        if ts is not None
+    }
+    stale = [
+        row
+        for row in rows
+        if row.scan_id and (row.scan_id not in finished or finished[row.scan_id] > as_of)
+    ]
+    if not stale:
+        return {}
+    eligible = _session_scans(db, market, calendar, [row.session_date for row in stale], as_of)
+    members_by_gen: dict[UUID, list[str]] = {}
+    scanned_by_id: dict[str, dict] = {}
+    if eligible:
+        gen_ids = {row.generation_id for row in stale if row.session_date in eligible}
+        theme_ids = {row.economic_theme_id for row in stale if row.session_date in eligible}
+        for gen_id, obs_members in db.execute(
+            select(Observation.generation_id, Observation.members).where(
+                Observation.generation_id.in_(gen_ids),
+                Observation.economic_theme_id.in_(theme_ids),
+            )
+        ):
+            members_by_gen[gen_id] = [
+                symbol
+                for item in obs_members
+                if item.get("market") == market and (symbol := _scan_symbol(item))
+            ]
+        listed = sorted({symbol for symbols in members_by_gen.values() for symbol in symbols})
+        scanned_by_id = {
+            scan.scan_id: _scan_values(db, scan, listed)
+            for scan in {scan.scan_id: scan for scan in eligible.values()}.values()
+        }
+    overrides: dict[date, tuple[dict, str | None]] = {}
+    for row in stale:
+        scan = eligible.get(row.session_date)
+        breadth = dict(row.breadth or {})
+        if scan is None:
+            breadth.update(_scan_breadth([], row.eligible_count, {}, "no_scan_for_session"))
+            overrides[row.session_date] = (breadth, None)
+        else:
+            listed = members_by_gen.get(row.generation_id, [])
+            breadth.update(
+                _scan_breadth(listed, row.eligible_count, scanned_by_id[scan.scan_id], None)
+            )
+            overrides[row.session_date] = (breadth, scan.scan_id)
+    return overrides
+
+
+def _series(
+    rows: list[Row], *, scan_overrides: dict[date, tuple[dict, str | None]] | None = None
+) -> list[dict]:
     """API points, with basket and benchmark levels at 100 on the first measurable session.
 
     The level crosses a rebalance on the outgoing basket's exit growth; when
     that is unknown it restarts, and ``index_base_date`` moves with it.
     """
 
-    points, level, growth, base, base_close = [], None, None, None, None
+    overrides = scan_overrides or {}
+    points, level, growth, base, base_close, benchmark_base = [], None, None, None, None, None
     for row in rows:
         if row.entry_date == row.session_date and level is not None:
             if row.exit_growth is None:
-                level = base = base_close = None
+                level = base = base_close = benchmark_base = None
             else:
                 level, growth = level * row.exit_growth / growth, 1.0
         if row.segment_growth is not None:
             if level is None:
-                level, base, base_close = 100.0, row.session_date, row.benchmark_close
+                level, base = 100.0, row.session_date
+                base_close = benchmark_base = None
             else:
                 level *= row.segment_growth / growth
             growth = row.segment_growth
+        if level is not None and base_close is None and row.benchmark_close is not None:
+            base_close, benchmark_base = row.benchmark_close, row.session_date
+        breadth, scan_id = overrides.get(row.session_date, (row.breadth, row.scan_id))
         points.append(
             {
                 "session_date": row.session_date.isoformat(),
@@ -690,10 +800,11 @@ def _series(rows: list[Row]) -> list[dict]:
                 if base_close is None or row.benchmark_close is None
                 else 100 * row.benchmark_close / base_close,
                 "index_base_date": base.isoformat() if base else None,
+                "benchmark_index_base_date": benchmark_base.isoformat() if benchmark_base else None,
                 "returns": row.returns,
-                "breadth": row.breadth,
+                "breadth": breadth,
                 "breadth_change": row.breadth_change,
-                "scan_id": row.scan_id,
+                "scan_id": scan_id,
             }
         )
     return points

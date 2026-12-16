@@ -454,6 +454,7 @@ def test_hk_basket_keeps_the_leading_zero_and_its_own_benchmark(db_session, scaf
 
 def test_the_scheduled_task_computes_every_enabled_market(db_session, scaffold, monkeypatch):
     monkeypatch.setattr("app.services.theme_baskets.settings.enabled_markets", "US")
+    monkeypatch.setattr("app.services.theme_baskets._utcnow", lambda: NOW)
     _release(db_session, scaffold, {THEME: ["A"]}, _before_open(d(1)))
     _price(db_session, "A", {d(1): 100.0, d(0): 101.0})
 
@@ -620,6 +621,118 @@ def test_old_in_force_release_does_not_expand_lookback_price_window(
     assert row.entry_date == d(350)
     # A drifted to 0.6 weight from its d(350) entry, so +10% adds 6.0%.
     assert row.returns["5"]["basket_return"] == pytest.approx(6.0)
+
+
+def test_empty_calendar_window_returns_deferred(db_session, scaffold):
+    _release(db_session, scaffold, {THEME: ["A"]}, _before_open(d(1)))
+    far_past = NOW - timedelta(days=500)
+
+    report = _compute(now=far_past)
+
+    assert report["US"]["status"] == "deferred"
+    assert report["US"]["reason"] == "no_completed_session"
+
+
+def test_partial_bar_check_runs_before_price_read(db_session, scaffold, monkeypatch):
+    from app.services import theme_baskets
+
+    _release(db_session, scaffold, {THEME: ["A"]}, _before_open(d(2)))
+    _price(db_session, "A", {d(2): 100.0, d(1): 101.0, d(0): 102.0})
+    order = []
+    real_prices = theme_baskets._prices
+
+    def spy_partial(*args, **kwargs):
+        order.append("partial")
+        return True
+
+    def spy_prices(*args, **kwargs):
+        order.append("prices")
+        return real_prices(*args, **kwargs)
+
+    monkeypatch.setattr(theme_baskets, "_has_active_partial_bars", spy_partial)
+    monkeypatch.setattr(theme_baskets, "_prices", spy_prices)
+
+    report = _compute(now=NOW)
+
+    assert report["US"]["status"] == "deferred"
+    assert report["US"]["reason"] == "partial_bars_active"
+    assert order == ["partial"]
+
+
+def test_breadth_change_uses_held_names_not_unpriced_nominal_members(db_session, scaffold):
+    names = [f"H{index}" for index in range(6)]
+    _release(db_session, scaffold, {THEME: names}, _before_open(d(8)))
+    _release(db_session, scaffold, {THEME: names}, _before_open(d(2)))
+    # H5 lacks an entry close on d(8), so the first basket holds only H0..H4.
+    _rising(db_session, names, gaps={("H5", d(8))})
+
+    _compute()
+    change = _rows(db_session)[FRIDAY].breadth_change
+
+    assert change["added_count"] == 1
+    assert change["removed_count"] == 0
+    assert change["eligible_count"] == 5
+
+
+@pytest.mark.asyncio
+async def test_market_history_bounds_days_to_completed_sessions_and_starts_late_benchmark(
+    db_session, scaffold, client
+):
+    _release(db_session, scaffold, {THEME: ["A"]}, _before_open(d(5)))
+    # Pending release blocks Friday so only d(5)..d(1) are cached.
+    _release(db_session, scaffold, {THEME: ["A"]}, _before_open(d(0)), capture=False)
+    _price(db_session, "A", {d(back): 100.0 + (5 - back) for back in range(6)})
+    # Benchmark missing on d(5) but present from d(4) onward.
+    _price(db_session, BENCHMARK, {d(back): 400.0 + (4 - back) * 4.0 for back in range(5)})
+    _compute()
+
+    async with client:
+        one_day = await client.get(_url(), params={"market": "US", "days": 1, "as_of": NOW.isoformat()})
+        six_days = await client.get(_url(), params={"market": "US", "days": 6, "as_of": NOW.isoformat()})
+
+    # Friday is uncached, so days=1 after Friday close returns empty instead of Thursday.
+    assert one_day.json()["series"] == []
+    assert one_day.json()["reason"] == "basket_history_unavailable"
+
+    points = {point["session_date"]: point for point in six_days.json()["series"]}
+    assert points[d(5).isoformat()]["basket_index"] == pytest.approx(100.0)
+    assert points[d(5).isoformat()]["benchmark_index"] is None
+    assert points[d(4).isoformat()]["benchmark_index"] == pytest.approx(100.0)
+    assert points[d(4).isoformat()]["benchmark_index_base_date"] == d(4).isoformat()
+    assert points[d(1).isoformat()]["benchmark_index"] == pytest.approx(103.0)
+
+
+@pytest.mark.asyncio
+async def test_pinned_market_history_excludes_scans_finished_after_superseding_release(
+    db_session, scaffold, client
+):
+    symbols = [f"P{index}" for index in range(5)]
+    first = _release(db_session, scaffold, {THEME: symbols}, _before_open(d(5)))
+    # Second release supersedes first one hour after d(2)'s close.
+    second_at = _after_close(d(2))
+    _release(db_session, scaffold, {THEME: symbols}, second_at)
+    for symbol in symbols:
+        _price(db_session, symbol, {d(back): 100.0 for back in range(6)})
+    # Scan for d(2) finishes AFTER the superseding release.
+    _scan(
+        db_session,
+        rows=[(symbol, _row(rs=90.0, stage=2, passes=True)) for symbol in symbols],
+        completed_at=second_at + timedelta(minutes=30),
+    )
+    _compute()
+
+    # Live read sees the scan; pinned read to `first` must exclude it.
+    assert _rows(db_session)[d(2)].scan_id is not None
+    async with client:
+        pinned = await client.get(
+            _url(), params={"market": "US", "generation_id": str(first), "as_of": NOW.isoformat()}
+        )
+
+    points = {point["session_date"]: point for point in pinned.json()["series"]}
+    d2_point = points[d(2).isoformat()]
+    assert d2_point["scan_id"] is None
+    assert d2_point["breadth"]["median_rs"]["reason"] == "no_scan_for_session"
+    assert d2_point["breadth"]["median_rs"]["value"] is None
 
 
 def test_migration_matches_the_model_and_downgrades():
