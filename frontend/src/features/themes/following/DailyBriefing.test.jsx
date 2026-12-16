@@ -218,6 +218,33 @@ describe('DailyBriefing', () => {
     expect(screen.queryByText('Could not load the HK daily briefing.')).toBeNull();
   });
 
+  it('scopes the empty message to loaded markets when another market fails, and handles follows with no market', async () => {
+    follow(MEMORY, 'US');
+    follow(TENCENT, 'HK');
+    economicApi.getEconomicThemeBriefing.mockImplementation(async ({ market }) => {
+      if (market === 'US') return briefing('US', []);
+      throw Object.assign(new Error('boom'), { response: { status: 503 } });
+    });
+    renderInbox();
+    await openBriefing();
+
+    expect(await screen.findByText('Could not load the HK daily briefing.')).toBeInTheDocument();
+    expect(screen.getByText('No changes in US in the last 7 sessions.')).toBeInTheDocument();
+  });
+
+  it('asks to select a market instead of spinning forever when follows have no resolved market', async () => {
+    follow(MEMORY, null);
+    renderWithProviders(
+      <MemoryRouter>
+        <FollowingInbox catalog={{ ...catalog, market: null }} />
+      </MemoryRouter>,
+    );
+    await openBriefing();
+
+    expect(screen.getByText('Select a market to load the daily briefing for these follows.')).toBeInTheDocument();
+    expect(economicApi.getEconomicThemeBriefing).not.toHaveBeenCalled();
+  });
+
   it('warns about stale market data, then retries a failed read', async () => {
     follow(MEMORY);
     let fail = true;

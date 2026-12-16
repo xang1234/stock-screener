@@ -85,6 +85,9 @@ export default function DailyBriefing({ catalog, follows }) {
   });
 
   if (!follows.length) return <Typography>Follow a theme to see its daily briefing here.</Typography>;
+  if (!markets.length) {
+    return <Typography>Select a market to load the daily briefing for these follows.</Typography>;
+  }
   if (reads.every((read) => read.isPending)) {
     return <Typography variant="body2" color="text.secondary" role="status">Loading briefing…</Typography>;
   }
@@ -104,12 +107,14 @@ export default function DailyBriefing({ catalog, follows }) {
   }
   const sessions = followedSessions(briefings, follows, catalog?.market);
   const days = briefings.find(Boolean)?.days;
+  const loadedMarkets = briefings.map((row) => row.market).filter(Boolean);
+  const hasPending = reads.some((read) => read.isPending);
   return (
     <>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
         Cited changes per market session. Shown in this app only; nothing is sent to you elsewhere.
       </Typography>
-      {reads.some((read) => read.isPending) && (
+      {hasPending && (
         <Typography variant="caption" color="text.secondary" role="status" display="block" sx={{ mb: 1 }}>
           Loading remaining markets…
         </Typography>
@@ -130,8 +135,12 @@ export default function DailyBriefing({ catalog, follows }) {
       {[...new Set(briefings.flatMap(degradedNotes))].map((note) => (
         <Alert key={note} severity="warning" sx={{ mb: 1 }}>{note}</Alert>
       ))}
-      {sessions.length === 0 && briefings.length > 0 ? (
-        <Typography>{`No changes for the themes you follow${days ? ` in the last ${days} sessions` : ''}.`}</Typography>
+      {sessions.length === 0 && briefings.length > 0 && !hasPending ? (
+        <Typography>
+          {failed.length
+            ? `No changes in ${loadedMarkets.join(', ')}${days ? ` in the last ${days} sessions` : ''}.`
+            : `No changes for the themes you follow${days ? ` in the last ${days} sessions` : ''}.`}
+        </Typography>
       ) : sessions.map((session) => {
         const heading = `${formatSessionDate(session.sessionDate)} · ${session.market}`;
         const id = `briefing-${session.market}-${session.sessionDate}`;
