@@ -21,9 +21,9 @@ RUN pip install --no-cache-dir --require-hashes -r requirements-runtime.lock && 
     if [ "$INSTALL_THEME_ML" = "true" ]; then pip install --no-cache-dir -r requirements-theme-ml.txt; fi && \
     if [ "$INSTALL_EXPOSURE_DOCUMENTS" = "true" ]; then pip install --no-cache-dir --require-hashes -r requirements-exposure-documents.lock; fi
 
-COPY backend/ /build/backend
-
-FROM python:3.11-slim AS runtime-base
+# Everything except the backend source. Images copy backend/ last, so a source
+# edit rebuilds only that layer, never the social-xui pip or Chromium installs.
+FROM python:3.11-slim AS runtime-deps
 
 WORKDIR /app
 
@@ -44,13 +44,9 @@ ENV MARKET_CALENDAR_DATA_ROOT=/opt/stockscanner/market-calendars
 ENV MALLOC_ARENA_MAX=2
 
 COPY --from=builder /opt/venv /opt/venv
-COPY --chown=stockscanner:stockscanner backend/data/market_calendars/ /opt/stockscanner/market-calendars/
-COPY --chown=stockscanner:stockscanner backend/ .
 
 RUN mkdir -p /app/data/.cache && \
     chown -R stockscanner:stockscanner /app/data
-
-USER stockscanner
 
 EXPOSE 8000
 
@@ -60,6 +56,11 @@ EXPOSE 8000
 ENV WEB_CONCURRENCY=2
 
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+FROM runtime-deps AS runtime-base
+COPY --chown=stockscanner:stockscanner backend/data/market_calendars/ /opt/stockscanner/market-calendars/
+COPY --chown=stockscanner:stockscanner backend/ .
+USER stockscanner
 
 FROM builder AS social-xui-builder
 USER root
@@ -77,8 +78,7 @@ RUN --mount=type=ssh,required=true \
     pip install --no-cache-dir \
     "xui-reader[cli] @ git+ssh://git@github.com/xang1234/xui.git@${XUI_READER_REF}"
 
-FROM runtime-base AS social-xui
-USER root
+FROM runtime-deps AS social-xui
 COPY --from=social-xui-builder /opt/venv /opt/venv
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/stockscanner/playwright
 # Playwright's bundled node driver links libatomic, which python:3.11-slim lacks.
@@ -87,6 +87,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 xvfb
     && python -m playwright install --with-deps chromium \
     && chmod -R a+rX /opt/stockscanner/playwright \
     && rm -rf /var/lib/apt/lists/*
+COPY --chown=stockscanner:stockscanner backend/data/market_calendars/ /opt/stockscanner/market-calendars/
+COPY --chown=stockscanner:stockscanner backend/ .
 USER stockscanner
 
 FROM runtime-base AS public
