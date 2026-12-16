@@ -590,6 +590,38 @@ async def test_market_history_without_rows_reports_why(client, merged):
     assert body["reason"] == "basket_history_unavailable"
 
 
+def test_old_in_force_release_does_not_expand_lookback_price_window(
+    db_session, scaffold, monkeypatch
+):
+    from app.services import theme_baskets
+
+    _release(db_session, scaffold, {THEME: ["A", "B"]}, _before_open(d(350)))
+    _price(db_session, "A", {d(350): 100.0, d(300): 110.0, d(5): 120.0, d(1): 126.0, d(0): 132.0})
+    _price(db_session, "B", {d(350): 100.0, d(300): 90.0, d(5): 80.0, d(1): 80.0, d(0): 80.0})
+
+    # Establish a frontier at d(1) so the next run is an incremental catch-up.
+    assert _compute(now=_after_close(d(1)))["US"]["status"] == "computed"
+
+    seen_windows = []
+    real_prices = theme_baskets._prices
+
+    def spy_prices(db, symbols, sessions):
+        seen_windows.append(list(sessions))
+        return real_prices(db, symbols, sessions)
+
+    monkeypatch.setattr(theme_baskets, "_prices", spy_prices)
+    report = _compute(now=NOW)
+    row = _rows(db_session)[FRIDAY]
+
+    assert report["US"]["status"] == "computed"
+    assert len(seen_windows) == 1
+    assert seen_windows[0][0] > d(300)
+    assert len(seen_windows[0]) <= 265
+    assert row.entry_date == d(350)
+    # A drifted to 0.6 weight from its d(350) entry, so +10% adds 6.0%.
+    assert row.returns["5"]["basket_return"] == pytest.approx(6.0)
+
+
 def test_migration_matches_the_model_and_downgrades():
     def load():
         spec = importlib.util.spec_from_file_location(MIGRATION.stem, MIGRATION)

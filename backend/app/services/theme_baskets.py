@@ -35,7 +35,9 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.domain.common.benchmarks import get_primary_benchmark_symbol
+from app.domain.relative_strength.price_validity import is_valid_adjusted_price
 from app.models.scan_result import Scan
+from app.models.stock import StockPrice
 from app.models.theme_basket import EconomicThemeBasketSession as Row
 from app.models.theme_history import EconomicThemeHistoryGeneration as Generation
 from app.models.theme_history import EconomicThemeHistoryObservation as Observation
@@ -97,9 +99,10 @@ class _Basket:
     """One theme's holding from a publication's entry session until the next."""
 
     generation_id: UUID
-    entry: int
+    entry_date: date
     symbols: tuple[str | None, ...]  # one per member security in the market
     held: tuple[str, ...]  # priced at entry, bought in equal amounts
+    entry_closes: tuple[float, ...]  # adj_close on entry_date, parallel to held
     reason: str | None
 
 
@@ -167,12 +170,7 @@ def compute_market(db: Session, market: str, *, now: datetime | None = None, cal
             position += 1
         if position >= 0:
             in_force[index] = (relevant[position], entries[position])
-    lo = max(
-        0,
-        min(
-            [need, start - _CHANGE - _WINDOW + 1, *(entry for _, entry in in_force.values())]
-        ),
-    )
+    lo = max(0, min(need, start - _CHANGE - _WINDOW + 1))
     window = days[lo : end + 1]
     start, end, need = start - lo, end - lo, need - lo
 
@@ -199,6 +197,31 @@ def compute_market(db: Session, market: str, *, now: datetime | None = None, cal
         return {**report, "status": "deferred", "reason": "partial_bars_active"}
     closes = {symbol: [prices[symbol].get(day) for day in window] for symbol in listed | {benchmark}}
 
+    # Releases that entered before the lookback window only need their entry-day closes.
+    early_dates = {
+        days[entry]
+        for release, entry in in_force.values()
+        if release.kind == "captured" and entry < lo
+    }
+    if early_dates:
+        early_symbols = {
+            symbol
+            for release, entry in in_force.values()
+            if release.kind == "captured" and entry < lo
+            for symbols in members.get(release.generation_id, {}).values()
+            for symbol in symbols
+            if symbol
+        }
+        if early_symbols:
+            for symbol, day, adj_close in db.connection().execute(
+                select(StockPrice.symbol, StockPrice.date, StockPrice.adj_close).where(
+                    StockPrice.symbol.in_(early_symbols),
+                    StockPrice.date.in_(early_dates),
+                )
+            ):
+                if is_valid_adjusted_price(adj_close):
+                    prices[symbol][day] = float(adj_close)
+
     timelines: dict[UUID, list[_Basket | None]] = defaultdict(lambda: [None] * len(window))
     built: dict[tuple[UUID, UUID], _Basket] = {}
     for index in range(need, end + 1):
@@ -206,7 +229,7 @@ def compute_market(db: Session, market: str, *, now: datetime | None = None, cal
         for theme_id, symbols in members.get(release.generation_id if release else None, {}).items():
             key = (release.generation_id, theme_id)
             if key not in built:
-                built[key] = _basket(release.generation_id, entry - lo, symbols, closes)
+                built[key] = _basket(release.generation_id, days[entry], symbols, prices)
             timelines[theme_id][index] = built[key]
 
     flags = cache(lambda symbol, index: _flags(closes[symbol], index))
@@ -226,7 +249,7 @@ def compute_market(db: Session, market: str, *, now: datetime | None = None, cal
             held = None if basket.reason else growths(basket, index)
             exits = (
                 growths(previous, index)
-                if basket.entry == index and previous is not None and not previous.reason
+                if basket.entry_date == window[index] and previous is not None and not previous.reason
                 else None
             )
             scan = scans.get(window[index])
@@ -237,7 +260,7 @@ def compute_market(db: Session, market: str, *, now: datetime | None = None, cal
                     "calc_version": CALC_VERSION,
                     "session_date": window[index],
                     "generation_id": basket.generation_id,
-                    "entry_date": window[basket.entry],
+                    "entry_date": basket.entry_date,
                     "benchmark_symbol": benchmark,
                     "benchmark_close": closes[benchmark][index],
                     "eligible_count": len(basket.symbols),
@@ -402,11 +425,16 @@ def _entry(calendar, market: str, days: list[date], published_at: datetime, open
     return index
 
 
-def _basket(generation_id: UUID, entry: int, symbols: tuple, closes: dict) -> _Basket:
-    held = tuple(dict.fromkeys(s for s in symbols if s and closes[s][entry] is not None))
+def _basket(generation_id: UUID, entry_date: date, symbols: tuple, prices: dict) -> _Basket:
+    held = tuple(dict.fromkeys(s for s in symbols if s and entry_date in prices[s]))
     covered = held and 5 * len(held) >= 4 * len(symbols)
     return _Basket(
-        generation_id, entry, symbols, held, None if covered else "insufficient_price_coverage"
+        generation_id,
+        entry_date,
+        symbols,
+        held,
+        tuple(prices[s][entry_date] for s in held),
+        None if covered else "insufficient_price_coverage",
     )
 
 
@@ -416,7 +444,7 @@ def _growths(basket: _Basket, closes: dict, index: int) -> list[float] | None:
     values = [closes[symbol][index] for symbol in basket.held]
     if None in values:
         return None
-    return [value / closes[symbol][basket.entry] for symbol, value in zip(basket.held, values)]
+    return [value / entry_close for entry_close, value in zip(basket.entry_closes, values)]
 
 
 def _chain(timeline: list, growths, first: int, s: int, t: int):
