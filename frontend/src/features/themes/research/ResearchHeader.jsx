@@ -7,9 +7,11 @@ import {
   signalScorecard,
 } from '../catalog/economicCatalogModel';
 import { ThemeBadges } from '../catalog/ThemeRow';
+import FollowButton from '../following/FollowButton';
 import { humanize } from './researchModel';
 
-export default function ResearchHeader({ detail }) {
+// `follow` ({ market }) offers following; null where it is not offered.
+export default function ResearchHeader({ detail, follow = null }) {
   const { theme } = detail;
   const publishedAt = formatPublishedAt(detail.published_at);
   const { ranked } = signalScorecard(rankingsOf(theme, detail.ranking_cohorts));
@@ -23,6 +25,18 @@ export default function ResearchHeader({ detail }) {
       <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
         <Typography variant="h4" component="h1">{theme.display_name || 'Unnamed theme'}</Typography>
         <ThemeBadges lifecycle={theme.lifecycle} isNew={isNewTheme(theme, detail.published_at)} />
+        {follow && (
+          <FollowButton
+            themeId={follow.themeId ?? detail.economic_theme_id}
+            name={follow.name ?? theme.display_name}
+            market={follow.market}
+            generationId={detail.generation_id}
+            publishedAt={detail.published_at}
+            lastSeenThemeId={follow.lastSeenThemeId}
+            mergedFrom={follow.mergedFrom}
+            surface="detail"
+          />
+        )}
       </Stack>
       {theme.aliases?.length > 0 && (
         <Typography color="text.secondary">Also known as {theme.aliases.join(', ')}</Typography>

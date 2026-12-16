@@ -28,6 +28,8 @@ import {
   rankMove,
   serializeCatalogQuery,
 } from './economicCatalogModel';
+import { useMarket } from '../../../contexts/MarketContext';
+import FollowingInbox from '../following/FollowingInbox';
 import EarlyMentions from './EarlyMentions';
 import EconomicThemesFilters from './EconomicThemesFilters';
 import EconomicThemesTable from './EconomicThemesTable';
@@ -115,6 +117,8 @@ export default function EconomicThemesOverview({
 }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const [expandedLens, setExpandedLens] = useState(null);
+  const { selectedMarket } = useMarket();
+  const follow = { market: selectedMarket, generationId: catalog.generation_id, publishedAt: catalog.published_at };
   const view = useMemo(
     () => buildCatalogView(catalog, parseCatalogQuery(searchParams)),
     [catalog, searchParams],
@@ -215,6 +219,7 @@ export default function EconomicThemesOverview({
                 onOpen={onOpenTheme}
                 showPrice={view.hasPrices}
                 showMoves={showMoves}
+                follow={follow}
               />
             ))}
           </Box>
@@ -255,7 +260,10 @@ export default function EconomicThemesOverview({
   return (
     <>
       <Box sx={{ mb: 2 }}>
-        <Typography variant="h4" component="h1">Economic Themes</Typography>
+        <Stack direction="row" spacing={2} justifyContent="space-between" alignItems="flex-start" flexWrap="wrap" useFlexGap>
+          <Typography variant="h4" component="h1">Economic Themes</Typography>
+          <FollowingInbox catalog={catalog} />
+        </Stack>
         <Typography color="text.secondary">
           What markets are talking about, what the evidence supports, and whether prices agree.
         </Typography>
