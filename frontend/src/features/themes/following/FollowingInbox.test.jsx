@@ -212,6 +212,73 @@ describe('FollowingInbox', () => {
     expect(await screen.findByText(/This browser is not saving follows/)).toBeInTheDocument();
   });
 
+  it('follows next_cursor across capped history pages until the current publication is reached', async () => {
+    follow(MEMORY, 'AI Memory');
+    const asOf = '2026-12-16T10:00:00+00:00';
+    economicApi.getEconomicThemeHistory.mockImplementation(async (_themeId, params) => {
+      if (!params?.cursor) {
+        return {
+          canonical_economic_theme_id: MEMORY,
+          as_of: asOf,
+          days: params?.days,
+          generations: [generation(GEN_1, AT_1, [observation(MEMORY, 12)], 38)],
+          gaps: [{ start: AT_1, end: AT_2, reason: 'generation_not_captured' }],
+          has_more: true,
+          next_cursor: 'page-2',
+        };
+      }
+      return {
+        canonical_economic_theme_id: MEMORY,
+        as_of: asOf,
+        days: params?.days,
+        generations: [generation(GEN_2, AT_2, [observation(MEMORY, 8)], 40)],
+        gaps: [],
+        has_more: false,
+        next_cursor: null,
+      };
+    });
+    renderInbox();
+    const list = await openInbox();
+
+    expect(await within(list).findByText('Confirmed rank #12 of 38 → #8 of 40')).toBeInTheDocument();
+    expect(within(list).getByText(/Some publications since you last looked are missing from history/)).toBeInTheDocument();
+    expect(economicApi.getEconomicThemeHistory).toHaveBeenCalledTimes(2);
+    expect(economicApi.getEconomicThemeHistory.mock.calls[1][1]).toEqual(
+      expect.objectContaining({ asOf, cursor: 'page-2' }),
+    );
+  });
+
+  it('refetches when reopening after an incomplete history read, then caches once complete', async () => {
+    follow(MEMORY, 'AI Memory');
+    let captured = false;
+    economicApi.getEconomicThemeHistory.mockImplementation(async () => ({
+      ...memoryHistory,
+      generations: captured
+        ? memoryHistory.generations
+        : [generation(GEN_1, AT_1, [observation(MEMORY, 12)], 38)],
+    }));
+    renderInbox();
+    await openInbox();
+
+    expect(await screen.findByText('History has not recorded the current publication yet.')).toBeInTheDocument();
+    expect(economicApi.getEconomicThemeHistory).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Following' })).toBeNull());
+
+    captured = true;
+    await openInbox();
+    expect(await screen.findByText('Confirmed rank #12 of 38 → #8 of 40')).toBeInTheDocument();
+    expect(economicApi.getEconomicThemeHistory).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Following' })).toBeNull());
+
+    await openInbox();
+    expect(await screen.findByText('Confirmed rank #12 of 38 → #8 of 40')).toBeInTheDocument();
+    expect(economicApi.getEconomicThemeHistory).toHaveBeenCalledTimes(2);
+  });
+
   it('opens from the keyboard and closes with Escape', async () => {
     const user = userEvent.setup();
     follow(MEMORY, 'AI Memory');

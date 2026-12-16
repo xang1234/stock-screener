@@ -23,13 +23,50 @@ import {
 // Note: one history read per updated follow on the open page; a batch
 // history endpoint would replace them when follows grow past a page or two.
 const PAGE = 20;
+const MAX_HISTORY_PAGES = 10;
 
-function FollowChanges({ follow, catalog }) {
+const hasGeneration = (data, generationId) => (
+  Boolean(data?.generations?.some((row) => row.generation_id === generationId))
+);
+
+async function fetchHistoryThroughGeneration(themeId, days, currentGenerationId) {
+  let cursor;
+  let asOf;
+  let pageDays = days;
+  let merged = null;
+  for (let page = 0; page < MAX_HISTORY_PAGES; page += 1) {
+    const params = cursor ? { days: pageDays, asOf, cursor } : { days };
+    const response = await getEconomicThemeHistory(themeId, params);
+    const generations = response?.generations ?? [];
+    const gaps = response?.gaps ?? [];
+    merged = merged
+      ? {
+        ...response,
+        generations: [...merged.generations, ...generations],
+        gaps: [...merged.gaps, ...gaps],
+      }
+      : { ...response, generations, gaps };
+    if (
+      generations.some((row) => row.generation_id === currentGenerationId)
+      || !response?.next_cursor
+      || response.next_cursor === cursor
+    ) {
+      return merged;
+    }
+    cursor = response.next_cursor;
+    asOf = asOf ?? response.as_of;
+    pageDays = pageDays ?? response.days;
+  }
+  return merged;
+}
+
+function FollowChanges({ follow, catalog, open }) {
   const days = historyDays(follow.lastSeenPublishedAt);
   const history = useQuery({
     queryKey: ['economicThemeFollowHistory', follow.themeId, catalog.generation_id, days ?? null],
-    queryFn: () => getEconomicThemeHistory(follow.themeId, { days }),
-    staleTime: Infinity,
+    queryFn: () => fetchHistoryThroughGeneration(follow.themeId, days, catalog.generation_id),
+    enabled: open,
+    staleTime: (query) => (hasGeneration(query.state.data, catalog.generation_id) ? Infinity : 0),
     retry: false,
   });
   const canonical = history.data?.canonical_economic_theme_id;
@@ -69,7 +106,7 @@ function FollowChanges({ follow, catalog }) {
   );
 }
 
-function FollowItem({ entry, catalog }) {
+function FollowItem({ entry, catalog, open }) {
   const { follow, name, retired, unread } = entry;
   let status = unread ? 'Updated' : 'Up to date';
   if (retired) status = 'Retired';
@@ -105,7 +142,7 @@ function FollowItem({ entry, catalog }) {
         {`${retired ? 'No longer in the current publication. ' : ''}Last seen ${
           formatPublishedAt(follow.lastSeenPublishedAt) ?? 'never'}`}
       </Typography>
-      {unread && <FollowChanges follow={follow} catalog={catalog} />}
+      {unread && <FollowChanges follow={follow} catalog={catalog} open={open} />}
       <Stack direction="row" spacing={1} sx={{ mt: 0.5 }}>
         {unread && (
           <Button size="small" aria-label={`Mark read, ${name}`} onClick={() => markFollowsRead([entry], catalog)}>
@@ -167,7 +204,9 @@ export default function FollowingInbox({ catalog }) {
               </Button>
             </Stack>
             <Box component="ul" aria-label="Followed themes" sx={{ listStyle: 'none', m: 0, p: 0 }}>
-              {entries.slice(0, shown).map((entry) => <FollowItem key={entry.key} entry={entry} catalog={catalog} />)}
+              {entries.slice(0, shown).map((entry) => (
+                <FollowItem key={entry.key} entry={entry} catalog={catalog} open={open} />
+              ))}
             </Box>
             {entries.length > shown && (
               <Button onClick={() => setShown(shown + PAGE)}>
