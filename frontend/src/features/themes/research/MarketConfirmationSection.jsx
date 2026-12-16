@@ -5,6 +5,7 @@ import {
   Box,
   Button,
   Chip,
+  Divider,
   Paper,
   Stack,
   Typography,
@@ -12,6 +13,7 @@ import {
 import { getEconomicThemeMarketConfirmation } from '../../../api/economicThemes';
 import { TableSkeleton } from '../../../components/common/LoadingSkeletons';
 import { MarketSelect } from './CompanyActionBar';
+import MarketHistorySection from './MarketHistorySection';
 import {
   BREADTH_METRICS,
   basketCaveat,
@@ -216,6 +218,12 @@ export default function MarketConfirmationSection({ themeId, generationId, marke
           </Stack>
         </Stack>
         {body}
+        {market && (
+          <>
+            <Divider />
+            <MarketHistorySection themeId={themeId} generationId={generationId} market={market} />
+          </>
+        )}
       </Stack>
     </Paper>
   );

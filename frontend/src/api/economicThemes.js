@@ -4,6 +4,8 @@ const generationParams = (generationId) => (
   generationId ? { generation_id: generationId } : {}
 );
 
+const definedParams = (params) => Object.fromEntries(Object.entries(params).filter(([, value]) => value != null));
+
 // Research views (research=true). The list carries rankings, cohorts and counts,
 // plus a price summary for `market` (the primary market when omitted); the
 // detail adds exposures, signals, developments and relationships, and resolves
@@ -16,10 +18,22 @@ export const getEconomicThemeResearch = async ({ generationId, market } = {}) =>
 };
 
 export const getEconomicThemeHistory = async (economicThemeId, { days, asOf, cursor, limit } = {}) => {
-  const params = { days, as_of: asOf, cursor, limit };
   const response = await apiClient.get(
     `/v1/economic-themes/${encodeURIComponent(economicThemeId)}/history`,
-    { params: Object.fromEntries(Object.entries(params).filter(([, value]) => value != null)) },
+    { params: definedParams({ days, as_of: asOf, cursor, limit }) },
+  );
+  return response.data;
+};
+
+// The chained point-in-time basket for one market: the last `days` sessions
+// completed by `asOf`, capped before the release after a pinned generation.
+export const getEconomicThemeMarketHistory = async (
+  economicThemeId,
+  { market, days, generationId, asOf } = {},
+) => {
+  const response = await apiClient.get(
+    `/v1/economic-themes/${encodeURIComponent(economicThemeId)}/market-history`,
+    { params: definedParams({ market, days, as_of: asOf, generation_id: generationId }) },
   );
   return response.data;
 };

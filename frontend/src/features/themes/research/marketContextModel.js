@@ -13,6 +13,7 @@ const REASONS = {
   no_priced_members: 'No priced members',
   benchmark_data_unavailable: 'Benchmark data unavailable',
   zero_total_contribution: 'Every member returned 0.0%',
+  no_scan_for_session: 'No scan dated to this session',
 };
 
 export const reasonText = (code) => REASONS[code] ?? humanize(code) ?? 'Unavailable';
