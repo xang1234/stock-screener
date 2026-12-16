@@ -66,6 +66,8 @@ def main(argv=None) -> int:
     parser.add_argument("--since-days", type=int, default=14, help="observed within this many days (default 14)")
     parser.add_argument("--apply", action="store_true", help="write the requeue instead of only counting")
     args = parser.parse_args(argv)
+    if args.since_days <= 0:
+        parser.error("--since-days must be positive")
     if args.apply and not args.error_code:
         parser.error("--apply needs --error-code")
     from app.database import SessionLocal

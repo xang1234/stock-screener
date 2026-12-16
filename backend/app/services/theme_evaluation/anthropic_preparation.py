@@ -70,7 +70,7 @@ class AnthropicJSON:
     def complete_json(
         self, messages: list[dict], *, max_tokens: int, read_timeout=20.0
     ) -> dict:
-        # ponytail: no byte cap like the Kimi stream; max_tokens bounds the reply.
+        # Unlike the Kimi byte stream, the SDK has no raw byte cap; max_tokens bounds the reply.
         system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
         turns = [
             {
