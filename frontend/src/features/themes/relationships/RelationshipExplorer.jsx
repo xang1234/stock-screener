@@ -7,7 +7,7 @@ import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import { getEconomicThemeResearchDetail } from '../../../api/economicThemes';
 import { humanize, themePath } from '../research/researchModel';
 
-// ponytail: mirrors EconomicThemeDetailPage's detailQuery so a hop and the page it
+// Mirrors EconomicThemeDetailPage's detailQuery so a hop and the page it
 // links to share one cached read; the page should import this once it can change.
 const detailQuery = (themeId, generationId) => ({
   queryKey: ['economicThemeResearchDetail', themeId, generationId ?? null],
@@ -150,20 +150,20 @@ function RelationshipNode({ row, parent, path, links }) {
               {shared && <Typography variant="body2" color="text.secondary" sx={{ mb: 0.5 }}>{shared}</Typography>}
               <RelationshipList
                 theme={childTheme}
-                path={new Set([...path, edge.targetId])}
+                path={new Set([...path, edge.targetId, childTheme.economic_theme_id].filter(Boolean))}
                 label={`Themes related to ${edge.name}`}
                 links={links}
               />
             </>
-          ) : child.isError && !child.isFetching ? (
+          ) : child.isFetching || child.isPending ? (
+            <Typography role="status" variant="body2" color="text.secondary">Loading related themes…</Typography>
+          ) : (
             <Alert
               severity="error"
               action={<Button color="inherit" size="small" onClick={() => child.refetch()}>Retry</Button>}
             >
               Could not load related themes.
             </Alert>
-          ) : (
-            <Typography role="status" variant="body2" color="text.secondary">Loading related themes…</Typography>
           )}
         </Box>
       )}
