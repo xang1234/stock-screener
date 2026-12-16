@@ -50,6 +50,24 @@ def _retry_after_seconds(value: str | None) -> float | None:
     return min(delay, _MAX_RETRY_AFTER_SECONDS)
 
 
+def http_failure(status: int, retry_after: str | None) -> PreparationFailure:
+    """Diagnose a provider's non-2xx response without its body."""
+    code = (
+        "model_rate_limited"
+        if status == 429
+        else "model_auth_failed"
+        if status in {401, 403}
+        else "model_server_error"
+        if 500 <= status <= 599
+        else "model_http_error"
+    )
+    return PreparationFailure(
+        code,
+        http_status=status,
+        retry_after_seconds=_retry_after_seconds(retry_after) if status == 429 else None,
+    )
+
+
 def _session_id(value: str | None) -> str:
     if value is None:
         return str(uuid4())
@@ -129,23 +147,8 @@ class OpenCodeGoKimi:
             ):
                 provider_request_id = _header_request_id(response.headers)
                 if not 200 <= response.status_code < 300:
-                    status = response.status_code
-                    retry_after = (
-                        _retry_after_seconds(response.headers.get("retry-after"))
-                        if status == 429
-                        else None
-                    )
-                    code = (
-                        "model_rate_limited"
-                        if status == 429
-                        else "model_auth_failed"
-                        if status in {401, 403}
-                        else "model_server_error"
-                        if 500 <= status <= 599
-                        else "model_http_error"
-                    )
-                    raise PreparationFailure(
-                        code, http_status=status, retry_after_seconds=retry_after
+                    raise http_failure(
+                        response.status_code, response.headers.get("retry-after")
                     )
                 content_length = response.headers.get("content-length")
                 if content_length is not None:
