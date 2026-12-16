@@ -39,7 +39,6 @@ from app.models.scan_result import ScanResult
 from app.models.theme_basket import EconomicThemeBasketSession as Basket
 from app.models.theme_history import EconomicThemeHistoryGeneration as Generation
 from app.models.theme_history import EconomicThemeHistoryObservation as Observation
-from app.models.theme_intelligence import ThemeDevelopmentObservation as Development
 from app.services.economic_theme_read_service import (
     EconomicThemeReader,
     EconomicThemeReadError,
@@ -118,7 +117,8 @@ def read_briefing(
             )
             .order_by(Basket.session_date, Basket.economic_theme_id)
         )
-        if abs((row.breadth_change or {}).get("value") or 0) >= BREADTH_CHANGE_POINTS
+        if row.generation_id in by_id
+        and abs((row.breadth_change or {}).get("value") or 0) >= BREADTH_CHANGE_POINTS
     ]
     wanted = {headers[index].generation_id for index, _ in published}
     wanted |= {headers[index - 1].generation_id for index, _ in published if index}
@@ -209,31 +209,17 @@ def read_briefing(
                 if ref not in seen[theme]
             ]
     frozen = _frozen_developments(db, {generation_id for _, generation_id, _, _ in fresh})
-    missing_refs = {ref for _, generation_id, _, ref in fresh if (generation_id, ref) not in frozen}
-    developments = (
-        {
-            row.id: row
-            for row in db.scalars(
-                select(Development).where(Development.id.in_(missing_refs))
-            )
-        }
-        if missing_refs
-        else {}
-    )
     for theme_id, generation_id, day, ref in fresh:
         pinned = frozen.get((generation_id, ref))
-        if pinned is not None:
-            evidence = _evidence_from_payload(pinned)
-        else:
-            row = developments.get(ref)
-            if row is None:
-                degraded.append("development_unavailable")
-                continue
-            evidence = _evidence(row)
+        if pinned is None:
+            degraded.append("development_unavailable")
+            continue
+        evidence = _evidence_from_payload(pinned)
         if evidence is not None:
             kind, detail = evidence
             add(theme_id, generation_id, day, kind, ref, detail)
 
+    valid_scan_ids = {scan.scan_id for scan in scans.values()}
     for row in baskets:
         change = row.breadth_change
         add(
@@ -243,7 +229,7 @@ def read_briefing(
             "breadth_change",
             change["metric"],
             {field: change.get(field) for field in _BREADTH_FIELDS},
-            row.scan_id,
+            row.scan_id if row.scan_id in valid_scan_ids else None,
         )
 
     symbols = sorted(
@@ -422,21 +408,6 @@ def _evidence_from_payload(payload: dict) -> tuple[str, dict] | None:
         "citations": citations,
         "citation_reason": None if citations else "citation_unavailable",
     }
-
-
-def _evidence(row: Development) -> tuple[str, dict] | None:
-    """(item type, detail), or None for a development that reports nothing new."""
-
-    return _evidence_from_payload(
-        {
-            "observation_id": row.id,
-            "analysis_channel": row.analysis_channel,
-            "development_support": row.development_support,
-            "classification": row.classification,
-            "facts": row.facts or {},
-            "citations": row.citations or [],
-        }
-    )
 
 
 def _stages_and_passes(db: Session, scan, symbols: list[str]) -> dict[str, tuple]:

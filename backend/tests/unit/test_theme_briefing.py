@@ -66,6 +66,20 @@ def _development(
     return row.id
 
 
+def _frozen_dev(db, dev_id):
+    row = db.get(ThemeDevelopmentObservation, dev_id)
+    if row is None:
+        return {"observation_id": dev_id, "development_support": "present"}
+    return {
+        "observation_id": row.id,
+        "analysis_channel": row.analysis_channel,
+        "development_support": row.development_support,
+        "classification": row.classification,
+        "facts": dict(row.facts or {}),
+        "citations": list(row.citations or []),
+    }
+
+
 def _release(db, scaffold, published_at, themes, *, redirects=()):
     """Publish and capture ``{theme_id: (name, members, development_ids)}``."""
 
@@ -77,7 +91,7 @@ def _release(db, scaffold, published_at, themes, *, redirects=()):
                 theme_id,
                 name,
                 members,
-                developments=[{"observation_id": dev, "development_support": "present"} for dev in devs],
+                developments=[_frozen_dev(db, dev) for dev in devs],
             )
             for theme_id, (name, members, devs) in themes.items()
         ],
@@ -483,6 +497,24 @@ def test_frozen_bundle_classification_wins_over_later_mutable_development_change
     view = _brief(db_session, days=3)
 
     assert _items(view, "material_fact") == []
+
+
+def test_missing_frozen_development_omits_item_and_flags_unavailable(db_session, scaffold):
+    dev_id = _development(db_session, "live-only-dev")
+    _release(db_session, scaffold, _before_open(d(5)), {X: ("Memory", [], [])})
+    # Publish a bundle with only an observation_id stub (no frozen classification/facts).
+    gen2 = _publish(
+        db_session,
+        scaffold,
+        [_theme(X, "Memory", [], developments=[{"observation_id": dev_id, "development_support": "present"}])],
+        published_at=_after_close(d(1)),
+    )
+    assert capture_generation(SessionLocal, gen2, source="test")["status"] == "captured"
+
+    view = _brief(db_session, days=3)
+
+    assert _items(view, "material_fact") == []
+    assert "development_unavailable" in view["degraded_reasons"]
 
 
 def test_member_missing_from_a_compared_scan_emits_member_scan_unavailable(db_session, scaffold):
