@@ -45,6 +45,7 @@ from app.services.theme_market import (
 )
 from app.services.theme_market_confirmation import read_theme_market_confirmation
 from app.services.theme_research import read_theme_exposures, read_theme_research
+from app.services.theme_rotation import ThemeRotationNotFound, read_rotation
 from app.utils.datetime_utils import as_aware_utc
 
 router = APIRouter()
@@ -127,6 +128,7 @@ def lookup_economic_theme_exposures(
         raise _read_error(exc) from exc
 
 
+# Registered before "/{economic_theme_id}", which would otherwise claim "briefing" or "rotation".
 @router.get("/briefing")
 def get_economic_theme_briefing(
     db: Annotated[Session, Depends(get_db)],
@@ -143,6 +145,22 @@ def get_economic_theme_briefing(
         raise _read_error(exc) from exc
     # Already JSON values; re-encoding a large batch would double its cost.
     return JSONResponse(view)
+
+
+@router.get("/rotation")
+def get_economic_theme_rotation(
+    db: Annotated[Session, Depends(get_db)],
+    market: Annotated[str, Query()],
+    generation_id: Annotated[UUID | None, Query()] = None,
+    as_of: Annotated[datetime | None, Query()] = None,
+):
+    market = _market(market)
+    try:
+        return read_rotation(
+            db, market=market, as_of=_cutoff(as_of), generation_id=generation_id
+        )
+    except ThemeRotationNotFound as exc:
+        raise HTTPException(status_code=404, detail={"code": str(exc)}) from exc
 
 
 @router.get("/{economic_theme_id}")

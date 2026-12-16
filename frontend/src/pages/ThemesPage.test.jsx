@@ -6,12 +6,14 @@ import ThemesPage from './ThemesPage';
 import EconomicThemeDetailPage from '../features/themes/pages/EconomicThemeDetailPage';
 import { postThemeEvents } from '../api/telemetry';
 import { renderWithProviders } from '../test/renderWithProviders';
+import { rotationPayload, rotationTheme } from '../features/themes/rotation/rotationFixtures';
 
 const economicApi = vi.hoisted(() => ({
   getEconomicThemeResearch: vi.fn(),
   getEconomicThemeResearchDetail: vi.fn(),
   getEconomicTaxonomyReview: vi.fn(),
   getEconomicThemeHistory: vi.fn(),
+  getEconomicThemeRotation: vi.fn(),
 }));
 
 const runtimeState = {
@@ -238,6 +240,7 @@ describe('ThemesPage', () => {
     economicApi.getEconomicTaxonomyReview.mockResolvedValue(null);
     economicApi.getEconomicThemeHistory.mockReset();
     economicApi.getEconomicThemeHistory.mockResolvedValue({ generations: [], gaps: [] });
+    economicApi.getEconomicThemeRotation.mockReset();
   });
 
   it('resets grouped category filter when pipeline toggles', async () => {
@@ -508,6 +511,36 @@ describe('ThemesPage', () => {
     expect(await screen.findByRole('button', { name: 'AI Memory' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Copper Supply' })).toBeInTheDocument();
     expect(screen.getByTestId('location')).toHaveTextContent('?lens=all&sort=display_name');
+  });
+
+  it('opens rotation from the URL and keeps it beside the overview filters', async () => {
+    economicApi.getEconomicThemeResearch.mockResolvedValue({
+      ...researchList('generation-1', [
+        researchTheme({ id: 'memory', name: 'AI Memory' }),
+        researchTheme({ id: 'copper', name: 'Copper Supply' }),
+      ]),
+      market: 'HK',
+    });
+    economicApi.getEconomicThemeRotation.mockResolvedValue(rotationPayload([
+      rotationTheme('memory', { fund: 80, tech: 30 }),
+      rotationTheme('copper', { fund: 40, tech: 60 }),
+    ]));
+
+    renderPage('/themes?view=rotation&lifecycle=active');
+
+    const rotationTable = await screen.findByRole('table', { name: 'Theme rotation' });
+    expect(within(rotationTable).getAllByRole('row')).toHaveLength(3);
+    expect(screen.getByRole('button', { name: 'Rotation', pressed: true })).toBeInTheDocument();
+    expect(screen.queryByRole('tablist', { name: 'Ranking lens' })).not.toBeInTheDocument();
+    expect(economicApi.getEconomicThemeRotation).toHaveBeenCalledWith({ market: 'HK', generationId: 'generation-1' });
+
+    fireEvent.change(screen.getByLabelText('Search themes'), { target: { value: 'copper' } });
+    await waitFor(() => expect(within(screen.getByRole('table', { name: 'Theme rotation' })).getAllByRole('row')).toHaveLength(2));
+    expect(screen.getByTestId('location')).toHaveTextContent('?q=copper&lifecycle=active&view=rotation');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rankings' }));
+    expect(screen.getByTestId('location')).toHaveTextContent(/^\?q=copper&lifecycle=active$/);
+    expect(await screen.findByRole('tablist', { name: 'Ranking lens' })).toBeInTheDocument();
   });
 
   it('opens a legacy metric sort on its lens tab', async () => {

@@ -4,6 +4,8 @@ const generationParams = (generationId) => (
   generationId ? { generation_id: generationId } : {}
 );
 
+const definedParams = (params) => Object.fromEntries(Object.entries(params).filter(([, value]) => value != null));
+
 // Research views (research=true). The list carries rankings, cohorts and counts,
 // plus a price summary for `market` (the primary market when omitted); the
 // detail adds exposures, signals, developments and relationships, and resolves
@@ -16,10 +18,22 @@ export const getEconomicThemeResearch = async ({ generationId, market } = {}) =>
 };
 
 export const getEconomicThemeHistory = async (economicThemeId, { days, asOf, cursor, limit } = {}) => {
-  const params = { days, as_of: asOf, cursor, limit };
   const response = await apiClient.get(
     `/v1/economic-themes/${encodeURIComponent(economicThemeId)}/history`,
-    { params: Object.fromEntries(Object.entries(params).filter(([, value]) => value != null)) },
+    { params: definedParams({ days, as_of: asOf, cursor, limit }) },
+  );
+  return response.data;
+};
+
+// The chained point-in-time basket for one market: the last `days` sessions
+// completed by `asOf`, capped before the release after a pinned generation.
+export const getEconomicThemeMarketHistory = async (
+  economicThemeId,
+  { market, days, generationId, asOf } = {},
+) => {
+  const response = await apiClient.get(
+    `/v1/economic-themes/${encodeURIComponent(economicThemeId)}/market-history`,
+    { params: definedParams({ market, days, as_of: asOf, generation_id: generationId }) },
   );
   return response.data;
 };
@@ -46,6 +60,15 @@ const marketRead = (path) => async (economicThemeId, { market, generationId, sca
 export const getEconomicThemeCompanies = marketRead('companies');
 
 export const getEconomicThemeMarketConfirmation = marketRead('market-confirmation');
+
+// Every theme's 7- and 28-day channel changes and trails, pinned to one
+// publication, with the cached basket's market strength kept separate.
+export const getEconomicThemeRotation = async ({ market, generationId, asOf } = {}) => {
+  const response = await apiClient.get('/v1/economic-themes/rotation', {
+    params: { market, ...generationParams(generationId), ...(asOf ? { as_of: asOf } : {}) },
+  });
+  return response.data;
+};
 
 export const getEconomicThemeExposures = async (symbols) => {
   const response = await apiClient.post('/v1/economic-themes/exposures', { symbols });

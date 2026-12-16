@@ -10,6 +10,8 @@ import {
   Stack,
   Tab,
   Tabs,
+  ToggleButton,
+  ToggleButtonGroup,
   Typography,
 } from '@mui/material';
 import {
@@ -30,6 +32,7 @@ import {
 } from './economicCatalogModel';
 import { useMarket } from '../../../contexts/MarketContext';
 import FollowingInbox from '../following/FollowingInbox';
+import RotationView from '../rotation/RotationView';
 import EarlyMentions from './EarlyMentions';
 import EconomicThemesFilters from './EconomicThemesFilters';
 import EconomicThemesTable from './EconomicThemesTable';
@@ -124,10 +127,13 @@ export default function EconomicThemesOverview({
     [catalog, searchParams],
   );
   const { query, counts } = view;
-  const update = (patch) => setSearchParams(
-    serializeCatalogQuery(nextCatalogQuery(query, patch)),
-    { replace: true },
-  );
+  const rotation = searchParams.get('view') === 'rotation';
+  const setQuery = (nextQuery, nextRotation = rotation) => {
+    const params = serializeCatalogQuery(nextQuery);
+    if (nextRotation) params.set('view', 'rotation');
+    setSearchParams(params, { replace: true });
+  };
+  const update = (patch) => setQuery(nextCatalogQuery(query, patch));
   const sortBy = (key) => update(
     query.sort === key ? { dir: query.dir === 'asc' ? 'desc' : 'asc' } : { sort: key },
   );
@@ -156,6 +162,17 @@ export default function EconomicThemesOverview({
   let body;
   if (themeCount === 0) {
     body = <Alert severity="info">This publication has no economic themes.</Alert>;
+  } else if (rotation) {
+    body = (
+      <RotationView
+        catalog={catalog}
+        query={query}
+        market={catalog.market ?? selectedMarket}
+        selectedThemeId={selectedThemeId}
+        onOpenTheme={onOpenTheme}
+        onResetFilters={() => update(FILTERS_CLEARED)}
+      />
+    );
   } else if (query.lens === 'all') {
     body = view.total === 0 ? noMatch : (
       <>
@@ -284,44 +301,57 @@ export default function EconomicThemesOverview({
       {themeCount > 0 && (
         <>
           <ThemeStatusStrip catalog={catalog} view={view} onOpen={onOpenTheme} />
-          <Tabs
-            value={query.lens}
-            onChange={(_, lens) => update({ lens })}
-            variant="scrollable"
-            allowScrollButtonsMobile
-            aria-label="Ranking lens"
-            sx={{ borderBottom: 1, borderColor: 'divider' }}
+          <ToggleButtonGroup
+            exclusive
+            size="small"
+            value={rotation ? 'rotation' : 'rankings'}
+            onChange={(_, value) => value && setQuery(query, value === 'rotation')}
+            aria-label="Overview view"
+            sx={{ mb: 1 }}
           >
-            {LENSES.map((lens) => {
-              const count = counts[lens.key];
-              return (
-                <Tab
-                  key={lens.key}
-                  value={lens.key}
-                  title={lens.description}
-                  sx={count ? undefined : { color: 'text.disabled' }}
-                  label={(
-                    <span>
-                      {lens.label}
-                      {' '}
-                      <Box
-                        component="span"
-                        sx={{
-                          px: 0.75,
-                          borderRadius: 1,
-                          border: '1px solid',
-                          borderStyle: count ? 'solid' : 'dashed',
-                          borderColor: 'divider',
-                        }}
-                      >
-                        {count}
-                      </Box>
-                    </span>
-                  )}
-                />
-              );
-            })}
-          </Tabs>
+            <ToggleButton value="rankings">Rankings</ToggleButton>
+            <ToggleButton value="rotation">Rotation</ToggleButton>
+          </ToggleButtonGroup>
+          {!rotation && (
+            <Tabs
+              value={query.lens}
+              onChange={(_, lens) => update({ lens })}
+              variant="scrollable"
+              allowScrollButtonsMobile
+              aria-label="Ranking lens"
+              sx={{ borderBottom: 1, borderColor: 'divider' }}
+            >
+              {LENSES.map((lens) => {
+                const count = counts[lens.key];
+                return (
+                  <Tab
+                    key={lens.key}
+                    value={lens.key}
+                    title={lens.description}
+                    sx={count ? undefined : { color: 'text.disabled' }}
+                    label={(
+                      <span>
+                        {lens.label}
+                        {' '}
+                        <Box
+                          component="span"
+                          sx={{
+                            px: 0.75,
+                            borderRadius: 1,
+                            border: '1px solid',
+                            borderStyle: count ? 'solid' : 'dashed',
+                            borderColor: 'divider',
+                          }}
+                        >
+                          {count}
+                        </Box>
+                      </span>
+                    )}
+                  />
+                );
+              })}
+            </Tabs>
+          )}
           <EconomicThemesFilters
             query={query}
             options={view.options}
@@ -329,7 +359,7 @@ export default function EconomicThemesOverview({
             searchTickers={view.rows.some((row) => row.tickers.length > 0)}
             onChange={update}
           />
-          {caption && <Typography variant="caption" color="text.secondary" component="p" sx={{ mb: 1 }}>{caption}</Typography>}
+          {caption && !rotation && <Typography variant="caption" color="text.secondary" component="p" sx={{ mb: 1 }}>{caption}</Typography>}
         </>
       )}
 
