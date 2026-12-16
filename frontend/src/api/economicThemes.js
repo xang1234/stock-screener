@@ -61,6 +61,15 @@ export const getEconomicThemeCompanies = marketRead('companies');
 
 export const getEconomicThemeMarketConfirmation = marketRead('market-confirmation');
 
+// Every theme's 7- and 28-day channel changes and trails, pinned to one
+// publication, with the cached basket's market strength kept separate.
+export const getEconomicThemeRotation = async ({ market, generationId, asOf } = {}) => {
+  const response = await apiClient.get('/v1/economic-themes/rotation', {
+    params: { market, ...generationParams(generationId), ...(asOf ? { as_of: asOf } : {}) },
+  });
+  return response.data;
+};
+
 export const getEconomicThemeExposures = async (symbols) => {
   const response = await apiClient.post('/v1/economic-themes/exposures', { symbols });
   return response.data;
