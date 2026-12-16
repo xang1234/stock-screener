@@ -29,6 +29,15 @@ const SUPPRESSED = {
   membership_unavailable: 'No captured theme membership for this scan.',
 };
 
+const DEGRADED = {
+  history_baseline_unavailable:
+    'Earlier publication history is unavailable, so some new evidence changes could not be diffed.',
+  history_gap:
+    'Some publications in this window are missing from history, so affected evidence changes are omitted.',
+  development_unavailable:
+    'Some development records could not be resolved, so affected evidence items are omitted.',
+};
+
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
 export function formatSessionDate(value) {
@@ -102,4 +111,10 @@ export function staleNote({ market, days, market_data: data }) {
   }
   return `${market} market data is stale: the latest scan is from ${formatSessionDate(data.scan_as_of_date)}, ${
     plural(data.missed_sessions, 'session')} behind.`;
+}
+
+export function degradedNotes(briefing) {
+  return (briefing?.degraded_reasons ?? [])
+    .filter(Boolean)
+    .map((reason) => DEGRADED[reason] ?? `Briefing is incomplete (${reason}).`);
 }

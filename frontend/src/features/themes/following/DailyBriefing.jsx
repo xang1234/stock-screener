@@ -9,6 +9,7 @@ import {
   TYPE_LABELS,
   adverseReason,
   briefingMarkets,
+  degradedNotes,
   followedSessions,
   formatSessionDate,
   itemPath,
@@ -106,6 +107,9 @@ export default function DailyBriefing({ catalog, follows }) {
         Cited changes per market session. Shown in this app only; nothing is sent to you elsewhere.
       </Typography>
       {briefings.map(staleNote).filter(Boolean).map((note) => (
+        <Alert key={note} severity="warning" sx={{ mb: 1 }}>{note}</Alert>
+      ))}
+      {[...new Set(briefings.flatMap(degradedNotes))].map((note) => (
         <Alert key={note} severity="warning" sx={{ mb: 1 }}>{note}</Alert>
       ))}
       {sessions.length === 0 ? (

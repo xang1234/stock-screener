@@ -179,6 +179,19 @@ describe('DailyBriefing', () => {
     expect(await screen.findByText('No changes for the themes you follow in the last 7 sessions.')).toBeInTheDocument();
   });
 
+  it('warns when degraded_reasons indicate missing history or unresolved developments', async () => {
+    follow(MEMORY);
+    economicApi.getEconomicThemeBriefing.mockResolvedValue({
+      ...briefing('US', []),
+      degraded_reasons: ['history_gap', 'development_unavailable'],
+    });
+    renderInbox();
+    await openBriefing();
+
+    expect(await screen.findByText(/Some publications in this window are missing from history/)).toBeInTheDocument();
+    expect(screen.getByText(/Some development records could not be resolved/)).toBeInTheDocument();
+  });
+
   it('warns about stale market data, then retries a failed read', async () => {
     follow(MEMORY);
     let fail = true;
