@@ -149,6 +149,31 @@ describe('describeChanges', () => {
     expect(result.notes).toEqual(['Some publications since you last looked are missing from history.']);
   });
 
+  it('reports when a theme gains or loses a rank in a verified lens', () => {
+    const unranked = { eligible: false, rank: null, tied_count: null };
+    const history = historyOf([
+      generation(GEN_1, 10, [observation({
+        rankings: { broad_confirmation: unranked, technical_attention: ranked(3) },
+      })]),
+      generation(GEN_2, 11, [observation({
+        rankings: { broad_confirmation: ranked(6), technical_attention: unranked },
+      })], {
+        ranking_cohorts: {
+          broad_confirmation: { status: 'known', size: 40 },
+          technical_attention: { status: 'known', size: 20 },
+        },
+      }),
+    ]);
+
+    const result = describeChanges(history, followOf(), GEN_2);
+
+    expect(texts(result)).toEqual([
+      'Entered Confirmed at #6 of 40',
+      'Left Technicals (was #3 of 20)',
+    ]);
+    expect(result.notes).toEqual([]);
+  });
+
   it('ignores evidence sources one side did not record', () => {
     const history = historyOf([
       generation(GEN_1, 10, [observation({ source_refs: null })]),

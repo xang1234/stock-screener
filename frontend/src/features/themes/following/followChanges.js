@@ -71,9 +71,23 @@ function rankChanges(before, after, window, notes) {
   const changes = METRICS.flatMap(({ key, label }) => {
     const was = before.rankings?.[key];
     const is = after.rankings?.[key];
-    if (was?.rank == null || is?.rank == null) return [];
+    if (was?.rank == null && is?.rank == null) return [];
     const wasCohort = base.ranking_cohorts?.[key];
     const isCohort = now.ranking_cohorts?.[key];
+    if (was?.rank == null) {
+      if (isCohort?.status !== 'known') {
+        unverified = true;
+        return [];
+      }
+      return [`Entered ${label} at #${is.rank} of ${isCohort.size}`];
+    }
+    if (is?.rank == null) {
+      if (wasCohort?.status !== 'known') {
+        unverified = true;
+        return [];
+      }
+      return [`Left ${label} (was #${was.rank} of ${wasCohort.size})`];
+    }
     if (wasCohort?.status !== 'known' || isCohort?.status !== 'known') {
       unverified = true;
       return [];
