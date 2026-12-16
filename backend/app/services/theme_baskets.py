@@ -720,23 +720,25 @@ def _override_post_cutoff_scans(
     if not stale:
         return {}
     eligible = _session_scans(db, market, calendar, [row.session_date for row in stale], as_of)
-    members_by_gen: dict[UUID, list[str]] = {}
+    members_by_key: dict[tuple[UUID, UUID], list[str]] = {}
     scanned_by_id: dict[str, dict] = {}
     if eligible:
         gen_ids = {row.generation_id for row in stale if row.session_date in eligible}
         theme_ids = {row.economic_theme_id for row in stale if row.session_date in eligible}
-        for gen_id, obs_members in db.execute(
-            select(Observation.generation_id, Observation.members).where(
+        for gen_id, obs_theme_id, obs_members in db.execute(
+            select(
+                Observation.generation_id, Observation.economic_theme_id, Observation.members
+            ).where(
                 Observation.generation_id.in_(gen_ids),
                 Observation.economic_theme_id.in_(theme_ids),
             )
         ):
-            members_by_gen[gen_id] = [
+            members_by_key[(gen_id, obs_theme_id)] = [
                 symbol
                 for item in obs_members
                 if item.get("market") == market and (symbol := _scan_symbol(item))
             ]
-        listed = sorted({symbol for symbols in members_by_gen.values() for symbol in symbols})
+        listed = sorted({symbol for symbols in members_by_key.values() for symbol in symbols})
         scanned_by_id = {
             scan.scan_id: _scan_values(db, scan, listed)
             for scan in {scan.scan_id: scan for scan in eligible.values()}.values()
@@ -749,7 +751,7 @@ def _override_post_cutoff_scans(
             breadth.update(_scan_breadth([], row.eligible_count, {}, "no_scan_for_session"))
             overrides[row.session_date] = (breadth, None)
         else:
-            listed = members_by_gen.get(row.generation_id, [])
+            listed = members_by_key.get((row.generation_id, row.economic_theme_id), [])
             breadth.update(
                 _scan_breadth(listed, row.eligible_count, scanned_by_id[scan.scan_id], None)
             )
