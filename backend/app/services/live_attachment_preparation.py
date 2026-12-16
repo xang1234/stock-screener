@@ -7,6 +7,7 @@ downloaded attachment into bounded, attributable evidence.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from hashlib import sha256
@@ -16,6 +17,10 @@ from app.services.language_detection_service import (
     detect_language as detect_content_language,
 )
 
+from .theme_evaluation.anthropic_preparation import (
+    AnthropicTranslator,
+    AnthropicVision,
+)
 from .theme_evaluation.article_recovery import ArticleRecovery, parse_article
 from .theme_evaluation.image_preparation import (
     OpenCodeGoVision,
@@ -37,6 +42,12 @@ AttachmentStatus = Literal["complete", "partial"]
 
 MAX_ARTICLE_TEXT_CHARS = 10_000
 MAX_IMAGE_TEXT_CHARS = 10_000
+
+# Auto tries these in order: a working Anthropic key wins over OpenCode Go.
+PROVIDERS = {
+    "anthropic": ("ANTHROPIC_API_KEY", AnthropicVision, AnthropicTranslator),
+    "opencode-go": ("OPENCODE_GO_API_KEY", OpenCodeGoVision, OpenCodeGoTranslator),
+}
 
 
 @dataclass(frozen=True)
@@ -369,12 +380,29 @@ def process_attachment(
     raise _failure("attachment_kind_unsupported")
 
 
+def configured_provider(env=None) -> tuple[str, str]:
+    """The (provider, key) LIVE_ATTACHMENT_PROVIDER selects; ValueError says why none."""
+    env = os.environ if env is None else env
+    choice = (env.get("LIVE_ATTACHMENT_PROVIDER") or "auto").strip().lower()
+    if choice != "auto" and choice not in PROVIDERS:
+        raise ValueError("live_attachment_provider_invalid")
+    for name in PROVIDERS if choice == "auto" else (choice,):
+        key = (env.get(PROVIDERS[name][0]) or "").strip()
+        if key:
+            return name, key
+    raise ValueError(
+        "live_attachment_api_key_required"
+        if choice == "auto"
+        else f"{PROVIDERS[choice][0].lower()}_required"
+    )
+
+
 class LiveAttachmentPreparer:
-    """Configured callable for normal ingestion workers using approved Kimi services."""
+    """Configured callable for normal ingestion workers using the selected provider."""
 
     def __init__(
         self,
-        api_key: str | None = None,
+        provider: tuple[str, str] | None = None,
         *,
         fetcher: Callable = fetch_public,
         parser: Callable[[bytes, str], ArticleRecovery] = parse_article,
@@ -383,9 +411,11 @@ class LiveAttachmentPreparer:
         max_article_text_chars: int = MAX_ARTICLE_TEXT_CHARS,
         max_image_text_chars: int = MAX_IMAGE_TEXT_CHARS,
     ) -> None:
-        if api_key is not None:
-            vision = vision or OpenCodeGoVision(api_key)
-            translator = translator or OpenCodeGoTranslator(api_key)
+        if provider is not None:
+            name, key = provider
+            _key_name, vision_type, translator_type = PROVIDERS[name]
+            vision = vision or vision_type(key)
+            translator = translator or translator_type(key)
         self.fetcher = fetcher
         self.parser = parser
         self.vision = vision
@@ -414,5 +444,6 @@ __all__ = [
     "LiveAttachmentPreparationError",
     "LiveAttachmentPreparer",
     "PreparedAttachment",
+    "configured_provider",
     "process_attachment",
 ]

@@ -1,7 +1,6 @@
 """Durable live attachment preparation; pending DB rows are the work queue."""
 
 import logging
-import os
 from datetime import datetime, timezone
 
 from redis.exceptions import RedisError
@@ -110,21 +109,21 @@ def prepare_live_attachments():
         ContentItem,
         ContentItemPipelineState,
     )
-    from app.services.live_attachment_preparation import LiveAttachmentPreparer
+    from app.services.live_attachment_preparation import (
+        LiveAttachmentPreparer,
+        configured_provider,
+    )
     from app.services.live_attachment_service import reconcile_attachment_revisions
     from app.services.live_attachment_worker import prepare_pending_attachment
 
     if not live_attachment_preparation_enabled():
         return {"status": "disabled", "processed": 0}
-    key = os.environ.get("OPENCODE_GO_API_KEY", "").strip()
-    if not key:
-        return {
-            "status": "blocked",
-            "reason": "opencode_go_api_key_required",
-            "processed": 0,
-        }
+    try:
+        provider = configured_provider()
+    except ValueError as exc:
+        return {"status": "blocked", "reason": str(exc), "processed": 0}
     started = datetime.now(timezone.utc)
-    preparer = LiveAttachmentPreparer(key)
+    preparer = LiveAttachmentPreparer(provider)
     count = 0
     for _ in range(2):
         if not prepare_pending_attachment(
