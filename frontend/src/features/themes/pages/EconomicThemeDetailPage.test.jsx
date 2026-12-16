@@ -12,6 +12,7 @@ const economicApi = vi.hoisted(() => ({
   getEconomicThemeResearchDetail: vi.fn(),
   getEconomicThemeCompanies: vi.fn(),
   getEconomicThemeMarketConfirmation: vi.fn(),
+  getEconomicThemeMarketHistory: vi.fn(),
   getEconomicThemeHistory: vi.fn(),
 }));
 const runtimeState = vi.hoisted(() => ({}));
@@ -264,6 +265,10 @@ function confirmationView(market, { scan = scanOf(market), breadth = {}, horizon
   };
 }
 
+const noBasketHistory = (market) => ({
+  generation_id: GEN_1, market, series: [], latest: null, reason: 'basket_history_unavailable',
+});
+
 const semisTheme = () => memoryTheme({
   economic_theme_id: SEMIS, display_name: 'Semiconductors', exposures: [], relationships: [],
 });
@@ -324,6 +329,8 @@ describe('EconomicThemeDetailPage', () => {
     economicApi.getEconomicThemeResearch.mockResolvedValue(catalog(GEN_1));
     economicApi.getEconomicThemeMarketConfirmation.mockReset();
     economicApi.getEconomicThemeMarketConfirmation.mockImplementation(async (id, { market }) => confirmationView(market));
+    economicApi.getEconomicThemeMarketHistory.mockReset();
+    economicApi.getEconomicThemeMarketHistory.mockImplementation(async (id, { market }) => noBasketHistory(market));
     economicApi.getEconomicThemeCompanies.mockReset();
     economicApi.getEconomicThemeCompanies.mockImplementation(async (id, { market }) => companiesView(market));
     economicApi.getEconomicThemeResearchDetail.mockReset();
@@ -1054,6 +1061,8 @@ describe('screening and saving a theme\'s companies', () => {
     economicApi.getEconomicThemeResearch.mockResolvedValue(catalog(GEN_1));
     economicApi.getEconomicThemeMarketConfirmation.mockReset();
     economicApi.getEconomicThemeMarketConfirmation.mockImplementation(async (id, { market }) => confirmationView(market));
+    economicApi.getEconomicThemeMarketHistory.mockReset();
+    economicApi.getEconomicThemeMarketHistory.mockImplementation(async (id, { market }) => noBasketHistory(market));
     economicApi.getEconomicThemeCompanies.mockReset();
     economicApi.getEconomicThemeCompanies.mockImplementation(async (id, { market }) => companiesView(market));
     economicApi.getEconomicThemeResearchDetail.mockReset();
