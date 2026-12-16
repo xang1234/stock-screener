@@ -936,6 +936,43 @@ describe('EconomicThemeDetailPage', () => {
     expect(await screen.findByRole('button', { name: 'Following in HK' })).toBeInTheDocument();
   });
 
+  it('uses the current canonical ID on a pinned pre-merge theme page and preserves the historical baseline ID', async () => {
+    economicApi.getEconomicThemeResearchDetail.mockResolvedValue(
+      detailOf(GEN_1, memoryTheme({ economic_theme_id: MERGED, display_name: 'HBM Memory' })),
+    );
+    economicApi.getEconomicThemeResearch.mockResolvedValue({
+      ...catalog(GEN_2),
+      themes: [{ economic_theme_id: MEMORY, display_name: 'AI Memory' }],
+      redirects: [{ source_theme_id: MERGED, target_theme_id: MEMORY, canonical_theme_id: MEMORY }],
+    });
+
+    renderAt(`/themes/${MERGED}?generation=${GEN_1}`);
+    const header = within(await screen.findByRole('banner'));
+
+    fireEvent.click(header.getByRole('button', { name: 'Follow in HK' }));
+
+    expect(header.getByRole('button', { name: 'Following in HK' })).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem('economicThemes.follows')).follows).toEqual([
+      expect.objectContaining({
+        themeId: MEMORY,
+        name: 'AI Memory',
+        market: 'HK',
+        lastSeenGenerationId: GEN_1,
+        lastSeenThemeId: MERGED,
+        mergedFrom: [{ themeId: MERGED, name: 'HBM Memory' }],
+      }),
+    ]);
+  });
+
+  it('notes when follows are kept in memory only', async () => {
+    localStorage.setItem('economicThemes.follows', JSON.stringify({ version: 99, follows: [] }));
+
+    renderAt(`/themes/${MEMORY}?generation=${GEN_1}`);
+    const header = within(await screen.findByRole('banner'));
+
+    expect(header.getByText('This tab only · not saved')).toBeInTheDocument();
+  });
+
   it('offers no following and does not reconcile saved follows on a preview publication', async () => {
     localStorage.setItem('economicThemes.follows', JSON.stringify({
       version: 1,

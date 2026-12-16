@@ -9,15 +9,27 @@ import { followKey, followTheme, unfollowTheme, useFollows } from './followStore
  * inside clickable catalog rows.
  */
 export default function FollowButton({
-  themeId, name, market, generationId, publishedAt, surface, compact = false,
+  themeId,
+  name,
+  market,
+  generationId,
+  publishedAt,
+  lastSeenThemeId,
+  mergedFrom,
+  surface,
+  compact = false,
 }) {
-  const { follows } = useFollows();
+  const { follows, saved } = useFollows();
   const key = followKey(themeId, market || null);
   const following = follows.some((follow) => followKey(follow.themeId, follow.market) === key);
   const toggle = (event) => {
     event.stopPropagation(); // a catalog row opens its theme on click
     if (following) unfollowTheme(key);
-    else followTheme({ themeId, market, name, generationId, publishedAt });
+    else {
+      followTheme({
+        themeId, market, name, generationId, publishedAt, lastSeenThemeId, mergedFrom,
+      });
+    }
     recordThemeEvent('follow_changed', surface, {
       themeId,
       generationId,
@@ -30,8 +42,9 @@ export default function FollowButton({
 
   if (compact) {
     const label = `Follow ${name || 'theme'}${where}`;
+    const storageNote = saved ? 'saved on this device' : 'this tab only';
     return (
-      <Tooltip title={following ? `Following${where} · saved on this device` : label}>
+      <Tooltip title={following ? `Following${where} · ${storageNote}` : label}>
         <IconButton size="small" aria-label={label} aria-pressed={following} onClick={toggle}>
           {icon}
         </IconButton>
@@ -43,7 +56,9 @@ export default function FollowButton({
       <Button size="small" variant={following ? 'contained' : 'outlined'} startIcon={icon} onClick={toggle}>
         {`${following ? 'Following' : 'Follow'}${where}`}
       </Button>
-      <Typography variant="caption" color="text.secondary">Saved on this device</Typography>
+      <Typography variant="caption" color="text.secondary">
+        {saved ? 'Saved on this device' : 'This tab only · not saved'}
+      </Typography>
     </Stack>
   );
 }

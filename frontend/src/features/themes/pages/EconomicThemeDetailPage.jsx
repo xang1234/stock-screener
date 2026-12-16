@@ -273,6 +273,25 @@ export default function EconomicThemeDetailPage() {
     ),
   };
 
+  const redirect = current?.generation?.authority_mode === 'economic'
+    ? (current.redirects ?? []).find((row) => row.source_theme_id === detail.economic_theme_id)
+    : null;
+  const canonicalThemeId = redirect?.canonical_theme_id ?? redirect?.target_theme_id ?? detail.economic_theme_id;
+  const canonicalName = current?.generation?.authority_mode === 'economic'
+    ? (current.themes ?? []).find((row) => row.economic_theme_id === canonicalThemeId)?.display_name
+    : null;
+  const followControl = authority === 'economic'
+    ? {
+      market: selectedMarket,
+      themeId: canonicalThemeId,
+      name: canonicalName ?? theme.display_name,
+      lastSeenThemeId: detail.economic_theme_id,
+      mergedFrom: canonicalThemeId !== detail.economic_theme_id
+        ? [{ themeId: detail.economic_theme_id, name: theme.display_name }]
+        : [],
+    }
+    : null;
+
   return (
     <Container maxWidth="xl" sx={{ mt: 2, mb: 4 }}>
       {backLink}
@@ -302,7 +321,7 @@ export default function EconomicThemeDetailPage() {
           Economic Taxonomy preview: production themes still use the legacy view.
         </Alert>
       )}
-      <ResearchHeader detail={detail} follow={authority === 'economic' ? { market: selectedMarket } : null} />
+      <ResearchHeader detail={detail} follow={followControl} />
       <Tabs
         value={section}
         onChange={(_, next) => go(themePath(detail.economic_theme_id, detail.generation_id, next))}

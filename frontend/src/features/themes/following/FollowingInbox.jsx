@@ -134,7 +134,9 @@ function FollowItem({ entry, catalog, open }) {
         <Link
           component={RouterLink}
           // A retired theme opens the publication it was last seen in.
-          to={retired ? themePath(follow.themeId, follow.lastSeenGenerationId) : themePath(follow.themeId)}
+          to={retired
+            ? themePath(follow.lastSeenThemeId ?? follow.themeId, follow.lastSeenGenerationId)
+            : themePath(follow.themeId)}
           fontWeight={700}
         >
           {name}

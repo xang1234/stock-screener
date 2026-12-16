@@ -27,11 +27,13 @@ export default function ResearchHeader({ detail, follow = null }) {
         <ThemeBadges lifecycle={theme.lifecycle} isNew={isNewTheme(theme, detail.published_at)} />
         {follow && (
           <FollowButton
-            themeId={detail.economic_theme_id}
-            name={theme.display_name}
+            themeId={follow.themeId ?? detail.economic_theme_id}
+            name={follow.name ?? theme.display_name}
             market={follow.market}
             generationId={detail.generation_id}
             publishedAt={detail.published_at}
+            lastSeenThemeId={follow.lastSeenThemeId}
+            mergedFrom={follow.mergedFrom}
             surface="detail"
           />
         )}

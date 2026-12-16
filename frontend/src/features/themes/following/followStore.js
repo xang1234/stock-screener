@@ -158,7 +158,9 @@ export function subscribeFollows(listener) {
 export const useFollows = () => useSyncExternalStore(subscribeFollows, getFollows, getFollows);
 
 /** Follows a theme in a market, read as of the publication it was followed in. */
-export function followTheme({ themeId, market, name, generationId, publishedAt }) {
+export function followTheme({
+  themeId, market, name, generationId, publishedAt, lastSeenThemeId, mergedFrom,
+}) {
   const follow = parseFollow({
     themeId,
     market,
@@ -166,7 +168,8 @@ export function followTheme({ themeId, market, name, generationId, publishedAt }
     followedAt: new Date().toISOString(),
     lastSeenGenerationId: generationId,
     lastSeenPublishedAt: publishedAt,
-    lastSeenThemeId: themeId,
+    lastSeenThemeId: lastSeenThemeId ?? themeId,
+    mergedFrom,
   });
   if (!follow) return;
   commit((follows) => (follows.some((row) => keyOf(row) === keyOf(follow)) ? follows : [...follows, follow]));

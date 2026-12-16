@@ -290,6 +290,27 @@ describe('FollowingInbox', () => {
     expect(economicApi.getEconomicThemeHistory).toHaveBeenCalledTimes(3);
   });
 
+  it('links a retired merged follow to its retained baseline theme ID and generation', async () => {
+    const RETIRED_TARGET = '20000000-0000-4000-8000-000000000009';
+    localStorage.setItem(FOLLOW_STORE_KEY, JSON.stringify({
+      version: 1,
+      follows: [{
+        themeId: RETIRED_TARGET,
+        market: 'US',
+        name: 'Retired Target',
+        lastSeenGenerationId: GEN_1,
+        lastSeenPublishedAt: AT_1,
+        lastSeenThemeId: OLD,
+        mergedFrom: [{ themeId: OLD, name: 'HBM Memory' }],
+      }],
+    }));
+    renderInbox();
+    const list = await openInbox();
+
+    expect(within(list).getByRole('link', { name: 'Retired Target' }))
+      .toHaveAttribute('href', `/themes/${OLD}?generation=${GEN_1}`);
+  });
+
   it('opens from the keyboard and closes with Escape', async () => {
     const user = userEvent.setup();
     follow(MEMORY, 'AI Memory');
