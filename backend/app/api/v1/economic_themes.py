@@ -19,6 +19,13 @@ from app.services.economic_theme_read_service import (
     ReaderSnapshotUnavailable,
     ServingGenerationUnavailable,
 )
+from app.services.theme_baskets import DEFAULT_DAYS as DEFAULT_MARKET_DAYS
+from app.services.theme_baskets import MAX_DAYS as MAX_MARKET_DAYS
+from app.services.theme_baskets import (
+    ThemeBasketNotFound,
+    ThemeBasketUnavailable,
+    read_market_history,
+)
 from app.services.theme_history import (
     DEFAULT_DAYS,
     MAX_DAYS,
@@ -54,6 +61,23 @@ def _read_error(exc: EconomicThemeReadError) -> HTTPException:
     if isinstance(exc, (ReaderSnapshotUnavailable, ReaderSnapshotCoherenceError)):
         return HTTPException(status_code=409, detail={"code": str(exc)})
     return HTTPException(status_code=422, detail={"code": str(exc)})
+
+
+def _cutoff(as_of: datetime | None) -> datetime:
+    """A point-in-time read's UTC cutoff: now by default, never in the future."""
+
+    now = datetime.now(timezone.utc)
+    try:
+        as_of = as_aware_utc(as_of) if as_of is not None else now
+    except OverflowError:  # an offset pushed it past year 1 or 9999
+        if as_of.year == 1:
+            raise HTTPException(
+                status_code=404, detail={"code": "economic_theme_history_not_found"}
+            ) from None
+        raise HTTPException(status_code=422, detail={"code": "as_of_in_future"}) from None
+    if as_of > now:
+        raise HTTPException(status_code=422, detail={"code": "as_of_in_future"})
+    return as_of
 
 
 @router.get("")
@@ -154,20 +178,9 @@ def get_economic_theme_history(
     limit: Annotated[int, Query(ge=1, le=MAX_GENERATIONS)] = MAX_GENERATIONS,
     cursor: Annotated[str | None, Query()] = None,
 ):
-    now = datetime.now(timezone.utc)
-    try:
-        as_of = as_aware_utc(as_of) if as_of is not None else now
-    except OverflowError:  # an offset pushed it past year 1 or 9999
-        if as_of.year == 1:
-            raise HTTPException(
-                status_code=404, detail={"code": "economic_theme_history_not_found"}
-            ) from None
-        raise HTTPException(status_code=422, detail={"code": "as_of_in_future"}) from None
-    if as_of > now:
-        raise HTTPException(status_code=422, detail={"code": "as_of_in_future"})
     try:
         return read_history(
-            db, economic_theme_id, as_of=as_of, days=days, limit=limit, cursor=cursor
+            db, economic_theme_id, as_of=_cutoff(as_of), days=days, limit=limit, cursor=cursor
         )
     except ThemeHistoryNotFound as exc:
         raise HTTPException(status_code=404, detail={"code": str(exc)}) from exc
@@ -233,3 +246,28 @@ def get_economic_theme_market_confirmation(
             status_code=404, detail={"code": "economic_theme_not_found"}
         )
     return view
+
+
+@router.get("/{economic_theme_id}/market-history")
+def get_economic_theme_market_history(
+    economic_theme_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    market: Annotated[str, Query()],
+    days: Annotated[int, Query(ge=1, le=MAX_MARKET_DAYS)] = DEFAULT_MARKET_DAYS,
+    as_of: Annotated[datetime | None, Query()] = None,
+    generation_id: Annotated[UUID | None, Query()] = None,
+):
+    market = _market(market)
+    try:
+        return read_market_history(
+            db,
+            economic_theme_id,
+            market=market,
+            as_of=_cutoff(as_of),
+            days=days,
+            generation_id=generation_id,
+        )
+    except ThemeBasketNotFound as exc:
+        raise HTTPException(status_code=404, detail={"code": str(exc)}) from exc
+    except ThemeBasketUnavailable as exc:
+        raise HTTPException(status_code=503, detail={"code": str(exc)}) from exc

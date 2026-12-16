@@ -19,6 +19,7 @@ from .provider_snapshot import ProviderSnapshotRun, ProviderSnapshotRow, Provide
 from .market_telemetry import MarketTelemetryEvent
 from .market_telemetry_alert import MarketTelemetryAlert
 from .theme_event import ThemeEvent
+from .theme_basket import EconomicThemeBasketSession
 from .theme_history import (
     EconomicThemeHistoryGap,
     EconomicThemeHistoryGeneration,
@@ -288,6 +289,7 @@ __all__ = [
     "EconomicThemeHistoryGeneration",
     "EconomicThemeHistoryObservation",
     "EconomicThemeMarketSummary",
+    "EconomicThemeBasketSession",
     # Theme discovery models
     "ContentSource",
     "ContentItem",

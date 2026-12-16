@@ -16,6 +16,7 @@ def test_economic_taxonomy_tasks_are_imported_and_routed_to_existing_queue():
             "calculate_economic_theme_metrics",
             "capture_economic_theme_history",
             "capture_economic_theme_market_summaries",
+            "compute_economic_theme_baskets",
         )
     }
     assert expected <= set(celery_app.conf.task_routes)
@@ -35,6 +36,7 @@ def test_economic_taxonomy_beat_contract_uses_existing_worker_queue():
         "economic-taxonomy-metrics",
         "economic-theme-history-capture",
         "economic-theme-market-summary-capture",
+        "economic-theme-basket-compute",
     }
     assert expected <= set(schedule)
     assert {schedule[name]["options"]["queue"] for name in expected} == {"celery"}
@@ -74,3 +76,10 @@ def test_market_summary_catch_up_runs_every_quarter_hour():
     entry = celery_app.conf.beat_schedule["economic-theme-market-summary-capture"]
     assert entry["task"] == TASK_PREFIX + "capture_economic_theme_market_summaries"
     assert entry["schedule"].minute == {0, 15, 30, 45}
+
+
+def test_basket_computation_runs_every_two_hours():
+    entry = celery_app.conf.beat_schedule["economic-theme-basket-compute"]
+    assert entry["task"] == TASK_PREFIX + "compute_economic_theme_baskets"
+    assert entry["schedule"].minute == {45}
+    assert entry["schedule"].hour == set(range(0, 24, 2))
