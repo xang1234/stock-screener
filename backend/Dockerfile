@@ -44,7 +44,6 @@ ENV MARKET_CALENDAR_DATA_ROOT=/opt/stockscanner/market-calendars
 ENV MALLOC_ARENA_MAX=2
 
 COPY --from=builder /opt/venv /opt/venv
-COPY --chown=stockscanner:stockscanner backend/data/market_calendars/ /opt/stockscanner/market-calendars/
 
 RUN mkdir -p /app/data/.cache && \
     chown -R stockscanner:stockscanner /app/data
@@ -59,6 +58,7 @@ ENV WEB_CONCURRENCY=2
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 FROM runtime-deps AS runtime-base
+COPY --chown=stockscanner:stockscanner backend/data/market_calendars/ /opt/stockscanner/market-calendars/
 COPY --chown=stockscanner:stockscanner backend/ .
 USER stockscanner
 
@@ -87,6 +87,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 xvfb
     && python -m playwright install --with-deps chromium \
     && chmod -R a+rX /opt/stockscanner/playwright \
     && rm -rf /var/lib/apt/lists/*
+COPY --chown=stockscanner:stockscanner backend/data/market_calendars/ /opt/stockscanner/market-calendars/
 COPY --chown=stockscanner:stockscanner backend/ .
 USER stockscanner
 

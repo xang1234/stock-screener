@@ -42,6 +42,10 @@ def _copies_backend_tree(instruction: str) -> bool:
     return bool(re.match(r"COPY(?:\s+--\S+)*\s+backend/\s", instruction))
 
 
+def _copies_backend_assets(instruction: str) -> bool:
+    return bool(re.match(r"COPY(?:\s+--\S+)*\s+backend/", instruction))
+
+
 def _environment_map(service: dict) -> dict[str, str]:
     environment = service.get("environment") or {}
     if isinstance(environment, dict):
@@ -105,11 +109,12 @@ def test_backend_source_edits_reuse_the_xui_and_chromium_layers():
     xui_install = next(n for n, step in enumerate(xui_builder) if "xui-reader[cli]" in step)
     assert ref_guard < xui_install
     chromium = next(n for n, step in enumerate(social) if "playwright install" in step)
-    source = [n for n, step in enumerate(social) if _copies_backend_tree(step)]
+    source = [n for n, step in enumerate(social) if _copies_backend_assets(step)]
     assert source and min(source) > chromium
     for target in ("public", "social-xui"):
         chain = _stage_chain(target)
         assert any(_copies_backend_tree(step) for step in chain)
+        assert any("backend/data/market_calendars/" in step for step in chain)
         assert [step for step in chain if step.startswith("USER ")][-1] == "USER stockscanner"
 
 
