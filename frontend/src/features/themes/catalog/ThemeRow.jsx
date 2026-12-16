@@ -1,5 +1,6 @@
 import { Box, Chip, Link, Stack, Typography } from '@mui/material';
 import { alpha } from '@mui/material/styles';
+import FollowButton from '../following/FollowButton';
 import { formatSpread, reasonText, signColor } from '../research/marketContextModel';
 import { leadLens, lensOf, plural, rankMove } from './economicCatalogModel';
 import SignalMeter, { ChannelDots } from './SignalMeter';
@@ -64,7 +65,7 @@ function TickerChips({ tickers }) {
   );
 }
 
-export default function ThemeRow({ row, lens, selected, onOpen, showPrice, showMoves }) {
+export default function ThemeRow({ row, lens, selected, onOpen, showPrice, showMoves, follow }) {
   const lead = lens === 'trending' ? leadLens(row) : { key: lens, ranking: row.rankings[lens] };
   const { ranking } = lead;
   const lensMeta = lensOf(lead.key);
@@ -114,6 +115,7 @@ export default function ThemeRow({ row, lens, selected, onOpen, showPrice, showM
             {row.name ?? 'Unnamed theme'}
           </Link>
           <ThemeBadges lifecycle={row.lifecycle} emerging={row.rankings.emerging.ranked} isNew={row.isNew} />
+          {follow && <FollowButton compact themeId={row.id} name={row.name} surface="overview" {...follow} />}
         </Stack>
         <Typography variant="body2" color="text.secondary" noWrap title={row.mechanism ?? undefined}>
           {row.mechanism ?? 'No mechanism published.'}

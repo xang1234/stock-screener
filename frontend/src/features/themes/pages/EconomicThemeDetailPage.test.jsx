@@ -901,6 +901,49 @@ describe('EconomicThemeDetailPage', () => {
     await waitFor(() => expect(economicApi.getEconomicThemeResearch).toHaveBeenCalled());
     expect(screen.queryByText(/Newer publication available/)).not.toBeInTheDocument();
   });
+
+  it('follows from the header in the selected market on this device and records it', async () => {
+    renderAt(`/themes/${MEMORY}?generation=${GEN_1}`);
+    const header = within(await screen.findByRole('banner'));
+
+    fireEvent.click(header.getByRole('button', { name: 'Follow in HK' }));
+
+    expect(header.getByRole('button', { name: 'Following in HK' })).toBeInTheDocument();
+    expect(header.getByText('Saved on this device')).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem('economicThemes.follows')).follows).toEqual([
+      expect.objectContaining({ themeId: MEMORY, market: 'HK', lastSeenGenerationId: GEN_1 }),
+    ]);
+    await waitFor(() => expect(sent().filter(({ event }) => event === 'follow_changed')).toEqual([
+      expect.objectContaining({
+        surface: 'detail', theme_id: MEMORY, generation_id: GEN_1, market: 'HK', reason: 'followed',
+      }),
+    ]));
+  });
+
+  it('shows a follow of a theme since merged into this one as following it', async () => {
+    localStorage.setItem('economicThemes.follows', JSON.stringify({
+      version: 1,
+      follows: [{ themeId: MERGED, market: 'HK', name: 'HBM Memory', lastSeenGenerationId: GEN_1 }],
+    }));
+    economicApi.getEconomicThemeResearch.mockResolvedValue({
+      ...catalog(GEN_1),
+      themes: [{ economic_theme_id: MEMORY, display_name: 'AI Memory' }],
+      redirects: [{ source_theme_id: MERGED, target_theme_id: MEMORY, canonical_theme_id: MEMORY }],
+    });
+
+    renderAt(`/themes/${MEMORY}?generation=${GEN_1}`);
+
+    expect(await screen.findByRole('button', { name: 'Following in HK' })).toBeInTheDocument();
+  });
+
+  it('offers no following on a preview publication', async () => {
+    economicApi.getEconomicThemeResearch.mockResolvedValue({ ...catalog(GEN_1), generation: { authority_mode: 'legacy' } });
+
+    renderAt(`/themes/${MEMORY}?generation=${GEN_1}`);
+
+    expect(await screen.findByText(/Economic Taxonomy preview/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Follow/ })).toBeNull();
+  });
 });
 
 describe('screening and saving a theme\'s companies', () => {

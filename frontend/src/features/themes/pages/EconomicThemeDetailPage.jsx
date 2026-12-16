@@ -23,6 +23,7 @@ import {
   useDocumentVisible,
   useThemeMeasurement,
 } from '../measurement/themeSession';
+import { useReconcileFollows } from '../following/followStore';
 import CompaniesSection from '../research/CompaniesSection';
 import { companyMarkets, defaultMarket } from '../research/companyActionModel';
 import DevelopmentsSection from '../research/DevelopmentsSection';
@@ -92,6 +93,7 @@ export default function EconomicThemeDetailPage() {
     refetchInterval: 60_000,
     staleTime: 60_000,
   }).data;
+  useReconcileFollows(current);
   const economicAuthority = current ? current.generation?.authority_mode === 'economic' : undefined;
   useThemeMeasurement(economicAuthority);
   const pageVisible = useDocumentVisible();
@@ -300,7 +302,7 @@ export default function EconomicThemeDetailPage() {
           Economic Taxonomy preview: production themes still use the legacy view.
         </Alert>
       )}
-      <ResearchHeader detail={detail} />
+      <ResearchHeader detail={detail} follow={authority === 'economic' ? { market: selectedMarket } : null} />
       <Tabs
         value={section}
         onChange={(_, next) => go(themePath(detail.economic_theme_id, detail.generation_id, next))}

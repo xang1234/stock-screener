@@ -271,6 +271,13 @@ describe('ThemesPage', () => {
     expect(await screen.findByTestId('taxonomy')).toHaveTextContent('technical:none');
   });
 
+  it('offers no following on the legacy themes page', async () => {
+    renderPage();
+
+    expect(await screen.findByTestId('taxonomy', {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Follow/ })).toBeNull();
+  });
+
   it('shows the economic overview as trending themes without UUID headings or per-row gaps', async () => {
     economicApi.getEconomicThemeResearch.mockResolvedValue(researchList('generation-1', [
       researchTheme({
@@ -999,5 +1006,31 @@ describe('ThemesPage measurement', () => {
     economicApi.getEconomicThemeResearch.mockRejectedValue(new Error('down'));
     renderPage();
     await waitFor(() => expect(sentNames()).toEqual(['entry', 'catalog_ready', 'catalog_error']));
+  });
+
+  it('follows a ranked theme from its row without opening it, keeps it on reload and counts the next publication', async () => {
+    const rankedMemory = researchTheme({ id: MEMORY, rankings: { broad_confirmation: ranked(89, 1) } });
+    economicApi.getEconomicThemeResearch.mockResolvedValue(researchList(GEN_1, [rankedMemory]));
+    const first = renderPage();
+    const follow = await screen.findByRole('button', { name: 'Follow AI Memory in US' });
+    expect(follow).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('button', { name: 'Following' })).toBeInTheDocument();
+
+    fireEvent.click(follow);
+
+    expect(follow).toHaveAttribute('aria-pressed', 'true');
+    expect(economicApi.getEconomicThemeResearchDetail).not.toHaveBeenCalled();
+    await waitFor(() => expect(sent().filter(({ event }) => event === 'follow_changed')).toEqual([
+      expect.objectContaining({
+        surface: 'overview', theme_id: MEMORY, generation_id: GEN_1, market: 'US', reason: 'followed',
+      }),
+    ]));
+    first.unmount();
+
+    economicApi.getEconomicThemeResearch.mockResolvedValue(researchList(GEN_2, [rankedMemory]));
+    renderPage();
+
+    expect(await screen.findByRole('button', { name: 'Following · 1 updated' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Follow AI Memory in US' })).toHaveAttribute('aria-pressed', 'true');
   });
 });
