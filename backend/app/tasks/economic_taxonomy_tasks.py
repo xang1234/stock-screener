@@ -68,6 +68,7 @@ from app.services.economic_taxonomy_runtime import EconomicTaxonomyRuntimeServic
 from app.services.economic_theme_lifecycle_service import EconomicThemeLifecycleService
 from app.services.economic_theme_metrics_service import EconomicThemeMetricsService
 from app.services.economic_theme_resolution import InvalidResolution
+from app.services.theme_baskets import catch_up as catch_up_theme_baskets
 from app.services.theme_history import capture_generation, catch_up
 from app.services.theme_market_summary import catch_up as catch_up_market_summaries
 from app.utils.datetime_utils import as_aware_utc as _utc
@@ -1085,6 +1086,19 @@ def capture_economic_theme_market_summaries(generation_id: str | None = None):
     return catch_up_market_summaries(
         SessionLocal, UUID(generation_id) if generation_id else None
     )
+
+
+@celery_app.task(
+    name="app.tasks.economic_taxonomy_tasks.compute_economic_theme_baskets",
+    autoretry_for=(OperationalError,),
+    retry_backoff=True,
+    retry_backoff_max=300,
+    max_retries=5,
+)
+def compute_economic_theme_baskets():
+    """Chain each enabled market's theme baskets through its last completed session."""
+
+    return catch_up_theme_baskets(SessionLocal)
 
 
 @celery_app.task(

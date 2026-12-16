@@ -156,7 +156,8 @@ def _sessions(calendar, market: str, scan: dict | None, now: datetime) -> list[d
 
 
 def _prices(db: Session, symbols: set[str], sessions: list[date]) -> dict[str, Series]:
-    rows = db.execute(
+    # Core rows: a basket backfill reads ~250k of them, and ORM rows cost twice as much.
+    rows = db.connection().execute(
         select(StockPrice.symbol, StockPrice.date, StockPrice.adj_close).where(
             StockPrice.symbol.in_(symbols),
             StockPrice.date >= sessions[0],

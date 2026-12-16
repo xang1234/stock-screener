@@ -570,6 +570,7 @@ for _economic_taxonomy_task in (
     'app.tasks.economic_taxonomy_tasks.calculate_economic_theme_metrics',
     'app.tasks.economic_taxonomy_tasks.capture_economic_theme_history',
     'app.tasks.economic_taxonomy_tasks.capture_economic_theme_market_summaries',
+    'app.tasks.economic_taxonomy_tasks.compute_economic_theme_baskets',
 ):
     celery_app.conf.task_routes[_economic_taxonomy_task] = {'queue': 'celery'}
 
@@ -959,6 +960,13 @@ def _build_cache_warmup_beat_schedule(enabled_markets: list[str]) -> dict:
             'task': 'app.tasks.economic_taxonomy_tasks.capture_economic_theme_market_summaries',
             'schedule': crontab(minute='*/15'),
             'options': {'queue': 'celery', 'expires': 895},
+        },
+        # Reads only completed sessions and rewrites only changed rows, so a
+        # run before a market's price refresh is corrected by the next one.
+        'economic-theme-basket-compute': {
+            'task': 'app.tasks.economic_taxonomy_tasks.compute_economic_theme_baskets',
+            'schedule': crontab(minute=45, hour='*/2'),
+            'options': {'queue': 'celery', 'expires': 6900},
         },
 
         # Closes scheduled-task runs killed by a hard time limit or a lost
