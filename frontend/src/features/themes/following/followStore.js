@@ -26,6 +26,7 @@ function parseFollow(raw) {
     followedAt: timeOf(raw.followedAt),
     lastSeenGenerationId: uuidOf(raw.lastSeenGenerationId),
     lastSeenPublishedAt: timeOf(raw.lastSeenPublishedAt),
+    lastSeenThemeId: uuidOf(raw.lastSeenThemeId),
     mergedFrom: (Array.isArray(raw.mergedFrom) ? raw.mergedFrom : [])
       .map((row) => ({ themeId: uuidOf(row?.themeId), name: textOf(row?.name) }))
       .filter((row) => row.themeId),
@@ -50,6 +51,7 @@ function combine(kept, other) {
     followedAt: kept.followedAt ?? other.followedAt,
     lastSeenGenerationId: seen.lastSeenGenerationId,
     lastSeenPublishedAt: seen.lastSeenPublishedAt,
+    lastSeenThemeId: seen.lastSeenThemeId ?? seen.themeId,
     retiredSeen: kept.retiredSeen && other.retiredSeen,
     mergedFrom,
   };
@@ -74,6 +76,7 @@ function coalesce(follows, targets) {
       ...follow,
       themeId: target.themeId,
       name: target.name ?? follow.name,
+      lastSeenThemeId: follow.lastSeenThemeId ?? follow.themeId,
       mergedFrom: [...follow.mergedFrom, { themeId: follow.themeId, name: follow.name }],
       retiredSeen: false, // only the merged theme's retirement was read
     };
@@ -163,6 +166,7 @@ export function followTheme({ themeId, market, name, generationId, publishedAt }
     followedAt: new Date().toISOString(),
     lastSeenGenerationId: generationId,
     lastSeenPublishedAt: publishedAt,
+    lastSeenThemeId: themeId,
   });
   if (!follow) return;
   commit((follows) => (follows.some((row) => keyOf(row) === keyOf(follow)) ? follows : [...follows, follow]));
@@ -191,6 +195,7 @@ export function markFollowsRead(entries, catalog) {
           ...follow,
           lastSeenGenerationId: catalog.generation_id,
           lastSeenPublishedAt: catalog.published_at ?? null,
+          lastSeenThemeId: follow.themeId,
           retiredSeen: false,
         };
     });

@@ -125,6 +125,25 @@ describe('describeChanges', () => {
     expect(result.notes).toEqual(['Some ranked groups could not be verified, so their ranks are not compared.']);
   });
 
+  it('compares a merged follow against its baseline source even when the target also existed then', () => {
+    const history = historyOf([
+      generation(GEN_1, 10, [
+        observation({ economic_theme_id: MEMORY, display_name: 'AI Memory', members: [member(8, 'MU', 'US'), member(10, 'NVDA', 'US')] }),
+        observation({ economic_theme_id: OLD, display_name: 'HBM Memory', members: [member(8, 'MU', 'US')] }),
+      ]),
+      generation(GEN_2, 11, [observation({ rankings: { broad_confirmation: ranked(1) }, members: [member(8, 'MU', 'US'), member(10, 'NVDA', 'US')] })]),
+    ]);
+
+    const result = describeChanges(
+      history,
+      followOf({ lastSeenThemeId: OLD, mergedFrom: [{ themeId: OLD, name: 'HBM Memory' }] }),
+      GEN_2,
+    );
+
+    expect(texts(result)).toEqual(['Added 1 US stock: NVDA']);
+    expect(result.notes).toEqual(['Ranks are not compared across the merge.']);
+  });
+
   it('compares a merged follow with the theme last seen, but not its ranks', () => {
     const history = historyOf([
       generation(GEN_1, 10, [observation({ economic_theme_id: OLD, display_name: 'HBM Memory', members: [member(8, 'MU', 'US')] })]),

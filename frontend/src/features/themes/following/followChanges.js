@@ -114,8 +114,9 @@ export function describeChanges(history, follow, currentGenerationId) {
     return { status: 'unavailable', reason: 'History does not reach back to the publication you last saw.' };
   }
   const window = generations.slice(baseIndex, nowIndex + 1);
-  // The theme last seen: the followed one, else a theme since merged into it.
-  const before = [follow.themeId, ...follow.mergedFrom.map(({ themeId }) => themeId)]
+  // Prefer the theme that supplied the retained baseline when both source and target existed then.
+  const before = [follow.lastSeenThemeId, follow.themeId, ...follow.mergedFrom.map(({ themeId }) => themeId)]
+    .filter(Boolean)
     .map((themeId) => observed(window[0], themeId))
     .find(Boolean);
   const after = observed(window[window.length - 1], follow.themeId);

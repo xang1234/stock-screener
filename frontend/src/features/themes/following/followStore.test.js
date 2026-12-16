@@ -186,6 +186,7 @@ describe('follow store', () => {
       market: 'US',
       name: 'AI Memory',
       lastSeenGenerationId: GEN_1,
+      lastSeenThemeId: OLD,
       mergedFrom: [{ themeId: OLD, name: 'HBM Memory' }],
     })]);
     const [entry] = store.followEntries(store.getFollows().follows, catalog);
