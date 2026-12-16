@@ -20,7 +20,7 @@ import {
   useReconcileFollows,
 } from './followStore';
 
-// ponytail: one history read per updated follow on the open page; a batch
+// Note: one history read per updated follow on the open page; a batch
 // history endpoint would replace them when follows grow past a page or two.
 const PAGE = 20;
 
