@@ -133,6 +133,20 @@ def test_corrections_including_to_empty_go_through_the_same_lineage(db_session):
     assert corrected.precedence_state == emptied.precedence_state == "hold_review"
 
 
+def test_articles_from_one_outlet_keep_their_own_families(db_session):
+    # A family is one piece of content, as for X posts (x:post:<id>), not an
+    # outlet: an outlet key would make each new article a held correction of
+    # the last, which discovery never enqueues.
+    source = _source(db_session, source_type="substack")
+    _ingest(db_session, source, _Feed(
+        _item(external_id="a1"),
+        _item(external_id="a2", content="Grid capex is rising.", url="https://example.com/grid"),
+    ))
+
+    assert {p.precedence_state for p in _packets(db_session)} == {"effective"}
+    assert _family_keys(db_session) == {"substack:post:a1", "substack:post:a2"}
+
+
 def test_capture_is_attributed_to_the_polled_source(db_session):
     # Two feeds of one type share a ContentItem; the second one's changed
     # capture must name the second feed, not the item's first source.
