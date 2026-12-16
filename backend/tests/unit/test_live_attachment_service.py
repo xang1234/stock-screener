@@ -765,3 +765,125 @@ def test_retryable_or_processing_social_attachment_keeps_reanalysis_coalesced(
     counts, _ = social_dispatches_per_tick(sessions, monkeypatch, None, 1)
 
     assert counts == [0]
+
+
+def grant_legacy_eligibility(sessions, item_id):
+    from app.infra.db.models.social_signals import ContentPipelineEligibility
+    from app.models.theme import ContentSource
+
+    with sessions.begin() as db:
+        source = ContentSource(name="Research", source_type="substack", is_active=True)
+        db.add(source)
+        db.flush()
+        db.add(
+            ContentPipelineEligibility(
+                content_item_id=item_id,
+                pipeline="technical",
+                channel="legacy",
+                originating_source_id=source.id,
+                observed_at=NOW,
+            )
+        )
+
+
+def test_task_prepares_with_anthropic_when_only_its_key_is_configured(
+    sessions, monkeypatch
+):
+    from app import database
+    from app.interfaces.tasks import social_signal_tasks
+    from app.services import live_attachment_preparation
+    from app.tasks import live_attachment_tasks
+
+    grant_legacy_eligibility(sessions, seed(sessions))
+    monkeypatch.setenv("LIVE_ATTACHMENT_PREPARATION_ENABLED", "true")
+    monkeypatch.delenv("LIVE_ATTACHMENT_PROVIDER", raising=False)
+    monkeypatch.delenv("OPENCODE_GO_API_KEY", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "anthropic-key")
+    monkeypatch.setattr(database, "SessionLocal", sessions)
+    built = []
+    monkeypatch.setattr(
+        live_attachment_preparation,
+        "LiveAttachmentPreparer",
+        lambda provider: built.append(provider) or prepared,
+    )
+    monkeypatch.setattr(live_attachment_tasks.refresh_attachment_themes, "delay", lambda ids: None)
+    monkeypatch.setattr(
+        social_signal_tasks.refresh_social_signals, "apply_async", lambda **kwargs: None
+    )
+
+    assert live_attachment_tasks.prepare_live_attachments.run()["processed"] == 1
+    assert built == [("anthropic", "anthropic-key")]
+
+
+def test_task_blocks_without_any_provider_key(sessions, monkeypatch):
+    from app import database
+    from app.tasks import live_attachment_tasks
+
+    seed(sessions)
+    monkeypatch.setenv("LIVE_ATTACHMENT_PREPARATION_ENABLED", "true")
+    for name in ("LIVE_ATTACHMENT_PROVIDER", "OPENCODE_GO_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(database, "SessionLocal", sessions)
+
+    assert live_attachment_tasks.prepare_live_attachments.run() == {
+        "status": "blocked",
+        "reason": "live_attachment_api_key_required",
+        "processed": 0,
+    }
+
+
+def test_auth_failure_is_terminal_after_one_provider_call(sessions):
+    """attempt_count reads 3 after an auth failure, but the provider was called once."""
+    from app.services.theme_evaluation.preparation_failures import PreparationFailure
+
+    seed(sessions)
+    calls = []
+
+    def unauthorized(kind, url):
+        calls.append(url)
+        raise PreparationFailure("model_auth_failed", http_status=401)
+
+    assert prepare_pending_attachment(sessions, unauthorized, now=NOW)
+    for later in (NOW + timedelta(hours=1), NOW + timedelta(days=30)):
+        assert not prepare_pending_attachment(sessions, unauthorized, now=later)
+    assert len(calls) == 1
+    with sessions() as db:
+        row = db.scalar(select(ContentAttachment))
+        assert (row.status, row.error_code, row.attempt_count) == (
+            "failed",
+            "model_auth_failed",
+            3,
+        )
+
+
+def test_unverified_article_is_evidence_and_is_never_refetched(sessions):
+    """Readable articles stay partial by design; they ground extraction without polling."""
+    with sessions.begin() as db:
+        item = ContentItem(source_type="twitter", external_id="article", content="Post")
+        db.add(item)
+        db.flush()
+        record_attachments(
+            db, item, [{"kind": "article", "url": "https://example.substack.com/p/x"}], NOW
+        )
+        item_id = item.id
+    calls = []
+
+    def unverified(kind, url):
+        calls.append(url)
+        result = prepared(kind, url)
+        result.status = "partial"
+        result.provenance = {
+            "warnings": ["completeness_unverified"],
+            "translation": {"retry": {"needed": False, "codes": []}},
+        }
+        return result
+
+    assert prepare_pending_attachment(sessions, unverified, now=NOW)
+    for later in (NOW + timedelta(hours=1), NOW + timedelta(days=30)):
+        assert not prepare_pending_attachment(sessions, unverified, now=later)
+    assert len(calls) == 1
+    with sessions() as db:
+        snapshot = attachment_snapshot(db, item_id)
+    assert snapshot["status"] == "partial"
+    assert [e["text"] for e in snapshot["evidence"]] == ["Nebius expands AI infrastructure."]
+    assert snapshot["evidence"][0]["provenance"]["warnings"] == ["completeness_unverified"]

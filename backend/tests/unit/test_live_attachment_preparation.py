@@ -266,3 +266,50 @@ def test_invalid_live_attachment_limit_is_rejected_before_preparation():
         )
 
     assert failure.value.code == "attachment_limit_invalid"
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        # A working Anthropic key wins in auto: production also keeps a dead
+        # OpenCode Go key, and every image failed with model_auth_failed.
+        ({"ANTHROPIC_API_KEY": "a", "OPENCODE_GO_API_KEY": "o"}, ("anthropic", "a")),
+        ({"OPENCODE_GO_API_KEY": " o "}, ("opencode-go", "o")),
+        ({"ANTHROPIC_API_KEY": "a"}, ("anthropic", "a")),
+        (
+            {"LIVE_ATTACHMENT_PROVIDER": "OpenCode-Go", "ANTHROPIC_API_KEY": "a", "OPENCODE_GO_API_KEY": "o"},
+            ("opencode-go", "o"),
+        ),
+        ({"LIVE_ATTACHMENT_PROVIDER": " anthropic ", "ANTHROPIC_API_KEY": "a"}, ("anthropic", "a")),
+    ],
+)
+def test_provider_selection(env, expected):
+    from app.services.live_attachment_preparation import configured_provider
+
+    assert configured_provider(env) == expected
+
+
+@pytest.mark.parametrize(
+    ("env", "reason"),
+    [
+        ({}, "live_attachment_api_key_required"),
+        ({"ANTHROPIC_API_KEY": " "}, "live_attachment_api_key_required"),
+        ({"LIVE_ATTACHMENT_PROVIDER": "anthropic", "OPENCODE_GO_API_KEY": "o"}, "anthropic_api_key_required"),
+        ({"LIVE_ATTACHMENT_PROVIDER": "opencode-go", "ANTHROPIC_API_KEY": "a"}, "opencode_go_api_key_required"),
+        ({"LIVE_ATTACHMENT_PROVIDER": "openai", "ANTHROPIC_API_KEY": "a"}, "live_attachment_provider_invalid"),
+    ],
+)
+def test_provider_selection_blocks_without_a_usable_key(env, reason):
+    from app.services.live_attachment_preparation import configured_provider
+
+    with pytest.raises(ValueError, match=f"^{reason}$"):
+        configured_provider(env)
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "opencode-go"])
+def test_preparer_builds_the_selected_provider_clients(provider):
+    from app.services.live_attachment_preparation import LiveAttachmentPreparer
+
+    preparer = LiveAttachmentPreparer((provider, "key"))
+    assert preparer.vision.provider == provider
+    assert preparer.translator.provider == provider
