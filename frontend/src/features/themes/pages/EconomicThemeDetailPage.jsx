@@ -93,8 +93,8 @@ export default function EconomicThemeDetailPage() {
     refetchInterval: 60_000,
     staleTime: 60_000,
   }).data;
-  useReconcileFollows(current);
   const economicAuthority = current ? current.generation?.authority_mode === 'economic' : undefined;
+  useReconcileFollows(economicAuthority ? current : null);
   useThemeMeasurement(economicAuthority);
   const pageVisible = useDocumentVisible();
   const { selectableMarkets, selectedMarket } = useMarket();

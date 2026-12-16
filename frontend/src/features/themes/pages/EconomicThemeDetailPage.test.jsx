@@ -936,13 +936,25 @@ describe('EconomicThemeDetailPage', () => {
     expect(await screen.findByRole('button', { name: 'Following in HK' })).toBeInTheDocument();
   });
 
-  it('offers no following on a preview publication', async () => {
-    economicApi.getEconomicThemeResearch.mockResolvedValue({ ...catalog(GEN_1), generation: { authority_mode: 'legacy' } });
+  it('offers no following and does not reconcile saved follows on a preview publication', async () => {
+    localStorage.setItem('economicThemes.follows', JSON.stringify({
+      version: 1,
+      follows: [{ themeId: MERGED, market: 'HK', name: 'HBM Memory', lastSeenGenerationId: GEN_1 }],
+    }));
+    economicApi.getEconomicThemeResearch.mockResolvedValue({
+      ...catalog(GEN_1),
+      generation: { authority_mode: 'legacy' },
+      themes: [{ economic_theme_id: MEMORY, display_name: 'Preview AI Memory' }],
+      redirects: [{ source_theme_id: MERGED, target_theme_id: MEMORY, canonical_theme_id: MEMORY }],
+    });
 
     renderAt(`/themes/${MEMORY}?generation=${GEN_1}`);
 
     expect(await screen.findByText(/Economic Taxonomy preview/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Follow/ })).toBeNull();
+    expect(JSON.parse(localStorage.getItem('economicThemes.follows')).follows).toEqual([
+      expect.objectContaining({ themeId: MERGED, name: 'HBM Memory' }),
+    ]);
   });
 });
 
