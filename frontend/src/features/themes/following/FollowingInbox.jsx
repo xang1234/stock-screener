@@ -29,6 +29,11 @@ const hasGeneration = (data, generationId) => (
   Boolean(data?.generations?.some((row) => row.generation_id === generationId))
 );
 
+const hasComparableHistory = (data, baselineGenerationId, currentGenerationId) => (
+  hasGeneration(data, currentGenerationId)
+  && (!baselineGenerationId || hasGeneration(data, baselineGenerationId))
+);
+
 async function fetchHistoryThroughGeneration(themeId, days, currentGenerationId) {
   let cursor;
   let asOf;
@@ -66,7 +71,11 @@ function FollowChanges({ follow, catalog, open }) {
     queryKey: ['economicThemeFollowHistory', follow.themeId, catalog.generation_id, days ?? null],
     queryFn: () => fetchHistoryThroughGeneration(follow.themeId, days, catalog.generation_id),
     enabled: open,
-    staleTime: (query) => (hasGeneration(query.state.data, catalog.generation_id) ? Infinity : 0),
+    staleTime: (query) => (
+      hasComparableHistory(query.state.data, follow.lastSeenGenerationId, catalog.generation_id)
+        ? Infinity
+        : 0
+    ),
     retry: false,
   });
   const canonical = history.data?.canonical_economic_theme_id;

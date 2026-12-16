@@ -248,15 +248,18 @@ describe('FollowingInbox', () => {
     );
   });
 
-  it('refetches when reopening after an incomplete history read, then caches once complete', async () => {
+  it('refetches when reopening after a missing current or baseline generation, then caches once complete', async () => {
     follow(MEMORY, 'AI Memory');
-    let captured = false;
-    economicApi.getEconomicThemeHistory.mockImplementation(async () => ({
-      ...memoryHistory,
-      generations: captured
-        ? memoryHistory.generations
-        : [generation(GEN_1, AT_1, [observation(MEMORY, 12)], 38)],
-    }));
+    let stage = 'missing-current';
+    economicApi.getEconomicThemeHistory.mockImplementation(async () => {
+      if (stage === 'missing-current') {
+        return { ...memoryHistory, generations: [generation(GEN_1, AT_1, [observation(MEMORY, 12)], 38)] };
+      }
+      if (stage === 'missing-baseline') {
+        return { ...memoryHistory, generations: [generation(GEN_2, AT_2, [observation(MEMORY, 8)], 40)] };
+      }
+      return memoryHistory;
+    });
     renderInbox();
     await openInbox();
 
@@ -266,17 +269,25 @@ describe('FollowingInbox', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Following' })).toBeNull());
 
-    captured = true;
+    stage = 'missing-baseline';
+    await openInbox();
+    expect(await screen.findByText('History does not reach back to the publication you last saw.')).toBeInTheDocument();
+    expect(economicApi.getEconomicThemeHistory).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Following' })).toBeNull());
+
+    stage = 'complete';
     await openInbox();
     expect(await screen.findByText('Confirmed rank #12 of 38 → #8 of 40')).toBeInTheDocument();
-    expect(economicApi.getEconomicThemeHistory).toHaveBeenCalledTimes(2);
+    expect(economicApi.getEconomicThemeHistory).toHaveBeenCalledTimes(3);
 
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Following' })).toBeNull());
 
     await openInbox();
     expect(await screen.findByText('Confirmed rank #12 of 38 → #8 of 40')).toBeInTheDocument();
-    expect(economicApi.getEconomicThemeHistory).toHaveBeenCalledTimes(2);
+    expect(economicApi.getEconomicThemeHistory).toHaveBeenCalledTimes(3);
   });
 
   it('opens from the keyboard and closes with Escape', async () => {
