@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
-  Alert, Box, Button, Chip, Drawer, IconButton, Link, Stack, Typography,
+  Alert, Box, Button, Chip, Drawer, IconButton, Link, Stack, Tab, Tabs, Typography,
 } from '@mui/material';
 import BookmarksIcon from '@mui/icons-material/Bookmarks';
 import CloseIcon from '@mui/icons-material/Close';
@@ -10,6 +10,7 @@ import { getEconomicThemeHistory } from '../../../api/economicThemes';
 import { formatPublishedAt } from '../catalog/economicCatalogModel';
 import { recordThemeEvent } from '../measurement/themeSession';
 import { themePath } from '../research/researchModel';
+import DailyBriefing from './DailyBriefing';
 import { describeChanges, historyDays } from './followChanges';
 import {
   coalesceFollows,
@@ -172,16 +173,28 @@ export default function FollowingInbox({ catalog }) {
   useReconcileFollows(catalog);
   const [open, setOpen] = useState(false);
   const [shown, setShown] = useState(PAGE);
+  const [view, setView] = useState('updates');
   const entries = useMemo(
     // Stable sort: updated first, otherwise in the order followed.
     () => followEntries(follows, catalog).sort((a, b) => Number(b.unread) - Number(a.unread)),
     [catalog, follows],
   );
   const unread = entries.filter((entry) => entry.unread);
+  const briefingOpened = () => recordThemeEvent('briefing_open', 'overview', {
+    generationId: catalog.generation_id, eligibleCount: follows.length,
+  });
+  const showView = (_, next) => {
+    setView(next);
+    if (next === 'briefing') briefingOpened();
+  };
+  const openDrawer = () => {
+    setOpen(true);
+    if (view === 'briefing') briefingOpened();
+  };
 
   return (
     <>
-      <Button variant="outlined" startIcon={<BookmarksIcon />} onClick={() => setOpen(true)}>
+      <Button variant="outlined" startIcon={<BookmarksIcon />} onClick={openDrawer}>
         {`Following${unread.length ? ` · ${unread.length} updated` : ''}`}
       </Button>
       <Drawer
@@ -202,30 +215,37 @@ export default function FollowingInbox({ catalog }) {
             This browser is not saving follows. They last until this tab closes.
           </Alert>
         )}
-        {entries.length === 0 ? (
-          <Typography>Follow a theme to see what changes in each new publication.</Typography>
-        ) : (
-          <>
-            <Stack direction="row" justifyContent="space-between" alignItems="center">
-              <Typography variant="body2" fontWeight={700}>
-                {unread.length ? `${unread.length} updated since you last looked` : 'All caught up'}
-              </Typography>
-              <Button size="small" disabled={!unread.length} onClick={() => markFollowsRead(unread, catalog)}>
-                Mark all read
-              </Button>
-            </Stack>
-            <Box component="ul" aria-label="Followed themes" sx={{ listStyle: 'none', m: 0, p: 0 }}>
-              {entries.slice(0, shown).map((entry) => (
-                <FollowItem key={entry.key} entry={entry} catalog={catalog} open={open} />
-              ))}
-            </Box>
-            {entries.length > shown && (
-              <Button onClick={() => setShown(shown + PAGE)}>
-                {`Show ${Math.min(PAGE, entries.length - shown)} more`}
-              </Button>
-            )}
-          </>
-        )}
+        <Tabs value={view} onChange={showView} variant="fullWidth" aria-label="Following views" sx={{ mb: 1 }}>
+          <Tab label="Updates" value="updates" id="following-tab-updates" aria-controls="following-panel" />
+          <Tab label="Daily briefing" value="briefing" id="following-tab-briefing" aria-controls="following-panel" />
+        </Tabs>
+        <Box role="tabpanel" id="following-panel" aria-labelledby={`following-tab-${view}`}>
+          {view === 'briefing' && <DailyBriefing catalog={catalog} follows={follows} />}
+          {view === 'updates' && (entries.length === 0 ? (
+            <Typography>Follow a theme to see what changes in each new publication.</Typography>
+          ) : (
+            <>
+              <Stack direction="row" justifyContent="space-between" alignItems="center">
+                <Typography variant="body2" fontWeight={700}>
+                  {unread.length ? `${unread.length} updated since you last looked` : 'All caught up'}
+                </Typography>
+                <Button size="small" disabled={!unread.length} onClick={() => markFollowsRead(unread, catalog)}>
+                  Mark all read
+                </Button>
+              </Stack>
+              <Box component="ul" aria-label="Followed themes" sx={{ listStyle: 'none', m: 0, p: 0 }}>
+                {entries.slice(0, shown).map((entry) => (
+                  <FollowItem key={entry.key} entry={entry} catalog={catalog} open={open} />
+                ))}
+              </Box>
+              {entries.length > shown && (
+                <Button onClick={() => setShown(shown + PAGE)}>
+                  {`Show ${Math.min(PAGE, entries.length - shown)} more`}
+                </Button>
+              )}
+            </>
+          ))}
+        </Box>
       </Drawer>
     </>
   );

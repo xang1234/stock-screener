@@ -5,6 +5,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy.orm import Session
 
@@ -26,6 +27,9 @@ from app.services.theme_baskets import (
     ThemeBasketUnavailable,
     read_market_history,
 )
+from app.services.theme_briefing import DEFAULT_DAYS as DEFAULT_BRIEFING_DAYS
+from app.services.theme_briefing import MAX_DAYS as MAX_BRIEFING_DAYS
+from app.services.theme_briefing import ThemeBriefingUnavailable, read_briefing
 from app.services.theme_history import (
     DEFAULT_DAYS,
     MAX_DAYS,
@@ -124,7 +128,25 @@ def lookup_economic_theme_exposures(
         raise _read_error(exc) from exc
 
 
-# Registered before "/{economic_theme_id}", which would otherwise claim "rotation".
+# Registered before "/{economic_theme_id}", which would otherwise claim "briefing" or "rotation".
+@router.get("/briefing")
+def get_economic_theme_briefing(
+    db: Annotated[Session, Depends(get_db)],
+    market: Annotated[str, Query()],
+    days: Annotated[int, Query(ge=1, le=MAX_BRIEFING_DAYS)] = DEFAULT_BRIEFING_DAYS,
+    as_of: Annotated[datetime | None, Query()] = None,
+):
+    market = _market(market)
+    try:
+        view = read_briefing(db, market=market, as_of=_cutoff(as_of), days=days)
+    except ThemeBriefingUnavailable as exc:
+        raise HTTPException(status_code=503, detail={"code": str(exc)}) from exc
+    except EconomicThemeReadError as exc:
+        raise _read_error(exc) from exc
+    # Already JSON values; re-encoding a large batch would double its cost.
+    return JSONResponse(view)
+
+
 @router.get("/rotation")
 def get_economic_theme_rotation(
     db: Annotated[Session, Depends(get_db)],

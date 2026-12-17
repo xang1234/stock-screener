@@ -75,6 +75,16 @@ export const getEconomicThemeExposures = async (symbols) => {
   return response.data;
 };
 
+// One public batch of cited per-theme changes in `market`, grouped by session.
+// Callers filter it to their follows, so no follow leaves the browser.
+export const getEconomicThemeBriefing = async ({ market, days, asOf }) => {
+  const params = { market, days, as_of: asOf };
+  const response = await apiClient.get('/v1/economic-themes/briefing', {
+    params: Object.fromEntries(Object.entries(params).filter(([, value]) => value != null)),
+  });
+  return response.data;
+};
+
 export const getEconomicTaxonomyReview = async ({ generationId } = {}) => {
   const response = await apiClient.get('/v1/economic-taxonomy/review', {
     params: generationParams(generationId),
