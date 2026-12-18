@@ -1563,6 +1563,12 @@ def _record_committed_bundle_import(result: object, *, market: str | None) -> No
         return
     if str(result.get("status") or "").lower() != "success":
         return
+    # The plan builder always syncs with ``allow_stale=True``, so an outdated
+    # bundle still reports ``success`` and carries ``stale_reason``. Writing
+    # older prices is not a fresher market, and recording it would close the
+    # freshness alert even when the live top-up that was meant to follow fails.
+    if result.get("stale_reason"):
+        return
     imported = result.get("imported_symbols")
     if not isinstance(imported, int) or isinstance(imported, bool) or imported <= 0:
         imported = result.get("symbol_count")

@@ -193,6 +193,15 @@ class PriceRefreshWorkflow:
 
         except PriceRefreshExecutionError as exc:
             cause = exc.cause
+            # Batches that ran before the failure are already in the database.
+            # Record them here too, or an interrupted refresh loses the prices
+            # it did store.
+            self._record_live_writes(
+                market=market,
+                effective_market=effective_market,
+                written=exc.summary.refreshed,
+                written_by_market=exc.summary.refreshed_by_market,
+            )
             self._deps.safe_rollback(db)
             if isinstance(cause, SoftTimeLimitExceeded):
                 logger.error("Soft time limit exceeded in smart_refresh_cache", exc_info=True)
@@ -405,6 +414,28 @@ class PriceRefreshWorkflow:
         )
         return completion.outcome.to_task_result()
 
+    def _record_live_writes(
+        self,
+        *,
+        market: str | None,
+        effective_market: str,
+        written: int,
+        written_by_market: Mapping[str, int],
+    ) -> None:
+        """Report live writes to the freshness gauge, one market at a time.
+
+        A scoped run files everything under its own market. An unscoped run
+        writes for several markets in one pass and ``effective_market`` falls
+        back to US, so the count has to come from ``refreshed_by_market`` —
+        otherwise one market's writes are filed under another market's gauge.
+        """
+        if market is not None:
+            self._deps.record_live_writes(effective_market, written)
+            return
+        for market_code, symbols in sorted(written_by_market.items()):
+            if symbols > 0:
+                self._deps.record_live_writes(market_code, symbols)
+
     def _execute_live_refresh(
         self,
         db,
@@ -451,13 +482,6 @@ class PriceRefreshWorkflow:
             activity_reporter=self._deps.activity_reporter,
         )
 
-        self._deps.retry_scheduler.schedule(
-            execution_result.failed_symbols,
-            failure_kinds=execution_result.failure_kinds,
-            effective_market=effective_market,
-            symbol_markets=refresh_plan.symbol_markets,
-            activity_lifecycle=activity_lifecycle,
-        )
         accounting = account_live_refresh(
             refresh_plan,
             execution_result,
@@ -481,10 +505,23 @@ class PriceRefreshWorkflow:
             logger.info("  Failed symbols: %s...", execution_result.failed_symbols[:10])
         logger.info("=" * 80)
 
-        # The prices are stored at this point. Record the write before
-        # finalization, so a failing activity write cannot lose the freshness
-        # evidence for data that is already committed.
-        self._deps.record_live_writes(effective_market, accounting.writes_this_run)
+        # The prices are stored at this point. Record the write before the
+        # retry scheduling and the activity finalization, so a failure in
+        # either cannot lose the evidence of data that is already committed.
+        self._record_live_writes(
+            market=market,
+            effective_market=effective_market,
+            written=accounting.writes_this_run,
+            written_by_market=execution_result.refreshed_by_market,
+        )
+
+        self._deps.retry_scheduler.schedule(
+            execution_result.failed_symbols,
+            failure_kinds=execution_result.failure_kinds,
+            effective_market=effective_market,
+            symbol_markets=refresh_plan.symbol_markets,
+            activity_lifecycle=activity_lifecycle,
+        )
 
         self._deps.activity_reporter.finalize_success(
             db,

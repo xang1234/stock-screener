@@ -400,3 +400,177 @@ def test_live_writes_are_recorded_before_finalization_fails(monkeypatch) -> None
         )
 
     record_live_writes.assert_called_once_with("JP", 5)
+
+
+def _live_workflow(*, market, effective_market, execution, record_live_writes, retry_scheduler=None):
+    from app.services.price_refresh_activity import PriceRefreshActivityReporter
+    from app.services.price_refresh_live_runner import PriceRefreshRetryScheduler
+    from app.services.price_refresh_workflow import (
+        PriceRefreshMarketGateway,
+        PriceRefreshWorkflow,
+        PriceRefreshWorkflowDependencies,
+    )
+
+    db = MagicMock()
+    price_cache = MagicMock()
+    activity_reporter = MagicMock(spec=PriceRefreshActivityReporter)
+    live_runner = MagicMock()
+    if isinstance(execution, Exception):
+        live_runner.run.side_effect = execution
+    else:
+        live_runner.run.return_value = execution
+    plan = _five_symbol_plan()
+    gateway = PriceRefreshMarketGateway(
+        normalize_market=lambda m: str(m).upper(),
+        market_tag=lambda m: f"[{m}]",
+        log_extra=lambda m: {"market": m},
+        get_eastern_now=lambda: SimpleNamespace(
+            weekday=lambda: 1, hour=12, date=lambda: date(2026, 6, 9)
+        ),
+        market_today=lambda _m: date(2026, 6, 9),
+        is_trading_day=lambda _m, _d: True,
+        format_market_status=lambda: "open",
+        is_market_enabled_now=lambda _m: True,
+    )
+    deps = PriceRefreshWorkflowDependencies(
+        session_factory=lambda: db,
+        price_cache_factory=lambda: price_cache,
+        bulk_fetcher_factory=MagicMock(return_value=object()),
+        warm_benchmarks=MagicMock(),
+        build_refresh_plan=MagicMock(return_value=plan),
+        last_completed_trading_day=lambda _m: date(2026, 6, 8),
+        activity_reporter=activity_reporter,
+        live_runner=live_runner,
+        retry_scheduler=retry_scheduler or MagicMock(spec=PriceRefreshRetryScheduler),
+        market_gateway=gateway,
+        raise_if_transient_database_error=MagicMock(),
+        safe_rollback=MagicMock(),
+        record_live_writes=record_live_writes,
+    )
+    return PriceRefreshWorkflow(deps), db, price_cache, deps
+
+
+def _five_symbol_plan():
+    from app.services.price_refresh_planning import (
+        PriceRefreshJob,
+        PriceRefreshJobKind,
+        PriceRefreshPlan,
+    )
+
+    symbols = ("6758.T", "7203.T", "9984.T", "8306.T", "9432.T")
+    return PriceRefreshPlan(
+        symbols=symbols,
+        jobs=(PriceRefreshJob(kind=PriceRefreshJobKind.NO_HISTORY, symbols=symbols, period="2y"),),
+        all_symbols=symbols,
+        symbol_markets={symbol: "JP" for symbol in symbols},
+    )
+
+
+def test_unscoped_refresh_records_each_market_it_wrote():
+    """An unscoped run writes for several markets; US is only the fallback."""
+    from collections import Counter
+
+    from app.services.price_refresh_planning import PriceRefreshMode
+
+    record_live_writes = MagicMock()
+    workflow, db, price_cache, _ = _live_workflow(
+        market=None,
+        effective_market="US",
+        execution=PriceRefreshExecutionSummary(
+            refreshed=2,
+            failed=0,
+            failed_symbols=[],
+            processed=2,
+            total=2,
+            refreshed_by_market=Counter({"HK": 1, "JP": 1}),
+        ),
+        record_live_writes=record_live_writes,
+    )
+
+    workflow._execute_live_refresh(
+        db,
+        price_cache,
+        task=SimpleNamespace(
+            name="app.tasks.cache_tasks.smart_refresh_cache",
+            request=SimpleNamespace(id="task-all"),
+            update_state=MagicMock(),
+        ),
+        mode=PriceRefreshMode.DELTA,
+        market=None,
+        effective_market="US",
+        activity_lifecycle="daily_refresh",
+        refresh_plan=_five_symbol_plan(),
+    )
+
+    recorded = sorted(call.args for call in record_live_writes.call_args_list)
+    assert recorded == [("HK", 1), ("JP", 1)]
+
+
+def test_writes_are_recorded_before_retry_scheduling_fails():
+    from app.services.price_refresh_planning import PriceRefreshMode
+
+    record_live_writes = MagicMock()
+    retry_scheduler = MagicMock()
+    retry_scheduler.schedule.side_effect = RuntimeError("retry enqueue failed")
+    workflow, db, price_cache, _ = _live_workflow(
+        market="JP",
+        effective_market="JP",
+        execution=PriceRefreshExecutionSummary(
+            refreshed=5, failed=0, failed_symbols=[], processed=5, total=5
+        ),
+        record_live_writes=record_live_writes,
+        retry_scheduler=retry_scheduler,
+    )
+
+    with pytest.raises(RuntimeError):
+        workflow._execute_live_refresh(
+            db,
+            price_cache,
+            task=SimpleNamespace(
+                name="app.tasks.cache_tasks.smart_refresh_cache",
+                request=SimpleNamespace(id="task-jp"),
+                update_state=MagicMock(),
+            ),
+            mode=PriceRefreshMode.DELTA,
+            market="JP",
+            effective_market="JP",
+            activity_lifecycle="daily_refresh",
+            refresh_plan=_five_symbol_plan(),
+        )
+
+    record_live_writes.assert_called_once_with("JP", 5)
+
+
+def test_interrupted_refresh_records_the_batches_it_stored():
+    from celery.exceptions import SoftTimeLimitExceeded
+
+    from app.services.price_refresh_live_runner import PriceRefreshExecutionError
+    from app.services.price_refresh_planning import PriceRefreshMode
+
+    record_live_writes = MagicMock()
+    workflow, db, price_cache, _ = _live_workflow(
+        market="JP",
+        effective_market="JP",
+        execution=PriceRefreshExecutionError(
+            summary=PriceRefreshExecutionSummary(
+                refreshed=3, failed=1, failed_symbols=["9432.T"], processed=4, total=5
+            ),
+            unresolved_symbols=("9432.T",),
+            cause=SoftTimeLimitExceeded(),
+        ),
+        record_live_writes=record_live_writes,
+    )
+
+    with pytest.raises(SoftTimeLimitExceeded):
+        workflow.run(
+            task=SimpleNamespace(
+                name="app.tasks.cache_tasks.smart_refresh_cache",
+                request=SimpleNamespace(id="task-jp"),
+                update_state=MagicMock(),
+            ),
+            mode="delta",
+            market="JP",
+            activity_lifecycle="daily_refresh",
+        )
+
+    record_live_writes.assert_called_once_with("JP", 3)

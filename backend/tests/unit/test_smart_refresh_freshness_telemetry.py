@@ -152,6 +152,26 @@ class TestCommittedBundleImport:
             "DE", source="github_bundle", symbols_refreshed=88
         )
 
+    def test_stale_bundle_imported_with_allow_stale_is_not_freshness(self):
+        """The plan builder syncs with ``allow_stale=True``.
+
+        An outdated bundle then reports ``success`` with ``stale_reason`` set.
+        Writing older prices is not a fresher market, and recording it would
+        close the freshness alert even when the live top-up that follows fails.
+        """
+        with _telemetry_patch() as get_telemetry:
+            _record_committed_bundle_import(
+                {
+                    "status": "success",
+                    "imported_symbols": 1200,
+                    "symbol_count": 1200,
+                    "stale_reason": "as_of_date 2026-12-04 is older than the last session",
+                },
+                market="US",
+            )
+
+        get_telemetry.return_value.record_freshness.assert_not_called()
+
     @pytest.mark.parametrize(
         "result",
         [
