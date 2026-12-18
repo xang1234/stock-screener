@@ -26,7 +26,10 @@ from ..services.price_refresh_live_runner import (
     PriceRefreshExecutionError,
     PriceRefreshRetryScheduler,
 )
-from ..services.price_refresh_execution import PriceRefreshExecutionSummary
+from ..services.price_refresh_execution import (
+    PriceRefreshExecutionSummary,
+    refresh_summary_from_exception,
+)
 from ..services.price_refresh_planning import (
     GitHubSeedOutcome,
     PriceRefreshMode,
@@ -246,6 +249,16 @@ class PriceRefreshWorkflow:
             )
             raise
         except Exception as exc:
+            # A transient database error leaves the executor unwrapped, but the
+            # batches that committed before it are attached to the exception.
+            committed = refresh_summary_from_exception(exc)
+            if committed is not None:
+                self._record_live_writes(
+                    market=market,
+                    effective_market=effective_market,
+                    written=committed.refreshed,
+                    written_by_market=committed.refreshed_by_market,
+                )
             self._deps.safe_rollback(db)
             self._deps.raise_if_transient_database_error(exc)
             logger.error("Error in smart_refresh_cache task: %s", exc, exc_info=True)
@@ -482,6 +495,17 @@ class PriceRefreshWorkflow:
             activity_reporter=self._deps.activity_reporter,
         )
 
+        # The prices are stored at this point. Record the write before any
+        # further work — accounting, retry scheduling and activity finalization
+        # can all raise, and none of them may lose the evidence of data that is
+        # already committed.
+        self._record_live_writes(
+            market=market,
+            effective_market=effective_market,
+            written=execution_result.refreshed,
+            written_by_market=execution_result.refreshed_by_market,
+        )
+
         accounting = account_live_refresh(
             refresh_plan,
             execution_result,
@@ -504,16 +528,6 @@ class PriceRefreshWorkflow:
         if execution_result.failed_symbols:
             logger.info("  Failed symbols: %s...", execution_result.failed_symbols[:10])
         logger.info("=" * 80)
-
-        # The prices are stored at this point. Record the write before the
-        # retry scheduling and the activity finalization, so a failure in
-        # either cannot lose the evidence of data that is already committed.
-        self._record_live_writes(
-            market=market,
-            effective_market=effective_market,
-            written=accounting.writes_this_run,
-            written_by_market=execution_result.refreshed_by_market,
-        )
 
         self._deps.retry_scheduler.schedule(
             execution_result.failed_symbols,

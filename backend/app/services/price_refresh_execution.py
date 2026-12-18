@@ -15,10 +15,32 @@ from .price_fetch_failures import (
     normalize_price_fetch_failure_kind,
 )
 from .price_refresh_planning import PriceRefreshJob
+from .price_row_normalization import has_storable_rows
 
 logger = logging.getLogger(__name__)
 
 MappingResult = Mapping[str, Mapping[str, Any]]
+
+_REFRESH_SUMMARY_ATTR = "price_refresh_summary"
+
+
+def attach_refresh_summary(exc: BaseException, summary: PriceRefreshExecutionSummary) -> None:
+    """Carry the batch counts on the exception that leaves the executor.
+
+    A transient database error is re-raised unwrapped, ahead of the
+    ``PriceRefreshBatchExecutionError`` that would hold the summary, so the
+    caller would otherwise lose the batches that had already committed.
+    """
+    try:
+        setattr(exc, _REFRESH_SUMMARY_ATTR, summary)
+    except (AttributeError, TypeError):  # pragma: no cover - exotic exception types
+        logger.debug("Could not attach refresh summary to %r", exc)
+
+
+def refresh_summary_from_exception(exc: BaseException) -> PriceRefreshExecutionSummary | None:
+    """Return the counts attached by the executor, if this run attached any."""
+    summary = getattr(exc, _REFRESH_SUMMARY_ATTR, None)
+    return summary if isinstance(summary, PriceRefreshExecutionSummary) else None
 
 
 class PriceBatchCache(Protocol):
@@ -224,14 +246,21 @@ def _classify_batch_results(
             continue
         if not data.get("has_error") and data.get("price_data") is not None:
             price_df = data["price_data"]
-            if not price_df.empty:
+            # The store persists nothing for a frame without a complete finite
+            # OHLC row (a suspended stock's NaN bars), so such a symbol is not
+            # refreshed; counting it would mark a market fresh without prices.
+            if has_storable_rows(price_df):
                 price_data_by_symbol[symbol] = price_df
                 successes.append(symbol)
                 refreshed_by_market[market_for_symbol(symbol)] += 1
                 continue
             _record_failure(
                 symbol=symbol,
-                reason="Empty data returned",
+                reason=(
+                    "Empty data returned"
+                    if price_df.empty
+                    else "No storable rows returned"
+                ),
                 failures=failures,
                 failed_by_market=failed_by_market,
                 failure_details=failure_details,
@@ -469,10 +498,14 @@ class PriceRefreshBatchExecutor:
                 if after_batch is not None:
                     after_batch(batch, accumulator.summary())
         except Exception as exc:
+            summary = accumulator.summary()
+            # A transient database error is re-raised below without the wrapper
+            # that carries the counts, so they ride on the exception itself.
+            attach_refresh_summary(exc, summary)
             if not isinstance(exc, SoftTimeLimitExceeded):
                 self._raise_if_transient_database_error(exc)
             raise PriceRefreshBatchExecutionError(
-                summary=accumulator.summary(),
+                summary=summary,
                 unresolved_symbols=(
                     symbol
                     for symbol in all_symbols

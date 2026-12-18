@@ -546,7 +546,6 @@ def test_interrupted_refresh_records_the_batches_it_stored():
 
     from app.services.price_refresh_live_runner import PriceRefreshExecutionError
     from app.services.price_refresh_planning import PriceRefreshMode
-
     record_live_writes = MagicMock()
     workflow, db, price_cache, _ = _live_workflow(
         market="JP",
@@ -574,3 +573,72 @@ def test_interrupted_refresh_records_the_batches_it_stored():
         )
 
     record_live_writes.assert_called_once_with("JP", 3)
+
+
+def test_transient_database_failure_records_the_batches_it_stored():
+    """A transient error skips the wrapper, so the counts ride on the exception."""
+    from app.services.price_refresh_execution import attach_refresh_summary
+
+    transient = RuntimeError("connection reset by peer")
+    attach_refresh_summary(
+        transient,
+        PriceRefreshExecutionSummary(
+            refreshed=4, failed=1, failed_symbols=["9432.T"], processed=5, total=5
+        ),
+    )
+    record_live_writes = MagicMock()
+    workflow, _db, _pc, deps = _live_workflow(
+        market="JP",
+        effective_market="JP",
+        execution=transient,
+        record_live_writes=record_live_writes,
+    )
+    deps.raise_if_transient_database_error.side_effect = transient
+
+    with pytest.raises(RuntimeError):
+        workflow.run(
+            task=SimpleNamespace(
+                name="app.tasks.cache_tasks.smart_refresh_cache",
+                request=SimpleNamespace(id="task-jp"),
+                update_state=MagicMock(),
+            ),
+            mode="delta",
+            market="JP",
+            activity_lifecycle="daily_refresh",
+        )
+
+    record_live_writes.assert_called_once_with("JP", 4)
+
+
+def test_accounting_failure_does_not_lose_the_written_symbols(monkeypatch):
+    """``last_completed_trading_day`` can raise inside accounting, after the writes."""
+    from app.services import price_refresh_workflow as workflow_module
+
+    monkeypatch.setattr(
+        workflow_module,
+        "account_live_refresh",
+        MagicMock(side_effect=RuntimeError("calendar coverage expired")),
+    )
+    record_live_writes = MagicMock()
+    workflow, _db, _pc, _deps = _live_workflow(
+        market="JP",
+        effective_market="JP",
+        execution=PriceRefreshExecutionSummary(
+            refreshed=5, failed=0, failed_symbols=[], processed=5, total=5
+        ),
+        record_live_writes=record_live_writes,
+    )
+
+    result = workflow.run(
+        task=SimpleNamespace(
+            name="app.tasks.cache_tasks.smart_refresh_cache",
+            request=SimpleNamespace(id="task-jp"),
+            update_state=MagicMock(),
+        ),
+        mode="delta",
+        market="JP",
+        activity_lifecycle="daily_refresh",
+    )
+
+    assert result["status"] == "failed"
+    record_live_writes.assert_called_once_with("JP", 5)

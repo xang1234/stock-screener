@@ -132,9 +132,9 @@ class PriceRefreshAccounting:
     def writes_this_run(self) -> int:
         """Symbols this run wrote, not the coverage the plan reported.
 
-        ``counts.refreshed`` counts coverage: the terminal path sets it to
-        ``already_fresh`` and the seeded path adds ``already_fresh``. Only the
-        live top-up, or a plain live refresh, stands for real writes.
+        The workflow records freshness from ``PriceRefreshExecutionSummary``,
+        which counts what the runner persisted; this property stays for callers
+        that only hold the accounting object.
         """
         if self.live_top_up_refreshed is not None:
             return max(self.live_top_up_refreshed, 0)
