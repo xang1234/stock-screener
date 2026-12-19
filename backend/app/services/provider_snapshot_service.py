@@ -1671,10 +1671,13 @@ class ProviderSnapshotService:
             if row.symbol not in active_symbol_set:
                 continue
             normalized_payload = json.loads(row.normalized_payload_json)
+            hydrated = fundamentals_by_symbol.get(row.symbol) or {}
             enriched_payload = self.fundamentals_cache._merge_fundamentals(
-                normalized_payload,
-                fundamentals_by_symbol.get(row.symbol) or {},
+                normalized_payload, hydrated
             )
+            # Hydration derived adv_usd and relative_volume from this average, not Finviz's.
+            if hydrated.get("avg_volume") is not None:
+                enriched_payload["avg_volume"] = hydrated["avg_volume"]
             bundle_rows.append(
                 {
                     "symbol": row.symbol,

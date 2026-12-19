@@ -2932,6 +2932,61 @@ def test_export_weekly_reference_bundle_omits_excluded_symbols(tmp_path):
     db.close()
 
 
+def test_export_weekly_reference_bundle_keeps_the_average_volume_behind_adv_usd(tmp_path):
+    """Hydration stores our 50-day average and derives adv_usd and relative_volume from it."""
+    TestingSessionLocal = _make_session()
+    db = TestingSessionLocal()
+    run = ProviderSnapshotRun(
+        snapshot_key=ProviderSnapshotService.SNAPSHOT_KEY_FUNDAMENTALS,
+        run_mode="publish",
+        status="published",
+        source_revision="fundamentals_v1:20261219000000",
+        symbols_total=2,
+        symbols_published=2,
+        created_at=datetime.utcnow(),
+        published_at=datetime.utcnow(),
+    )
+    db.add(run)
+    db.flush()
+    for symbol in ("AAPL", "NOPRICE"):
+        db.add(
+            StockUniverse(
+                symbol=symbol,
+                exchange="NASDAQ",
+                is_active=True,
+                status=UNIVERSE_STATUS_ACTIVE,
+                status_reason="active",
+            )
+        )
+        db.add(
+            ProviderSnapshotRow(
+                run_id=run.id,
+                symbol=symbol,
+                exchange="NASDAQ",
+                row_hash=f"{symbol}-hash",
+                normalized_payload_json=json.dumps({"symbol": symbol, "avg_volume": 43_370_000}),
+                raw_payload_json=None,
+            )
+        )
+    db.add(ProviderSnapshotPointer(snapshot_key=ProviderSnapshotService.SNAPSHOT_KEY_FUNDAMENTALS, run_id=run.id))
+    db.commit()
+
+    service = _make_provider_snapshot_service()
+    service.fundamentals_cache = _StubFundamentalsCache(
+        cached={"AAPL": {"avg_volume": 52_000_000, "adv_usd": 17_566_158_293}}
+    )
+    bundle_path = tmp_path / "weekly-reference.json.gz"
+    service.export_weekly_reference_bundle(
+        db, output_path=bundle_path, bundle_asset_name=bundle_path.name
+    )
+
+    with gzip.open(bundle_path, "rt", encoding="utf-8") as fh:
+        rows = json.load(fh)["snapshot"]["rows"]
+    volumes = {row["symbol"]: row["normalized_payload"]["avg_volume"] for row in rows}
+    assert volumes == {"AAPL": 52_000_000, "NOPRICE": 43_370_000}
+    db.close()
+
+
 def test_create_snapshot_run_rolls_back_its_run_when_finviz_fetch_fails(monkeypatch):
     """#520: a Finviz HTTP error must not leave a half-built run in the session."""
     import requests

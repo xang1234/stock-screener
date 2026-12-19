@@ -175,7 +175,9 @@ class FinvizParser:
             value = value.replace(',', '')
 
             # Convert to float and apply multiplier
-            return float(value) * multiplier
+            number = float(value)
+            # A scaled cell is a whole number; 1.07 * 1e9 is 1070000000.0000001.
+            return number if multiplier == 1 else float(round(number * multiplier))
 
         except (ValueError, AttributeError):
             logger.debug(f"Could not parse number: {value}")
