@@ -95,6 +95,22 @@ class FinvizParser:
         'Industry': 'industry',
         'Country': 'country',
         'Employees': 'employees',
+
+        # The screener's names for fields above. Two of its columns are left
+        # out because they hold a different number from the quote page's:
+        # "EPS Next Y" is a growth rate ("EPS next Y" is dollars per share) and
+        # "Dividend" is the forward yield (dividend_yield is the trailing one).
+        'EPS This Y': 'earnings_growth',
+        'EPS Next 5Y': 'eps_next_5y',
+        'Sales Past 5Y': 'sales_past_5y',
+        'Gross M': 'gross_margin',
+        'Oper M': 'operating_margin',
+        'Profit M': 'profit_margin',
+        'Curr R': 'current_ratio',
+        'Quick R': 'quick_ratio',
+        'LTDebt/Eq': 'lt_debt_to_equity',
+        'Outstanding': 'shares_outstanding',
+        'Float': 'shares_float',
     }
 
     GROWTH_FIELD_MAP = {
@@ -240,12 +256,15 @@ class FinvizParser:
                                'EPS next Y', 'EPS next 5Y', 'Volatility W', 'Volatility M',
                                'Perf Week', 'Perf Month', 'Perf Quarter', 'Perf Half Y',
                                'Perf Year', 'Perf YTD', 'SMA20', 'SMA50', 'SMA200', 'Payout',
-                               'EPS Q/Q', 'Sales Q/Q', 'EPS Y/Y TTM', 'Sales Y/Y TTM']:
+                               'EPS Q/Q', 'Sales Q/Q', 'EPS Y/Y TTM', 'Sales Y/Y TTM',
+                               'EPS This Y', 'EPS Next 5Y', 'Sales Past 5Y',
+                               'Gross M', 'Oper M', 'Profit M']:
                 parsed_value = cls.parse_percentage(raw_value)
 
             # Numbers with suffixes (B/M/K)
             elif finviz_field in ['Market Cap', 'Shs Outstand', 'Shs Float',
-                                 'Short Interest', 'Sales', 'Income', 'Avg Volume']:
+                                 'Short Interest', 'Sales', 'Income', 'Avg Volume',
+                                 'Outstanding', 'Float']:
                 parsed_value = cls.parse_number_with_suffix(raw_value)
 
             # Multi-value fields (use second value for 5Y metrics)
