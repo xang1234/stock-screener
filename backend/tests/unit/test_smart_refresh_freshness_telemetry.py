@@ -16,12 +16,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.services.price_refresh_accounting import (
-    PriceRefreshAccounting,
-    PriceRefreshCounts,
-    PriceRefreshCoverageAccounting,
-)
-from app.services.price_refresh_planning import PriceRefreshSource
 from app.tasks.cache_tasks import _record_committed_bundle_import, _record_live_writes_freshness
 
 
@@ -67,48 +61,6 @@ def test_telemetry_failure_never_escapes():
         get_telemetry.return_value.record_freshness.side_effect = RuntimeError("redis down")
         # Must not raise: a telemetry outage cannot fail a price refresh.
         _record_live_writes_freshness("US", 1)
-
-
-# ---------------------------------------------------------------------------
-# Coverage is not a write count
-# ---------------------------------------------------------------------------
-class TestWritesThisRun:
-    """``counts.refreshed`` counts coverage; the gauge needs the writes."""
-
-    @staticmethod
-    def _accounting(*, refreshed, already_fresh=None, live_top_up=None):
-        coverage = None
-        if already_fresh is not None:
-            coverage = PriceRefreshCoverageAccounting(
-                counts=PriceRefreshCounts(
-                    refreshed=already_fresh, failed=0, total=already_fresh
-                ),
-                already_fresh=already_fresh,
-            )
-        live_top_up_counts = None
-        if live_top_up is not None:
-            live_top_up_counts = PriceRefreshCounts(
-                refreshed=live_top_up, failed=0, total=live_top_up
-            )
-        return PriceRefreshAccounting(
-            status="completed",
-            source=PriceRefreshSource.LIVE,
-            counts=PriceRefreshCounts(refreshed=refreshed, failed=0, total=refreshed),
-            message="Price refresh completed",
-            coverage=coverage,
-            live_top_up_counts=live_top_up_counts,
-        )
-
-    def test_plain_live_refresh_counts_every_refreshed_symbol(self):
-        assert self._accounting(refreshed=7).writes_this_run == 7
-
-    def test_seeded_refresh_counts_only_the_live_top_up(self):
-        accounting = self._accounting(refreshed=9, already_fresh=5, live_top_up=4)
-        assert accounting.writes_this_run == 4
-
-    def test_refresh_that_only_recounted_fresh_symbols_wrote_nothing(self):
-        accounting = self._accounting(refreshed=5, already_fresh=5, live_top_up=0)
-        assert accounting.writes_this_run == 0
 
 
 # ---------------------------------------------------------------------------

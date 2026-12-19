@@ -128,20 +128,6 @@ class PriceRefreshAccounting:
             else None
         )
 
-    @property
-    def writes_this_run(self) -> int:
-        """Symbols this run wrote, not the coverage the plan reported.
-
-        The workflow records freshness from ``PriceRefreshExecutionSummary``,
-        which counts what the runner persisted; this property stays for callers
-        that only hold the accounting object.
-        """
-        if self.live_top_up_refreshed is not None:
-            return max(self.live_top_up_refreshed, 0)
-        if self.already_fresh is not None:
-            return max(self.counts.refreshed - self.already_fresh, 0)
-        return max(self.counts.refreshed, 0)
-
     def to_finalization(self) -> PriceRefreshFinalization:
         return PriceRefreshFinalization(
             metadata_status=self.status,

@@ -620,11 +620,11 @@ def test_accounting_failure_does_not_lose_the_written_symbols(monkeypatch):
         MagicMock(side_effect=RuntimeError("calendar coverage expired")),
     )
     record_live_writes = MagicMock()
-    workflow, _db, _pc, _deps = _live_workflow(
+    workflow, _db, _pc, deps = _live_workflow(
         market="JP",
         effective_market="JP",
         execution=PriceRefreshExecutionSummary(
-            refreshed=5, failed=0, failed_symbols=[], processed=5, total=5
+            refreshed=5, failed=1, failed_symbols=["9432.T"], processed=5, total=5
         ),
         record_live_writes=record_live_writes,
     )
@@ -642,3 +642,7 @@ def test_accounting_failure_does_not_lose_the_written_symbols(monkeypatch):
 
     assert result["status"] == "failed"
     record_live_writes.assert_called_once_with("JP", 5)
+    # Accounting runs after the retry scheduling, so a failure there must not
+    # swallow the retry for the symbol that failed.
+    deps.retry_scheduler.schedule.assert_called_once()
+    assert deps.retry_scheduler.schedule.call_args.args[0] == ["9432.T"]

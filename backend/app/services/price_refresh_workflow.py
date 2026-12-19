@@ -506,6 +506,14 @@ class PriceRefreshWorkflow:
             written_by_market=execution_result.refreshed_by_market,
         )
 
+        self._deps.retry_scheduler.schedule(
+            execution_result.failed_symbols,
+            failure_kinds=execution_result.failure_kinds,
+            effective_market=effective_market,
+            symbol_markets=refresh_plan.symbol_markets,
+            activity_lifecycle=activity_lifecycle,
+        )
+
         accounting = account_live_refresh(
             refresh_plan,
             execution_result,
@@ -528,14 +536,6 @@ class PriceRefreshWorkflow:
         if execution_result.failed_symbols:
             logger.info("  Failed symbols: %s...", execution_result.failed_symbols[:10])
         logger.info("=" * 80)
-
-        self._deps.retry_scheduler.schedule(
-            execution_result.failed_symbols,
-            failure_kinds=execution_result.failure_kinds,
-            effective_market=effective_market,
-            symbol_markets=refresh_plan.symbol_markets,
-            activity_lifecycle=activity_lifecycle,
-        )
 
         self._deps.activity_reporter.finalize_success(
             db,
