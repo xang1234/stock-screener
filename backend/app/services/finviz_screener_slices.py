@@ -80,6 +80,8 @@ FUND_SPLIT_DIMENSIONS: SplitDimensions = _PRICE_AND_VOLUME
 
 # Grid labels that differ from the column names the app has always used.
 _COLUMN_ALIASES = {"Change %": "Change"}
+# What the universe refresh stores; without them it would blank new listings.
+_STOCK_OVERVIEW_COLUMNS = {"Company", "Sector", "Industry", "Market Cap"}
 
 FetchPage = Callable[[str, str, int], Any]
 
@@ -191,6 +193,12 @@ def read_exchange(exchange: str, *, view: int = FINVIZ_OVERVIEW_VIEW) -> list[di
         if not screener_rows:
             # Every US exchange lists both; an empty half would drop its symbols.
             raise FinvizIncompleteRead(f"Finviz {screener} screener lists no rows for {exchange}")
+        if screener == "stocks" and view == FINVIZ_OVERVIEW_VIEW:
+            missing = _STOCK_OVERVIEW_COLUMNS - screener_rows[0].keys()
+            if missing:
+                raise FinvizIncompleteRead(
+                    f"Finviz stock overview for {exchange} lacks {', '.join(sorted(missing))}"
+                )
         rows.update((row["Ticker"], row) for row in screener_rows)
     return list(rows.values())
 
