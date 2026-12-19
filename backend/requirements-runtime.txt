@@ -8,9 +8,9 @@ pydantic==2.5.3
 pydantic-settings==2.1.0
 python-dotenv==1.0.0
 yfinance==0.2.66
-# pykrx imports pkg_resources at module import time; setuptools>=81 removes it.
+# pykrx 1.0.x imports pkg_resources, which setuptools>=81 removes. 1.2.6 does not need this pin.
 setuptools<81
-pykrx>=1.0.51
+pykrx>=1.2.6  # 1.0.x POSTs to http://, which KRX redirects into an HTML page; 1.2.7+ needs numpy 2
 akshare>=1.18.59
 baostock>=0.8.9
 defusedxml>=0.7.1
