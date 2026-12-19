@@ -612,7 +612,8 @@ def _build_us_bundle(
         )
     except (requests.RequestException, FinvizReadError) as exc:
         # create_snapshot_run rolled back its run; the seed fallback below decides.
-        print(f"[publish] Finviz snapshot fetch failed: {exc}", flush=True)
+        # weekly-reference-us-retry.yml looks for this line.
+        print(f"[publish] Finviz snapshot fetch failed: {type(exc).__name__}: {exc}", flush=True)
         snapshot_stats = {
             "run_id": None,
             "finviz_snapshot_failed": True,

@@ -1,0 +1,45 @@
+name: Weekly Reference US Retry
+
+# Finviz refuses some GitHub runners with a 403 on their first request and
+# answers others, so a blocked US build can pass on another runner. A retry
+# inside the job would keep the blocked one; re-running the job gets a new one.
+# The job's result does not show a refusal: while last week's bundle is recent
+# enough, a refused build republishes it and succeeds. So look in the log.
+on:
+  workflow_run:
+    workflows: ["Weekly Reference Data"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry_us:
+    # At most two retries. A scheduled run completes only after its slowest
+    # market, so those retries come hours after the refusal.
+    if: ${{ github.event.workflow_run.conclusion != 'cancelled' && github.event.workflow_run.run_attempt < 3 && github.event.workflow_run.head_branch == github.event.repository.default_branch }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Re-run the US build if Finviz refused it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          job_id="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.name == "publish (US)" and (.conclusion == "failure" or .conclusion == "success")) | .id')"
+          if [ -z "$job_id" ]; then
+            echo "This run did not build US; nothing to retry."
+            exit 0
+          fi
+
+          gh api "repos/$GH_REPO/actions/jobs/$job_id/logs" > us-job.log
+          if ! grep -q "Finviz snapshot fetch failed: FinvizBlockedError" us-job.log; then
+            echo "Finviz did not refuse the US build; not retrying."
+            exit 0
+          fi
+
+          echo "Finviz refused attempt $RUN_ATTEMPT; re-running publish (US) on a new runner."
+          gh run rerun --job "$job_id"
