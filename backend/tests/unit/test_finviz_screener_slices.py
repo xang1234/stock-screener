@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import requests
 from bs4 import BeautifulSoup
+from bs4.element import Script
 
+from app.domain.universe.ingestion import is_fund_industry
 from app.services import finviz_screener_slices as slices
 
 FINVIZ_PAGES = Path(__file__).parents[1] / "fixtures" / "finviz"
@@ -352,6 +355,80 @@ def test_a_later_overview_page_without_a_sector_column_is_an_incomplete_read(mon
 
     with pytest.raises(slices.FinvizIncompleteRead, match="Sector"):
         slices.read_exchange("NYSE")
+
+
+def _page_with_edited_rows(screener, edit):
+    """The fixture page after ``edit`` changed its JSON rows; the grid stays as it was."""
+    page = _page(screener)
+    island = page.find("script", attrs={"data-ssr-props": True})
+    props = json.loads(island.get_text())
+    edit(props["data"]["rows"])
+    island.string.replace_with(Script(json.dumps(props)))
+    return page
+
+
+@pytest.mark.parametrize("screener", ["stocks", "etf"])
+@pytest.mark.parametrize(
+    ("edit", "problem"),
+    [
+        (lambda rows: rows[0].pop("text"), "no readable ticker"),
+        (lambda rows: rows[0].update(text=None), "no readable ticker"),
+        (lambda rows: rows.insert(0, None), "no readable ticker"),
+        (lambda rows: rows[0]["text"].pop("ticker"), "no readable ticker"),
+        (lambda rows: rows[0]["text"].update(ticker=["A"]), "no readable ticker"),
+        (lambda rows: rows.pop(0), "'A+' has no metadata"),
+    ],
+    ids=["no-text", "null-text", "null-row", "no-ticker", "list-ticker", "grid-row-only"],
+)
+def test_unreadable_row_metadata_is_an_incomplete_read(monkeypatch, screener, edit, problem):
+    _serve_pages(monkeypatch, {screener: _page_with_edited_rows(screener, edit)})
+
+    with pytest.raises(slices.FinvizIncompleteRead, match=problem):
+        slices.read_exchange("NYSE")
+
+
+@pytest.mark.parametrize("security_type", [None, "", "Interval Trust", 7])
+def test_a_fund_of_an_unknown_type_is_still_a_fund(monkeypatch, caplog, security_type):
+    """Without a fund industry the universe refresh would store it as a common stock."""
+    page = _page_with_edited_rows(
+        "etf", lambda rows: rows[0]["text"].update(securityType=security_type)
+    )
+    _serve_pages(monkeypatch, {"etf": page})
+
+    fund = {row["Ticker"]: row for row in slices.read_exchange("NYSE")}["AAA"]
+
+    assert (fund["Sector"], fund["Country"]) == ("Financial", "USA")
+    assert is_fund_industry(fund["Industry"])
+    assert "AAA" in caplog.text and repr(security_type) in caplog.text
+
+
+def test_a_fund_without_a_security_type_is_still_a_fund(monkeypatch):
+    page = _page_with_edited_rows("etf", lambda rows: rows[0]["text"].pop("securityType"))
+    _serve_pages(monkeypatch, {"etf": page})
+
+    fund = {row["Ticker"]: row for row in slices.read_exchange("NYSE")}["AAA"]
+
+    assert is_fund_industry(fund["Industry"])
+
+
+def test_stocks_served_by_the_fund_screener_are_not_labelled_funds(monkeypatch):
+    _serve_pages(monkeypatch, {"etf": _page("stocks")})
+
+    with pytest.raises(slices.FinvizIncompleteRead, match="stock row 'A'"):
+        slices.read_exchange("NYSE")
+
+
+@pytest.mark.parametrize("security_type", [None, "Interval Trust"])
+def test_a_stock_of_an_unknown_type_keeps_its_own_industry(monkeypatch, caplog, security_type):
+    page = _page_with_edited_rows(
+        "stocks", lambda rows: rows[0]["text"].update(securityType=security_type)
+    )
+    _serve_pages(monkeypatch, {"stocks": page})
+
+    stock = {row["Ticker"]: row for row in slices.read_exchange("NYSE")}["A"]
+
+    assert (stock["Sector"], stock["Industry"]) == ("Healthcare", "Diagnostics & Research")
+    assert not caplog.records
 
 
 @pytest.mark.parametrize("boundary", [{"price": 50.0}, {"avgvol": 100.0}])
