@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 
@@ -26,31 +29,47 @@ def _load_verifier():
     return module
 
 
-def test_private_workflow_has_only_trusted_manual_main_and_release_triggers():
+def test_private_workflow_runs_only_when_dispatched_manually():
     workflow = _workflow(PRIVATE_WORKFLOW)
-    triggers = workflow["on"]
 
-    assert "pull_request" not in triggers
-    assert set(triggers) == {"workflow_dispatch", "push"}
-    assert triggers["push"]["branches"] == ["main"]
-    assert triggers["push"]["tags"] == ["v*"]
+    assert set(workflow["on"]) == {"workflow_dispatch"}
     assert workflow["permissions"] == {"contents": "read"}
 
 
-def test_private_workflow_validates_the_event_before_loading_the_deploy_key():
+@pytest.mark.parametrize("job", ["smoke-private-image", "publish-private-image"])
+@pytest.mark.parametrize(
+    ("ref", "accepted"),
+    [("a" * 40, True), ("", False), ("main", False), ("a" * 39, False)],
+)
+def test_private_workflow_explains_a_bad_pin(job, ref, accepted):
+    steps = _workflow(PRIVATE_WORKFLOW)["jobs"][job]["steps"]
+    script = next(s["run"] for s in steps if s.get("name") == "Validate pinned commit")
+
+    result = subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", script],
+        env={**os.environ, "XUI_READER_REF": ref},
+        capture_output=True,
+        text=True,
+    )
+
+    assert (result.returncode == 0) is accepted
+    assert ("::error::Set XUI_READER_REF" in result.stdout) is not accepted
+
+
+def test_private_workflow_validates_the_pin_before_loading_the_deploy_key():
     text = PRIVATE_WORKFLOW.read_text(encoding="utf-8")
     workflow = _workflow(PRIVATE_WORKFLOW)
     jobs = workflow["jobs"]
     smoke_steps = jobs["smoke-private-image"]["steps"]
     names = [step.get("name", "") for step in smoke_steps]
-    trusted_index = names.index("Validate trusted event and pinned commit")
+    pin_index = names.index("Validate pinned commit")
     ssh_index = next(
         index
         for index, step in enumerate(smoke_steps)
         if step.get("uses") == "webfactory/ssh-agent@v0.9.0"
     )
 
-    assert trusted_index < ssh_index
+    assert pin_index < ssh_index
     assert "XUI_READER_DEPLOY_KEY" not in "\n".join(
         str(step.get("with", {}).get("build-args", "")) for step in smoke_steps
     )

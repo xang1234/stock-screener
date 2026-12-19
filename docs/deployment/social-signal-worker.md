@@ -137,7 +137,14 @@ One-time trusted setup:
 5. Add `XUI_READER_REF` as an environment variable containing the exact 40-character private-repository commit SHA.
 6. Bootstrap `ghcr.io/xang1234/stock-screener-social-xui` once from a trusted local build, then confirm **Package settings → Change visibility → Private** and disable repository-inherited access if it would expose the image through this public repository. GitHub documents that a newly published package starts private, but do not rely on that default without checking it. The workflow's preflight then prevents accidental publication to a missing or public package.
 
-The workflow never runs for pull requests. It smoke-tests amd64 and arm64 against local HTML before publishing immutable `sha-*` and optional release tags; it never publishes a sole `latest` tag. GitHub-hosted provenance and SBOM records remain attached to the private package and are not uploaded as public artifacts.
+The workflow runs only when dispatched manually, never on pushes or pull requests. After completing the setup above, publish from `main`, or pass a release tag (`v2.0.0` or later, since earlier tags lack the workflow) to also tag the image with that version:
+
+```bash
+gh workflow run private-social-worker.yml --ref main
+gh workflow run private-social-worker.yml --ref v2.0.0
+```
+
+It smoke-tests amd64 and arm64 against local HTML before publishing `sha-*` and optional release tags; it never publishes a sole `latest` tag. The tags do not include `XUI_READER_REF`, so dispatching the same commit again with a new pin overwrites them. Pin hosts to the image digest. GitHub-hosted provenance and SBOM records remain attached to the private package and are not uploaded as public artifacts.
 
 For the bootstrap and later pulls, authenticate with a token that has only the package permissions needed by the host:
 
@@ -145,7 +152,7 @@ For the bootstrap and later pulls, authenticate with a token that has only the p
 docker login ghcr.io
 ```
 
-Set `SOCIAL_WORKER_IMAGE` to an immutable private image digest or release tag, then pull and start without building:
+Set `SOCIAL_WORKER_IMAGE` to the private image digest, then pull and start without building:
 
 ```bash
 docker compose \
