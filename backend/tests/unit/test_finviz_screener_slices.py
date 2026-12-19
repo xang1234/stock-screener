@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import requests
+from bs4 import BeautifulSoup
 
 from app.services import finviz_screener_slices as slices
 
+FINVIZ_PAGES = Path(__file__).parents[1] / "fixtures" / "finviz"
 
-def _row(ticker, *, sector="technology", fund="stocksonly", price=10.0, avgvol=50.0):
-    return {"ticker": ticker, "sector": sector, "fund": fund, "price": price, "avgvol": avgvol}
+
+def _row(ticker, *, sector="technology", price=10.0, avgvol=50.0):
+    return {"ticker": ticker, "sector": sector, "price": price, "avgvol": avgvol}
 
 
 def _matches(row, token):
@@ -20,8 +24,6 @@ def _matches(row, token):
         return True
     if kind == "sec":
         return row["sector"] == value
-    if kind == "ind":
-        return row["fund"] == value
     if token.startswith("sh_price_"):
         bound = float(token[len("sh_price_") + 1:])
         return row["price"] < bound if token[len("sh_price_")] == "u" else row["price"] > bound
@@ -54,7 +56,7 @@ class _FakeFinviz:
         )
 
 
-def _read(fake):
+def _read(fake, **kwargs):
     return slices.read_screener(
         "exch_nyse",
         fake.fetch_page,
@@ -62,6 +64,7 @@ def _read(fake):
         row_key=lambda row: row["ticker"],
         total_of=lambda page: page.total,
         pause=lambda: None,
+        **kwargs,
     )
 
 
@@ -69,8 +72,8 @@ def test_reads_every_row_of_an_exchange_larger_than_the_cap():
     rows = (
         [_row(f"T{i:04d}") for i in range(400)]
         + [_row(f"S{i:04d}", sector="financial") for i in range(300)]
-        + [_row(f"E{i:04d}", sector="financial", fund="exchangetradedfund", price=20.0) for i in range(1500)]
-        + [_row(f"F{i:04d}", sector="financial", fund="exchangetradedfund", price=80.0) for i in range(800)]
+        + [_row(f"E{i:04d}", sector="financial", price=20.0) for i in range(1500)]
+        + [_row(f"F{i:04d}", sector="financial", price=80.0) for i in range(800)]
     )
     fake = _FakeFinviz(rows)
 
@@ -78,12 +81,12 @@ def test_reads_every_row_of_an_exchange_larger_than_the_cap():
 
     assert sorted(row["ticker"] for row in collected) == sorted(row["ticker"] for row in rows)
     assert all(first_row <= slices.FINVIZ_ROW_CAP for _, _, first_row in fake.requests)
-    # The 1,500 cheap ETFs exceed the cap, so that slice is also read from the far end.
+    # The 1,800 cheap financials exceed the cap, so that slice is also read from the far end.
     assert any(order == "-ticker" for _, order, _ in fake.requests)
 
 
 def test_a_slice_that_no_filter_can_split_below_twice_the_cap_fails_loudly():
-    fake = _FakeFinviz([_row(f"E{i:04d}", sector="financial", fund="exchangetradedfund") for i in range(2500)])
+    fake = _FakeFinviz([_row(f"E{i:04d}", sector="financial") for i in range(2500)])
 
     with pytest.raises(slices.FinvizSliceTooLarge, match="2500 rows"):
         _read(fake)
@@ -193,16 +196,6 @@ def test_a_ticker_counted_in_two_split_slices_fails():
         _read(fake)
 
 
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [("Stats #1 / 5,029 Total Off", 5029), ("Stats 0 Total Off Set Alert", 0), ("Total Debt/Equity", None)],
-)
-def test_screener_total_reads_both_markers(text, expected):
-    from bs4 import BeautifulSoup
-
-    assert slices.screener_total(BeautifulSoup(f"<div>{text}</div>", "lxml")) == expected
-
-
 def test_a_slice_too_big_for_an_overlapping_two_ended_read_is_split():
     """At 2,000 rows each direction returns exactly 1,000, leaving no overlap page to
     absorb a listing inserted between the passes; split instead."""
@@ -220,21 +213,21 @@ def test_a_row_exactly_on_a_numeric_boundary_is_caught():
     50to100 + o100 on 2026-10-05); a catcher band must pick such a row up."""
     rows = (
         [
-            _row(f"L{i:04d}", sector="financial", fund="exchangetradedfund", price=20.0, avgvol=50.0 + 150 * (i % 2))
+            _row(f"L{i:04d}", sector="financial", price=20.0, avgvol=50.0 + 150 * (i % 2))
             for i in range(1500)
         ]
         + [
-            _row(f"H{i:04d}", sector="financial", fund="exchangetradedfund", price=80.0, avgvol=50.0 + 150 * (i % 2))
+            _row(f"H{i:04d}", sector="financial", price=80.0, avgvol=50.0 + 150 * (i % 2))
             for i in range(600)
         ]
-        + [_row("EXACT", sector="financial", fund="exchangetradedfund", price=50.0)]
+        + [_row("EXACT", sector="financial", price=50.0)]
     )
     fake = _FakeFinviz(rows)
 
     collected = {row["ticker"] for row in _read(fake)}
 
     assert "EXACT" in collected and len(collected) == 2101
-    assert any(filters.endswith("sh_price_u100") for filters, _, _ in fake.requests)
+    assert any(filters.endswith("sh_price_o40") for filters, _, _ in fake.requests)
 
 
 def test_a_listing_added_mid_read_does_not_push_a_ticker_out_of_a_one_ended_read():
@@ -262,3 +255,104 @@ def test_an_empty_slice_costs_one_request():
 
     assert _read(fake) == []
     assert fake.requests == [("exch_nyse", "ticker", 1)]
+
+
+def _page(screener):
+    return BeautifulSoup((FINVIZ_PAGES / f"screener_{screener}.html").read_text(), "lxml")
+
+
+def _serve_pages(monkeypatch, pages=None):
+    seen = []
+
+    def fake_web_scrap(url, params=None):
+        screener = url.rsplit("/", 1)[-1]
+        seen.append((screener, params))
+        return (pages or {}).get(screener) or _page(screener)
+
+    monkeypatch.setattr(slices, "web_scrap", fake_web_scrap)
+    monkeypatch.setattr(slices.time, "sleep", lambda seconds: None)
+    return seen
+
+
+def test_an_exchange_is_its_stocks_and_its_funds(monkeypatch):
+    """#708: Finviz moved funds to their own screener and replaced the HTML table."""
+    seen = _serve_pages(monkeypatch)
+
+    rows = {row["Ticker"]: row for row in slices.read_exchange("NYSE")}
+
+    assert seen == [
+        ("stocks", {"v": 111, "f": "exch_nyse", "o": "ticker"}),
+        ("etf", {"v": 111, "f": "exch_nyse", "o": "ticker"}),
+    ]
+    assert len(rows) == 4
+    stock = rows["A"]
+    assert stock["Company"] == "Agilent Technologies Inc"
+    assert (stock["Sector"], stock["Industry"]) == ("Healthcare", "Diagnostics & Research")
+    assert stock["Market Cap"].endswith("B")
+    assert "No." not in stock and "Change" in stock
+    # The fund screener has no sector or industry; the app recognises funds by them.
+    fund = rows["AAAC"]
+    assert (fund["Sector"], fund["Industry"], fund["Country"]) == (
+        "Financial", "Exchange Traded Fund", "USA",
+    )
+
+
+def test_fundamental_views_read_stocks_only(monkeypatch):
+    seen = _serve_pages(monkeypatch)
+
+    slices.read_exchange("NYSE", view=121)
+
+    assert [(screener, params["v"]) for screener, params in seen] == [("stocks", 121)]
+
+
+def test_an_exchange_without_funds_is_an_incomplete_read(monkeypatch):
+    """Reconciling it would deactivate every fund of the exchange."""
+    empty = BeautifulSoup(
+        '<script type="application/json" data-ssr-props="x">'
+        '{"data": {"rows": [], "totalCount": 0}}</script>',
+        "lxml",
+    )
+    _serve_pages(monkeypatch, {"etf": empty})
+
+    with pytest.raises(slices.FinvizIncompleteRead, match="etf screener lists no rows"):
+        slices.read_exchange("NYSE")
+
+
+def test_a_page_that_is_not_a_screener_answer_is_an_incomplete_read(monkeypatch):
+    _serve_pages(monkeypatch, {"stocks": BeautifulSoup("<p>Just a moment</p>", "lxml")})
+
+    with pytest.raises(slices.FinvizIncompleteRead, match="no row total"):
+        slices.read_exchange("NYSE")
+
+
+def test_renamed_header_markup_is_an_incomplete_read(monkeypatch):
+    """Rows reduced to their ticker would blank every name, sector and market cap."""
+    html = (FINVIZ_PAGES / "screener_stocks.html").read_text()
+    drifted = BeautifulSoup(html.replace("fv-table_header-label", "renamed"), "lxml")
+    _serve_pages(monkeypatch, {"stocks": drifted})
+
+    with pytest.raises(slices.FinvizIncompleteRead, match="columns"):
+        slices.read_exchange("NYSE")
+
+
+@pytest.mark.parametrize("boundary", [{"price": 50.0}, {"avgvol": 100.0}])
+def test_a_fund_on_a_split_boundary_is_read_at_the_size_of_nyse(boundary):
+    """Both presets around $50 or 100K shares leave out the exact value."""
+    counts = {(20.0, 30.0): 1250, (20.0, 75.0): 350, (20.0, 300.0): 450, (20.0, 900.0): 360,
+              (80.0, 75.0): 430, (80.0, 300.0): 345}
+    rows = [
+        _row(f"T{price:.0f}V{avgvol:.0f}N{i:04d}", price=price, avgvol=avgvol)
+        for (price, avgvol), count in counts.items()
+        for i in range(count)
+    ] + [_row("EDGE", **{"price": 20.0, "avgvol": 30.0, **boundary})]
+
+    collected = _read(_FakeFinviz(rows), dimensions=slices.FUND_SPLIT_DIMENSIONS)
+
+    assert len(collected) == len(rows)
+
+
+def test_funds_are_never_split_by_sector():
+    """The ETF screener ignores sec_* and answers with every fund."""
+    filters = [f for dimension in slices.FUND_SPLIT_DIMENSIONS for group in dimension for f in group]
+
+    assert filters and not [f for f in filters if f.startswith("sec_")]

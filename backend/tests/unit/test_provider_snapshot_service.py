@@ -9,7 +9,6 @@ from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
-from bs4 import BeautifulSoup
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -115,76 +114,29 @@ def _make_provider_snapshot_service(
     )
 
 
-def test_build_snapshot_rows_extracts_canonical_ticker_from_finviz_markup(monkeypatch):
+def test_build_snapshot_rows_merges_the_category_views_of_a_symbol(monkeypatch):
     service = _make_provider_snapshot_service()
-    html = """
-    <html><body>
-      <div>#1 / 1 Total</div>
-      <select id="pageSelect"><option value="1">1</option></select>
-      <table class="screener_table">
-        <tr>
-          <th>No.</th><th>Ticker</th><th>Company</th><th>Sector</th>
-          <th>Industry</th><th>Country</th><th>Market Cap</th>
-        </tr>
-        <tr>
-          <td>1</td>
-          <td data-boxover-ticker="A">
-            <span>
-              <a class="company-ticker" href="stock?t=A&amp;ty=c&amp;p=d&amp;b=1">
-                <span>A</span>
-              </a>
-              <a class="tab-link" href="stock?t=A&amp;ty=c&amp;p=d&amp;b=1">A</a>
-            </span>
-          </td>
-          <td>Agilent Technologies Inc</td>
-          <td>Healthcare</td>
-          <td>Diagnostics &amp; Research</td>
-          <td>USA</td>
-          <td>38.00B</td>
-        </tr>
-      </table>
-    </body></html>
-    """
-
-    class BrokenOverview:
-        url = "https://finviz.com/screener.ashx"
-        size = 20
-
-        def __init__(self):
-            self.request_params = {"v": 111}
-
-        def set_filter(self, filters_dict):
-            self.request_params["f"] = "exch_nyse"
-
-        def screener_view(self, verbose=0):
-            return pd.DataFrame(
-                [
-                    {
-                        "Ticker": "AA",
-                        "Company": "Agilent Technologies Inc",
-                        "Sector": "Healthcare",
-                        "Industry": "Diagnostics & Research",
-                        "Country": "USA",
-                        "Market Cap": "38.00B",
-                    }
-                ]
-            )
-
-    monkeypatch.setattr(service, "CATEGORY_LOADERS", {"overview": ("fake", "BrokenOverview")})
+    views = {
+        111: [
+            {"Ticker": "A", "Company": "Agilent", "Sector": "Healthcare", "Market Cap": "38.00B"},
+            {"Ticker": "SPY", "Company": "SPDR", "Industry": "Exchange Traded Fund"},
+        ],
+        121: [{"Ticker": "A", "P/E": "27.02", "Forward P/E": "24.54"}],
+        131: [{"Ticker": "A", "Short Float": "1.64%"}],
+        161: [{"Ticker": "A", "ROIC": "13.42%"}],
+    }
     monkeypatch.setattr(service, "EXCHANGES", ("NYSE",))
-    monkeypatch.setattr(service, "_load_screener_class", lambda category: BrokenOverview)
     monkeypatch.setattr(
-        provider_snapshot_module,
-        "web_scrap",
-        lambda url, params=None: BeautifulSoup(html, "lxml"),
-        raising=False,
+        provider_snapshot_module, "read_exchange", lambda exchange, *, view: views[view]
     )
 
     rows = service._build_snapshot_rows()
 
-    assert sorted(rows) == ["A"]
-    assert rows["A"]["normalized_payload"]["symbol"] == "A"
-    assert rows["A"]["raw_payload"]["overview"]["Ticker"] == "A"
+    assert sorted(rows) == ["A", "SPY"]
+    assert rows["A"]["raw_payload"]["overview"]["Market Cap"] == 38_000_000_000.0
+    payload = rows["A"]["normalized_payload"]
+    assert (payload["forward_pe"], payload["short_float"], payload["roic"]) == (24.54, 1.64, 13.42)
+    assert rows["SPY"]["normalized_payload"]["industry"] == "Exchange Traded Fund"
 
 
 def test_create_snapshot_run_blocks_publish_when_coverage_below_threshold(monkeypatch):
@@ -2958,15 +2910,6 @@ def test_export_weekly_reference_bundle_dates_reused_seed_by_its_data(tmp_path):
     db.close()
 
 
-def test_finviz_requests_send_a_current_browser_user_agent():
-    """#520: Finviz answers finvizfinance's built-in Chrome/81 User-Agent with HTTP 403."""
-    from finvizfinance import quote, util
-
-    user_agent = util.headers["User-Agent"]
-    assert "Chrome/81" not in user_agent
-    assert quote.headers is util.headers
-
-
 @pytest.mark.parametrize(
     "reused_source", ["prior_weekly_reference_seed", "seeded_weekly_reference_cache"]
 )
@@ -3043,40 +2986,3 @@ def test_hydrate_keeps_the_finviz_timestamp_of_rows_republished_from_a_prior_bun
     assert stored["MSFT"]["finviz_snapshot_at"] == "2026-09-26T17:14:27"
     assert stored["MSFT"]["finviz_snapshot_revision"] == "fundamentals_v1:20260926171427"
     db.close()
-
-
-def test_fetch_category_dataframe_keeps_the_category_view_and_slices_by_filter(monkeypatch):
-    """Requests go through the 1,000-row-cap reader with the category's own view."""
-    service = _make_provider_snapshot_service()
-
-    class Valuation:
-        url = "https://finviz.com/screener.ashx"
-
-        def __init__(self):
-            self.request_params = {"v": 121}
-
-        def set_filter(self, filters_dict):
-            self.request_params["f"] = "exch_amex"
-
-    seen = []
-    html = """
-    <html><body><div>#1 / 1 Total</div>
-      <table class="screener_table">
-        <tr><th>No.</th><th>Ticker</th><th>Company</th></tr>
-        <tr><td>1</td><td data-boxover-ticker="A"><a class="tab-link">A</a></td><td>Agilent</td></tr>
-      </table>
-    </body></html>
-    """
-
-    def fake_web_scrap(url, params=None):
-        seen.append(dict(params or {}))
-        return BeautifulSoup(html, "lxml")
-
-    monkeypatch.setattr(service, "_load_screener_class", lambda category: Valuation)
-    monkeypatch.setattr(provider_snapshot_module, "web_scrap", fake_web_scrap, raising=False)
-    monkeypatch.setattr("app.services.finviz_screener_slices.time.sleep", lambda seconds: None)
-
-    df = service._fetch_category_dataframe("valuation", "AMEX")
-
-    assert list(df["Ticker"]) == ["A"]
-    assert seen == [{"v": 121, "f": "exch_amex", "o": "ticker"}]

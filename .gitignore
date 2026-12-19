@@ -31,6 +31,7 @@ frontend/public/static-data/
 !frontend/index.html
 !frontend/public/google*.html
 !docs/*.html
+!backend/tests/fixtures/**/*.html
 !data/IBD_industry_group.csv
 !data/hk-deep.csv
 !data/india-deep.csv
