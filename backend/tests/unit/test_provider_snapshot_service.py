@@ -133,10 +133,107 @@ def test_build_snapshot_rows_merges_the_category_views_of_a_symbol(monkeypatch):
     rows = service._build_snapshot_rows()
 
     assert sorted(rows) == ["A", "SPY"]
-    assert rows["A"]["raw_payload"]["overview"]["Market Cap"] == 38_000_000_000.0
+    assert rows["A"]["raw_payload"]["overview"]["Market Cap"] == "38.00B"
     payload = rows["A"]["normalized_payload"]
     assert (payload["forward_pe"], payload["short_float"], payload["roic"]) == (24.54, 1.64, 13.42)
     assert rows["SPY"]["normalized_payload"]["industry"] == "Exchange Traded Fund"
+
+
+# Cell text from https://finviz.com/screener/stocks, 2026-12-19. The expected units
+# are those the AAPL and PLUG quote pages gave for the same columns that day.
+_SCREENER_ROWS = {
+    "overview": (
+        111,
+        {"Ticker": "AAPL", "Company": "Apple Inc", "Sector": "Technology",
+         "Industry": "Consumer Electronics", "Country": "USA", "Market Cap": "4908.39B",
+         "P/E": "37.64", "Price": "337.76", "Change": "2.75%", "Volume": "146,212,457"},
+        {"company_name": "Apple Inc", "sector": "Technology",
+         "industry": "Consumer Electronics", "country": "USA",
+         "market_cap": 4_908_390_000_000, "pe_ratio": 37.64},
+    ),
+    "valuation": (
+        121,
+        {"Ticker": "AAPL", "Market Cap": "4908.39B", "P/E": "37.64", "Forward P/E": "32.15",
+         "PEG": "3.76", "P/S": "10.25", "P/B": "43.79", "P/C": "86.53", "P/FCF": "36.08",
+         "EPS This Y": "5.02%", "EPS Next Y": "11.40%", "EPS Past 5Y": "9.85%",
+         "EPS Next 5Y": "8.56%", "Sales Past 5Y": "5.53%", "Price": "337.76",
+         "Change": "2.75%", "Volume": "146,212,457"},
+        # No eps_next_y: the column holds the quote page's dollars per share
+        # (10.51), and the screener cell is the growth rate.
+        {"market_cap": 4_908_390_000_000, "pe_ratio": 37.64, "forward_pe": 32.15,
+         "peg_ratio": 3.76, "price_to_sales": 10.25, "price_to_book": 43.79,
+         "price_to_cash": 86.53, "price_to_fcf": 36.08, "earnings_growth": 5.02,
+         "eps_next_5y": 8.56, "sales_past_5y": 5.53},
+    ),
+    "financial": (
+        161,
+        {"Ticker": "AAPL", "Market Cap": "4908.39B", "Dividend": "0.33%", "ROA": "34.61%",
+         "ROE": "142.26%", "ROIC": "71.95%", "Curr R": "1.02", "Quick R": "0.94",
+         "LTDebt/Eq": "0.64", "Debt/Eq": "0.77", "Gross M": "48.79%", "Oper M": "33.01%",
+         "Profit M": "27.60%", "Earnings": "Nov 02/a", "Price": "337.76", "Change": "2.75%",
+         "Volume": "146,212,457"},
+        # No dividend_yield: the column holds the trailing yield (0.32), and the
+        # screener cell is the forward estimate.
+        {"market_cap": 4_908_390_000_000, "roa": 34.61, "roe": 142.26, "roic": 71.95,
+         "current_ratio": 1.02, "quick_ratio": 0.94, "lt_debt_to_equity": 0.64,
+         "debt_to_equity": 0.77, "gross_margin": 48.79, "operating_margin": 33.01,
+         "profit_margin": 27.60},
+    ),
+    "ownership": (
+        131,
+        {"Ticker": "AAPL", "Market Cap": "4908.39B", "Outstanding": "14.53B",
+         "Float": "14.51B", "Insider Own": "0.12%", "Insider Trans": "-2.82%",
+         "Inst Own": "69.18%", "Inst Trans": "-0.56%", "Short Float": "1.14%",
+         "Short Ratio": "3.80", "Avg Volume": "43.37M", "Price": "337.76",
+         "Change": "2.75%", "Volume": "146,212,457"},
+        {"market_cap": 4_908_390_000_000, "shares_outstanding": 14_530_000_000,
+         "shares_float": 14_510_000_000, "insider_ownership": 0.12,
+         "insider_transactions": -2.82, "institutional_ownership": 69.18,
+         "institutional_transactions": -0.56, "short_float": 1.14, "short_ratio": 3.80,
+         "avg_volume": 43_370_000},
+    ),
+    "valuation of a loss-maker": (
+        121,
+        {"Ticker": "PLUG", "Market Cap": "1.58B", "P/E": "-", "Forward P/E": "-", "PEG": "-",
+         "P/S": "2.06", "P/B": "2.24", "P/C": "5.64", "P/FCF": "-", "EPS This Y": "80.19%",
+         "EPS Next Y": "46.86%", "EPS Past 5Y": "3.27%", "EPS Next 5Y": "59.98%",
+         "Sales Past 5Y": "18.29%", "Price": "1.13", "Change": "5.61%",
+         "Volume": "79,888,127"},
+        {"market_cap": 1_580_000_000, "price_to_sales": 2.06, "price_to_book": 2.24,
+         "price_to_cash": 5.64, "earnings_growth": 80.19, "eps_next_5y": 59.98,
+         "sales_past_5y": 18.29},
+    ),
+    "financial of a loss-maker": (
+        161,
+        {"Ticker": "PLUG", "Market Cap": "1.58B", "Dividend": "-", "ROA": "-45.30%",
+         "ROE": "-111.16%", "ROIC": "-80.18%", "Curr R": "2.21", "Quick R": "1.27",
+         "LTDebt/Eq": "1.08", "Debt/Eq": "1.26", "Gross M": "-3.02%", "Oper M": "-44.50%",
+         "Profit M": "-153.68%", "Earnings": "Nov 09/a", "Price": "1.13", "Change": "5.61%",
+         "Volume": "79,888,127"},
+        {"market_cap": 1_580_000_000, "roa": -45.30, "roe": -111.16, "roic": -80.18,
+         "current_ratio": 2.21, "quick_ratio": 1.27, "lt_debt_to_equity": 1.08,
+         "debt_to_equity": 1.26, "gross_margin": -3.02, "operating_margin": -44.50,
+         "profit_margin": -153.68},
+    ),
+}
+
+
+@pytest.mark.parametrize("view, cells, expected", _SCREENER_ROWS.values(), ids=_SCREENER_ROWS)
+def test_build_snapshot_rows_keeps_every_screener_number_in_quote_page_units(
+    monkeypatch, view, cells, expected
+):
+    service = _make_provider_snapshot_service()
+    monkeypatch.setattr(service, "EXCHANGES", ("NASDAQ",))
+    rows_by_view = {view: [cells]}
+    monkeypatch.setattr(
+        provider_snapshot_module,
+        "read_exchange",
+        lambda exchange, *, view: rows_by_view.get(view, []),
+    )
+
+    payload = service._build_snapshot_rows()[cells["Ticker"]]["normalized_payload"]
+
+    assert payload == {"symbol": cells["Ticker"], "exchange": "NASDAQ", **expected}
 
 
 def test_create_snapshot_run_blocks_publish_when_coverage_below_threshold(monkeypatch):
@@ -2832,6 +2929,61 @@ def test_export_weekly_reference_bundle_omits_excluded_symbols(tmp_path):
         payload = json.load(fh)
     assert [row["symbol"] for row in payload["universe"]] == ["AAPL"]
     assert [row["symbol"] for row in payload["snapshot"]["rows"]] == ["AAPL"]
+    db.close()
+
+
+def test_export_weekly_reference_bundle_keeps_the_average_volume_behind_adv_usd(tmp_path):
+    """Hydration stores our 50-day average and derives adv_usd and relative_volume from it."""
+    TestingSessionLocal = _make_session()
+    db = TestingSessionLocal()
+    run = ProviderSnapshotRun(
+        snapshot_key=ProviderSnapshotService.SNAPSHOT_KEY_FUNDAMENTALS,
+        run_mode="publish",
+        status="published",
+        source_revision="fundamentals_v1:20261219000000",
+        symbols_total=2,
+        symbols_published=2,
+        created_at=datetime.utcnow(),
+        published_at=datetime.utcnow(),
+    )
+    db.add(run)
+    db.flush()
+    for symbol in ("AAPL", "NOPRICE"):
+        db.add(
+            StockUniverse(
+                symbol=symbol,
+                exchange="NASDAQ",
+                is_active=True,
+                status=UNIVERSE_STATUS_ACTIVE,
+                status_reason="active",
+            )
+        )
+        db.add(
+            ProviderSnapshotRow(
+                run_id=run.id,
+                symbol=symbol,
+                exchange="NASDAQ",
+                row_hash=f"{symbol}-hash",
+                normalized_payload_json=json.dumps({"symbol": symbol, "avg_volume": 43_370_000}),
+                raw_payload_json=None,
+            )
+        )
+    db.add(ProviderSnapshotPointer(snapshot_key=ProviderSnapshotService.SNAPSHOT_KEY_FUNDAMENTALS, run_id=run.id))
+    db.commit()
+
+    service = _make_provider_snapshot_service()
+    service.fundamentals_cache = _StubFundamentalsCache(
+        cached={"AAPL": {"avg_volume": 52_000_000, "adv_usd": 17_566_158_293}}
+    )
+    bundle_path = tmp_path / "weekly-reference.json.gz"
+    service.export_weekly_reference_bundle(
+        db, output_path=bundle_path, bundle_asset_name=bundle_path.name
+    )
+
+    with gzip.open(bundle_path, "rt", encoding="utf-8") as fh:
+        rows = json.load(fh)["snapshot"]["rows"]
+    volumes = {row["symbol"]: row["normalized_payload"]["avg_volume"] for row in rows}
+    assert volumes == {"AAPL": 52_000_000, "NOPRICE": 43_370_000}
     db.close()
 
 

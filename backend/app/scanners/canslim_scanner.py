@@ -424,12 +424,8 @@ class CANSLIMScanner(BaseStockScreener):
                 "reason": "No institutional ownership data"
             }
 
-        # Convert to percentage if needed
-        ownership = fundamentals['institutional_ownership']
-        if ownership > 1:  # Already in percentage
-            ownership_pct = ownership
-        else:  # Convert from decimal
-            ownership_pct = ownership * 100
+        # Percentage points from every provider: 0.6 is 0.6%, not 60%.
+        ownership_pct = fundamentals['institutional_ownership']
 
         # Calculate points
         if 50 <= ownership_pct <= 70:

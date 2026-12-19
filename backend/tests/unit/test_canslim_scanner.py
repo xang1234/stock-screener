@@ -321,6 +321,16 @@ def test_supply_demand_without_down_volume_scores_full_demand():
     assert math.isfinite(supply_demand["volume_ratio"])
 
 
+def test_institutional_ownership_below_one_percent_is_not_read_as_a_fraction():
+    data, _ = _canslim_stock(ACCUMULATION, precomputed=False)
+    data.fundamentals = {"institutional_ownership": 0.6}  # a Finviz "0.60%" cell
+
+    result = CANSLIMScanner().scan_stock("TEST", data)
+
+    assert result.breakdown["institutional"] == 0
+    assert result.details["institutional_ownership"] == 0.6
+
+
 def main():
     """Run all tests."""
     logger.info("\n" + "🚀 " + "="*76)

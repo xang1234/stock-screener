@@ -16,8 +16,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pandas as pd
 from collections.abc import Mapping
-from finvizfinance.constants import NUMBER_COL
-from finvizfinance.util import number_convert
 from .finviz_screener_slices import read_exchange
 from sqlalchemy.orm import Session
 
@@ -277,15 +275,6 @@ class ProviderSnapshotService:
             return value
         return str(value).strip()
 
-    def _fetch_category_rows(self, category: str, exchange: str) -> list[dict[str, Any]]:
-        return [
-            {
-                column: number_convert(value) if column in NUMBER_COL else value
-                for column, value in row.items()
-            }
-            for row in read_exchange(exchange, view=self.CATEGORY_VIEWS[category])
-        ]
-
     def _normalize_row(self, raw_row: Dict[str, Any], exchange: str) -> Dict[str, Any]:
         normalized = self.parser.normalize_fundamentals(raw_row)
         normalized.update(self.parser.normalize_quarterly_growth(raw_row))
@@ -318,11 +307,9 @@ class ProviderSnapshotService:
         completed_fetches = 0
 
         for exchange in exchanges:
-            for category in self.CATEGORY_VIEWS:
-                rows = self._fetch_category_rows(
-                    category,
-                    exchange,
-                )
+            for category, view in self.CATEGORY_VIEWS.items():
+                # Cells stay text: FinvizParser owns the units ("12.34%" -> 12.34).
+                rows = read_exchange(exchange, view=view)
                 if not rows:
                     logger.warning("Finviz %s snapshot returned no rows for %s", category, exchange)
                 else:
@@ -1684,10 +1671,13 @@ class ProviderSnapshotService:
             if row.symbol not in active_symbol_set:
                 continue
             normalized_payload = json.loads(row.normalized_payload_json)
+            hydrated = fundamentals_by_symbol.get(row.symbol) or {}
             enriched_payload = self.fundamentals_cache._merge_fundamentals(
-                normalized_payload,
-                fundamentals_by_symbol.get(row.symbol) or {},
+                normalized_payload, hydrated
             )
+            # Hydration derived adv_usd and relative_volume from this average, not Finviz's.
+            if hydrated.get("avg_volume") is not None:
+                enriched_payload["avg_volume"] = hydrated["avg_volume"]
             bundle_rows.append(
                 {
                     "symbol": row.symbol,
