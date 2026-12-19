@@ -2,9 +2,6 @@ name: Private Social Worker Image
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    tags: ['v*']
 
 permissions:
   contents: read
@@ -16,7 +13,6 @@ concurrency:
 jobs:
   smoke-private-image:
     name: Private image smoke (${{ matrix.suffix }})
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: private-social-worker-release
     strategy:
@@ -28,16 +24,15 @@ jobs:
           - platform: linux/arm64
             suffix: arm64
     steps:
-      - name: Validate trusted event and pinned commit
+      - name: Validate pinned commit
         shell: bash
         env:
           XUI_READER_REF: ${{ vars.XUI_READER_REF }}
         run: |
-          [[ "${XUI_READER_REF}" =~ ^[0-9a-fA-F]{40}$ ]]
-          case "${GITHUB_REF}" in
-            refs/heads/main|refs/tags/v*) ;;
-            *) [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]] ;;
-          esac
+          [[ "${XUI_READER_REF}" =~ ^[0-9a-fA-F]{40}$ ]] || {
+            echo "::error::Set XUI_READER_REF on the private-social-worker-release environment to a full 40-hex commit SHA"
+            exit 1
+          }
 
       - uses: actions/checkout@v4
 
@@ -93,7 +88,6 @@ jobs:
   publish-private-image:
     name: Publish private multi-architecture image
     needs: [smoke-private-image]
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: private-social-worker-release
     permissions:
@@ -102,16 +96,15 @@ jobs:
       attestations: write
       id-token: write
     steps:
-      - name: Validate trusted event and pinned commit
+      - name: Validate pinned commit
         shell: bash
         env:
           XUI_READER_REF: ${{ vars.XUI_READER_REF }}
         run: |
-          [[ "${XUI_READER_REF}" =~ ^[0-9a-fA-F]{40}$ ]]
-          case "${GITHUB_REF}" in
-            refs/heads/main|refs/tags/v*) ;;
-            *) [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]] ;;
-          esac
+          [[ "${XUI_READER_REF}" =~ ^[0-9a-fA-F]{40}$ ]] || {
+            echo "::error::Set XUI_READER_REF on the private-social-worker-release environment to a full 40-hex commit SHA"
+            exit 1
+          }
 
       - uses: actions/checkout@v4
 
