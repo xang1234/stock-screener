@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from celery.exceptions import Retry, SoftTimeLimitExceeded
+from celery.exceptions import Reject, Retry, SoftTimeLimitExceeded
 
 
 def _patch_serialized_lock(monkeypatch):
@@ -470,6 +470,185 @@ def test_unscoped_refresh_uses_primary_market_when_us_disabled(monkeypatch):
 
     assert synced == ["HK"]
     assert fetched == ["0700.HK"]
+
+
+class _FakeRedis:
+    def __init__(self):
+        self.values = {}
+
+    def get(self, key):
+        return self.values.get(key)
+
+    def set(self, key, value, ex=None):
+        assert ex
+        self.values[key] = value.encode()
+
+    def delete(self, *keys):
+        for key in keys:
+            self.values.pop(key, None)
+
+
+def _prepare_sliced_refresh(monkeypatch, module, redis_client, *, seconds_per_symbol):
+    """Three US symbols, a worker-run task and a clock that only a fetch advances."""
+    monkeypatch.setattr(
+        "tests.unit.test_fundamentals_tasks._UNIVERSE",
+        (("CCC", "US"), ("AAA", "US"), ("BBB", "US")),
+    )
+    _runtime_markets(monkeypatch, "US")
+    _prepare_refresh(monkeypatch, module)
+    monkeypatch.setattr(module, "get_coordination_redis_client", lambda: redis_client)
+    task = module.refresh_all_fundamentals
+    monkeypatch.setattr(task.request, "called_directly", False)
+    monkeypatch.setattr(task.request, "retries", 0)
+    monkeypatch.setattr(task.request, "headers", None)
+    clock = SimpleNamespace(now=1_000_000.0)
+    monkeypatch.setattr(
+        module, "time", SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now)
+    )
+    fetched: list[str] = []
+
+    def fetch(symbol, **_kwargs):
+        clock.now += seconds_per_symbol
+        fetched.append(symbol)
+        return {"symbol": symbol}
+
+    monkeypatch.setattr(
+        module, "get_fundamentals_cache", lambda: SimpleNamespace(get_fundamentals=fetch)
+    )
+    retries: list[dict] = []
+
+    def fake_retry(**kwargs):
+        retries.append(kwargs)
+        raise Retry("retry")
+
+    monkeypatch.setattr(task, "retry", fake_retry)
+    return task, fetched, retries
+
+
+def test_refresh_too_long_for_one_run_continues_until_every_symbol_is_done(monkeypatch):
+    """#708: a ~10,000-symbol refresh never finished inside the two-hour limit."""
+    import app.tasks.fundamentals_tasks as module
+
+    redis_client = _FakeRedis()
+    task, fetched, retries = _prepare_sliced_refresh(
+        monkeypatch, module, redis_client, seconds_per_symbol=module.REFRESH_SLICE_SECONDS
+    )
+
+    for _ in range(2):
+        with pytest.raises(Retry):
+            task.run(market="US")
+        # What Celery does with the retry before the next run.
+        task.request.retries += 1
+        task.request.headers = retries[-1]["headers"]
+    result = task.run(market="US")
+
+    assert fetched == ["AAA", "BBB", "CCC"]
+    assert result["total_stocks"] == 3
+    assert redis_client.values == {}  # the next weekly refresh starts over
+    assert retries[0]["countdown"] == module.REFRESH_CONTINUATION_DELAY_SECONDS
+    # Continuing spends none of the failure retries.
+    with pytest.raises(Retry):
+        module._retry_transient_failure(task, "refresh", ConnectionError("down"))
+    assert retries[-1]["countdown"] == 60
+    assert retries[-1]["max_retries"] == 2 + 2
+
+
+def test_interrupted_refresh_resumes_after_the_last_checkpoint(monkeypatch):
+    import app.tasks.fundamentals_tasks as module
+
+    redis_client = _FakeRedis()
+    task, fetched, _ = _prepare_sliced_refresh(
+        monkeypatch, module, redis_client, seconds_per_symbol=1
+    )
+    monkeypatch.setattr(module, "REFRESH_CHECKPOINT_EVERY_STOCKS", 1)
+
+    def die_on_bbb(symbol, **_kwargs):
+        if symbol == "BBB":
+            raise SoftTimeLimitExceeded()
+        fetched.append(symbol)
+        return {"symbol": symbol}
+
+    working_cache = module.get_fundamentals_cache
+    monkeypatch.setattr(
+        module, "get_fundamentals_cache", lambda: SimpleNamespace(get_fundamentals=die_on_bbb)
+    )
+    with pytest.raises(SoftTimeLimitExceeded):
+        task.run(market="US")
+    monkeypatch.setattr(module, "get_fundamentals_cache", working_cache)
+    task.run(market="US")
+
+    assert fetched == ["AAA", "BBB", "CCC"]
+
+
+def test_a_continuation_that_cannot_be_queued_fails_the_task(monkeypatch):
+    """Returning normally would run the rest of the bootstrap chain on partial data."""
+    import app.tasks.fundamentals_tasks as module
+
+    task, _, _ = _prepare_sliced_refresh(
+        monkeypatch, module, _FakeRedis(), seconds_per_symbol=module.REFRESH_SLICE_SECONDS
+    )
+    monkeypatch.setattr(task, "retry", MagicMock(side_effect=Reject("broker down")))
+
+    with pytest.raises(RuntimeError, match="Could not queue"):
+        task.run(market="US")
+
+
+def test_a_synced_bundle_discards_the_checkpoint(monkeypatch):
+    import app.tasks.fundamentals_tasks as module
+
+    redis_client = _FakeRedis()
+    task, fetched, _ = _prepare_sliced_refresh(
+        monkeypatch, module, redis_client, seconds_per_symbol=module.REFRESH_SLICE_SECONDS
+    )
+    with pytest.raises(Retry):
+        task.run(market="US")
+    assert redis_client.values
+
+    _prepare_refresh(monkeypatch, module, github_statuses={"US": "success"})
+    task.run(market="US")
+
+    assert redis_client.values == {}
+    assert fetched == ["AAA"]
+
+
+def test_progress_is_kept_per_market_when_another_market_drops_out(monkeypatch):
+    """HK's bundle arriving between two runs must not restart US."""
+    import app.tasks.fundamentals_tasks as module
+
+    task, fetched, _ = _prepare_sliced_refresh(
+        monkeypatch, module, _FakeRedis(), seconds_per_symbol=module.REFRESH_SLICE_SECONDS
+    )
+    monkeypatch.setattr(
+        "tests.unit.test_fundamentals_tasks._UNIVERSE",
+        (("0700.HK", "HK"), ("AAA", "US"), ("BBB", "US")),
+    )
+    _runtime_markets(monkeypatch, "US", "HK")
+    _prepare_refresh(monkeypatch, module)
+    for _ in range(2):
+        with pytest.raises(Retry):
+            task.run()
+
+    _prepare_refresh(monkeypatch, module, github_statuses={"HK": "success"})
+    task.run()
+
+    assert fetched == ["0700.HK", "AAA", "BBB"]
+
+
+@pytest.mark.parametrize("redis_client, direct", [(None, False), (_FakeRedis(), True)])
+def test_refresh_that_cannot_continue_runs_in_one_piece(monkeypatch, redis_client, direct):
+    """Retrying without a stored checkpoint would loop over the same symbols forever,
+    and the static site build calls the task outside a worker."""
+    import app.tasks.fundamentals_tasks as module
+
+    task, fetched, retries = _prepare_sliced_refresh(
+        monkeypatch, module, redis_client, seconds_per_symbol=module.REFRESH_SLICE_SECONDS
+    )
+    monkeypatch.setattr(task.request, "called_directly", direct)
+
+    task.run(market="US")
+
+    assert fetched == ["AAA", "BBB", "CCC"]
+    assert retries == []
 
 
 def test_eps_rating_percentiles_rank_each_market_separately(monkeypatch, universe_session):

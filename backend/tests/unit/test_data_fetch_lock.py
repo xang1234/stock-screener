@@ -616,6 +616,29 @@ class TestSerializedDataFetchDecorator:
         mock_lock.release.assert_not_called()
 
     @patch("app.wiring.bootstrap.get_data_fetch_lock")
+    def test_a_retried_task_waits_for_a_held_lock_instead_of_skipping(self, mock_get_instance):
+        """#708: skipping a continuing refresh would let its chain go on half done."""
+        mock_get_instance.return_value.acquire.return_value = (False, False)
+        mock_get_instance.return_value.get_current_task.return_value = {
+            'task_name': 'smart_refresh_cache', 'task_id': 'live-task-id',
+        }
+        task = MagicMock()
+        task.request.id = "refresh-id"
+        task.request.retries = 1
+        task.request.headers = None
+        task.retry.side_effect = Retry("waiting")
+
+        @_serialized_data_fetch("test_task")
+        def my_func(self):
+            return "executed"
+
+        with patch(
+            "app.wiring.bootstrap.get_workload_coordination",
+            return_value=_make_coordination(),
+        ), pytest.raises(Retry):
+            my_func(task)
+
+    @patch("app.wiring.bootstrap.get_data_fetch_lock")
     @patch("app.tasks.data_fetch_lock.settings")
     def test_decorator_skips_when_lock_held(self, mock_settings, mock_get_instance):
         """When acquire fails, the decorated function returns a skip payload."""
