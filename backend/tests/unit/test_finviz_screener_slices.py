@@ -402,6 +402,23 @@ def test_a_fund_of_an_unknown_type_is_still_a_fund(monkeypatch, caplog, security
     assert "AAA" in caplog.text and repr(security_type) in caplog.text
 
 
+def test_funds_of_an_unknown_type_are_reported_once_per_exchange(monkeypatch, caplog):
+    """If Finviz renamed a type, one warning per page would be hundreds per build."""
+    page = _page_with_edited_rows(
+        "etf", lambda rows: [row["text"].update(securityType="ETF") for row in rows]
+    )
+    seen = _serve_pages(monkeypatch, {"etf": page})
+    # Two-row pages count as full, so the reader pages on.
+    monkeypatch.setattr(slices, "FINVIZ_PAGE_SIZE", 2)
+    monkeypatch.setattr(slices, "FINVIZ_ROW_CAP", 6)
+
+    slices.read_exchange("NYSE")
+
+    assert [screener for screener, _ in seen].count("etf") > 1
+    [warning] = caplog.messages
+    assert "NYSE" in warning and "'ETF': 2" in warning and "AAA" in warning
+
+
 def test_a_fund_without_a_security_type_is_still_a_fund(monkeypatch):
     page = _page_with_edited_rows("etf", lambda rows: rows[0]["text"].pop("securityType"))
     _serve_pages(monkeypatch, {"etf": page})

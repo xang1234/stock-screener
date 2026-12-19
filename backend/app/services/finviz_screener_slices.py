@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections import Counter
 from collections.abc import Callable, Sequence
 from functools import partial
 from typing import Any
@@ -139,14 +140,17 @@ def _row_details(data_rows: list[Any]) -> dict[str, dict[str, Any]]:
     return details
 
 
-def parse_screener_rows(soup: Any, *, funds: bool = False) -> list[dict[str, str]]:
+def parse_screener_rows(
+    soup: Any, *, unknown_fund_types: dict[str, str] | None = None
+) -> list[dict[str, str]]:
     """One ``{column label: cell text}`` dict per result row of a screener page.
 
     The ETF screener has no Sector or Industry column; funds get the values the
     combined screener used to show ("Financial" and e.g. "Exchange Traded Fund"),
-    which is how the rest of the app recognises a fund. ``funds`` marks a page of
-    that screener: a fund whose type is missing or new gets a generic fund industry
-    instead of passing for a common stock.
+    which is how the rest of the app recognises a fund. Pass ``unknown_fund_types``
+    for a page of that screener: a fund whose type is missing or new gets a generic
+    fund industry instead of passing for a common stock, and is added to it as
+    ``{ticker: raw type}``.
     """
     data = _page_data(soup)
     if data is None:
@@ -160,7 +164,6 @@ def parse_screener_rows(soup: Any, *, funds: bool = False) -> list[dict[str, str
     labels.pop("row", None)  # the "No." column
     details = _row_details(data["rows"])
     rows = []
-    unknown_types: dict[str, Any] = {}
     for grid_row in soup.find_all(attrs={"role": "row", "data-row-key": True}):
         row = {
             _COLUMN_ALIASES.get(label, label): cell.get_text(strip=True)
@@ -179,13 +182,13 @@ def parse_screener_rows(soup: Any, *, funds: bool = False) -> list[dict[str, str
         if detail is None:
             raise FinvizIncompleteRead(f"Finviz row {row['Ticker']!r} has no metadata")
         security_type = str(detail.get("securityType") or "")
-        if funds and not is_fund_industry(security_type):
+        if unknown_fund_types is not None and not is_fund_industry(security_type):
             if "Sector" in row:
                 # The stock screener's grid; labelling it would turn stocks into funds.
                 raise FinvizIncompleteRead(
                     f"Finviz fund screener shows stock row {row['Ticker']!r}"
                 )
-            unknown_types[row["Ticker"]] = detail.get("securityType")
+            unknown_fund_types[row["Ticker"]] = repr(detail.get("securityType"))
             security_type = _DEFAULT_FUND_INDUSTRY
         if is_fund_industry(security_type):
             row.update(
@@ -194,10 +197,6 @@ def parse_screener_rows(soup: Any, *, funds: bool = False) -> list[dict[str, str
                 Country=detail.get("country") or "",
             )
         rows.append(row)
-    if unknown_types:
-        logger.warning(
-            "Finviz funds of unknown type stored as %r: %s", _DEFAULT_FUND_INDUSTRY, unknown_types
-        )
     return rows
 
 
@@ -212,6 +211,7 @@ def read_exchange(exchange: str, *, view: int = FINVIZ_OVERVIEW_VIEW) -> list[di
         screeners.append(("etf", FUND_SPLIT_DIMENSIONS))
     filters = f"exch_{FINVIZ_EXCHANGE_FILTER_CODES[exchange]}"
     rows: dict[str, dict[str, str]] = {}
+    unknown_fund_types: dict[str, str] = {}
     for screener, dimensions in screeners:
         url = FINVIZ_SCREENER_URL.format(screener=screener)
 
@@ -224,7 +224,10 @@ def read_exchange(exchange: str, *, view: int = FINVIZ_OVERVIEW_VIEW) -> list[di
         screener_rows = read_screener(
             filters,
             fetch_page,
-            parse_rows=partial(parse_screener_rows, funds=screener == "etf"),
+            parse_rows=partial(
+                parse_screener_rows,
+                unknown_fund_types=unknown_fund_types if screener == "etf" else None,
+            ),
             row_key=lambda row: row["Ticker"],
             dimensions=dimensions,
         )
@@ -240,6 +243,16 @@ def read_exchange(exchange: str, *, view: int = FINVIZ_OVERVIEW_VIEW) -> list[di
                     f"Finviz stock overview for {exchange} lacks {', '.join(sorted(missing))}"
                 )
         rows.update((row["Ticker"], row) for row in screener_rows)
+    if unknown_fund_types:
+        types = ", ".join(f"{t}: {n}" for t, n in Counter(unknown_fund_types.values()).items())
+        logger.warning(
+            "Finviz lists %d %s funds of unknown type (%s), stored as %r, such as %s",
+            len(unknown_fund_types),
+            exchange,
+            types,
+            _DEFAULT_FUND_INDUSTRY,
+            ", ".join(sorted(unknown_fund_types)[:5]),
+        )
     return list(rows.values())
 
 
