@@ -456,7 +456,13 @@ def test_fetch_kr_snapshot_falls_back_when_historical_rows_have_no_supported_boa
                     "local_code": "005930",
                     "name": "Samsung Electronics",
                     "exchange": "KOSPI",
-                }
+                },
+                {
+                    "symbol": "091990.KQ",
+                    "local_code": "091990",
+                    "name": "Celltrion Healthcare",
+                    "exchange": "KOSDAQ",
+                },
             ]
 
     market_calendar = MagicMock()
@@ -477,8 +483,8 @@ def test_fetch_kr_snapshot_falls_back_when_historical_rows_have_no_supported_boa
         (("KOSPI", "KOSDAQ"), date(2026, 4, 30)),
         (("KOSPI", "KOSDAQ"), None),
     ]
-    assert [row["symbol"] for row in snapshot.rows] == ["005930.KS"]
-    assert snapshot.source_metadata["row_counts"] == {"kospi": 1, "kosdaq": 0}
+    assert [row["symbol"] for row in snapshot.rows] == ["005930.KS", "091990.KQ"]
+    assert snapshot.source_metadata["row_counts"] == {"kospi": 1, "kosdaq": 1}
     assert snapshot.source_metadata["krx_listing_mode"] == "current_listing_fallback"
 
 
@@ -491,6 +497,12 @@ def test_fetch_kr_snapshot_filters_unsupported_boards_from_mixed_rows():
                     "local_code": "005930",
                     "name": "Samsung Electronics",
                     "exchange": "KOSPI",
+                },
+                {
+                    "symbol": "091990.KQ",
+                    "local_code": "091990",
+                    "name": "Celltrion Healthcare",
+                    "exchange": "KOSDAQ",
                 },
                 {
                     "symbol": "000001.KN",
@@ -509,9 +521,54 @@ def test_fetch_kr_snapshot_filters_unsupported_boards_from_mixed_rows():
 
     snapshot = service.fetch_kr_snapshot()
 
-    assert [row["symbol"] for row in snapshot.rows] == ["005930.KS"]
-    assert snapshot.source_metadata["row_counts"] == {"kospi": 1, "kosdaq": 0}
-    assert snapshot.source_metadata["source_count"] == 1
+    assert [row["symbol"] for row in snapshot.rows] == ["005930.KS", "091990.KQ"]
+    assert snapshot.source_metadata["row_counts"] == {"kospi": 1, "kosdaq": 1}
+    assert snapshot.source_metadata["source_count"] == 2
+
+
+_KR_ROW_BY_BOARD = {
+    "KOSPI": {"symbol": "005930.KS", "local_code": "005930", "exchange": "KOSPI"},
+    "KOSDAQ": {"symbol": "091990.KQ", "local_code": "091990", "exchange": "KOSDAQ"},
+}
+
+
+def _kr_service_reading_boards(*, historical, current):
+    class BoardKrxProvider:
+        def listing_rows(self, *, boards, as_of=None):
+            readable = current if as_of is None else historical
+            return [dict(_KR_ROW_BY_BOARD[board]) for board in boards if board in readable]
+
+    market_calendar = MagicMock()
+    market_calendar.last_completed_trading_day.return_value = date(2026, 4, 30)
+    return OfficialMarketUniverseSourceService(
+        kr_provider=BoardKrxProvider(),
+        market_calendar=market_calendar,
+    )
+
+
+@pytest.mark.parametrize("historical_readable", [True, False])
+@pytest.mark.parametrize(("readable", "missing"), [("KOSPI", "KOSDAQ"), ("KOSDAQ", "KOSPI")])
+def test_fetch_kr_snapshot_rejects_half_a_market(readable, missing, historical_readable):
+    service = _kr_service_reading_boards(
+        historical={readable} if historical_readable else set(),
+        current={readable},
+    )
+
+    with pytest.raises(ValueError, match=f"returned no {missing} rows"):
+        service.fetch_kr_snapshot()
+
+
+def test_fetch_kr_snapshot_replaces_half_a_historical_listing_with_the_current_one():
+    service = _kr_service_reading_boards(
+        historical={"KOSPI"},
+        current={"KOSPI", "KOSDAQ"},
+    )
+
+    snapshot = service.fetch_kr_snapshot()
+
+    assert [row["symbol"] for row in snapshot.rows] == ["005930.KS", "091990.KQ"]
+    assert snapshot.source_metadata["krx_listing_mode"] == "current_listing_fallback"
+    assert snapshot.source_metadata["historical_listing_empty"] is False
 
 
 def test_fetch_kr_snapshot_raises_when_fallback_has_no_supported_boards():

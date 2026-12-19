@@ -347,29 +347,29 @@ class OfficialMarketUniverseSourceService:
         rows = list(
             provider.listing_rows(boards=("KOSPI", "KOSDAQ"), as_of=requested_listing_as_of)
         )
-        historical_listing_empty = False
+        row_counts = self._kr_row_counts(rows)
+        historical_listing_empty = not any(row_counts.values())
         krx_listing_mode = "last_completed_trading_day"
         listing_as_of = requested_listing_as_of
-        if self._kr_kospi_kosdaq_row_count(rows) == 0:
-            historical_listing_empty = True
+        if not all(row_counts.values()):
+            krx_listing_mode = "current_listing_fallback"
             logger.warning(
-                "KR official universe fetch returned no rows for historical as_of=%s; "
+                "KR official universe fetch lacks a board for historical as_of=%s (%s); "
                 "retrying current KRX listing finder.",
                 requested_listing_as_of.isoformat(),
+                row_counts,
             )
             rows = list(provider.listing_rows(boards=("KOSPI", "KOSDAQ"), as_of=None))
-            if self._kr_kospi_kosdaq_row_count(rows) > 0:
-                krx_listing_mode = "current_listing_fallback"
-                listing_as_of = requested_listing_as_of
-        if self._kr_kospi_kosdaq_row_count(rows) == 0:
-            raise ValueError("KR official universe fetch returned no KOSPI/KOSDAQ rows")
+            row_counts = self._kr_row_counts(rows)
+        # Half a market would leave the other board's symbols looking delisted.
+        missing_boards = [board.upper() for board, count in row_counts.items() if not count]
+        if missing_boards:
+            raise ValueError(
+                f"KR official universe fetch returned no {'/'.join(missing_boards)} rows"
+            )
 
         rows = self._kr_supported_board_rows(rows)
         rows = self._enrich_kr_rows_with_taxonomy(rows)
-        row_counts = {
-            "kospi": sum(1 for row in rows if str(row.get("exchange") or "").upper() == "KOSPI"),
-            "kosdaq": sum(1 for row in rows if str(row.get("exchange") or "").upper() == "KOSDAQ"),
-        }
         count_breaches = self._kr_baseline_count_breaches(row_counts)
         if count_breaches:
             logger.warning(
@@ -557,12 +557,9 @@ class OfficialMarketUniverseSourceService:
         )
 
     @staticmethod
-    def _kr_kospi_kosdaq_row_count(rows: Iterable[dict[str, Any]]) -> int:
-        return sum(
-            1
-            for row in rows
-            if OfficialMarketUniverseSourceService._is_kr_supported_board(row)
-        )
+    def _kr_row_counts(rows: Iterable[dict[str, Any]]) -> dict[str, int]:
+        exchanges = [str(row.get("exchange") or "").strip().upper() for row in rows]
+        return {"kospi": exchanges.count("KOSPI"), "kosdaq": exchanges.count("KOSDAQ")}
 
     @staticmethod
     def _kr_supported_board_rows(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
