@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import io
+import json
 import zipfile
 from datetime import date
+from urllib.parse import parse_qs
 
 import pandas as pd
+import requests
 
 from app.services.kr_market_data_service import KrxMarketDataService, OpenDartFundamentalsService
 
@@ -244,6 +247,51 @@ def test_krx_listing_rows_falls_back_to_current_listing_finder_when_daily_ticker
             "source_board": "KOSDAQ",
             "isin": "KR7091990002",
         },
+    ]
+
+
+def test_krx_current_listing_is_read_while_krx_redirects_http_and_gates_daily_data(
+    monkeypatch,
+) -> None:
+    """Replay KRX's answers as seen on 2026-12-19 against the installed pykrx.
+
+    KRX redirects http to https with a 301, and requests re-sends a redirected
+    POST as a GET without its form, which KRX answers with an HTML page. Daily
+    market data needs a KRX login; the listing finder does not.
+    """
+    finder = {
+        "STK": {"full_code": "KR7005930003", "short_code": "005930", "codeName": "삼성전자"},
+        "KSQ": {"full_code": "KR7247540008", "short_code": "247540", "codeName": "에코프로비엠"},
+    }
+
+    def krx_send(_adapter, request, **_kwargs):
+        form = parse_qs(request.body or "")
+        status, body = 200, "<!DOCTYPE HTML>"
+        response = requests.Response()
+        if request.url.startswith("http://"):
+            status, body = 301, ""
+            response.headers["Location"] = request.url.replace("http://", "https://", 1)
+        elif form.get("bld") == ["dbms/comm/finder/finder_stkisu"]:
+            market_code = form["mktsel"][0]
+            body = json.dumps({"block1": [{**finder[market_code], "marketCode": market_code}]})
+        elif form:
+            status, body = 400, "LOGOUT"
+        response.status_code = status
+        response.request = request
+        response.url = request.url
+        response._content = body.encode()
+        response._content_consumed = True
+        return response
+
+    monkeypatch.delenv("KRX_ID", raising=False)
+    monkeypatch.delenv("KRX_PW", raising=False)
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", krx_send)
+
+    rows = KrxMarketDataService().listing_rows(as_of=None)
+
+    assert [(row["symbol"], row["name"]) for row in rows] == [
+        ("005930.KS", "삼성전자"),
+        ("247540.KQ", "에코프로비엠"),
     ]
 
 
