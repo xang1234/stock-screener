@@ -345,6 +345,15 @@ def test_an_overview_without_a_sector_column_is_an_incomplete_read(monkeypatch):
         slices.read_exchange("NYSE")
 
 
+def test_a_later_overview_page_without_a_sector_column_is_an_incomplete_read(monkeypatch):
+    complete = {"Ticker": "A", "Company": "a", "Sector": "s", "Industry": "i", "Market Cap": "1B"}
+    later = {key: value for key, value in complete.items() if key != "Sector"} | {"Ticker": "B"}
+    monkeypatch.setattr(slices, "read_screener", lambda *args, **kwargs: [complete, later])
+
+    with pytest.raises(slices.FinvizIncompleteRead, match="Sector"):
+        slices.read_exchange("NYSE")
+
+
 @pytest.mark.parametrize("boundary", [{"price": 50.0}, {"avgvol": 100.0}])
 def test_a_fund_on_a_split_boundary_is_read_at_the_size_of_nyse(boundary):
     """Both presets around $50 or 100K shares leave out the exact value."""

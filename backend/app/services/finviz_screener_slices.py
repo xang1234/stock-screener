@@ -194,7 +194,9 @@ def read_exchange(exchange: str, *, view: int = FINVIZ_OVERVIEW_VIEW) -> list[di
             # Every US exchange lists both; an empty half would drop its symbols.
             raise FinvizIncompleteRead(f"Finviz {screener} screener lists no rows for {exchange}")
         if screener == "stocks" and view == FINVIZ_OVERVIEW_VIEW:
-            missing = _STOCK_OVERVIEW_COLUMNS - screener_rows[0].keys()
+            missing = set().union(
+                *(_STOCK_OVERVIEW_COLUMNS - row.keys() for row in screener_rows)
+            )
             if missing:
                 raise FinvizIncompleteRead(
                     f"Finviz stock overview for {exchange} lacks {', '.join(sorted(missing))}"
