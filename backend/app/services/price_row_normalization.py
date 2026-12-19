@@ -59,6 +59,18 @@ def _finite_mask(values: pd.Series) -> np.ndarray:
     return values.map(finite_float_or_none).notna().to_numpy()
 
 
+def has_storable_rows(data: Any) -> bool:
+    """True when the store would persist at least one row of this frame.
+
+    The store drops every row it cannot build a StockPrice mapping for, so an
+    all-NaN frame (a suspended stock's bars) is fetched but never written. A
+    non-frame value cannot be inspected here and keeps its previous meaning.
+    """
+    if isinstance(data, pd.DataFrame):
+        return normalize_price_frame(data) is not None
+    return not getattr(data, "empty", True)
+
+
 def normalize_price_frame(
     data: pd.DataFrame | None,
     *,

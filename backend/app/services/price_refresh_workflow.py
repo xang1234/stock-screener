@@ -26,7 +26,10 @@ from ..services.price_refresh_live_runner import (
     PriceRefreshExecutionError,
     PriceRefreshRetryScheduler,
 )
-from ..services.price_refresh_execution import PriceRefreshExecutionSummary
+from ..services.price_refresh_execution import (
+    PriceRefreshExecutionSummary,
+    refresh_summary_from_exception,
+)
 from ..services.price_refresh_planning import (
     GitHubSeedOutcome,
     PriceRefreshMode,
@@ -49,6 +52,10 @@ class PriceRefreshMarketGateway:
     is_market_enabled_now: Callable[[str], bool]
 
 
+def _noop_record_live_writes(market: str | None, symbols: int) -> None:
+    """Default for :class:`PriceRefreshWorkflowDependencies`; does nothing."""
+
+
 @dataclass(frozen=True)
 class PriceRefreshWorkflowDependencies:
     session_factory: Callable[[], Any]
@@ -63,6 +70,9 @@ class PriceRefreshWorkflowDependencies:
     market_gateway: PriceRefreshMarketGateway
     raise_if_transient_database_error: Callable[[Exception], None]
     safe_rollback: Callable[[Any], None]
+    # Called once the live writes are committed and before finalization, so a
+    # later failure cannot drop the evidence of prices that are already stored.
+    record_live_writes: Callable[[str | None, int], None] = _noop_record_live_writes
 
 
 class PriceRefreshWorkflow:
@@ -186,6 +196,15 @@ class PriceRefreshWorkflow:
 
         except PriceRefreshExecutionError as exc:
             cause = exc.cause
+            # Batches that ran before the failure are already in the database.
+            # Record them here too, or an interrupted refresh loses the prices
+            # it did store.
+            self._record_live_writes(
+                market=market,
+                effective_market=effective_market,
+                written=exc.summary.refreshed,
+                written_by_market=exc.summary.refreshed_by_market,
+            )
             self._deps.safe_rollback(db)
             if isinstance(cause, SoftTimeLimitExceeded):
                 logger.error("Soft time limit exceeded in smart_refresh_cache", exc_info=True)
@@ -230,6 +249,16 @@ class PriceRefreshWorkflow:
             )
             raise
         except Exception as exc:
+            # A transient database error leaves the executor unwrapped, but the
+            # batches that committed before it are attached to the exception.
+            committed = refresh_summary_from_exception(exc)
+            if committed is not None:
+                self._record_live_writes(
+                    market=market,
+                    effective_market=effective_market,
+                    written=committed.refreshed,
+                    written_by_market=committed.refreshed_by_market,
+                )
             self._deps.safe_rollback(db)
             self._deps.raise_if_transient_database_error(exc)
             logger.error("Error in smart_refresh_cache task: %s", exc, exc_info=True)
@@ -398,6 +427,28 @@ class PriceRefreshWorkflow:
         )
         return completion.outcome.to_task_result()
 
+    def _record_live_writes(
+        self,
+        *,
+        market: str | None,
+        effective_market: str,
+        written: int,
+        written_by_market: Mapping[str, int],
+    ) -> None:
+        """Report live writes to the freshness gauge, one market at a time.
+
+        A scoped run files everything under its own market. An unscoped run
+        writes for several markets in one pass and ``effective_market`` falls
+        back to US, so the count has to come from ``refreshed_by_market`` —
+        otherwise one market's writes are filed under another market's gauge.
+        """
+        if market is not None:
+            self._deps.record_live_writes(effective_market, written)
+            return
+        for market_code, symbols in sorted(written_by_market.items()):
+            if symbols > 0:
+                self._deps.record_live_writes(market_code, symbols)
+
     def _execute_live_refresh(
         self,
         db,
@@ -444,6 +495,17 @@ class PriceRefreshWorkflow:
             activity_reporter=self._deps.activity_reporter,
         )
 
+        # The prices are stored at this point. Record the write before any
+        # further work — accounting, retry scheduling and activity finalization
+        # can all raise, and none of them may lose the evidence of data that is
+        # already committed.
+        self._record_live_writes(
+            market=market,
+            effective_market=effective_market,
+            written=execution_result.refreshed,
+            written_by_market=execution_result.refreshed_by_market,
+        )
+
         self._deps.retry_scheduler.schedule(
             execution_result.failed_symbols,
             failure_kinds=execution_result.failure_kinds,
@@ -451,6 +513,7 @@ class PriceRefreshWorkflow:
             symbol_markets=refresh_plan.symbol_markets,
             activity_lifecycle=activity_lifecycle,
         )
+
         accounting = account_live_refresh(
             refresh_plan,
             execution_result,

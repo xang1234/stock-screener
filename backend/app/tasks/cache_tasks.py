@@ -1471,13 +1471,10 @@ def run_smart_price_refresh(
             effective_market=effective_market,
             normalize_market=normalize_market,
             market_calendar_service=get_market_calendar_service(),
-            sync_github_seed=lambda sync_db, *, market, allow_stale: (
-                get_daily_price_bundle_service().sync_from_github(
-                    sync_db,
-                    market=market,
-                    allow_stale=allow_stale,
-                    price_cache=get_price_cache(),
-                )
+            sync_github_seed=lambda sync_db, *, market, allow_stale: _sync_github_seed_and_record(
+                sync_db,
+                market=market,
+                allow_stale=allow_stale,
             ),
             recently_refreshed_filter=recently_refreshed_filter,
             ensure_group_history=ensure_group_history,
@@ -1528,6 +1525,7 @@ def run_smart_price_refresh(
         ),
         raise_if_transient_database_error=raise_if_transient_database_error,
         safe_rollback=safe_rollback,
+        record_live_writes=_record_live_writes_freshness,
     )
     return PriceRefreshWorkflow(dependencies).run(
         task=task,
@@ -1536,6 +1534,73 @@ def run_smart_price_refresh(
         activity_lifecycle=activity_lifecycle,
         ensure_group_history=ensure_group_history,
     )
+
+
+def _emit_freshness(market: str | None, *, source: str, symbols: int) -> None:
+    """Write one freshness gauge; telemetry must never fail a price refresh."""
+    try:
+        from ..services.telemetry import get_telemetry
+
+        get_telemetry().record_freshness(
+            market,
+            source=source,
+            symbols_refreshed=symbols,
+        )
+    except Exception as exc:
+        logger.debug("telemetry: freshness emit (%s) failed (%s)", source, exc)
+
+
+def _record_committed_bundle_import(result: object, *, market: str | None) -> None:
+    """Record freshness the moment a GitHub bundle import has committed.
+
+    ``sync_from_github`` writes the price rows and the import revision in one
+    transaction. Coverage classification runs afterwards, so a failure there
+    used to drop the evidence of an import that really landed — and a rerun of
+    the same revision reports ``up_to_date``, which also writes nothing. A
+    committed import is a write, so it is recorded where it commits.
+    """
+    if not isinstance(result, dict):
+        return
+    if str(result.get("status") or "").lower() != "success":
+        return
+    # The plan builder always syncs with ``allow_stale=True``, so an outdated
+    # bundle still reports ``success`` and carries ``stale_reason``. Writing
+    # older prices is not a fresher market, and recording it would close the
+    # freshness alert even when the live top-up that was meant to follow fails.
+    if result.get("stale_reason"):
+        return
+    imported = result.get("imported_symbols")
+    if not isinstance(imported, int) or isinstance(imported, bool) or imported <= 0:
+        imported = result.get("symbol_count")
+    if not isinstance(imported, int) or isinstance(imported, bool) or imported <= 0:
+        return
+    _emit_freshness(market, source="github_bundle", symbols=imported)
+
+
+def _sync_github_seed_and_record(
+    db: Any,
+    *,
+    market: str,
+    allow_stale: bool,
+) -> dict:
+    """Apply the daily price bundle and record the freshness of a real import."""
+    from ..wiring.bootstrap import get_price_cache
+
+    result = get_daily_price_bundle_service().sync_from_github(
+        db,
+        market=market,
+        allow_stale=allow_stale,
+        price_cache=get_price_cache(),
+    )
+    _record_committed_bundle_import(result, market=market)
+    return result
+
+
+def _record_live_writes_freshness(market: str | None, symbols: int) -> None:
+    """Report the live price writes of a smart refresh to the freshness gauge."""
+    if symbols <= 0:
+        return
+    _emit_freshness(market, source="smart_refresh", symbols=symbols)
 
 
 @serialized_data_fetch_task(
