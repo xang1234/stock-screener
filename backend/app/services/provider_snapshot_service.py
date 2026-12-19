@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import gzip
 import hashlib
-import importlib
 import json
 import logging
 import math
@@ -13,15 +12,13 @@ import tempfile
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Literal, Optional
-from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pandas as pd
 from collections.abc import Mapping
 from finvizfinance.constants import NUMBER_COL
-from finvizfinance.util import number_covert, web_scrap
-from . import finviz_user_agent  # noqa: F401  (Finviz 403s finvizfinance's own User-Agent)
-from .finviz_screener_slices import read_screener
+from finvizfinance.util import number_convert
+from .finviz_screener_slices import read_exchange
 from sqlalchemy.orm import Session
 
 from ..config import settings
@@ -121,11 +118,12 @@ class ProviderSnapshotService:
 
     SNAPSHOT_KEY_FUNDAMENTALS = WEEKLY_REFERENCE_SNAPSHOT_KEYS["US"]
     SNAPSHOT_KEY_FUNDAMENTALS_BY_MARKET = WEEKLY_REFERENCE_SNAPSHOT_KEYS
-    CATEGORY_LOADERS = {
-        "overview": ("finvizfinance.screener.overview", "Overview"),
-        "valuation": ("finvizfinance.screener.valuation", "Valuation"),
-        "financial": ("finvizfinance.screener.financial", "Financial"),
-        "ownership": ("finvizfinance.screener.ownership", "Ownership"),
+    # Finviz screener view (``v``) per category.
+    CATEGORY_VIEWS = {
+        "overview": 111,
+        "valuation": 121,
+        "financial": 161,
+        "ownership": 131,
     }
     EXCHANGES = ("NYSE", "NASDAQ", "AMEX")
     HYDRATE_CHUNK_SIZE = 200
@@ -269,11 +267,6 @@ class ProviderSnapshotService:
         self.technical_calc = TechnicalCalculatorService()
         self.bulk_fetcher = BulkDataFetcher(rate_limiter=rate_limiter)
 
-    def _load_screener_class(self, category: str):
-        module_name, class_name = self.CATEGORY_LOADERS[category]
-        module = importlib.import_module(module_name)
-        return getattr(module, class_name)
-
     @staticmethod
     def _serialize_raw_value(value: Any) -> Any:
         if value is None:
@@ -284,79 +277,14 @@ class ProviderSnapshotService:
             return value
         return str(value).strip()
 
-    def _fetch_category_dataframe(self, category: str, exchange: str) -> pd.DataFrame:
-        screener_cls = self._load_screener_class(category)
-        screener = screener_cls()
-        screener.set_filter(filters_dict={"Exchange": exchange})
-        base_params = dict(screener.request_params)
-
-        def fetch_page(filters: str, order: str, first_row: int) -> Any:
-            params = {**base_params, "f": filters, "o": order}
-            if first_row > 1:
-                params["r"] = first_row
-            return web_scrap(screener.url, params)
-
-        rows = read_screener(
-            base_params["f"],
-            fetch_page,
-            parse_rows=lambda soup: self._parse_finviz_screener_table(soup).to_dict("records"),
-            row_key=lambda row: row.get("Ticker"),
-        )
-        return pd.DataFrame(rows)
-
-    @staticmethod
-    def _extract_finviz_ticker(cell: Any) -> str:
-        data_ticker = str(cell.get("data-boxover-ticker") or "").strip()
-        if data_ticker:
-            return data_ticker
-
-        tab_link = cell.find("a", class_=lambda value: value and "tab-link" in value)
-        if tab_link is not None:
-            tab_text = tab_link.get_text(strip=True)
-            if tab_text:
-                return tab_text
-
-        for link in cell.find_all("a", href=True):
-            ticker_values = parse_qs(urlparse(link["href"]).query).get("t")
-            if ticker_values and ticker_values[0]:
-                return ticker_values[0]
-
-        return cell.get_text(strip=True)
-
-    @classmethod
-    def _parse_finviz_screener_table(cls, soup: Any) -> pd.DataFrame:
-        table = soup.find("table", class_="screener_table")
-        if table is None:
-            return pd.DataFrame()
-
-        rows = table.find_all("tr")
-        if not rows:
-            return pd.DataFrame()
-
-        headers = [header.get_text(strip=True) for header in rows[0].find_all("th")][1:]
-        frame: list[dict[str, Any]] = []
-        for row in rows[1:]:
-            cells = row.find_all("td")[1:]
-            if not cells:
-                continue
-            if len(cells) != len(headers):
-                logger.warning(
-                    "Skipping finviz snapshot row with %d cells (expected %d headers)",
-                    len(cells),
-                    len(headers),
-                )
-                continue
-
-            payload: dict[str, Any] = {}
-            for header, cell in zip(headers, cells, strict=True):
-                if header == "Ticker":
-                    payload[header] = cls._extract_finviz_ticker(cell)
-                elif header in NUMBER_COL:
-                    payload[header] = number_covert(cell.get_text(strip=True))
-                else:
-                    payload[header] = cell.get_text(strip=True)
-            frame.append(payload)
-        return pd.DataFrame(frame)
+    def _fetch_category_rows(self, category: str, exchange: str) -> list[dict[str, Any]]:
+        return [
+            {
+                column: number_convert(value) if column in NUMBER_COL else value
+                for column, value in row.items()
+            }
+            for row in read_exchange(exchange, view=self.CATEGORY_VIEWS[category])
+        ]
 
     def _normalize_row(self, raw_row: Dict[str, Any], exchange: str) -> Dict[str, Any]:
         normalized = self.parser.normalize_fundamentals(raw_row)
@@ -386,26 +314,26 @@ class ProviderSnapshotService:
     ) -> Dict[str, Dict[str, Any]]:
         exchanges = [exchange_filter.upper()] if exchange_filter else list(self.EXCHANGES)
         merged_rows: Dict[str, Dict[str, Any]] = {}
-        total_fetches = len(exchanges) * len(self.CATEGORY_LOADERS)
+        total_fetches = len(exchanges) * len(self.CATEGORY_VIEWS)
         completed_fetches = 0
 
         for exchange in exchanges:
-            for category in self.CATEGORY_LOADERS:
-                df = self._fetch_category_dataframe(
+            for category in self.CATEGORY_VIEWS:
+                rows = self._fetch_category_rows(
                     category,
                     exchange,
                 )
-                if df is None or df.empty:
+                if not rows:
                     logger.warning("Finviz %s snapshot returned no rows for %s", category, exchange)
                 else:
-                    for _, series in df.iterrows():
-                        symbol = str(series.get("Ticker", "")).strip().upper()
+                    for row in rows:
+                        symbol = str(row.get("Ticker", "")).strip().upper()
                         if not symbol:
                             continue
 
                         raw_row = {
                             column: self._serialize_raw_value(value)
-                            for column, value in series.to_dict().items()
+                            for column, value in row.items()
                         }
                         merged = merged_rows.setdefault(
                             symbol,
@@ -429,7 +357,7 @@ class ProviderSnapshotService:
                             "category": category,
                             "completed_fetches": completed_fetches,
                             "total_fetches": total_fetches,
-                            "rows": 0 if df is None else len(df),
+                            "rows": len(rows),
                             "percent_complete": (
                                 round((completed_fetches / total_fetches) * 100, 1)
                                 if total_fetches

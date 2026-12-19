@@ -8,13 +8,10 @@ import hashlib
 import json
 import os
 from types import SimpleNamespace
-from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 import pandas as pd
 from typing import Any, Dict, Iterable, List, Mapping, Optional
-from finvizfinance.util import web_scrap
-from . import finviz_user_agent  # noqa: F401  (Finviz 403s finvizfinance's own User-Agent)
-from .finviz_screener_slices import read_screener
+from .finviz_screener_slices import read_exchange
 from sqlalchemy.orm import Session
 from sqlalchemy import and_, func, or_
 from datetime import datetime, timedelta, timezone
@@ -78,15 +75,6 @@ CN_ACTIVE_UNIVERSE_MIN_COUNT = 5217
 # after ETF/fund/debt/derivative exclusions). Re-baseline against the first
 # successful TMX snapshot before treating as authoritative.
 CA_ACTIVE_UNIVERSE_MIN_COUNT = 2300
-FINVIZ_EXCHANGE_FILTER_CODES = {
-    "AMEX": "amex",
-    "NASDAQ": "nasd",
-    "NYSE": "nyse",
-}
-# Keep the universe path on our parser: finvizfinance==1.2.0 reads ticker-cell
-# text, which duplicates the leading ticker letter after Finviz's logo markup.
-FINVIZ_SCREENER_URL = "https://finviz.com/screener.ashx"
-FINVIZ_OVERVIEW_PAGE = 111
 _SNAPSHOT_CANONICALIZERS = {
     "US": finviz_universe_ingestion_adapter,
     "AU": au_universe_ingestion_adapter,
@@ -628,110 +616,17 @@ class StockUniverseService:
             return []
 
     def _fetch_finviz_exchange_rows(self, exchange: str) -> List[Dict[str, Any]]:
-        def fetch_page(filters: str, order: str, first_row: int) -> Any:
-            params: dict[str, Any] = {"v": FINVIZ_OVERVIEW_PAGE, "f": filters, "o": order}
-            if first_row > 1:
-                params["r"] = first_row
-            return web_scrap(FINVIZ_SCREENER_URL, params)
-
-        return read_screener(
-            f"exch_{FINVIZ_EXCHANGE_FILTER_CODES[exchange]}",
-            fetch_page,
-            parse_rows=lambda soup: self._parse_finviz_screener_soup(soup, exchange),
-            row_key=lambda stock: stock.get("symbol"),
-        )
-
-    def _parse_finviz_screener_soup(self, soup: Any, exchange: str) -> list[dict[str, Any]]:
-        table = soup.find("table", class_="screener_table")
-        if table is None:
-            return []
-
-        rows = table.find_all("tr")
-        if not rows:
-            return []
-
-        headers = [header.get_text(strip=True) for header in rows[0].find_all("th")][1:]
-        parsed_rows: list[dict[str, Any]] = []
-        for row in rows[1:]:
-            cells = row.find_all("td")[1:]
-            if not cells:
-                continue
-            if len(cells) != len(headers):
-                logger.warning(
-                    "Skipping finviz row with %d cells (expected %d headers)",
-                    len(cells),
-                    len(headers),
-                )
-                continue
-            payload: dict[str, Any] = {}
-            for header, cell in zip(headers, cells, strict=True):
-                if header == "Ticker":
-                    payload[header] = self._extract_finviz_ticker(cell)
-                else:
-                    payload[header] = cell.get_text(strip=True)
-            parsed_rows.append(payload)
-
-        return self._parse_finviz_dataframe(pd.DataFrame(parsed_rows), exchange)
-
-    @staticmethod
-    def _extract_finviz_ticker(cell: Any) -> str:
-        data_ticker = str(cell.get("data-boxover-ticker") or "").strip()
-        if data_ticker:
-            return data_ticker
-
-        tab_link = cell.find("a", class_=lambda value: value and "tab-link" in value)
-        if tab_link is not None:
-            tab_text = tab_link.get_text(strip=True)
-            if tab_text:
-                return tab_text
-
-        for link in cell.find_all("a", href=True):
-            ticker_values = parse_qs(urlparse(link["href"]).query).get("t")
-            if ticker_values and ticker_values[0]:
-                return ticker_values[0]
-
-        return cell.get_text(strip=True)
-
-    def _parse_finviz_dataframe(self, df, exchange: str) -> List[Dict]:
-        """
-        Parse finvizfinance DataFrame into list of stock dicts.
-
-        Args:
-            df: pandas DataFrame from finvizfinance
-            exchange: Exchange name (NYSE, NASDAQ, AMEX)
-
-        Returns:
-            List of stock data dicts
-        """
-        stocks = []
-
-        for idx, row in df.iterrows():
-            try:
-                # Extract data from DataFrame row
-                ticker = row.get('Ticker', '')
-                if not ticker:
-                    continue
-
-                # Parse market cap
-                market_cap_str = row.get('Market Cap', '')
-                market_cap = self._parse_market_cap(market_cap_str)
-
-                stock_data = {
-                    'symbol': str(ticker).upper(),
-                    'name': str(row.get('Company', '')),
-                    'sector': str(row.get('Sector', '')),
-                    'industry': str(row.get('Industry', '')),
-                    'market_cap': market_cap,
-                    'exchange': exchange,
-                }
-
-                stocks.append(stock_data)
-
-            except Exception as e:
-                logger.warning(f"Error parsing stock row: {e}")
-                continue
-
-        return stocks
+        return [
+            {
+                "symbol": row["Ticker"].upper(),
+                "name": row.get("Company", ""),
+                "sector": row.get("Sector", ""),
+                "industry": row.get("Industry", ""),
+                "market_cap": self._parse_market_cap(row.get("Market Cap", "")),
+                "exchange": exchange,
+            }
+            for row in read_exchange(exchange)
+        ]
 
     @staticmethod
     def _stable_json(payload: Any) -> str:

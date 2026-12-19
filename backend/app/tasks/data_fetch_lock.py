@@ -491,7 +491,11 @@ def _serialized_data_fetch(task_name: str, *, retry_on_lock_busy: bool = False):
                     market=market_value
                 )
                 holder_name = current.get("task_name", "unknown") if current else "unknown"
-                if retry_on_lock_busy:
+                # A retry (waiting, failed or continuing) still has work to do; it
+                # is never the duplicate this skip is for, and skipping it would let
+                # its chain go on without the data.
+                is_retry = bool(getattr(getattr(task_instance, "request", None), "retries", 0))
+                if retry_on_lock_busy or is_retry:
                     wait_reason = f"waiting_for_data_fetch_lock:{market_label}"
                     if task_instance is not None and hasattr(task_instance, "retry"):
                         _coordination_retry(

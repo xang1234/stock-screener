@@ -1,25 +1,38 @@
 """Read a whole Finviz screener filter despite its 1,000-row cap.
 
-Since early October 2026 Finviz answers anonymous screener requests past row
-1,000 (``r > 1000``) with HTTP 403, whatever the sort order, so NYSE (~5,000
-rows) and NASDAQ (~4,700) can no longer be paged in one query. Each pass reads
-to its natural end (a short page), so a listing added mid-read cannot push a
-row past it. A slice of up to 980 rows is read ascending; up to 1,980, from both
-ends with a page of overlap; a bigger one is split by the next filter
-dimension, recursively. On 2026-10-05 sectors partitioned each exchange
-exactly, fund type partitioned Financial, price partitioned ETFs and average
-volume partitioned NYSE ETFs under $50. Any read that cannot account for every
-row raises FinvizReadError rather than return a partial list: the universe
-refresh would deactivate the missing symbols.
+Finviz answers anonymous screener requests past row 1,000 (``r > 1000``) with
+HTTP 403, whatever the sort order, so NYSE funds (~3,200 rows) and NASDAQ
+stocks (~3,400) cannot be paged in one query. Each pass reads to its natural
+end (a short page), so a listing added mid-read cannot push a row past it. A
+slice of up to 980 rows is read ascending; up to 1,980, from both ends with a
+page of overlap; a bigger one is split by the next filter dimension,
+recursively. Any read that cannot account for every row raises FinvizReadError
+rather than return a partial list: the universe refresh would deactivate the
+missing symbols.
+
+Since mid-October 2026 an exchange spans two screeners, ``/screener/stocks``
+and ``/screener/etf`` (ETFs and closed-end funds), and both render a div grid
+plus a JSON island instead of ``table.screener_table``.
 """
 
 from __future__ import annotations
 
-import re
+import json
 import time
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from finvizfinance.util import web_scrap
+
+from ..domain.universe.ingestion import is_fund_industry
+
+FINVIZ_SCREENER_URL = "https://finviz.com/screener/{screener}"
+FINVIZ_OVERVIEW_VIEW = 111
+FINVIZ_EXCHANGE_FILTER_CODES = {
+    "AMEX": "amex",
+    "NASDAQ": "nasd",
+    "NYSE": "nyse",
+}
 FINVIZ_ROW_CAP = 1000
 FINVIZ_PAGE_SIZE = 20
 # Largest slice read from both ends with a page of overlap between the passes;
@@ -31,8 +44,15 @@ ONE_ENDED_MAX_ROWS = FINVIZ_ROW_CAP - FINVIZ_PAGE_SIZE
 # Each dimension: (filters that partition the parent, catcher filters). Finviz's
 # u/o presets both exclude their boundary (a NASDAQ ETF at exactly $100 matched
 # neither 50to100 nor o100 on 2026-10-05), so when a split comes up short the
-# catchers, bands that surely contain the boundary value, are read as well.
-SPLIT_DIMENSIONS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+# catchers, bands just wide enough to contain the boundary value, are read as
+# well. A catcher must itself stay under TWO_ENDED_MAX_ROWS: on 2026-12-19 NYSE
+# had 1,147 funds over $40 but 2,027 under $100 and 100K shares.
+SplitDimensions = Sequence[tuple[Sequence[str], Sequence[str]]]
+_PRICE_AND_VOLUME: SplitDimensions = (
+    (("sh_price_u50", "sh_price_o50"), ("sh_price_o40",)),  # catches exactly $50
+    (("sh_avgvol_u100", "sh_avgvol_o100"), ("sh_avgvol_o50",)),  # catches exactly 100K
+)
+STOCK_SPLIT_DIMENSIONS: SplitDimensions = (
     (
         tuple(
             f"sec_{sector}"
@@ -52,25 +72,16 @@ SPLIT_DIMENSIONS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
         ),
         (),
     ),
-    # Financial is mostly funds: NYSE 3,465 = 372 stocks + 2,803 ETFs + 290 CEFs.
-    (
-        (
-            "ind_stocksonly",
-            "ind_exchangetradedfund",
-            "ind_closedendfunddebt",
-            "ind_closedendfundequity",
-            "ind_closedendfundforeign",
-        ),
-        (),
-    ),
-    (("sh_price_u50", "sh_price_o50"), ("sh_price_u100",)),  # catches exactly $50
-    (("sh_avgvol_u100", "sh_avgvol_o100"), ("sh_avgvol_u500",)),  # catches exactly 100K
+    *_PRICE_AND_VOLUME,
 )
+# The ETF screener ignores sec_* and answers with the whole list, so it must
+# never be split by sector.
+FUND_SPLIT_DIMENSIONS: SplitDimensions = _PRICE_AND_VOLUME
 
-# A result page shows "#1 / N Total"; an empty one shows "0 Total". A page with
-# neither (a challenge or redesigned page) is not a screener answer.
-_TOTAL_PATTERN = re.compile(r"#\s*1\s*/\s*([\d,]+)\s*Total")
-_EMPTY_TOTAL_PATTERN = re.compile(r"(?<![\w/,.])0\s+Total\b")
+# Grid labels that differ from the column names the app has always used.
+_COLUMN_ALIASES = {"Change %": "Change"}
+# What the universe refresh stores; without them it would blank new listings.
+_STOCK_OVERVIEW_COLUMNS = {"Company", "Sector", "Industry", "Market Cap"}
 
 FetchPage = Callable[[str, str, int], Any]
 
@@ -87,13 +98,111 @@ class FinvizIncompleteRead(FinvizReadError):
     """A read cannot account for every row its filter matches."""
 
 
+def _page_data(soup: Any) -> dict[str, Any] | None:
+    """The page's JSON result island, or None on a page that is not a screener answer."""
+    island = soup.find("script", attrs={"type": "application/json", "data-ssr-props": True})
+    if island is None:
+        return None
+    try:
+        data = json.loads(island.get_text()).get("data")
+    except (ValueError, AttributeError):
+        return None
+    if isinstance(data, dict) and isinstance(data.get("rows"), list):
+        return data
+    return None
+
+
 def screener_total(soup: Any) -> int | None:
     """Rows matching the page's filters, or None if the page shows no row total."""
-    text = soup.get_text(" ")
-    match = _TOTAL_PATTERN.search(text)
-    if match:
-        return int(match.group(1).replace(",", ""))
-    return 0 if _EMPTY_TOTAL_PATTERN.search(text) else None
+    total = (_page_data(soup) or {}).get("totalCount")
+    return total if isinstance(total, int) else None
+
+
+def parse_screener_rows(soup: Any) -> list[dict[str, str]]:
+    """One ``{column label: cell text}`` dict per result row of a screener page.
+
+    The ETF screener has no Sector or Industry column; funds get the values the
+    combined screener used to show ("Financial" and e.g. "Exchange Traded Fund"),
+    which is how the rest of the app recognises a fund.
+    """
+    data = _page_data(soup)
+    if data is None:
+        return []
+    headers = soup.find_all(attrs={"role": "columnheader"})
+    labels = {
+        header.get("data-column-id"): label.get_text(strip=True)
+        for header in headers
+        if (label := header.find(class_="fv-table_header-label"))
+    }
+    labels.pop("row", None)  # the "No." column
+    details = {row["text"]["ticker"]: row["text"] for row in data["rows"]}
+    rows = []
+    for grid_row in soup.find_all(attrs={"role": "row", "data-row-key": True}):
+        row = {
+            _COLUMN_ALIASES.get(label, label): cell.get_text(strip=True)
+            for cell in grid_row.find_all(attrs={"role": "gridcell"})
+            if (label := labels.get(cell.get("data-column-id")))
+        }
+        if len(row) != len(headers) - 1:  # all but "No."
+            # Publishing rows with missing columns would blank names and sectors.
+            raise FinvizIncompleteRead(
+                f"Finviz row {grid_row['data-row-key']!r} shows {len(row)} of "
+                f"{len(headers) - 1} columns"
+            )
+        # The ticker cell's text starts with the logo's letter ("AAA" for AA).
+        row["Ticker"] = grid_row["data-row-key"]
+        detail = details.get(row["Ticker"], {})
+        security_type = detail.get("securityType") or ""
+        if is_fund_industry(security_type):
+            row.update(
+                Sector="Financial",
+                Industry=security_type,
+                Country=detail.get("country") or "",
+            )
+        rows.append(row)
+    return rows
+
+
+def read_exchange(exchange: str, *, view: int = FINVIZ_OVERVIEW_VIEW) -> list[dict[str, str]]:
+    """Every row of an exchange in screener ``view``.
+
+    The overview covers stocks and funds. Other views list stocks only: the ETF
+    screener answers them with its overview columns.
+    """
+    screeners = [("stocks", STOCK_SPLIT_DIMENSIONS)]
+    if view == FINVIZ_OVERVIEW_VIEW:
+        screeners.append(("etf", FUND_SPLIT_DIMENSIONS))
+    filters = f"exch_{FINVIZ_EXCHANGE_FILTER_CODES[exchange]}"
+    rows: dict[str, dict[str, str]] = {}
+    for screener, dimensions in screeners:
+        url = FINVIZ_SCREENER_URL.format(screener=screener)
+
+        def fetch_page(filters: str, order: str, first_row: int, url: str = url) -> Any:
+            params: dict[str, Any] = {"v": view, "f": filters, "o": order}
+            if first_row > 1:
+                params["r"] = first_row
+            return web_scrap(url, params)
+
+        screener_rows = read_screener(
+            filters,
+            fetch_page,
+            parse_rows=parse_screener_rows,
+            row_key=lambda row: row["Ticker"],
+            dimensions=dimensions,
+        )
+        if not screener_rows:
+            # Every US exchange lists both; an empty half would drop its symbols.
+            raise FinvizIncompleteRead(f"Finviz {screener} screener lists no rows for {exchange}")
+        if screener == "stocks" and view == FINVIZ_OVERVIEW_VIEW:
+            missing = set().union(
+                *(_STOCK_OVERVIEW_COLUMNS - row.keys() for row in screener_rows)
+            )
+            if missing:
+                raise FinvizIncompleteRead(
+                    f"Finviz stock overview for {exchange} lacks {', '.join(sorted(missing))}"
+                )
+        rows.update((row["Ticker"], row) for row in screener_rows)
+    return list(rows.values())
 
 
 def read_screener(
@@ -104,7 +213,7 @@ def read_screener(
     row_key: Callable[[dict[str, Any]], str],
     total_of: Callable[[Any], int | None] = screener_total,
     pause: Callable[[], Any] = lambda: time.sleep(1),
-    dimensions: Sequence[tuple[Sequence[str], Sequence[str]]] = SPLIT_DIMENSIONS,
+    dimensions: SplitDimensions = STOCK_SPLIT_DIMENSIONS,
 ) -> list[dict[str, Any]]:
     """All rows matching ``base_filters``, one per ``row_key``.
 
@@ -139,7 +248,7 @@ def read_screener(
             next_row += FINVIZ_PAGE_SIZE
         return rows
 
-    def visit(filters: str, remaining: Sequence[tuple[Sequence[str], Sequence[str]]]) -> int:
+    def visit(filters: str, remaining: SplitDimensions) -> int:
         first_page = fetch(filters, "ticker", 1)
         first_rows = parse_rows(first_page)
         total = total_of(first_page)

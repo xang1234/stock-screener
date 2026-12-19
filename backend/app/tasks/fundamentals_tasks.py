@@ -9,11 +9,12 @@ to ensure only one task fetches external data at a time.
 """
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, Optional
 from datetime import datetime
 import time
 
-from celery.exceptions import SoftTimeLimitExceeded
+from celery.exceptions import Reject, Retry, SoftTimeLimitExceeded
+from redis.exceptions import RedisError
 
 from ..celery_app import celery_app
 from ..database import SessionLocal
@@ -31,18 +32,32 @@ from ..services.market_activity_service import (
     mark_market_activity_started,
 )
 from ..services.ticker_validation_service import TickerValidationService
+from ..services.redis_pool import get_coordination_redis_client
 from .data_fetch_lock import serialized_data_fetch_task
 from .transient_database import raise_if_transient_database_error
+from .workload_coordination import coordination_wait_retries, _coordination_retry
 
 logger = logging.getLogger(__name__)
 TRANSIENT_TASK_EXCEPTIONS = (ConnectionError, TimeoutError, OSError)
 PROGRESS_PUBLISH_EVERY_STOCKS = 25
 PROGRESS_PUBLISH_EVERY_SECONDS = 2.0
+# A live-provider refresh of ~10,000 US symbols takes many hours. Each run stops
+# here, well before the two-hour soft limit, and retries itself to carry on from
+# the checkpoint; a Celery chain waits for the last run.
+REFRESH_SLICE_SECONDS = 5400
+REFRESH_SOFT_TIME_LIMIT_SECONDS = 7200
+REFRESH_CONTINUATION_DELAY_SECONDS = 5
+REFRESH_CHECKPOINT_EVERY_STOCKS = 25
+# An interrupted refresh resumes within a day; after that it starts over.
+REFRESH_CHECKPOINT_TTL_SECONDS = 86400
 _GITHUB_SYNC_SUCCESS_STATUSES = frozenset({"success", "up_to_date"})
 
 
 def _retry_transient_failure(task, task_name: str, exc: Exception) -> None:
-    retries = getattr(getattr(task, "request", None), "retries", 0) or 0
+    # Coordination waits and checkpoint continuations are not failures.
+    total_retries = getattr(getattr(task, "request", None), "retries", 0) or 0
+    other_retries = min(coordination_wait_retries(task), total_retries)
+    retries = total_retries - other_retries
     countdown = min(60 * (2 ** retries), 600)
     logger.warning(
         "Transient error in %s: %s. Retrying in %ss (attempt %s/2).",
@@ -51,7 +66,62 @@ def _retry_transient_failure(task, task_name: str, exc: Exception) -> None:
         countdown,
         retries + 1,
     )
-    raise task.retry(exc=exc, countdown=countdown, max_retries=2)
+    raise task.retry(exc=exc, countdown=countdown, max_retries=2 + other_retries)
+
+
+class _RefreshCheckpoint:
+    """Last symbol finished in each market by an unfinished refresh.
+
+    A market's symbols are refreshed in sorted order, so one symbol records its
+    progress. It lives on the coordination Redis, which is persistent and never evicts it.
+    Without Redis the refresh still runs, but in one piece from the start.
+    """
+
+    def __init__(self) -> None:
+        self._client = get_coordination_redis_client()
+
+    @staticmethod
+    def _key(market: str) -> str:
+        return f"fundamentals_refresh:checkpoint:{market}"
+
+    def load(self, market: str) -> str | None:
+        if self._client is None:
+            return None
+        try:
+            value = self._client.get(self._key(market))
+        except RedisError:
+            logger.warning("Fundamentals checkpoint unreadable; starting over", exc_info=True)
+            return None
+        return value.decode() if value else None
+
+    def save(self, market: str, symbol: str) -> bool:
+        """Record ``symbol`` as finished; False when it could not be stored."""
+        if self._client is None:
+            return False
+        try:
+            self._client.set(self._key(market), symbol, ex=REFRESH_CHECKPOINT_TTL_SECONDS)
+        except RedisError:
+            logger.warning("Fundamentals checkpoint not saved at %s", symbol, exc_info=True)
+            return False
+        return True
+
+    def clear(self, markets: Iterable[str]) -> None:
+        keys = [self._key(market) for market in markets]
+        if self._client is None or not keys:
+            return
+        try:
+            self._client.delete(*keys)
+        except RedisError:
+            logger.warning("Fundamentals checkpoint not cleared", exc_info=True)
+
+
+def _continue_in_next_run(task, symbol: str) -> None:
+    """Retry the task to carry on after ``symbol``, without spending a failure retry."""
+    _coordination_retry(
+        task,
+        f"fundamentals refresh continues after {symbol}",
+        countdown=REFRESH_CONTINUATION_DELAY_SECONDS,
+    )
 
 
 def _mark_market_activity_failed_safely(db, **kwargs) -> None:
@@ -201,7 +271,8 @@ def _load_active_universe_stocks(
         query = query.filter(StockUniverse.market == market)
     elif enabled_markets is not None:
         query = query.filter(StockUniverse.market.in_(sorted(enabled_markets)))
-    return query.all()
+    # Sorted in Python: the checkpoint compares symbols the same way.
+    return sorted(query.all(), key=lambda stock: (stock.market, stock.symbol))
 
 
 def _resolve_refresh_scope(market: str | None) -> tuple[frozenset[str] | None, str, str | None]:
@@ -339,7 +410,7 @@ def _log_refresh_summary(title: str, total_stocks: int, stats: Dict, duration: f
     celery_app,
     "refresh_all_fundamentals",
     name='app.tasks.fundamentals_tasks.refresh_all_fundamentals',
-    soft_time_limit=7200,
+    soft_time_limit=REFRESH_SOFT_TIME_LIMIT_SECONDS,
     max_retries=2,
 )
 def refresh_all_fundamentals(
@@ -352,6 +423,9 @@ def refresh_all_fundamentals(
 
     Fetches and updates fundamental data (PE, EPS, revenue, margins, etc.)
     for all active stocks. Designed to run once weekly (e.g., Friday 6 PM ET).
+    A refresh too long for one run continues in a retry, and an interrupted one
+    resumes after the last checkpointed symbol. The returned counts cover the
+    final run only.
 
     Returns:
         Dict with refresh statistics:
@@ -397,6 +471,10 @@ def refresh_all_fundamentals(
             scoped_market=scoped_market,
             enabled_markets=enabled_markets,
         )
+        checkpoint = _RefreshCheckpoint()
+        in_scope = {effective_market} if scoped_market else enabled_markets or {effective_market}
+        # A synced bundle supersedes whatever an unfinished live refresh had done.
+        checkpoint.clear(sorted(in_scope - pending_markets))
         if not pending_markets:
             return _complete_from_github_bundle(
                 activity,
@@ -424,10 +502,24 @@ def refresh_all_fundamentals(
 
         total_stocks = len(universe_stocks)
         logger.info(f"Found {total_stocks} active stocks to refresh")
-        activity.progress(0, total_stocks, force=True)
 
         # Initialize cache service
         cache = get_fundamentals_cache()
+
+        refresh_markets = sorted({stock.market for stock in universe_stocks})
+        resume_after = {market: checkpoint.load(market) or "" for market in refresh_markets}
+        universe_stocks = [
+            stock for stock in universe_stocks if stock.symbol > resume_after[stock.market]
+        ]
+        first = total_stocks - len(universe_stocks)
+        if first:
+            logger.info(
+                "Resuming fundamentals refresh with %d/%d done",
+                first, total_stocks, extra=_log_extra,
+            )
+        activity.progress(first, total_stocks, force=True)
+        # A direct .run() (static site build) has no soft limit and cannot retry.
+        can_continue = not self.request.called_directly
 
         # Statistics
         stats = {
@@ -437,7 +529,7 @@ def refresh_all_fundamentals(
             'failed_symbols': []
         }
 
-        for i, stock in enumerate(universe_stocks):
+        for i, stock in enumerate(universe_stocks, start=first):
             symbol = stock.symbol
             try:
                 # Log progress every 50 stocks
@@ -497,6 +589,17 @@ def refresh_all_fundamentals(
                 processed = i + 1
                 activity.progress(i + 1, total_stocks)
 
+            out_of_time = can_continue and time.time() - start_time >= REFRESH_SLICE_SECONDS
+            if out_of_time or processed % REFRESH_CHECKPOINT_EVERY_STOCKS == 0:
+                saved = checkpoint.save(stock.market, symbol)
+                if out_of_time and saved and processed < total_stocks:
+                    logger.info(
+                        "Fundamentals refresh paused at %d/%d; continuing in a new run",
+                        processed, total_stocks, extra=_log_extra,
+                    )
+                    _continue_in_next_run(self, symbol)
+
+        checkpoint.clear(refresh_markets)
         activity.progress(total_stocks, total_stocks, force=True)
 
         duration = time.time() - start_time
@@ -520,6 +623,16 @@ def refresh_all_fundamentals(
             'eps_rating_task_id': eps_task.id
         }
 
+    except Retry:
+        raise
+    except Reject as e:
+        # Celery could not queue the continuation. Fail the task: returning would
+        # let a bootstrap chain go on with part of the fundamentals.
+        db.rollback()
+        activity.failed_safely(
+            "Could not queue the rest of the refresh", current=processed, total=total_stocks
+        )
+        raise RuntimeError("Could not queue the rest of the fundamentals refresh") from e
     except SoftTimeLimitExceeded:
         db.rollback()
         logger.error("Soft time limit exceeded in refresh_all_fundamentals", exc_info=True)

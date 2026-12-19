@@ -263,7 +263,8 @@ class FinvizParser:
         # Add string fields (no parsing needed)
         for str_field in ['sector', 'industry', 'country']:
             finviz_key = str_field.capitalize() if str_field != 'industry' else 'Industry'
-            if finviz_key in finviz_data:
+            # A fund's quote page has no sector, industry or country (None).
+            if finviz_data.get(finviz_key):
                 normalized[str_field] = finviz_data[finviz_key]
 
         # Parse employees if present
