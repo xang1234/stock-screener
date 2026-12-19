@@ -183,8 +183,8 @@ def parse_screener_rows(
             raise FinvizIncompleteRead(f"Finviz row {row['Ticker']!r} has no metadata")
         security_type = str(detail.get("securityType") or "")
         if unknown_fund_types is not None and not is_fund_industry(security_type):
-            if "Sector" in row:
-                # The stock screener's grid; labelling it would turn stocks into funds.
+            if "Sector" in row or security_type == "Stock":
+                # The stock screener's grid or type; labelling it would make a stock a fund.
                 raise FinvizIncompleteRead(
                     f"Finviz fund screener shows stock row {row['Ticker']!r}"
                 )

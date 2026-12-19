@@ -428,10 +428,23 @@ def test_a_fund_without_a_security_type_is_still_a_fund(monkeypatch):
     assert is_fund_industry(fund["Industry"])
 
 
-def test_stocks_served_by_the_fund_screener_are_not_labelled_funds(monkeypatch):
-    _serve_pages(monkeypatch, {"etf": _page("stocks")})
+@pytest.mark.parametrize(
+    ("page", "ticker"),
+    [
+        (_page("stocks"), "A"),
+        (
+            _page_with_edited_rows(
+                "etf", lambda rows: rows[0]["text"].update(securityType="Stock")
+            ),
+            "AAA",
+        ),
+    ],
+    ids=["stock-grid", "stock-type"],
+)
+def test_stocks_served_by_the_fund_screener_are_not_labelled_funds(monkeypatch, page, ticker):
+    _serve_pages(monkeypatch, {"etf": page})
 
-    with pytest.raises(slices.FinvizIncompleteRead, match="stock row 'A'"):
+    with pytest.raises(slices.FinvizIncompleteRead, match=f"stock row '{ticker}'"):
         slices.read_exchange("NYSE")
 
 
