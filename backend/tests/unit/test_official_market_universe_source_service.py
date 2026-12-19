@@ -568,6 +568,7 @@ def test_fetch_kr_snapshot_replaces_half_a_historical_listing_with_the_current_o
 
     assert [row["symbol"] for row in snapshot.rows] == ["005930.KS", "091990.KQ"]
     assert snapshot.source_metadata["krx_listing_mode"] == "current_listing_fallback"
+    assert snapshot.source_metadata["historical_listing_empty"] is False
 
 
 def test_fetch_kr_snapshot_raises_when_fallback_has_no_supported_boards():

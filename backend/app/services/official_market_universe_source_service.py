@@ -348,11 +348,10 @@ class OfficialMarketUniverseSourceService:
             provider.listing_rows(boards=("KOSPI", "KOSDAQ"), as_of=requested_listing_as_of)
         )
         row_counts = self._kr_row_counts(rows)
-        historical_listing_empty = False
+        historical_listing_empty = not any(row_counts.values())
         krx_listing_mode = "last_completed_trading_day"
         listing_as_of = requested_listing_as_of
         if not all(row_counts.values()):
-            historical_listing_empty = True
             krx_listing_mode = "current_listing_fallback"
             logger.warning(
                 "KR official universe fetch lacks a board for historical as_of=%s (%s); "
