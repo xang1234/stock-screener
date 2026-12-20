@@ -5,13 +5,13 @@ The real BaoStock client talks to a local server that stops answering.
 
 from __future__ import annotations
 
-from contextlib import suppress
 import json
 import signal
 import socketserver
 import threading
 import time
 import zlib
+from contextlib import suppress
 
 import pytest
 import requests
@@ -102,6 +102,7 @@ def _fail_instead_of_hanging():
     watchdog.start()
     yield
     watchdog.cancel()
+    watchdog.join()
     signal.signal(signal.SIGUSR1, previous)
 
 
@@ -171,6 +172,45 @@ def test_next_symbol_logs_in_again_after_a_timeout(server, service):
             _prices(service)
         server.answers = {_LOGIN, _PRICES, _LOGOUT}
         assert _prices(service)[0].close == 10.5
+
+
+def test_dead_server_stops_costing_every_symbol_its_limit(server, service, monkeypatch):
+    with service.baostock_session():
+        for _ in range(3):
+            with pytest.raises(requests.exceptions.Timeout):
+                _prices(service)
+            # BaoStock has no Beijing stocks, so this says nothing about the server.
+            assert service.statement_fundamentals("920118") == {}
+
+        started_at = time.monotonic()
+        for _ in range(20):
+            with pytest.raises(requests.exceptions.Timeout, match="skipped"):
+                _prices(service)
+            assert service.statement_fundamentals("600000") == {}
+        assert time.monotonic() - started_at < _BOUND
+
+        # The server is back and the cooldown is over.
+        server.answers = {_LOGIN, _PRICES, _LOGOUT}
+        now = time.monotonic()
+        monkeypatch.setattr(cn_market_data_module.time, "monotonic", lambda: now + 301)
+        for _ in range(2):
+            assert _prices(service)[0].close == 10.5
+
+
+def test_refused_connection_does_not_count_as_a_recovered_server(server, service, monkeypatch):
+    """BaoStock reports a refused connection as a failed login, which reads as no data."""
+    for _ in range(2):
+        with pytest.raises(requests.exceptions.Timeout):
+            _prices(service)
+    with monkeypatch.context() as refused:
+        refused.setattr(contants, "BAOSTOCK_SERVER_PORT", 1)
+        assert _prices(service) == []
+    with pytest.raises(requests.exceptions.Timeout):
+        _prices(service)
+
+    server.answers = {_LOGIN, _PRICES, _LOGOUT}
+    with pytest.raises(requests.exceptions.Timeout, match="skipped"):
+        _prices(service)
 
 
 @pytest.mark.parametrize("shared_session", [True, False])
