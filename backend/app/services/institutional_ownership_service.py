@@ -118,9 +118,14 @@ class InstitutionalOwnershipService:
             return True
 
         # A new provider starts its own record even when the figures agree, so
-        # its later changes have a baseline of its own.
-        same_provider = provider == ownership_provider(current.data_source, market)
-        if same_provider and not self._has_meaningful_change(
+        # its later changes have a baseline of its own. An unnamed provider or a
+        # missing figure is no evidence of a switch.
+        new_provider = (
+            provider is not None
+            and institutional_pct is not None
+            and provider != ownership_provider(current.data_source, market)
+        )
+        if not new_provider and not self._has_meaningful_change(
             current, institutional_pct, insider_pct
         ):
             logger.debug(

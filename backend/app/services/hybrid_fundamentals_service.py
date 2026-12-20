@@ -682,7 +682,7 @@ class HybridFundamentalsService:
 
             # Convert results dict to list for bulk_update
             fundamentals_list = [
-                {**results[symbol], 'symbol': symbol}
+                {**results[symbol], 'symbol': symbol, 'market': markets.get(symbol)}
                 for symbol in persisted_symbols
                 if results.get(symbol)
             ]

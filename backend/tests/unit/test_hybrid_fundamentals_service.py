@@ -135,7 +135,7 @@ def test_store_all_caches_bulk_updates_only_persisted_symbols(monkeypatch):
     )
 
     ownership_service.bulk_update.assert_called_once_with(
-        [{"symbol": "AAPL", "market_cap": 1_000}],
+        [{"symbol": "AAPL", "market_cap": 1_000, "market": None}],
         data_source="hybrid",
     )
     assert stats["ownership_updated"] == 1

@@ -18,6 +18,7 @@ from app.database import Base
 from app.models.institutional_ownership import InstitutionalOwnershipHistory
 from app.services.fundamentals_cache_service import FundamentalsCacheService
 from app.services.fx_service import FXQuote
+from app.services.hybrid_fundamentals_service import HybridFundamentalsService
 from app.services.institutional_ownership_service import InstitutionalOwnershipService
 from app.services.stock_event_context_service import StockEventContextService
 
@@ -159,3 +160,46 @@ def test_history_names_the_provider_and_grows_only_when_it_changes(
 
     history = [row.data_source for row in InstitutionalOwnershipService(db).get_history(symbol)]
     assert history == (["finviz", "yfinance"] if market == "US" else ["bundle_import"])
+
+
+def test_a_refresh_of_unknown_origin_keeps_a_known_providers_caution(db, refresh):
+    """The US snapshot hydrate cannot name its provider and repeats the same figure."""
+    _stored_100_days_ago(db, "AAPL", 65.0, "finviz")
+    for route in ("bundle_import", "snapshot", "bundle_import", "snapshot"):
+        refresh("AAPL", 55.0, data_source=route, market="US")
+
+    _current, delta, actions = _stock_page(db, "AAPL", "US")
+
+    assert delta == -10.0
+    assert CAUTION in actions["caution_flags"]
+    assert len(InstitutionalOwnershipService(db).get_history("AAPL")) == 2
+
+
+def test_a_new_provider_without_a_figure_does_not_hide_the_known_one(db):
+    _stored_100_days_ago(db, "AAPL", 62.5, "yfinance")
+    db.query(InstitutionalOwnershipHistory).update({"insider_pct": 5.0})
+
+    InstitutionalOwnershipService(db).update_ownership(
+        "AAPL", None, 5.0, data_source="finviz", market="US"
+    )
+    db.commit()
+
+    current, _delta, _actions = _stock_page(db, "AAPL", "US")
+    assert current == 62.5
+
+
+def test_the_hybrid_batch_names_each_symbols_market(db, factory):
+    """Without it, a Hong Kong bundle row reads as Finviz and Yahoo as a switch."""
+    _stored_100_days_ago(db, "0700.HK", 46.0, "bundle_import")
+    cache = MagicMock()
+    cache.store_batch.return_value = ["0700.HK"]
+    finviz = MagicMock()
+
+    HybridFundamentalsService(price_cache=MagicMock(), finviz_service=finviz).store_all_caches(
+        {"0700.HK": {"symbol": "0700.HK", "institutional_ownership": 46.2}},
+        cache,
+        session_factory=factory,
+        market_by_symbol={"0700.HK": "HK"},
+    )
+
+    assert len(InstitutionalOwnershipService(db).get_history("0700.HK")) == 1
