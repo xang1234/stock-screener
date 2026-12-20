@@ -2553,7 +2553,7 @@ def test_fetch_and_cache_normalizes_recommendation_before_writes(monkeypatch):
     monkeypatch.setattr(
         service,
         "_store_in_database",
-        lambda symbol, data, data_source="unknown", market=None: captured_db.update(
+        lambda symbol, data, data_source="unknown", market=None, **_kwargs: captured_db.update(
             {symbol: {"data": dict(data), "data_source": data_source, "market": market}}
         ) or True,
     )
