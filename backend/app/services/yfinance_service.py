@@ -14,7 +14,7 @@ import logging
 from threading import RLock
 
 from .growth_cadence_service import compute_cadence_aware_growth
-from .percentage_units import as_percentage_points
+from .percentage_units import as_percentage_points, fraction_to_percentage_points
 from .yahoo_earnings_calendar import (
     normalize_yahoo_earnings_dates,
     stamp_event_calendar_observation,
@@ -246,9 +246,9 @@ class YFinanceService:
                 "price_to_sales": info.get("priceToSalesTrailing12Months"),
                 "eps_current": info.get("trailingEps"),
                 "revenue_current": info.get("totalRevenue"),
-                "profit_margin": info.get("profitMargins"),
-                "operating_margin": info.get("operatingMargins"),
-                "roe": info.get("returnOnEquity"),
+                "profit_margin": fraction_to_percentage_points(info.get("profitMargins")),
+                "operating_margin": fraction_to_percentage_points(info.get("operatingMargins")),
+                "roe": fraction_to_percentage_points(info.get("returnOnEquity")),
                 "beta": info.get("beta"),
                 "dividend_yield": as_percentage_points(info.get("dividendYield")),
                 "shares_outstanding": info.get("sharesOutstanding"),

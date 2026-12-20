@@ -116,7 +116,6 @@ def data_layer(
     layer._max_retries = 2
     layer._retry_base_delay = 0.01
     layer._yfinance_service = mock_yfinance
-    layer._rate_limiter = MagicMock()
     layer.price_cache = mock_price_cache
     layer.benchmark_cache = mock_benchmark_cache
     layer.fundamentals_cache = mock_fundamentals_cache
