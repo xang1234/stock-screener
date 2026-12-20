@@ -11,8 +11,34 @@ import logging
 from sqlalchemy.orm import Session
 
 from ..models.institutional_ownership import InstitutionalOwnershipHistory
+from . import provider_routing_policy as routing_policy
 
 logger = logging.getLogger(__name__)
+
+# Whose ownership figure each US write path carries. The US weekly bundle is
+# built from Finviz screeners; the hybrid batch takes ownership from Yahoo and
+# only transactions from Finviz. "snapshot" is left out because it fills
+# Finviz's gaps with whatever figure was cached.
+_US_OWNERSHIP_PROVIDERS = {
+    "bundle_import": routing_policy.PROVIDER_FINVIZ,
+    "finviz": routing_policy.PROVIDER_FINVIZ,
+    "hybrid": routing_policy.PROVIDER_YFINANCE,
+    "yfinance": routing_policy.PROVIDER_YFINANCE,
+}
+
+
+def ownership_provider(data_source: Optional[str], market: Optional[str]) -> Optional[str]:
+    """Return the provider that counted the holders, or None when it is unknown.
+
+    ``data_source`` names how a figure arrived, which is not always who counted
+    it. Providers count holders differently, so only figures from the same one
+    can be compared. ``field_provenance`` cannot tell them apart: it names
+    Yahoo for ownership in every market.
+    """
+    if not routing_policy.is_supported(market, routing_policy.PROVIDER_FINVIZ):
+        # Yahoo is the only other provider that publishes ownership.
+        return routing_policy.PROVIDER_YFINANCE
+    return _US_OWNERSHIP_PROVIDERS.get(data_source)
 
 
 class InstitutionalOwnershipService:
@@ -21,7 +47,7 @@ class InstitutionalOwnershipService:
 
     Implements slowly-changing dimension type 2 pattern:
     - Tracks historical ownership values over time
-    - Only records changes when they exceed threshold (default 1%)
+    - Only records changes when they exceed threshold (default 1%) or the provider changes
     - Maintains `is_current` flag for fast current-value queries
     - Idempotent: safe to call multiple times with same data
     """
@@ -44,11 +70,12 @@ class InstitutionalOwnershipService:
         institutional_pct: Optional[float],
         insider_pct: Optional[float],
         institutional_transactions: Optional[float] = None,
-        data_source: str = "hybrid"
+        data_source: str = "hybrid",
+        market: Optional[str] = None,
     ) -> bool:
         """
         Compare new ownership with current record.
-        Insert new record only if meaningful change detected.
+        Insert new record only if meaningful change or a new provider detected.
 
         This method is idempotent:
         - Same-day multiple calls: Only creates one record per day
@@ -60,13 +87,18 @@ class InstitutionalOwnershipService:
             institutional_pct: Institutional ownership percentage
             insider_pct: Insider ownership percentage
             institutional_transactions: % change in institutional holdings
-            data_source: Data source identifier ('hybrid', 'yfinance', 'finviz')
+            data_source: How the figures arrived ('hybrid', 'yfinance', 'finviz',
+                'bundle_import'). The record stores their provider when it is known.
+            market: Market code; None means US
 
         Returns:
             True if new record was inserted, False otherwise
         """
         if institutional_pct is None and insider_pct is None:
             return False  # No data to track
+
+        provider = ownership_provider(data_source, market)
+        data_source = provider or data_source
 
         # Get current record
         current = self.db.query(InstitutionalOwnershipHistory).filter(
@@ -85,8 +117,17 @@ class InstitutionalOwnershipService:
             logger.debug(f"{symbol}: Initial ownership record created")
             return True
 
-        # Check if meaningful change
-        if not self._has_meaningful_change(current, institutional_pct, insider_pct):
+        # A new provider starts its own record even when the figures agree, so
+        # its later changes have a baseline of its own. An unnamed provider or a
+        # missing figure is no evidence of a switch.
+        new_provider = (
+            provider is not None
+            and institutional_pct is not None
+            and provider != ownership_provider(current.data_source, market)
+        )
+        if not new_provider and not self._has_meaningful_change(
+            current, institutional_pct, insider_pct
+        ):
             logger.debug(
                 f"{symbol}: Ownership unchanged (inst: {current.institutional_pct}%, "
                 f"insider: {current.insider_pct}%)"
@@ -242,7 +283,8 @@ class InstitutionalOwnershipService:
                 institutional_pct=data.get("institutional_ownership"),
                 insider_pct=data.get("insider_ownership"),
                 institutional_transactions=data.get("institutional_transactions"),
-                data_source=data_source
+                data_source=data_source,
+                market=data.get("market"),
             )
             if was_updated:
                 updated_count += 1

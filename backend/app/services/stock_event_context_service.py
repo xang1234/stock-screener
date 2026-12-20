@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.models.institutional_ownership import InstitutionalOwnershipHistory
 from app.schemas.strategy_profile import StrategyProfileDetail
+from app.services.institutional_ownership_service import ownership_provider
 from app.services.market_calendar_adapters import CalendarScheduleUnavailable
 from app.services.market_calendar_service import MarketCalendarService
 from app.services.price_cache_service import PriceCacheService
@@ -123,6 +124,7 @@ class StockEventContextService:
             db,
             symbol=symbol,
             as_of_date=effective_as_of_date,
+            market=market,
         )
         if ownership_current is None and fundamentals:
             ownership_current = fundamentals.get("institutional_ownership")
@@ -288,6 +290,7 @@ class StockEventContextService:
         *,
         symbol: str,
         as_of_date: date,
+        market: str | None,
     ) -> tuple[float | None, float | None]:
         rows = (
             db.query(InstitutionalOwnershipHistory)
@@ -315,7 +318,10 @@ class StockEventContextService:
             return None, None
         delta_90d = None
         if baseline_row is not None and baseline_row.institutional_pct is not None:
-            delta_90d = current_pct - baseline_row.institutional_pct
+            # Two providers' counts differ without anyone selling.
+            provider = ownership_provider(current_row.data_source, market)
+            if provider and provider == ownership_provider(baseline_row.data_source, market):
+                delta_90d = current_pct - baseline_row.institutional_pct
         return current_pct, delta_90d
 
     def _build_regime_actions(

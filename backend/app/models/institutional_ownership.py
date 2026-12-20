@@ -9,7 +9,8 @@ class InstitutionalOwnershipHistory(Base):
     SCD2-style historical tracking for institutional ownership.
 
     Tracks changes in institutional and insider ownership over time.
-    Only creates new records when ownership changes meaningfully (>1% threshold).
+    Only creates new records when ownership changes meaningfully (>1% threshold)
+    or comes from a different provider.
     """
 
     __tablename__ = "institutional_ownership_history"
@@ -28,6 +29,8 @@ class InstitutionalOwnershipHistory(Base):
     is_current = Column(Boolean, default=True)
 
     # Metadata
+    # Provider of the figures. Older rows say how they arrived instead, so read
+    # it through ownership_provider().
     data_source = Column(String(20))
     created_at = Column(DateTime, default=func.now())
 
