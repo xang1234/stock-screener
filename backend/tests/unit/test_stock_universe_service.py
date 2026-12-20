@@ -2423,6 +2423,47 @@ def test_ingest_kr_snapshot_rows_deactivates_other_board_twins():
     db.close()
 
 
+def test_ingest_kr_snapshot_adds_lettered_shares_and_skips_lettered_products():
+    db = _make_session()()
+
+    stats = stock_universe_service.ingest_snapshot_rows(
+        db,
+        market="KR",
+        rows=[
+            {"symbol": "0001A0", "exchange": "KOSDAQ", "name": "덕양에너젠"},
+            {"symbol": "0037T0", "exchange": "KOSDAQ", "name": "KB제32호스팩"},
+            {"symbol": "02826K", "exchange": "KOSPI", "name": "삼성물산우B"},
+        ],
+        source_name="krx_official",
+        snapshot_id="krx-20261219",
+    )
+
+    assert [row.symbol for row in StockUniverse.search(db, "0001A0")] == ["0001A0.KQ"]
+    assert db.query(StockUniverse).count() == 1
+    assert (stats["added"], stats["rejected"]) == (1, 2)
+    db.close()
+
+
+def test_ingest_kr_snapshot_still_fails_on_a_malformed_code():
+    db = _make_session()()
+
+    with pytest.raises(ValueError, match="KR ingestion rejected 1 row"):
+        stock_universe_service.ingest_snapshot_rows(
+            db,
+            market="KR",
+            rows=[
+                {"symbol": "005930", "exchange": "KOSPI", "name": "삼성전자"},
+                {"symbol": "0001O0", "exchange": "KOSDAQ", "name": "Bad Code"},
+                {"symbol": "0037T0", "exchange": "KOSDAQ", "name": "KB제32호스팩"},
+            ],
+            source_name="krx_official",
+            snapshot_id="krx-20261219",
+        )
+
+    assert db.query(StockUniverse).count() == 0
+    db.close()
+
+
 def test_seeded_baseline_lets_an_official_refresh_deactivate_dropped_symbols(monkeypatch):
     # Official-source rows are stored under the ingest row source (jp_ingest),
     # not the snapshot's source name (jpx_official).

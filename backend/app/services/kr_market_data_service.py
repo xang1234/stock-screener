@@ -13,6 +13,8 @@ from defusedxml import ElementTree
 import pandas as pd
 import requests
 
+from ..domain.markets.kr_symbols import is_kr_local_code
+
 logger = logging.getLogger(__name__)
 
 _KR_BOARD_TO_MARKET_CODE = {
@@ -200,14 +202,17 @@ class KrxMarketDataService:
             return []
 
         rows: list[dict[str, Any]] = []
+        unreadable: list[str] = []
         for _, item in frame.iterrows():
             row_market_code = str(item.get("marketCode") or "").strip().upper()
             if row_market_code and row_market_code != market_code:
                 continue
-            raw_ticker = str(item.get("short_code") or "").strip()
-            if not raw_ticker or not raw_ticker.isdigit():
+            ticker = str(item.get("short_code") or "").strip()
+            if ticker.isdigit():
+                ticker = ticker.zfill(6)
+            if not is_kr_local_code(ticker):
+                unreadable.append(ticker)
                 continue
-            ticker = raw_ticker.zfill(6)
             name = str(item.get("codeName") or "").strip()
             if not name:
                 continue
@@ -225,6 +230,13 @@ class KrxMarketDataService:
             if isin:
                 row["isin"] = isin
             rows.append(row)
+        if unreadable:
+            logger.warning(
+                "Skipped %d %s listings whose code is not a KRX code: %s",
+                len(unreadable),
+                board,
+                unreadable[:10],
+            )
         return rows
 
     def _listing_frame(self, market_code: str) -> pd.DataFrame | None:

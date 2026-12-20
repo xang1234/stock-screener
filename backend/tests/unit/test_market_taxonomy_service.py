@@ -41,6 +41,7 @@ def test_market_taxonomy_service_normalizes_hk_jp_and_tw_symbols(tmp_path):
             "Symbol,Market,Sector,Industry Group,Industry,Sub-Industry\n"
             "005930,KOSPI,Information Technology,Technology Hardware,Semiconductors,Memory Semiconductors\n"
             "091990,KOSDAQ,Health Care,Biotechnology,Biologics,Biopharmaceuticals\n"
+            "0126Z0,KOSPI,Health Care,Biotechnology,Biologics,Biosimilars\n"
         ),
     )
     _write_csv(
@@ -120,7 +121,11 @@ def test_market_taxonomy_service_normalizes_hk_jp_and_tw_symbols(tmp_path):
     kr_kosdaq_umbrella = service.get("091990", market="KR", exchange="XKRX")
     assert kr_kosdaq_umbrella is not None
     assert kr_kosdaq_umbrella.symbol == "091990.KQ"
-    assert service.entry_count_for_market("KR") == 2
+
+    kr_lettered = service.get("0126Z0.KS", market="KR")
+    assert kr_lettered is not None
+    assert kr_lettered.sub_industry == "Biosimilars"
+    assert service.entry_count_for_market("KR") == 3
 
     cn_sse = service.get("600519.SS", market="CN")
     assert cn_sse is not None

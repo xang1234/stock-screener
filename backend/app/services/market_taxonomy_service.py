@@ -17,6 +17,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Iterable
 
+from ..domain.markets.kr_symbols import is_kr_local_code
 from .security_master_service import security_master_resolver
 
 logger = logging.getLogger(__name__)
@@ -24,7 +25,6 @@ logger = logging.getLogger(__name__)
 _HK_LOCAL_CODE_RE = re.compile(r"^[0-9]{1,8}$")
 _IN_LOCAL_CODE_RE = re.compile(r"^[0-9A-Z-]{1,16}$")
 _JP_LOCAL_CODE_RE = re.compile(r"^[0-9]{3,5}[A-Z]?$")
-_KR_LOCAL_CODE_RE = re.compile(r"^[0-9]{6}$")
 _TW_LOCAL_CODE_RE = re.compile(r"^[0-9]{3,6}[A-Z]?$")
 _CN_LOCAL_CODE_RE = re.compile(r"^[0-9]{6}$")
 # Yahoo-form CA local code: 1-6 char alpha-led root, with up to three
@@ -790,7 +790,7 @@ class MarketTaxonomyService:
             normalized_exchange = "KOSDAQ"
         if normalized_exchange not in {"KOSPI", "KOSDAQ"}:
             return None
-        if not _KR_LOCAL_CODE_RE.fullmatch(token):
+        if not is_kr_local_code(token):
             return None
         identity = security_master_resolver.resolve_identity(
             symbol=f"{token}.KS",
