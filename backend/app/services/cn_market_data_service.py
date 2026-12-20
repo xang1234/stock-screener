@@ -8,6 +8,7 @@ from datetime import date, timedelta
 import importlib
 import logging
 import signal
+import sys
 import threading
 import time
 from typing import Any
@@ -38,6 +39,7 @@ _CN_LISTING_RETRY_BASE_DELAY_SECONDS = 5.0
 # and its retries: about 65 s each on GitHub runners, where Eastmoney drops
 # connections (#522).
 _CN_LISTING_FAILURE_COOLDOWN_SECONDS = 900
+_BAOSTOCK_LOGOUT_TIMEOUT_SECONDS = 5
 _CN_INDEX_AKSHARE_SYMBOLS_BY_FETCHER = {
     "stock_zh_index_daily": {
         "000001.SS": "sh000001",  # Shanghai Composite
@@ -53,6 +55,14 @@ _CN_INDEX_AKSHARE_FETCHERS = tuple(_CN_INDEX_AKSHARE_SYMBOLS_BY_FETCHER)
 
 class CnDependencyError(RuntimeError):
     """Raised when a CN market dependency is unavailable."""
+
+
+class _LimitExpired(BaseException):
+    """The alarm of ``_call_with_timeout``, which turns it into a ``Timeout``.
+
+    Not an ``Exception``: BaoStock's socket code swallows those, and the fetch
+    would go on with no alarm left and report "no data" (#945).
+    """
 
 
 def _normalize_float(value: Any) -> float | None:
@@ -152,23 +162,31 @@ def _call_with_timeout(fetcher, *, timeout_seconds: int, operation_name: str):
     if not hasattr(signal, "SIGALRM") or not hasattr(signal, "setitimer"):
         return fetcher()
 
+    running = True
+
     def _raise_timeout(signum, frame):
         del signum, frame
-        raise TimeoutError(f"{operation_name} timed out after {timeout_seconds}s")
+        if running:  # an alarm can still land after the fetch has ended
+            raise _LimitExpired(f"{operation_name} timed out after {timeout_seconds}s")
 
     previous_handler = signal.getsignal(signal.SIGALRM)
-    previous_timer = signal.getitimer(signal.ITIMER_REAL)
+    previous_delay, previous_interval = signal.getitimer(signal.ITIMER_REAL)
     started_at = time.monotonic()
     try:
         signal.signal(signal.SIGALRM, _raise_timeout)
-        signal.setitimer(signal.ITIMER_REAL, float(timeout_seconds))
-        return fetcher()
-    except TimeoutError as exc:
+        # An outer limit that ends sooner still holds.
+        signal.setitimer(
+            signal.ITIMER_REAL, min(timeout_seconds, previous_delay or timeout_seconds)
+        )
+        try:
+            return fetcher()
+        finally:
+            running = False
+    except (TimeoutError, _LimitExpired) as exc:
         raise requests.exceptions.Timeout(str(exc)) from exc
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous_handler)
-        previous_delay, previous_interval = previous_timer
         if previous_delay > 0 or previous_interval > 0:
             elapsed = time.monotonic() - started_at
             restored_delay = max(previous_delay - elapsed, 0.001)
@@ -177,6 +195,23 @@ def _call_with_timeout(fetcher, *, timeout_seconds: int, operation_name: str):
                 restored_delay,
                 previous_interval,
             )
+
+
+def _baostock_logout(bs: Any) -> None:
+    """Log out in a ``finally`` block, unless the fetch ran out of time.
+
+    Its connection is dead then, and the next login opens a new one.
+    """
+    if isinstance(sys.exc_info()[1], _LimitExpired):
+        return
+    try:
+        _call_with_timeout(
+            bs.logout,
+            timeout_seconds=_BAOSTOCK_LOGOUT_TIMEOUT_SECONDS,
+            operation_name="CN BaoStock logout",
+        )
+    except Exception:  # pragma: no cover - defensive cleanup
+        pass
 
 
 def _call_listing_with_retries(
@@ -571,10 +606,7 @@ class CnMarketDataService:
             }
             return {key: value for key, value in fields.items() if value is not None}
         finally:
-            try:
-                bs.logout()
-            except Exception:  # pragma: no cover - defensive cleanup
-                pass
+            _baostock_logout(bs)
 
     def daily_ohlcv(
         self,
@@ -621,7 +653,11 @@ class CnMarketDataService:
 
         if not has_baostock_fallback:
             return []
-        return self._daily_ohlcv_from_baostock(code, start=start_token, end=end_token)
+        return _call_with_timeout(
+            lambda: self._daily_ohlcv_from_baostock(code, start=start_token, end=end_token),
+            timeout_seconds=self._timeout_seconds,
+            operation_name=f"CN BaoStock OHLCV fetch for {code}",
+        )
 
     def _should_try_akshare_ohlcv(self) -> bool:
         return time.monotonic() >= self._akshare_ohlcv_disabled_until
@@ -715,10 +751,7 @@ class CnMarketDataService:
                         }
                     )
             finally:
-                try:
-                    bs.logout()
-                except Exception:  # pragma: no cover - defensive cleanup
-                    pass
+                _baostock_logout(bs)
             return rows
 
         return _call_with_timeout(
@@ -743,6 +776,9 @@ class CnMarketDataService:
             for attempt in (1, 2):
                 try:
                     rows = self._query_baostock_ohlcv(bs_code, start=start, end=end)
+                except _LimitExpired:
+                    self._baostock_logged_in = False
+                    raise
                 except Exception:
                     rows = None
                     if attempt == 2:
@@ -774,10 +810,7 @@ class CnMarketDataService:
             self._baostock_session_open = False
             if self._baostock_logged_in:
                 self._baostock_logged_in = False
-                try:
-                    self._baostock.logout()
-                except Exception:  # pragma: no cover - defensive cleanup
-                    pass
+                _baostock_logout(self._baostock)
 
     def _query_baostock_ohlcv(
         self,
