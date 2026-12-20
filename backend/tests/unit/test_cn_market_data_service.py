@@ -1218,6 +1218,13 @@ def test_cn_baostock_statement_uses_the_latest_filed_quarter(monkeypatch, today,
     assert _statement("002594", today=today) == pytest.approx(expected)
 
 
+def test_cn_baostock_statement_reaches_back_three_quarters_in_april(monkeypatch):
+    """Neither the annual nor the first-quarter report is due before 30 April."""
+    monkeypatch.delitem(_BAO_PROFIT_ROWS, ("sz.002594", 2025, 4))
+
+    assert _statement("002594", today=date(2026, 4, 10))["eps_current"] == 4.206271  # 2025 Q3
+
+
 def test_cn_baostock_financial_group_has_no_safe_margin():
     assert _statement("600061") == pytest.approx(
         {"eps_current": 0.542024, "current_ratio": 1.246697, "quick_ratio": 1.246697}
