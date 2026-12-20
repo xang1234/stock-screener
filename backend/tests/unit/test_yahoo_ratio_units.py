@@ -64,12 +64,25 @@ def test_both_paths_read_assets_return_gross_margin_and_liquidity(monkeypatch):
         assert result["quick_ratio"] == 1.386
 
 
-def test_a_bank_has_no_gross_margin_instead_of_zero(monkeypatch):
-    """Yahoo sends 0.0 for banks: 000001.SZ, JPM and 8306.T."""
-    result = _single_symbol(monkeypatch, {"grossMargins": 0.0, "profitMargins": 0.47242})
+@pytest.mark.parametrize(
+    "gross, net, operating, stored",
+    [
+        pytest.param(0.0, 0.34592, 0.44787997, (None, 34.59, 44.79), id="JPM-bank"),
+        pytest.param(0.0, 0.0, 0.0, (None, None, None), id="QS-no-revenue"),
+        # Gross loss 5.2 and net loss 7.0 times revenue.
+        pytest.param(0.0, 0.0, -7.34169, (None, None, -734.17), id="RXRX-large-loss"),
+        pytest.param(0.93097, 0.0, -5.75002, (93.1, None, -575.0), id="688382.SS-large-net-loss"),
+        pytest.param(-0.43012002, -0.71016, -0.67042, (-43.01, -71.02, -67.04), id="LUOYF-real-loss"),
+        # Net income 443,629 on revenue of 17.9bn: a real margin that rounds to zero.
+        pytest.param(0.07403, 2.0000001e-05, 0.01859, (7.4, 0.0, 1.86), id="688005.SS-break-even"),
+    ],
+)
+def test_both_paths_store_a_placeholder_zero_margin_as_missing(monkeypatch, gross, net, operating, stored):
+    """Yahoo sends exactly 0.0 for a margin it does not have (#943)."""
+    info = {"grossMargins": gross, "profitMargins": net, "operatingMargins": operating}
 
-    assert result["gross_margin"] is None
-    assert result["profit_margin"] == pytest.approx(47.24)
+    for result in (_single_symbol(monkeypatch, info), _bulk(info)):
+        assert tuple(result.get(f) for f in ("gross_margin", "profit_margin", "operating_margin")) == stored
 
 
 # AAPL's balance sheet gives 0.8429 for the same date.
