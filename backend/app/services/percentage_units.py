@@ -39,6 +39,18 @@ def fraction_to_percentage_points(value: Any) -> Optional[float]:
     return None if parsed is None else round(parsed * 100, 2)
 
 
+def margin_to_percentage_points(value: Any) -> Optional[float]:
+    """Convert a Yahoo margin; an exact 0.0 means Yahoo has none, so ``None``.
+
+    Yahoo sends 0.0 for a company without revenue, for a bank's gross margin,
+    and for a gross or net margin below about -300 %. Of 639 symbols on
+    2026-12-20, 154 had such a zero and only three could be real, each on
+    revenue of 20,000 or less (#943). A company near break-even gets a small
+    number (688005.SS 0.00002), which is kept.
+    """
+    return fraction_to_percentage_points(value or None)
+
+
 def percentage_to_ratio(value: Any) -> Optional[float]:
     """Convert a percentage (84.286 -> 0.8429); ``None`` if it is not a number."""
     parsed = _finite_float(value)
