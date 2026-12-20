@@ -881,7 +881,8 @@ class FundamentalsCacheService:
                     institutional_pct=data.get("institutional_ownership"),
                     insider_pct=data.get("insider_ownership"),
                     institutional_transactions=data.get("institutional_transactions"),
-                    data_source=data_source
+                    data_source=data_source,
+                    market=market,
                 )
                 db.commit()
             except Exception as e:
@@ -1394,7 +1395,10 @@ class FundamentalsCacheService:
                 if not skip_ownership:
                     try:
                         InstitutionalOwnershipService(db).bulk_update(
-                            [{**data, "symbol": symbol} for symbol, (data, _) in prepared.items()],
+                            [
+                                {**data, "symbol": symbol, "market": market}
+                                for symbol, (data, market) in prepared.items()
+                            ],
                             data_source=data_source,
                         )
                     except Exception as e:
