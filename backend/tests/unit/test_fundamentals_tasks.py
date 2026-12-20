@@ -831,6 +831,33 @@ def test_a_failing_rollback_does_not_hide_why_the_save_failed(monkeypatch):
     assert cache.get_fundamentals("AAPL", force_refresh=True, market="US")["pe_ratio"] == 10.0
 
 
+def test_a_failed_ownership_update_does_not_make_a_saved_row_a_failure(monkeypatch):
+    """The row commits before the ownership history, so the server dying in between loses only that."""
+    from sqlalchemy.exc import InterfaceError
+
+    from app.models.stock import StockFundamental
+
+    up = _universe_session_factory()
+    gone = InterfaceError("ROLLBACK", {}, Exception("connection already closed"))
+
+    def session():
+        db = up()
+        db.rollback = MagicMock(side_effect=gone)
+        return db
+
+    monkeypatch.setattr(
+        "app.services.fundamentals_cache_service.InstitutionalOwnershipService",
+        lambda _db: SimpleNamespace(update_ownership=MagicMock(side_effect=gone)),
+    )
+    cache = _real_cache(monkeypatch, session, lambda _symbol: {"pe_ratio": 10.0})
+
+    saved = cache.get_fundamentals("AAPL", force_refresh=True, market="US", raise_on_error=True)
+
+    assert saved["pe_ratio"] == 10.0
+    with up() as db:
+        assert db.query(StockFundamental.symbol).all() == [("AAPL",)]
+
+
 def test_eps_rating_percentiles_rank_each_market_separately(monkeypatch, universe_session):
     """A HK stock must not be ranked against US stocks, and its cache entry is HK's."""
     import app.tasks.fundamentals_tasks as module
