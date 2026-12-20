@@ -108,8 +108,8 @@ class TestAsiaPolicy:
     def test_china_provider_order(self):
         assert providers_for(MARKET_CN) == (
             PROVIDER_AKSHARE,
-            PROVIDER_BAOSTOCK,
             PROVIDER_YFINANCE,
+            PROVIDER_BAOSTOCK,
         )
 
     @pytest.mark.parametrize("provider", [PROVIDER_AKSHARE, PROVIDER_BAOSTOCK, PROVIDER_YFINANCE])

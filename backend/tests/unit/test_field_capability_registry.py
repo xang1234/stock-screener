@@ -173,7 +173,7 @@ def test_yfinance_core_field_is_partial_for_us_and_supported_for_asia():
     assert kr["provider_states"][PROVIDER_YFINANCE] == SUPPORT_STATE_PARTIAL
 
     cn = market_cap[MARKET_CN]
-    assert cn["policy_provider_chain"] == [PROVIDER_AKSHARE, PROVIDER_BAOSTOCK, PROVIDER_YFINANCE]
+    assert cn["policy_provider_chain"] == [PROVIDER_AKSHARE, PROVIDER_YFINANCE, PROVIDER_BAOSTOCK]
     assert cn["provider_states"][PROVIDER_AKSHARE] == SUPPORT_STATE_SUPPORTED
     assert cn["provider_states"][PROVIDER_BAOSTOCK] == SUPPORT_STATE_PARTIAL
     assert cn["provider_states"][PROVIDER_YFINANCE] == SUPPORT_STATE_PARTIAL
@@ -286,7 +286,7 @@ def test_auxiliary_scan_field_is_enumerated():
 
     cn = first_trade_date[MARKET_CN]
     assert cn["support_state"] == SUPPORT_STATE_PARTIAL
-    assert cn["providers_before_canonical"] == [PROVIDER_AKSHARE, PROVIDER_BAOSTOCK]
+    assert cn["providers_before_canonical"] == [PROVIDER_AKSHARE]
     assert cn["provider_states"][PROVIDER_YFINANCE] == SUPPORT_STATE_PARTIAL
 
 
@@ -302,9 +302,14 @@ def test_china_native_core_and_statement_fields_are_explicitly_supported():
             SUPPORT_STATE_PARTIAL,
         }
 
-    revenue = by_field["revenue_current"]["markets"][MARKET_CN]
-    assert revenue["provider_states"][PROVIDER_AKSHARE] == SUPPORT_STATE_SUPPORTED
-    assert revenue["provider_states"][PROVIDER_BAOSTOCK] == SUPPORT_STATE_PARTIAL
+    for field in ("profit_margin", "gross_margin", "current_ratio", "quick_ratio"):
+        states = by_field[field]["markets"][MARKET_CN]["provider_states"]
+        assert states[PROVIDER_AKSHARE] == SUPPORT_STATE_SUPPORTED
+        assert states[PROVIDER_BAOSTOCK] == SUPPORT_STATE_PARTIAL
+
+    for field in ("roe", "roa", "debt_to_equity"):  # no comparable Chinese figure (#938)
+        states = by_field[field]["markets"][MARKET_CN]["provider_states"]
+        assert states[PROVIDER_AKSHARE] == states[PROVIDER_BAOSTOCK] == SUPPORT_STATE_UNSUPPORTED
 
 
 def test_korea_opendart_statement_fields_are_explicitly_supported():

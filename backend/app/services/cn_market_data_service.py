@@ -24,7 +24,7 @@ from app.domain.markets.cn_symbols import (
 
 from ..config import settings
 from .cn_universe_ingestion_adapter import infer_cn_sector
-from .percentage_units import fraction_to_percentage_points, percentage_to_ratio
+from .percentage_units import fraction_to_percentage_points
 from .price_row_normalization import drop_non_finite_close_rows
 
 logger = logging.getLogger(__name__)
@@ -80,6 +80,17 @@ def _first_numeric(row: Any, keys: tuple[str, ...]) -> float | None:
         if numeric is not None:
             return numeric
     return None
+
+
+def _comparable_margins(net: float | None, gross: float | None) -> dict[str, float | None]:
+    """Drop both margins when net exceeds 100 %.
+
+    Both are divided by a revenue that then leaves out a financial group's main
+    business (600061: net 6743 and gross 62, where Yahoo has 28.6 and 18.5).
+    """
+    if net is not None and net > 100:
+        return {}
+    return {"profit_margin": net, "gross_margin": gross}
 
 
 def _as_yyyymmdd(value: date | str | None) -> str:
@@ -449,7 +460,11 @@ class CnMarketDataService:
         *,
         as_of: date | str | None = None,
     ) -> dict[str, Any]:
-        """Return statement-style fields from AKShare, with BaoStock fallback."""
+        """Return statement ratios from AKShare (Sina), with BaoStock fallback.
+
+        Reports count from January, so return on equity, return on assets and
+        Sina's EPS are left out: they are not twelve-month figures.
+        """
         code = normalize_cn_local_code(local_code)
         try:
             ak_fields = self._statement_fundamentals_from_akshare(code, as_of=as_of)
@@ -489,16 +504,18 @@ class CnMarketDataService:
         )
         if frame is None or frame.empty:
             return {}
-        row = frame.iloc[-1]
+        row = frame.iloc[-1]  # AKShare sorts by date, oldest first
+        # Sina leaves 销售毛利率(%) blank and sends 0 for a missing cost ratio.
+        cost_ratio = _first_numeric(row, ("主营业务成本率(%)",))
+        # No debt/equity: 产权比率(%) counts most liabilities as debt, and is about 0
+        # for banks and brokers (600030: 0.002, where Yahoo has 215.7).
         fields = {
-            "roe": _first_numeric(row, ("净资产收益率", "摊薄净资产收益率", "ROE")),
-            "roa": _first_numeric(row, ("总资产报酬率", "资产报酬率", "ROA")),
-            "profit_margin": _first_numeric(row, ("销售净利率", "净利率", "profit_margin")),
-            "gross_margin": _first_numeric(row, ("销售毛利率", "毛利率", "gross_margin")),
-            # 资产负债率 is liabilities to assets, so it cannot stand in for 产权比率.
-            "debt_to_equity": percentage_to_ratio(_first_numeric(row, ("产权比率(%)", "产权比率"))),
-            "current_ratio": _first_numeric(row, ("流动比率", "current_ratio")),
-            "eps_current": _first_numeric(row, ("基本每股收益", "每股收益", "EPS")),
+            **_comparable_margins(
+                net=_first_numeric(row, ("销售净利率(%)",)),
+                gross=round(100 - cost_ratio, 4) if cost_ratio else None,
+            ),
+            "current_ratio": _first_numeric(row, ("流动比率",)),
+            "quick_ratio": _first_numeric(row, ("速动比率",)),
         }
         return {key: value for key, value in fields.items() if value is not None}
 
@@ -515,38 +532,43 @@ class CnMarketDataService:
         bs_prefix = "sh" if exchange == "SSE" else "sz"
         bs_code = f"{bs_prefix}.{local_code}"
         target_date = _as_date(as_of)
-        year = target_date.year
-        quarter = max(1, min(4, (target_date.month - 1) // 3 + 1))
+        year, quarter = target_date.year, (target_date.month - 1) // 3  # last ended quarter
+
+        def first_row(query: Any) -> dict[str, Any]:
+            if query.error_code != "0":
+                raise RuntimeError(f"BaoStock error {query.error_code}")
+            return dict(zip(query.fields, query.get_row_data())) if query.next() else {}
+
         login_result = bs.login()
         if getattr(login_result, "error_code", "0") != "0":
             return {}
         try:
-            fields: dict[str, Any] = {}
-            profit = bs.query_profit_data(code=bs_code, year=year, quarter=quarter)
-            if getattr(profit, "error_code", "0") == "0" and profit.next():
-                row = dict(zip(getattr(profit, "fields", []) or (), profit.get_row_data()))
-                # BaoStock sends fractions; AKShare above sends percentage points.
-                fields.update(
-                    {
-                        "roe": fraction_to_percentage_points(_first_numeric(row, ("roeAvg", "roe"))),
-                        "eps_current": _first_numeric(row, ("epsTTM", "eps")),
-                        "profit_margin": fraction_to_percentage_points(
-                            _first_numeric(row, ("npMargin",))
-                        ),
-                        "gross_margin": fraction_to_percentage_points(
-                            _first_numeric(row, ("gpMargin",))
-                        ),
-                    }
-                )
-            operation = bs.query_operation_data(code=bs_code, year=year, quarter=quarter)
-            if getattr(operation, "error_code", "0") == "0" and operation.next():
-                row = dict(zip(getattr(operation, "fields", []) or (), operation.get_row_data()))
-                fields.update(
-                    {
-                        "current_ratio": _first_numeric(row, ("currentRatio",)),
-                        "quick_ratio": _first_numeric(row, ("quickRatio",)),
-                    }
-                )
+            # A quarter has no row until the company files. In April, before the
+            # annual and first-quarter deadline, the latest can be two quarters older.
+            for _ in range(3):
+                if quarter == 0:
+                    year, quarter = year - 1, 4
+                profit = first_row(bs.query_profit_data(code=bs_code, year=year, quarter=quarter))
+                if profit:
+                    break
+                quarter -= 1
+            else:
+                return {}
+            try:
+                balance = first_row(bs.query_balance_data(code=bs_code, year=year, quarter=quarter))
+            except Exception as exc:  # keep the profit fields
+                logger.warning("BaoStock CN balance fetch failed for %s: %s", local_code, exc)
+                balance = {}
+            # BaoStock sends margins as fractions; AKShare above sends percentage points.
+            fields = {
+                "eps_current": _first_numeric(profit, ("epsTTM",)),
+                **_comparable_margins(
+                    net=fraction_to_percentage_points(_first_numeric(profit, ("npMargin",))),
+                    gross=fraction_to_percentage_points(_first_numeric(profit, ("gpMargin",))),
+                ),
+                "current_ratio": _first_numeric(balance, ("currentRatio",)),
+                "quick_ratio": _first_numeric(balance, ("quickRatio",)),
+            }
             return {key: value for key, value in fields.items() if value is not None}
         finally:
             try:

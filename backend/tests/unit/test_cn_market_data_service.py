@@ -1070,52 +1070,173 @@ def test_remembered_listing_failure_does_not_grow_its_traceback(monkeypatch):
     assert depths[1] == depths[2] == depths[3]
 
 
-def test_cn_statement_debt_to_equity_is_a_ratio_and_never_liabilities_to_assets():
-    """Sina reports both in percent; Moutai's 2026-09-30 row (#933)."""
+# Real provider rows, read on 2026-12-20. AKShare 1.20.1 returns Sina's reports
+# oldest first; Sina sends 销售毛利率(%) blank.
+_NAN = float("nan")
+_SINA_COLUMNS = (
+    "日期", "净资产收益率(%)", "摊薄每股收益(元)", "销售净利率(%)", "销售毛利率(%)", "主营业务成本率(%)",
+    "产权比率(%)", "资产负债率(%)", "流动比率", "速动比率",
+)
+_SINA_MOUTAI = [
+    (date(2025, 12, 31), 33.65, 68.1245, 50.5279, _NAN, 8.8204, 19.5348, 16.4154, 5.09, 3.8518),
+    (date(2026, 9, 30), 23.77, 53.3702, 50.9405, _NAN, 10.4189, 13.38, 11.9016, 7.1867, 5.5505),
+]
+_SINA_BEIJING_920118 = [(date(2026, 9, 30), 7.57, 0.8777, 3.4483, _NAN, 89.8344, 109.029, 52.7231, 1.6319, 1.378)]
+# Its revenue column leaves out the securities business: Yahoo has 28.58 and 18.45.
+_SINA_FINANCIAL_GROUP_600061 = [(date(2026, 9, 30), 5.29, 0.4849, 6743.3329, _NAN, 37.8646, 432.4701, 83.7427, 1.2467, 1.2467)]
+_SINA_ZERO_COST_688197 = [(date(2026, 6, 30), -9.86, -0.4106, -218.0693, _NAN, 0.0, 16.4518, 14.6897, 6.5121, 6.4575)]
+_SINA_BANK_000001 = [(date(2026, 9, 30), 7.04, 2.0193, _NAN, _NAN, _NAN, 0, 90.6474, _NAN, _NAN)]
 
+_BAO_PROFIT_FIELDS = ["code", "pubDate", "statDate", "roeAvg", "npMargin", "gpMargin", "netProfit", "epsTTM", "MBRevenue", "totalShare", "liqaShare"]
+_BAO_PROFIT_ROWS = {
+    ("sz.002594", 2026, 3): ["sz.002594", "2026-10-30", "2026-09-30", "0.087229", "0.039809", "0.185192", "22544099000.000000", "3.469359", "", "9117197565.00", "3487068722.00"],
+    ("sz.002594", 2025, 4): ["sz.002594", "2026-03-28", "2025-12-31", "0.151180", "0.041993", "0.177445", "33760758000.000000", "3.577747", "803964958000.000000", "9117197565.00", "3486613500.00"],
+    ("sz.002594", 2025, 3): ["sz.002594", "2025-10-31", "2025-09-30", "0.108333", "0.042792", "0.178736", "24231664000.000000", "4.206271", "", "9117197565.00", "3487241823.00"],
+    ("sh.600061", 2026, 3): ["sh.600061", "2026-10-27", "2026-09-30", "0.053250", "67.433329", "0.621354", "3100179072.750000", "0.542024", "", "6394097773.00", "6394097773.00"],
+    ("sz.000001", 2026, 3): ["sz.000001", "2026-10-24", "2026-09-30", "0.070740", "0.380078", "", "39186000000.000000", "2.240554", "", "19405918198.00", "19405684991.00"],
+}
+_BAO_BALANCE_FIELDS = ["code", "pubDate", "statDate", "currentRatio", "quickRatio", "cashRatio", "YOYLiability", "liabilityToAsset", "assetToEquity"]
+_BAO_BALANCE_ROWS = {
+    ("sz.002594", 2026, 3): ["sz.002594", "2026-10-30", "2026-09-30", "0.835946", "0.396936", "0.142105", "0.041359", "0.706200", "3.403673"],
+    ("sz.002594", 2025, 4): ["sz.002594", "2026-03-28", "2025-12-31", "0.792969", "0.497484", "0.277419", "0.069310", "0.007074", "3.418166"],
+    ("sz.002594", 2025, 3): ["sz.002594", "2025-10-31", "2025-09-30", "0.870322", "0.560843", "0.354545", "0.080728", "0.007135", "3.490444"],
+    ("sh.600061", 2026, 3): ["sh.600061", "2026-10-27", "2026-09-30", "1.246697", "1.246697", "0.854404", "0.207385", "0.837427", "6.151101"],
+    ("sz.000001", 2026, 3): ["sz.000001", "2026-10-24", "2026-09-30", "", "", "", "0.027972", "0.906474", "10.692192"],
+}
+
+
+class _StatementBaoStock:
+    """Serves the rows above once published; before that BaoStock sends no row."""
+
+    def __init__(self, today: date, *, failing: tuple = ()) -> None:
+        self._today = today
+        self._failing = failing  # ("profit" or "balance", year, quarter)
+
+    def login(self) -> _FakeBaoLogin:
+        return _FakeBaoLogin()
+
+    def logout(self) -> None:
+        pass
+
+    def _query(self, kind, fields, rows, code, year, quarter) -> _FakeBaoQuery:
+        row = rows.get((code, year, quarter))
+        query = _FakeBaoQuery([row] if row and row[1] <= self._today.isoformat() else [])
+        query.fields = fields
+        if (kind, year, quarter) == self._failing:
+            query = _FakeBaoQuery([])
+            query.error_code = "10002007"
+        return query
+
+    def query_profit_data(self, code, year, quarter) -> _FakeBaoQuery:
+        return self._query("profit", _BAO_PROFIT_FIELDS, _BAO_PROFIT_ROWS, code, year, quarter)
+
+    def query_balance_data(self, code, year, quarter) -> _FakeBaoQuery:
+        return self._query("balance", _BAO_BALANCE_FIELDS, _BAO_BALANCE_ROWS, code, year, quarter)
+
+    def query_operation_data(self, code, year, quarter) -> _FakeBaoQuery:
+        return _FakeBaoQuery([])
+
+
+def _statement(code: str, *, sina=(), today: date = date(2026, 12, 20), failing: tuple = ()):
     class FakeAkshare:
-        row = {"产权比率(%)": 13.38, "资产负债率(%)": 11.9016}
-
         def stock_financial_analysis_indicator(self, **_kwargs):
-            return pd.DataFrame([self.row])
+            return pd.DataFrame(sina, columns=_SINA_COLUMNS)
 
-    akshare = FakeAkshare()
-    service = CnMarketDataService(akshare_module=akshare)
-
-    assert service.statement_fundamentals("600519")["debt_to_equity"] == pytest.approx(0.1338)
-
-    akshare.row = {"资产负债率(%)": 11.9016, "流动比率": 7.1867}
-    assert service.statement_fundamentals("600519") == {"current_ratio": 7.1867}
+    service = CnMarketDataService(
+        akshare_module=FakeAkshare(), baostock_module=_StatementBaoStock(today, failing=failing)
+    )
+    return service.statement_fundamentals(code, as_of=today)
 
 
-def test_cn_baostock_statement_ratios_are_stored_in_percentage_points():
-    """BaoStock sends fractions, AKShare percent; Moutai's 2025-06-30 row (#933)."""
+@pytest.mark.parametrize(
+    ("code", "sina", "expected"),
+    [
+        pytest.param(
+            "600519",
+            _SINA_MOUTAI,
+            {"profit_margin": 50.9405, "gross_margin": 89.5811, "current_ratio": 7.1867, "quick_ratio": 5.5505},
+            id="newest-report",
+        ),
+        pytest.param(
+            "920118",
+            _SINA_BEIJING_920118,
+            {"profit_margin": 3.4483, "gross_margin": 10.1656, "current_ratio": 1.6319, "quick_ratio": 1.378},
+            id="beijing",
+        ),
+        pytest.param(
+            "600061",
+            _SINA_FINANCIAL_GROUP_600061,
+            {"current_ratio": 1.2467, "quick_ratio": 1.2467},
+            id="financial-group-has-no-safe-margin",
+        ),
+        pytest.param(
+            "688197",
+            _SINA_ZERO_COST_688197,
+            {"profit_margin": -218.0693, "current_ratio": 6.5121, "quick_ratio": 6.4575},
+            id="zero-cost-ratio-is-missing",
+        ),
+    ],
+)
+def test_cn_sina_statement_offers_only_comparable_ratios(code, sina, expected):
+    """No return on equity or EPS (both count from January), and no debt/equity:
+    产权比率 and 资产负债率 measure liabilities, not debt (#933, #938)."""
+    assert _statement(code, sina=sina) == pytest.approx(expected)
 
-    class FakeQuery:
-        error_code = "0"
-        fields = ["code", "roeAvg", "epsTTM", "npMargin", "gpMargin"]
 
-        def next(self):
-            return True
+def test_cn_bank_gets_baostock_figures_and_no_zero_debt_to_equity():
+    """Sina sends a bank's 产权比率 as 0 and its margins and liquidity blank."""
+    assert _statement("000001", sina=_SINA_BANK_000001) == pytest.approx(
+        {"eps_current": 2.240554, "profit_margin": 38.01}
+    )
 
-        def get_row_data(self):
-            return ["sh.600519", "0.192486", "71.593421", "0.525641", "0.912993"]
 
-    class FakeBaoStock:
-        def login(self):
-            return _FakeBaoLogin()
+@pytest.mark.parametrize(
+    ("today", "expected"),
+    [
+        pytest.param(
+            date(2026, 12, 20),
+            {"eps_current": 3.469359, "profit_margin": 3.98, "gross_margin": 18.52, "current_ratio": 0.835946, "quick_ratio": 0.396936},
+            id="q4-has-not-ended",
+        ),
+        pytest.param(
+            date(2026, 4, 10),
+            {"eps_current": 3.577747, "profit_margin": 4.2, "gross_margin": 17.74, "current_ratio": 0.792969, "quick_ratio": 0.497484},
+            id="q1-not-filed-annual-is",
+        ),
+        pytest.param(
+            date(2026, 3, 20),
+            {"eps_current": 4.206271, "profit_margin": 4.28, "gross_margin": 17.87, "current_ratio": 0.870322, "quick_ratio": 0.560843},
+            id="annual-not-filed",
+        ),
+        pytest.param(date(2026, 7, 10), {}, id="nothing-filed-for-three-quarters"),
+    ],
+)
+def test_cn_baostock_statement_uses_the_latest_filed_quarter(monkeypatch, today, expected):
+    if not expected:
+        monkeypatch.delitem(_BAO_PROFIT_ROWS, ("sz.002594", 2025, 4))  # leaves 2025 Q3, four quarters back
 
-        def logout(self):
-            pass
+    assert _statement("002594", today=today) == pytest.approx(expected)
 
-        def query_profit_data(self, **_kwargs):
-            return FakeQuery()
 
-        def query_operation_data(self, **_kwargs):
-            return type("Empty", (), {"error_code": "0", "next": lambda self: False})()
+def test_cn_baostock_statement_reaches_back_three_quarters_in_april(monkeypatch):
+    """Neither the annual nor the first-quarter report is due before 30 April."""
+    monkeypatch.delitem(_BAO_PROFIT_ROWS, ("sz.002594", 2025, 4))
 
-    service = CnMarketDataService(akshare_module=object(), baostock_module=FakeBaoStock())
+    assert _statement("002594", today=date(2026, 4, 10))["eps_current"] == 4.206271  # 2025 Q3
 
-    assert service.statement_fundamentals("600519") == pytest.approx(
-        {"roe": 19.25, "eps_current": 71.593421, "profit_margin": 52.56, "gross_margin": 91.3}
+
+def test_cn_baostock_financial_group_has_no_safe_margin():
+    assert _statement("600061") == pytest.approx(
+        {"eps_current": 0.542024, "current_ratio": 1.246697, "quick_ratio": 1.246697}
+    )
+
+
+def test_cn_baostock_profit_error_is_not_read_as_an_unfiled_quarter():
+    """Otherwise an outage would pass off an older quarter as the latest."""
+    assert _statement("002594", failing=("profit", 2026, 3)) == {}
+
+
+def test_cn_baostock_balance_error_keeps_the_profit_fields():
+    assert _statement("002594", failing=("balance", 2026, 3)) == pytest.approx(
+        {"eps_current": 3.469359, "profit_margin": 3.98, "gross_margin": 18.52}
     )

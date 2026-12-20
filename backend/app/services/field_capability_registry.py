@@ -164,14 +164,10 @@ class FieldCapabilityRegistryService:
             "dividend_yield",
         } & fields
         cn_statement_fields = {
-            "revenue_current",
             "profit_margin",
-            "operating_margin",
             "gross_margin",
-            "roe",
-            "roa",
-            "debt_to_equity",
             "current_ratio",
+            "quick_ratio",
         } & fields
         return {
             PROVIDER_FINVIZ: self._finviz_supported_fields(),

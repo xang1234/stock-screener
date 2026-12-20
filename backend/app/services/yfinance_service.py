@@ -252,7 +252,12 @@ class YFinanceService:
                 "revenue_current": info.get("totalRevenue"),
                 "profit_margin": fraction_to_percentage_points(info.get("profitMargins")),
                 "operating_margin": fraction_to_percentage_points(info.get("operatingMargins")),
+                # Yahoo sends 0.0 for banks, which have no cost of sales.
+                "gross_margin": fraction_to_percentage_points(info.get("grossMargins") or None),
                 "roe": fraction_to_percentage_points(info.get("returnOnEquity")),
+                "roa": fraction_to_percentage_points(info.get("returnOnAssets")),
+                "current_ratio": info.get("currentRatio"),
+                "quick_ratio": info.get("quickRatio"),
                 "debt_to_equity": percentage_to_ratio(info.get("debtToEquity")),
                 "beta": info.get("beta"),
                 "dividend_yield": as_percentage_points(info.get("dividendYield")),

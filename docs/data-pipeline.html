@@ -1239,7 +1239,8 @@
         <h3>Where fundamentals come from</h3>
         <ul>
           <li><strong>US:</strong> Finviz, then yfinance.</li>
-          <li><strong>KR/CN:</strong> KRX/OpenDART or AKShare/Baostock routes, with yfinance fallback where allowed.</li>
+          <li><strong>KR:</strong> KRX and OpenDART, then yfinance.</li>
+          <li><strong>CN:</strong> AKShare quotes, then yfinance, then Sina/Baostock statements for what is still missing. Beijing stocks skip yfinance.</li>
           <li><strong>Other markets:</strong> yfinance-backed fundamentals; US IBD groups still start from <code>data/IBD_industry_group.csv</code>.</li>
         </ul>
       </article>

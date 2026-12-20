@@ -174,7 +174,7 @@ def test_on_demand_save_names_a_single_provider_and_calls_a_merge_hybrid(monkeyp
         return fetched["data_source"], saved
 
     assert fetch("yfinance") == ("yfinance", "yfinance")
-    assert fetch("akshare", "baostock", "yfinance") == ("akshare+cn_statement+yfinance", "hybrid")
+    assert fetch("akshare", "baostock", "yfinance") == ("akshare+yfinance+cn_statement", "hybrid")
 
 
 def test_store_batch_commits_once_per_chunk_and_caches_after_commit():
