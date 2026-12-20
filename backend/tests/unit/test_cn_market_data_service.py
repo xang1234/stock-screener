@@ -1089,15 +1089,11 @@ def test_cn_statement_debt_to_equity_is_a_ratio_and_never_liabilities_to_assets(
 
 
 def test_cn_baostock_statement_ratios_are_stored_in_percentage_points():
-    """BaoStock sends fractions, AKShare percent; Moutai's 2025-06-30 row (#933).
-
-    The margin keys are the ones the reader asks for. BaoStock itself calls
-    them npMargin and gpMargin.
-    """
+    """BaoStock sends fractions, AKShare percent; Moutai's 2025-06-30 row (#933)."""
 
     class FakeQuery:
         error_code = "0"
-        fields = ["code", "roeAvg", "epsTTM", "netProfitMargin", "grossProfitMargin"]
+        fields = ["code", "roeAvg", "epsTTM", "npMargin", "gpMargin"]
 
         def next(self):
             return True

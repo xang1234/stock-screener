@@ -57,8 +57,11 @@ def test_the_bulk_path_stores_percentage_points():
 
 # AAPL's balance sheet gives 0.8429 for the same date.
 @pytest.mark.parametrize("raw, ratio", [(84.286, 0.8429), (112.774, 1.1277), (0.0, 0.0)])
-def test_the_bulk_path_stores_debt_to_equity_as_a_ratio(raw, ratio):
-    assert _bulk({"debtToEquity": raw})["debt_to_equity"] == pytest.approx(ratio)
+def test_both_paths_store_debt_to_equity_as_a_ratio(monkeypatch, raw, ratio):
+    info = {"debtToEquity": raw}
+
+    for result in (_single_symbol(monkeypatch, info), _bulk(info)):
+        assert result["debt_to_equity"] == pytest.approx(ratio)
 
 
 def test_a_loss_keeps_its_sign(monkeypatch):

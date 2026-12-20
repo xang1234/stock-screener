@@ -531,10 +531,10 @@ class CnMarketDataService:
                         "roe": fraction_to_percentage_points(_first_numeric(row, ("roeAvg", "roe"))),
                         "eps_current": _first_numeric(row, ("epsTTM", "eps")),
                         "profit_margin": fraction_to_percentage_points(
-                            _first_numeric(row, ("netProfitMargin",))
+                            _first_numeric(row, ("npMargin",))
                         ),
                         "gross_margin": fraction_to_percentage_points(
-                            _first_numeric(row, ("grossProfitMargin",))
+                            _first_numeric(row, ("gpMargin",))
                         ),
                     }
                 )
