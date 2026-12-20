@@ -107,6 +107,37 @@ def test_executor_uses_security_master_mic_override_for_cn_bjse_fallback() -> No
     assert result["provider_data_plan"]["providers"] == ["akshare", "baostock"]
 
 
+def _cn_host(yahoo: dict | None) -> _FakeHost:
+    """688795 on 2026-12-20: nine months in profit, a loss over twelve."""
+    host = _FakeHost()
+    host.cn_market_data_service.core_fundamentals.return_value = {"market_cap": 1_000, "pe_ratio": 9.5}
+    host.cn_market_data_service.statement_fundamentals.return_value = {
+        "profit_margin": 1.1463,
+        "quick_ratio": 6.096,
+    }
+    host.yfinance_service.get_fundamentals.return_value = yahoo
+    return host
+
+
+def test_cn_statement_values_only_fill_what_yahoo_leaves_out() -> None:
+    host = _cn_host({"market_cap": 2_000, "profit_margin": -5.98, "roe": -3.01, "quick_ratio": None})
+
+    result = FundamentalsProviderPlanExecutor(host).fetch_fundamentals("688795.SS", market="CN")
+
+    assert result["profit_margin"] == -5.98
+    assert result["roe"] == -3.01
+    assert result["quick_ratio"] == 6.096
+    assert (result["market_cap"], result["pe_ratio"]) == (1_000, 9.5)  # AKShare quotes still win
+    assert result["data_source"] == "akshare+yfinance+cn_statement"
+
+
+def test_cn_statement_values_stand_in_when_yahoo_fails() -> None:
+    result = FundamentalsProviderPlanExecutor(_cn_host(None)).fetch_fundamentals("688795.SS", market="CN")
+
+    assert (result["profit_margin"], result["quick_ratio"]) == (1.1463, 6.096)
+    assert result["data_source"] == "akshare+cn_statement"
+
+
 def test_executor_merges_krx_opendart_and_yfinance_by_plan_order() -> None:
     host = _FakeHost()
     host.krx_fundamentals_service.core_fundamentals.return_value = {
