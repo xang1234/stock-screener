@@ -906,7 +906,7 @@ class FundamentalsCacheService:
                 db.commit()
             except Exception as e:
                 logger.warning(f"Error updating ownership history for {symbol}: {e}")
-                db.rollback()
+                safe_rollback(db)
 
             return True
         except Exception as e:
