@@ -649,6 +649,55 @@ def test_hydrate_published_snapshot_can_skip_yahoo_when_disabled():
     db.close()
 
 
+def test_hydrate_published_snapshot_does_not_count_a_row_that_was_not_saved():
+    db = _make_session()()
+    run = ProviderSnapshotRun(
+        snapshot_key=ProviderSnapshotService.SNAPSHOT_KEY_FUNDAMENTALS,
+        run_mode="publish",
+        status="published",
+        source_revision="fundamentals_v1:20260319010101",
+        created_at=datetime.utcnow(),
+        published_at=datetime.utcnow(),
+    )
+    db.add(run)
+    db.flush()
+    for symbol in ("AAPL", "MSFT"):
+        db.add(
+            StockUniverse(
+                symbol=symbol,
+                exchange="NASDAQ",
+                is_active=True,
+                status=UNIVERSE_STATUS_ACTIVE,
+                status_reason="active",
+            )
+        )
+        db.add(
+            ProviderSnapshotRow(
+                run_id=run.id,
+                symbol=symbol,
+                exchange="NASDAQ",
+                row_hash=symbol,
+                normalized_payload_json=json.dumps({"symbol": symbol, "market_cap": 1000}),
+            )
+        )
+    db.add(
+        ProviderSnapshotPointer(
+            snapshot_key=ProviderSnapshotService.SNAPSHOT_KEY_FUNDAMENTALS,
+            run_id=run.id,
+        )
+    )
+    db.commit()
+    cache = _StubFundamentalsCache(fail_symbols={"MSFT"})
+    service = _make_provider_snapshot_service(fundamentals_cache=cache, price_cache=_StubPriceCache())
+    service.technical_calc = _StubTechnicalCalc()
+
+    stats = service.hydrate_published_snapshot(db, allow_yahoo_hydration=False)
+
+    assert set(cache.stored) == {"AAPL"}
+    assert stats["hydrated"] == 1
+    db.close()
+
+
 def test_hydrate_published_snapshot_skips_unsupported_yahoo_symbols():
     TestingSessionLocal = _make_session()
     db = TestingSessionLocal()
