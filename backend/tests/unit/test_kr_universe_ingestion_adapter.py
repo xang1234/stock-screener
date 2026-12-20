@@ -217,6 +217,7 @@ def test_kr_adapter_reads_the_product_from_the_company_column_too():
     result = kr_universe_ingestion_adapter.canonicalize_rows(
         [
             {"symbol": "0037T0", "company": "KB제32호스팩", "exchange": "KOSDAQ"},
+            {"symbol": "0044K0", "name": "Samsung No. 10", "company": "삼성스팩10호", "exchange": "KOSDAQ"},
             {"symbol": "069500", "company": "KODEX200ETF", "exchange": "KOSPI"},
         ],
         source_name="kr_manual_csv",

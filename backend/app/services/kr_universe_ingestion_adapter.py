@@ -178,8 +178,10 @@ class KRUniverseIngestionAdapter:
         """
         if local_code.isdigit():
             return False
-        name = str(raw_row.get("name") or raw_row.get("company") or "").strip()
-        return local_code[-1] != "0" or bool(_KR_SPAC_OR_REIT_NAME_RE.search(name))
+        return local_code[-1] != "0" or any(
+            _KR_SPAC_OR_REIT_NAME_RE.search(str(raw_row.get(key) or "").strip())
+            for key in ("name", "company")
+        )
 
     @staticmethod
     def _parse_market_cap(raw_value: Any) -> float | None:
