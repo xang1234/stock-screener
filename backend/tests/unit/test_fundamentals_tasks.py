@@ -858,6 +858,43 @@ def test_a_failed_ownership_update_does_not_make_a_saved_row_a_failure(monkeypat
         assert db.query(StockFundamental.symbol).all() == [("AAPL",)]
 
 
+@pytest.mark.parametrize("fails", ["chunk", "ownership"])
+def test_a_batch_survives_a_session_that_cannot_roll_back(monkeypatch, fails):
+    """The chunk's session can die without taking the rest of the batch with it."""
+    from sqlalchemy.exc import InterfaceError
+
+    from app.models.stock import StockFundamental
+
+    up = _universe_session_factory()
+    gone = InterfaceError("ROLLBACK", {}, Exception("connection already closed"))
+    opened = []
+
+    def session():
+        db = up()
+        if not opened:
+            db.rollback = MagicMock(side_effect=gone)
+            if fails == "chunk":
+                db.commit = MagicMock(side_effect=gone)
+        opened.append(db)
+        return db
+
+    update = MagicMock(side_effect=gone if fails == "ownership" else None)
+    monkeypatch.setattr(
+        "app.services.fundamentals_cache_service.InstitutionalOwnershipService",
+        lambda _db: SimpleNamespace(bulk_update=update, update_ownership=update),
+    )
+    cache = _real_cache(monkeypatch, session, None)
+
+    saved = cache.store_batch(
+        {"AAPL": {"pe_ratio": 10.0}, "MSFT": {"pe_ratio": 20.0}},
+        market_by_symbol={"AAPL": "US", "MSFT": "US"},
+    )
+
+    assert sorted(saved) == ["AAPL", "MSFT"]
+    with up() as db:
+        assert sorted(db.query(StockFundamental.symbol)) == [("AAPL",), ("MSFT",)]
+
+
 def test_eps_rating_percentiles_rank_each_market_separately(monkeypatch, universe_session):
     """A HK stock must not be ranked against US stocks, and its cache entry is HK's."""
     import app.tasks.fundamentals_tasks as module

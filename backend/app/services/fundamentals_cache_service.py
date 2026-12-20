@@ -1424,9 +1424,9 @@ class FundamentalsCacheService:
                         )
                     except Exception as e:
                         logger.warning(f"Error updating ownership history for {len(prepared)} symbols: {e}")
-                        db.rollback()
+                        safe_rollback(db)
             except Exception as exc:
-                db.rollback()
+                safe_rollback(db)
                 logger.warning(f"Fundamentals chunk of {len(chunk)} failed, retrying per symbol: {exc}")
             finally:
                 db.close()
