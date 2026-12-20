@@ -1074,7 +1074,7 @@ def test_cn_statement_debt_to_equity_is_a_ratio_and_never_liabilities_to_assets(
     """Sina reports both in percent; Moutai's 2026-09-30 row (#933)."""
 
     class FakeAkshare:
-        row = {"产权比率": 13.38, "资产负债率": 11.9016}
+        row = {"产权比率(%)": 13.38, "资产负债率(%)": 11.9016}
 
         def stock_financial_analysis_indicator(self, **_kwargs):
             return pd.DataFrame([self.row])
@@ -1084,7 +1084,7 @@ def test_cn_statement_debt_to_equity_is_a_ratio_and_never_liabilities_to_assets(
 
     assert service.statement_fundamentals("600519")["debt_to_equity"] == pytest.approx(0.1338)
 
-    akshare.row = {"资产负债率": 11.9016, "流动比率": 7.1867}
+    akshare.row = {"资产负债率(%)": 11.9016, "流动比率": 7.1867}
     assert service.statement_fundamentals("600519") == {"current_ratio": 7.1867}
 
 

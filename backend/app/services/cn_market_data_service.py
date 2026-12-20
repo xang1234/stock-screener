@@ -496,7 +496,7 @@ class CnMarketDataService:
             "profit_margin": _first_numeric(row, ("销售净利率", "净利率", "profit_margin")),
             "gross_margin": _first_numeric(row, ("销售毛利率", "毛利率", "gross_margin")),
             # 资产负债率 is liabilities to assets, so it cannot stand in for 产权比率.
-            "debt_to_equity": percentage_to_ratio(_first_numeric(row, ("产权比率",))),
+            "debt_to_equity": percentage_to_ratio(_first_numeric(row, ("产权比率(%)", "产权比率"))),
             "current_ratio": _first_numeric(row, ("流动比率", "current_ratio")),
             "eps_current": _first_numeric(row, ("基本每股收益", "每股收益", "EPS")),
         }

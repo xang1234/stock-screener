@@ -17,6 +17,7 @@ SAMSUNG = {
     "returnOnEquity": 0.41577,
     "profitMargins": 0.35808998,
     "operatingMargins": 0.46132,
+    "heldPercentInstitutions": 0.37,
     "debtToEquity": 2.799,
 }
 
@@ -45,8 +46,10 @@ def test_the_single_symbol_path_stores_percentage_points(monkeypatch):
 
 
 def test_the_bulk_path_stores_percentage_points():
-    result = _bulk(SAMSUNG)
+    result = _bulk({**SAMSUNG, "returnOnAssets": 0.2, "grossMargins": 0.5})
 
+    assert result["roa"] == pytest.approx(20.0)
+    assert result["gross_margin"] == pytest.approx(50.0)
     assert result["roe"] == pytest.approx(41.58)
     assert result["profit_margin"] == pytest.approx(35.81)
     assert result["operating_margin"] == pytest.approx(46.13)
@@ -68,9 +71,15 @@ def test_a_loss_keeps_its_sign(monkeypatch):
 
 @pytest.mark.parametrize("raw", [None, "Infinity", float("nan"), float("inf")])
 def test_an_unreadable_ratio_is_missing_and_costs_no_other_field(monkeypatch, raw):
-    info = {"returnOnEquity": raw, "debtToEquity": raw, "profitMargins": 0.1}
+    info = {
+        "returnOnEquity": raw,
+        "debtToEquity": raw,
+        "heldPercentInstitutions": raw,
+        "profitMargins": 0.1,
+    }
 
     for result in (_single_symbol(monkeypatch, info), _bulk(info)):
         assert result.get("roe") is None
         assert result.get("debt_to_equity") is None
+        assert result.get("institutional_ownership") is None
         assert result["profit_margin"] == pytest.approx(10.0)

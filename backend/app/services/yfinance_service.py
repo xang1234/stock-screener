@@ -115,7 +115,7 @@ class YFinanceService:
                 "pe_ratio": info.get("trailingPE"),
                 "price_to_book": info.get("priceToBook"),
                 "shares_outstanding": info.get("sharesOutstanding", 0),
-                "institutional_ownership": info.get("heldPercentInstitutions", 0) * 100 if info.get("heldPercentInstitutions") else None,
+                "institutional_ownership": fraction_to_percentage_points(info.get("heldPercentInstitutions")),
             }
         except Exception as e:
             logger.error(f"Exception fetching info for {symbol}: {type(e).__name__}: {str(e)}", exc_info=True)
@@ -252,7 +252,7 @@ class YFinanceService:
                 "beta": info.get("beta"),
                 "dividend_yield": as_percentage_points(info.get("dividendYield")),
                 "shares_outstanding": info.get("sharesOutstanding"),
-                "institutional_ownership": info.get("heldPercentInstitutions", 0) * 100 if info.get("heldPercentInstitutions") else None,
+                "institutional_ownership": fraction_to_percentage_points(info.get("heldPercentInstitutions")),
                 "description_yfinance": info.get("longBusinessSummary"),
                 # IPO date - yfinance provides this as milliseconds timestamp
                 "first_trade_date_ms": info.get("firstTradeDateMilliseconds"),

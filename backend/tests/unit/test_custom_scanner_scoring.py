@@ -149,3 +149,12 @@ def test_growth_below_a_negative_minimum_earns_no_points(filters, growth, name):
     growth_result = result.details["filter_results"][name]
     assert (growth_result["passes"], growth_result["points"]) == (False, 0.0)
     assert result.score == 0.0
+
+
+def test_an_absent_debt_to_equity_fails_like_a_null_one():
+    """Cached payloads drop empty fields, so the key itself can be missing."""
+    result = _scan(_stock(fundamentals={"market_cap": 1e9}), debt_to_equity_max=0.5)
+
+    de = result.details["filter_results"]["debt_to_equity"]
+    assert de["passes"] is False
+    assert de["points"] == 0.0
