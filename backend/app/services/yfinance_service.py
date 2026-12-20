@@ -17,6 +17,7 @@ from .growth_cadence_service import compute_cadence_aware_growth
 from .percentage_units import (
     as_percentage_points,
     fraction_to_percentage_points,
+    margin_to_percentage_points,
     percentage_to_ratio,
 )
 from .yahoo_earnings_calendar import (
@@ -250,10 +251,9 @@ class YFinanceService:
                 "price_to_sales": info.get("priceToSalesTrailing12Months"),
                 "eps_current": info.get("trailingEps"),
                 "revenue_current": info.get("totalRevenue"),
-                "profit_margin": fraction_to_percentage_points(info.get("profitMargins")),
-                "operating_margin": fraction_to_percentage_points(info.get("operatingMargins")),
-                # Yahoo sends 0.0 for banks, which have no cost of sales.
-                "gross_margin": fraction_to_percentage_points(info.get("grossMargins") or None),
+                "profit_margin": margin_to_percentage_points(info.get("profitMargins")),
+                "operating_margin": margin_to_percentage_points(info.get("operatingMargins")),
+                "gross_margin": margin_to_percentage_points(info.get("grossMargins")),
                 "roe": fraction_to_percentage_points(info.get("returnOnEquity")),
                 "roa": fraction_to_percentage_points(info.get("returnOnAssets")),
                 "current_ratio": info.get("currentRatio"),
