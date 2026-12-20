@@ -810,6 +810,27 @@ def test_stock_page_shows_fundamentals_the_database_did_not_save(monkeypatch, fo
     assert database.rows(StockFundamental.symbol) == []
 
 
+def test_a_failing_rollback_does_not_hide_why_the_save_failed(monkeypatch):
+    """A server that dies mid-save fails the rollback too. The task retries on the first error."""
+    from sqlalchemy.exc import InterfaceError, OperationalError
+
+    up = _universe_session_factory()
+    lost = OperationalError("INSERT", {}, Exception("terminating connection"))
+
+    def dying_session():
+        db = up()
+        db.commit = MagicMock(side_effect=lost)
+        db.rollback = MagicMock(side_effect=InterfaceError("ROLLBACK", {}, Exception("connection already closed")))
+        return db
+
+    cache = _real_cache(monkeypatch, dying_session, lambda _symbol: {"pe_ratio": 10.0})
+
+    with pytest.raises(OperationalError) as raised:
+        cache.get_fundamentals("AAPL", force_refresh=True, market="US", raise_on_error=True)
+    assert raised.value is lost
+    assert cache.get_fundamentals("AAPL", force_refresh=True, market="US")["pe_ratio"] == 10.0
+
+
 def test_eps_rating_percentiles_rank_each_market_separately(monkeypatch, universe_session):
     """A HK stock must not be ranked against US stocks, and its cache entry is HK's."""
     import app.tasks.fundamentals_tasks as module
