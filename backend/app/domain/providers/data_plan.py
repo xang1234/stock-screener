@@ -14,7 +14,7 @@ from app.domain.markets.market import SUPPORTED_MARKET_CODES
 
 DATASET_FUNDAMENTALS = "fundamentals"
 DATASET_PRICES = "prices"
-PLAN_VERSION = "2026.10.20.1"
+PLAN_VERSION = "2026.12.20.1"
 
 PROVIDER_AKSHARE = "akshare"
 PROVIDER_BAOSTOCK = "baostock"
@@ -213,10 +213,12 @@ provider_data_plan_registry = ProviderDataPlanRegistry(
             _yf(),
         ),
         ("TW", DATASET_FUNDAMENTALS): (_yf(),),
+        # The BaoStock step reads Chinese statements (Sina first). Its ratios count
+        # from January, so it only fills what Yahoo's twelve months leave out.
         ("CN", DATASET_FUNDAMENTALS): (
             ProviderPlanStep(PROVIDER_AKSHARE, batch_size=500, fallback=False),
-            ProviderPlanStep(PROVIDER_BAOSTOCK, batch_size=500),
             _yf(batch_size=25),
+            ProviderPlanStep(PROVIDER_BAOSTOCK, batch_size=500),
         ),
         ("CA", DATASET_FUNDAMENTALS): (_yf(),),
         ("DE", DATASET_FUNDAMENTALS): (_yf(),),

@@ -197,7 +197,7 @@ class AkshareFundamentalsAdapter:
 class BaostockFundamentalsAdapter:
     provider = PROVIDER_BAOSTOCK
     requires_single_symbol_route = True
-    merge_missing_only = False
+    merge_missing_only = True
 
     def __init__(self, host: FundamentalsProviderHost) -> None:
         self._host = host
@@ -217,6 +217,7 @@ class BaostockFundamentalsAdapter:
             provider=self.provider,
             payload=payload or None,
             source_label="cn_statement" if payload else None,
+            merge_missing_only=self.merge_missing_only,
         )
 
 
