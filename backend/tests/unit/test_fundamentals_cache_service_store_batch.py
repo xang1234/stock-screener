@@ -166,6 +166,17 @@ def test_every_on_demand_source_label_fits_its_column(monkeypatch):
     assert {case: label for case, label in saved.items() if len(label) > limit} == {}
 
 
+def test_on_demand_save_names_a_single_provider_and_calls_a_merge_hybrid(monkeypatch):
+    service, factory, _, _ = _service()
+
+    def fetch(*answering):
+        fetched, saved = _fetch_on_demand(monkeypatch, service, factory, "600519.SS", "CN", answering)
+        return fetched["data_source"], saved
+
+    assert fetch("yfinance") == ("yfinance", "yfinance")
+    assert fetch("akshare", "baostock", "yfinance") == ("akshare+cn_statement+yfinance", "hybrid")
+
+
 def test_store_batch_commits_once_per_chunk_and_caches_after_commit():
     service, factory, redis, engine = _service()
     symbols = ["AAPL", "MSFT", "NVDA"]
