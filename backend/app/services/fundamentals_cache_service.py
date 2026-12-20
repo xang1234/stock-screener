@@ -721,10 +721,14 @@ class FundamentalsCacheService:
                 symbol, fundamentals, market, fallback=row_facts
             )
 
+            # Joined provider names can be longer than the data_source column,
+            # so store a merge as 'hybrid', as the weekly batch does.
+            stored_source = 'hybrid' if '+' in data_source else data_source
+
             # Redis only after the row commits: a payload the database rolled
             # back would otherwise be served for the whole cache TTL.
             if self._store_in_database(
-                symbol, fundamentals, data_source=data_source, market=market
+                symbol, fundamentals, data_source=stored_source, market=market
             ):
                 self._store_in_redis_for_market(symbol, fundamentals, market=market)
 
