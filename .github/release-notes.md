@@ -10,7 +10,7 @@ Stock Scanner v2.0.1 makes new US installs work again. Finviz redesigned its scr
 - The weekly US data stores every number the Finviz screener shows, including P/E and return on equity (#929).
 - The weekly US build runs again on another runner when Finviz refuses the first one (#931).
 
-### Fundamentals in every market
+### Multi-market fundamentals
 - Return on equity, margins and debt/equity are stored in one unit. Korean and Chinese return on equity and margins were 100 times too low, and debt/equity in nine other non-US markets was 100 times too high (#935).
 - The custom scan's debt/equity limit now fails a stock that has no debt/equity figure. It used to pass with full points (#935).
 - The "Institutional ownership has faded" caution no longer appears just because the data provider changed (#937).
