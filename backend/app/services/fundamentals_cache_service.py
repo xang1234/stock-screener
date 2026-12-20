@@ -21,7 +21,7 @@ try:
 except ModuleNotFoundError:  # pragma: no cover - exercised in desktop packaging
     redis = Any  # type: ignore
 
-from ..database import SessionLocal
+from ..database import SessionLocal, safe_rollback
 from ..models.stock import StockFundamental
 from ..models.stock_universe import StockUniverse
 from .universe_classification import (
@@ -911,7 +911,7 @@ class FundamentalsCacheService:
             return True
         except Exception as e:
             logger.error(f"Error storing {symbol} in database: {e}", exc_info=True)
-            db.rollback()
+            safe_rollback(db)
             if raise_on_error:
                 raise
             return False
