@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date
+from itertools import combinations
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -9,10 +10,13 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
+from app.domain.providers.data_plan import DATASET_FUNDAMENTALS, provider_data_plan_registry
 from app.models.stock import StockFundamental
 from app.models.stock_universe import StockUniverse
+from app.services.data_source_service import DataSourceService
 from app.services.fundamentals_cache_service import FundamentalsCacheService
 from app.services.fx_service import FXQuote
+from app.services.provider_adapters.fundamentals_plan_executor import resolve_fundamentals_plan_for_symbol
 
 # A dict cannot bind to a Float column, so the database rejects this row.
 MALFORMED = {"pe_ratio": {"not": "a number"}}
@@ -102,6 +106,64 @@ def test_on_demand_fetch_does_not_cache_a_payload_the_database_rejected(monkeypa
 
     assert _stored_symbols(factory) == []
     assert redis.data == {}
+
+
+def _fetch_on_demand(monkeypatch, service, factory, symbol, market, answering):
+    """Fetch and save with only the ``answering`` providers returning data.
+
+    Returns the fetched payload and the ``data_source`` saved with the row,
+    which is removed again.
+    """
+    import app.wiring.bootstrap as bootstrap
+
+    def replies(provider, payload):
+        return MagicMock(side_effect=lambda *_args, **_kwargs: dict(payload) if provider in answering else {})
+
+    source = DataSourceService(
+        finviz_service=MagicMock(get_fundamentals=replies("finviz", {"market_cap": 1_000})),
+        yfinance_service=MagicMock(get_fundamentals=replies("yfinance", {"dividend_yield": 2.0})),
+        cn_market_data_service=MagicMock(
+            core_fundamentals=replies("akshare", {"market_cap": 1_000}),
+            statement_fundamentals=replies("baostock", {"revenue_current": 10_000}),
+        ),
+        krx_fundamentals_service=MagicMock(core_fundamentals=replies("krx", {"market_cap": 1_000})),
+        opendart_fundamentals_service=MagicMock(
+            get_statement_fundamentals=replies("opendart", {"revenue_current": 10_000})
+        ),
+        eps_rating_service=MagicMock(),
+        rate_limiter=MagicMock(),
+    )
+    monkeypatch.setattr(bootstrap, "get_data_source_service", lambda: source)
+    fetched = service.get_fundamentals(symbol, force_refresh=True, market=market)
+    db = factory()
+    try:
+        saved = db.query(StockFundamental.data_source).filter_by(symbol=symbol).scalar()
+        db.query(StockFundamental).delete()
+        db.commit()
+        return fetched, saved
+    finally:
+        db.close()
+
+
+def test_every_on_demand_source_label_fits_its_column(monkeypatch):
+    # PostgreSQL rejects the whole row over a label that is too long; SQLite
+    # stores it, so compare with the declared length.
+    limit = StockFundamental.__table__.c.data_source.type.length
+    listings = [("TEST", market) for market in provider_data_plan_registry.supported_markets(DATASET_FUNDAMENTALS)]
+    listings.append(("920118.BJ", "CN"))  # Beijing has its own plan.
+
+    service, factory, _, _ = _service()
+    saved = {}
+    for symbol, market in listings:
+        providers = resolve_fundamentals_plan_for_symbol(symbol, market).providers
+        for size in range(1, len(providers) + 1):
+            for answering in combinations(providers, size):
+                _, saved[symbol, market, answering] = _fetch_on_demand(
+                    monkeypatch, service, factory, symbol, market, answering
+                )
+
+    assert None not in saved.values()
+    assert {case: label for case, label in saved.items() if len(label) > limit} == {}
 
 
 def test_store_batch_commits_once_per_chunk_and_caches_after_commit():
