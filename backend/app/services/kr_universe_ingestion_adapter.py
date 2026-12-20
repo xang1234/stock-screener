@@ -28,17 +28,13 @@ _APPROVED_KR_SOURCES: frozenset[str] = frozenset(
     }
 )
 
-_EXCLUDED_PRODUCT_TOKENS = (
-    "ETF",
-    "ETN",
-    "ELW",
-    "FUND",
-    "REIT",
-    "SPAC",
-    "WARRANT",
+# Whole words: "Hanwha Aerospace" holds the letters of SPAC. Not \b, which sees no
+# break between a Latin letter and Hangul or a digit (KODEX200ETF).
+_EXCLUDED_PRODUCT_RE = re.compile(
+    r"(?<![A-Z])(?:ETF|ETN|ELW|FUND|REIT|SPAC|WARRANT)S?(?![A-Z])"
 )
-# KRX names its SPACs and REITs in Korean, which the tokens above never match.
-_KR_SPAC_OR_REIT_NAME_RE = re.compile(r"호스팩$|스팩[0-9]+호$|기업인수목적|리츠$")
+# KRX names its SPACs and REITs in Korean, which the words above never match.
+_KR_SPAC_OR_REIT_NAME_RE = re.compile(r"호스팩$|스팩[0-9]+호$|기업인수목적|부동산투자회사|리츠$")
 
 
 class _ExcludedKRProduct(ValueError):
@@ -168,9 +164,10 @@ class KRUniverseIngestionAdapter:
                 "instrument_type",
                 "market_category",
                 "name",
+                "company",
             )
         )
-        return any(token in tokens for token in _EXCLUDED_PRODUCT_TOKENS)
+        return _EXCLUDED_PRODUCT_RE.search(tokens) is not None
 
     @staticmethod
     def _is_lettered_product(local_code: str, raw_row: Mapping[str, Any]) -> bool:
@@ -181,7 +178,7 @@ class KRUniverseIngestionAdapter:
         """
         if local_code.isdigit():
             return False
-        name = str(raw_row.get("name") or "").strip()
+        name = str(raw_row.get("name") or raw_row.get("company") or "").strip()
         return local_code[-1] != "0" or bool(_KR_SPAC_OR_REIT_NAME_RE.search(name))
 
     @staticmethod
@@ -332,10 +329,9 @@ class KRUniverseIngestionAdapter:
                     raw_row.get("exchange") or raw_row.get("market"),
                     source_symbol=source_symbol,
                 )
+                local_code = self._normalize_kr_local_code(source_symbol)
                 if self._is_excluded_product(raw_row):
                     raise _ExcludedKRProduct("Excluded KR non-operating product")
-
-                local_code = self._normalize_kr_local_code(source_symbol)
                 if self._is_lettered_product(local_code, raw_row):
                     raise _ExcludedKRProduct("Excluded KR SPAC, REIT or preferred share")
                 identity = security_master_resolver.resolve_identity(

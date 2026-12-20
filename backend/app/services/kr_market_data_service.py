@@ -208,6 +208,8 @@ class KrxMarketDataService:
             if row_market_code and row_market_code != market_code:
                 continue
             ticker = str(item.get("short_code") or "").strip()
+            if ticker.isdigit():
+                ticker = ticker.zfill(6)
             if not is_kr_local_code(ticker):
                 unreadable.append(ticker)
                 continue

@@ -161,6 +161,7 @@ def test_kr_adapter_accepts_ordinary_shares_with_letters_in_their_code():
         pytest.param("0044K0", "삼성스팩10호", id="spac-numbered-last"),
         pytest.param("0205H0", "에스케이증권제14호기업인수목적", id="spac-formal-name"),
         pytest.param("0030R0", "대신밸류리츠", id="reit"),
+        pytest.param("0032R0", "대신밸류위탁관리부동산투자회사", id="reit-formal-name"),
         pytest.param("02826K", "삼성물산우B", id="preferred"),
         pytest.param("0220WL", "한화머시너리앤서비스홀딩스3우B", id="preferred-two-letters"),
     ],
@@ -181,6 +182,8 @@ def test_kr_adapter_excludes_lettered_products_without_blocking(symbol, name):
     [
         pytest.param("0999A0", "메리츠금융지주", id="name-holds-the-reit-word"),
         pytest.param("0999B0", "아인스팩씨엔에스", id="name-holds-the-spac-word"),
+        pytest.param("0001Q0", "Letter Q", id="letter-not-seen-yet"),
+        pytest.param("012450", "Hanwha Aerospace", id="english-name-holds-spac"),
         pytest.param("005935", "삼성전자우", id="digit-preferred"),
         pytest.param("330590", "롯데리츠", id="digit-reit"),
     ],
@@ -196,7 +199,7 @@ def test_kr_adapter_keeps_rows_the_lettered_exclusion_does_not_cover(symbol, nam
 
 
 @pytest.mark.parametrize(
-    "symbol", ["0001I0", "0001O0", "0001Q0", "0001U0", "001A00", "A00010", "0001A", "0001A00", "0001-0"]
+    "symbol", ["0001I0", "0001O0", "0001U0", "001A00", "A00010", "0001A", "0001A00", "0001-0"]
 )
 def test_kr_adapter_rejects_codes_krx_does_not_issue(symbol):
     result = kr_universe_ingestion_adapter.canonicalize_rows(
@@ -208,3 +211,26 @@ def test_kr_adapter_rejects_codes_krx_does_not_issue(symbol):
     assert result.canonical_rows == ()
     assert [row.strict for row in result.rejected_rows] == [True]
     assert "Invalid KR symbol" in result.rejected_rows[0].reason
+
+
+def test_kr_adapter_reads_the_product_from_the_company_column_too():
+    result = kr_universe_ingestion_adapter.canonicalize_rows(
+        [
+            {"symbol": "0037T0", "company": "KB제32호스팩", "exchange": "KOSDAQ"},
+            {"symbol": "069500", "company": "KODEX200ETF", "exchange": "KOSPI"},
+        ],
+        source_name="kr_manual_csv",
+        snapshot_id="manual",
+    )
+
+    assert result.canonical_rows == ()
+
+
+def test_kr_adapter_reports_a_malformed_code_even_on_an_excluded_product():
+    result = kr_universe_ingestion_adapter.canonicalize_rows(
+        [{"symbol": "BADCODE", "name": "KODEX 200 ETF", "exchange": "KOSPI"}],
+        source_name="kr_manual_csv",
+        snapshot_id="manual",
+    )
+
+    assert [row.strict for row in result.rejected_rows] == [True]

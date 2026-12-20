@@ -2454,6 +2454,7 @@ def test_ingest_kr_snapshot_still_fails_on_a_malformed_code():
             rows=[
                 {"symbol": "005930", "exchange": "KOSPI", "name": "삼성전자"},
                 {"symbol": "0001O0", "exchange": "KOSDAQ", "name": "Bad Code"},
+                {"symbol": "0037T0", "exchange": "KOSDAQ", "name": "KB제32호스팩"},
             ],
             source_name="krx_official",
             snapshot_id="krx-20261219",
