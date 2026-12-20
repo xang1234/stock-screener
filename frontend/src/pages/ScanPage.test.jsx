@@ -2033,6 +2033,8 @@ describe('ScanPage theme measurement', () => {
     window.history.replaceState(null, '', '/scan?symbols=MU');
     let respond;
     scanApi.createScan.mockReturnValueOnce(new Promise((resolve) => { respond = resolve; }));
+    // Never completes, so no later event can join the submission.
+    scanApi.getScanStatus.mockResolvedValue({ status: 'queued' });
 
     renderWithProviders(<ScanPage />);
     fireEvent.click(await screen.findByRole('button', { name: 'Scan' }));
