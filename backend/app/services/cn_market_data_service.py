@@ -24,6 +24,7 @@ from app.domain.markets.cn_symbols import (
 
 from ..config import settings
 from .cn_universe_ingestion_adapter import infer_cn_sector
+from .percentage_units import fraction_to_percentage_points, percentage_to_ratio
 from .price_row_normalization import drop_non_finite_close_rows
 
 logger = logging.getLogger(__name__)
@@ -494,7 +495,8 @@ class CnMarketDataService:
             "roa": _first_numeric(row, ("总资产报酬率", "资产报酬率", "ROA")),
             "profit_margin": _first_numeric(row, ("销售净利率", "净利率", "profit_margin")),
             "gross_margin": _first_numeric(row, ("销售毛利率", "毛利率", "gross_margin")),
-            "debt_to_equity": _first_numeric(row, ("产权比率", "资产负债率", "debt_to_equity")),
+            # 资产负债率 is liabilities to assets, so it cannot stand in for 产权比率.
+            "debt_to_equity": percentage_to_ratio(_first_numeric(row, ("产权比率(%)", "产权比率"))),
             "current_ratio": _first_numeric(row, ("流动比率", "current_ratio")),
             "eps_current": _first_numeric(row, ("基本每股收益", "每股收益", "EPS")),
         }
@@ -523,12 +525,17 @@ class CnMarketDataService:
             profit = bs.query_profit_data(code=bs_code, year=year, quarter=quarter)
             if getattr(profit, "error_code", "0") == "0" and profit.next():
                 row = dict(zip(getattr(profit, "fields", []) or (), profit.get_row_data()))
+                # BaoStock sends fractions; AKShare above sends percentage points.
                 fields.update(
                     {
-                        "roe": _first_numeric(row, ("roeAvg", "roe")),
+                        "roe": fraction_to_percentage_points(_first_numeric(row, ("roeAvg", "roe"))),
                         "eps_current": _first_numeric(row, ("epsTTM", "eps")),
-                        "profit_margin": _first_numeric(row, ("netProfitMargin",)),
-                        "gross_margin": _first_numeric(row, ("grossProfitMargin",)),
+                        "profit_margin": fraction_to_percentage_points(
+                            _first_numeric(row, ("npMargin",))
+                        ),
+                        "gross_margin": fraction_to_percentage_points(
+                            _first_numeric(row, ("gpMargin",))
+                        ),
                     }
                 )
             operation = bs.query_operation_data(code=bs_code, year=year, quarter=quarter)

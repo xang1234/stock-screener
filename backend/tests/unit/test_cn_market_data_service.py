@@ -1068,3 +1068,54 @@ def test_remembered_listing_failure_does_not_grow_its_traceback(monkeypatch):
             depths.append(depth)
 
     assert depths[1] == depths[2] == depths[3]
+
+
+def test_cn_statement_debt_to_equity_is_a_ratio_and_never_liabilities_to_assets():
+    """Sina reports both in percent; Moutai's 2026-09-30 row (#933)."""
+
+    class FakeAkshare:
+        row = {"产权比率(%)": 13.38, "资产负债率(%)": 11.9016}
+
+        def stock_financial_analysis_indicator(self, **_kwargs):
+            return pd.DataFrame([self.row])
+
+    akshare = FakeAkshare()
+    service = CnMarketDataService(akshare_module=akshare)
+
+    assert service.statement_fundamentals("600519")["debt_to_equity"] == pytest.approx(0.1338)
+
+    akshare.row = {"资产负债率(%)": 11.9016, "流动比率": 7.1867}
+    assert service.statement_fundamentals("600519") == {"current_ratio": 7.1867}
+
+
+def test_cn_baostock_statement_ratios_are_stored_in_percentage_points():
+    """BaoStock sends fractions, AKShare percent; Moutai's 2025-06-30 row (#933)."""
+
+    class FakeQuery:
+        error_code = "0"
+        fields = ["code", "roeAvg", "epsTTM", "npMargin", "gpMargin"]
+
+        def next(self):
+            return True
+
+        def get_row_data(self):
+            return ["sh.600519", "0.192486", "71.593421", "0.525641", "0.912993"]
+
+    class FakeBaoStock:
+        def login(self):
+            return _FakeBaoLogin()
+
+        def logout(self):
+            pass
+
+        def query_profit_data(self, **_kwargs):
+            return FakeQuery()
+
+        def query_operation_data(self, **_kwargs):
+            return type("Empty", (), {"error_code": "0", "next": lambda self: False})()
+
+    service = CnMarketDataService(akshare_module=object(), baostock_module=FakeBaoStock())
+
+    assert service.statement_fundamentals("600519") == pytest.approx(
+        {"roe": 19.25, "eps_current": 71.593421, "profit_margin": 52.56, "gross_margin": 91.3}
+    )

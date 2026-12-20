@@ -653,7 +653,7 @@ class CustomScanner(BaseStockScreener):
 
     def _check_debt_to_equity(self, fundamentals: Dict, filters: Dict) -> FilterResult:
         """Check if debt-to-equity ratio is below maximum."""
-        de_ratio = fundamentals.get("debt_to_equity", 0)
+        de_ratio = fundamentals.get("debt_to_equity")
         de_max = filters.get("debt_to_equity_max", float('inf'))
 
         # Missing, non-finite, or negative (negative shareholder equity) fails.

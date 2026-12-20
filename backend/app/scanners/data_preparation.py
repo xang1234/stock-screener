@@ -30,7 +30,7 @@ from ..services.security_master_service import (
 )
 from ..services.stock_event_context_service import StockEventContextService
 from ..services.yahoo_earnings_calendar import persisted_next_earnings_date
-from ..wiring.bootstrap import get_market_calendar_service, get_rate_limiter, get_yfinance_service
+from ..wiring.bootstrap import get_market_calendar_service, get_yfinance_service
 from .base_screener import DataRequirements, StockData
 
 logger = logging.getLogger(__name__)
@@ -112,7 +112,6 @@ class DataPreparationLayer:
         self._max_retries = max_retries
         self._retry_base_delay = retry_base_delay
         self._yfinance_service = get_yfinance_service()
-        self._rate_limiter = get_rate_limiter()
         self._security_master = security_master_resolver
         self._market_calendar: MarketCalendarService | None = None
         # (market, period) -> (monotonic time, completed session, bundle)
@@ -818,56 +817,6 @@ class DataPreparationLayer:
             raise DataFetchError("<bulk>", all_errors, partial_data=results)
 
         return results
-
-    def _fetch_fundamentals(self, symbol: str) -> Optional[Dict]:
-        """
-        Fetch fundamental data for a symbol.
-
-        Returns:
-            Dict with fundamental metrics or None
-        """
-        try:
-            import yfinance as yf
-
-            from ..config import settings
-            self._rate_limiter.wait("yfinance", min_interval_s=1.0 / settings.yfinance_rate_limit)
-
-            ticker = yf.Ticker(symbol)
-            info = ticker.info
-
-            # Extract key fundamentals
-            fundamentals = {
-                "market_cap": info.get("marketCap"),
-                "pe_ratio": info.get("trailingPE"),
-                "forward_pe": info.get("forwardPE"),
-                "peg_ratio": info.get("pegRatio"),
-                "price_to_book": info.get("priceToBook"),
-                "price_to_sales": info.get("priceToSalesTrailing12Months"),
-                "dividend_yield": info.get("dividendYield"),
-                "profit_margin": info.get("profitMargins"),
-                "operating_margin": info.get("operatingMargins"),
-                "roe": info.get("returnOnEquity"),
-                "roa": info.get("returnOnAssets"),
-                "debt_to_equity": info.get("debtToEquity"),
-                "current_ratio": info.get("currentRatio"),
-                "quick_ratio": info.get("quickRatio"),
-                "revenue_growth": info.get("revenueGrowth"),
-                "earnings_growth": info.get("earningsGrowth"),
-                "institutional_ownership": info.get("heldPercentInstitutions"),
-                "short_ratio": info.get("shortRatio"),
-                "short_percent": info.get("shortPercentOfFloat"),
-                "beta": info.get("beta"),
-                "sector": info.get("sector"),
-                "industry": info.get("industry"),
-                # IPO date: yfinance provides firstTradeDateMilliseconds (in ms), convert to seconds
-                "first_trade_date": info.get("firstTradeDateMilliseconds") / 1000 if info.get("firstTradeDateMilliseconds") else None,
-            }
-
-            return fundamentals
-
-        except Exception as e:
-            logger.error(f"Error extracting fundamentals for {symbol}: {e}")
-            return None
 
     def validate_data(self, data: StockData, min_days: int = 100) -> bool:
         """

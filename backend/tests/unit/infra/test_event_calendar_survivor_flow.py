@@ -54,7 +54,6 @@ def _make_layer(price_data, fundamentals: dict) -> tuple[DataPreparationLayer, M
     layer._max_retries = 2
     layer._retry_base_delay = 0.01
     layer._yfinance_service = MagicMock()
-    layer._rate_limiter = MagicMock()
     layer.price_cache = price_cache
     layer.benchmark_cache = MagicMock()
     layer.benchmark_cache.get_benchmark_data.return_value = _make_price_df(

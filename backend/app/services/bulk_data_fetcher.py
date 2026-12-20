@@ -23,7 +23,11 @@ from ..config import settings
 from ..domain.markets.cn_symbols import cn_price_symbol_for_native_provider
 from ..domain.providers.price_symbol_support import yahoo_price_no_data_error_for_symbol
 from .growth_cadence_service import compute_cadence_aware_growth
-from .percentage_units import as_percentage_points
+from .percentage_units import (
+    as_percentage_points,
+    fraction_to_percentage_points,
+    percentage_to_ratio,
+)
 from .yahoo_earnings_calendar import (
     normalize_yahoo_earnings_dates,
     stamp_event_calendar_observation,
@@ -358,16 +362,16 @@ class BulkDataFetcher:
             # Profitability metrics
             'eps_current': info.get('trailingEps'),
             'forward_eps': info.get('forwardEps'),
-            'roe': self._convert_to_percentage(info.get('returnOnEquity')),
-            'roa': self._convert_to_percentage(info.get('returnOnAssets')),
-            'profit_margin': self._convert_to_percentage(info.get('profitMargins')),
-            'operating_margin': self._convert_to_percentage(info.get('operatingMargins')),
-            'gross_margin': self._convert_to_percentage(info.get('grossMargins')),
+            'roe': fraction_to_percentage_points(info.get('returnOnEquity')),
+            'roa': fraction_to_percentage_points(info.get('returnOnAssets')),
+            'profit_margin': fraction_to_percentage_points(info.get('profitMargins')),
+            'operating_margin': fraction_to_percentage_points(info.get('operatingMargins')),
+            'gross_margin': fraction_to_percentage_points(info.get('grossMargins')),
 
             # Growth metrics (as percentages)
-            'revenue_growth': self._convert_to_percentage(info.get('revenueGrowth')),
-            'earnings_growth': self._convert_to_percentage(info.get('earningsGrowth')),
-            'earnings_quarterly_growth': self._convert_to_percentage(info.get('earningsQuarterlyGrowth')),
+            'revenue_growth': fraction_to_percentage_points(info.get('revenueGrowth')),
+            'earnings_growth': fraction_to_percentage_points(info.get('earningsGrowth')),
+            'earnings_quarterly_growth': fraction_to_percentage_points(info.get('earningsQuarterlyGrowth')),
 
             # Revenue
             'revenue_current': info.get('totalRevenue'),
@@ -379,20 +383,20 @@ class BulkDataFetcher:
             # decimal fields above. The x100 here made every yield 100x too high;
             # as_percentage_points also validates the raw provider value.
             'dividend_yield': as_percentage_points(info.get('dividendYield')),
-            'payout_ratio': self._convert_to_percentage(info.get('payoutRatio')),
+            'payout_ratio': fraction_to_percentage_points(info.get('payoutRatio')),
 
             # Financial health
             'current_ratio': info.get('currentRatio'),
             'quick_ratio': info.get('quickRatio'),
-            'debt_to_equity': info.get('debtToEquity'),
+            'debt_to_equity': percentage_to_ratio(info.get('debtToEquity')),
             'total_cash': info.get('totalCash'),
             'total_debt': info.get('totalDebt'),
             'free_cashflow': info.get('freeCashflow'),
             'operating_cashflow': info.get('operatingCashflow'),
 
             # Ownership (convert to percentage)
-            'institutional_ownership': self._convert_to_percentage(info.get('heldPercentInstitutions')),
-            'insider_ownership': self._convert_to_percentage(info.get('heldPercentInsiders')),
+            'institutional_ownership': fraction_to_percentage_points(info.get('heldPercentInstitutions')),
+            'insider_ownership': fraction_to_percentage_points(info.get('heldPercentInsiders')),
 
             # Stock info
             'beta': info.get('beta'),
@@ -426,12 +430,6 @@ class BulkDataFetcher:
 
         # Remove None values to save space
         return {k: v for k, v in fundamentals.items() if v is not None}
-
-    def _convert_to_percentage(self, value: Optional[float]) -> Optional[float]:
-        """Convert decimal to percentage (0.15 -> 15.0)."""
-        if value is None:
-            return None
-        return round(value * 100, 2)
 
     def _extract_earnings_calendar(self, ticker: Any, *, symbol: str | None = None) -> Dict[str, Any]:
         """Extract persisted event-calendar evidence for one ticker.

@@ -14,7 +14,11 @@ import logging
 from threading import RLock
 
 from .growth_cadence_service import compute_cadence_aware_growth
-from .percentage_units import as_percentage_points
+from .percentage_units import (
+    as_percentage_points,
+    fraction_to_percentage_points,
+    percentage_to_ratio,
+)
 from .yahoo_earnings_calendar import (
     normalize_yahoo_earnings_dates,
     stamp_event_calendar_observation,
@@ -115,7 +119,7 @@ class YFinanceService:
                 "pe_ratio": info.get("trailingPE"),
                 "price_to_book": info.get("priceToBook"),
                 "shares_outstanding": info.get("sharesOutstanding", 0),
-                "institutional_ownership": info.get("heldPercentInstitutions", 0) * 100 if info.get("heldPercentInstitutions") else None,
+                "institutional_ownership": fraction_to_percentage_points(info.get("heldPercentInstitutions")),
             }
         except Exception as e:
             logger.error(f"Exception fetching info for {symbol}: {type(e).__name__}: {str(e)}", exc_info=True)
@@ -246,13 +250,14 @@ class YFinanceService:
                 "price_to_sales": info.get("priceToSalesTrailing12Months"),
                 "eps_current": info.get("trailingEps"),
                 "revenue_current": info.get("totalRevenue"),
-                "profit_margin": info.get("profitMargins"),
-                "operating_margin": info.get("operatingMargins"),
-                "roe": info.get("returnOnEquity"),
+                "profit_margin": fraction_to_percentage_points(info.get("profitMargins")),
+                "operating_margin": fraction_to_percentage_points(info.get("operatingMargins")),
+                "roe": fraction_to_percentage_points(info.get("returnOnEquity")),
+                "debt_to_equity": percentage_to_ratio(info.get("debtToEquity")),
                 "beta": info.get("beta"),
                 "dividend_yield": as_percentage_points(info.get("dividendYield")),
                 "shares_outstanding": info.get("sharesOutstanding"),
-                "institutional_ownership": info.get("heldPercentInstitutions", 0) * 100 if info.get("heldPercentInstitutions") else None,
+                "institutional_ownership": fraction_to_percentage_points(info.get("heldPercentInstitutions")),
                 "description_yfinance": info.get("longBusinessSummary"),
                 # IPO date - yfinance provides this as milliseconds timestamp
                 "first_trade_date_ms": info.get("firstTradeDateMilliseconds"),
