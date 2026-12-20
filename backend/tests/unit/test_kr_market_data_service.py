@@ -250,6 +250,27 @@ def test_krx_listing_rows_falls_back_to_current_listing_finder_when_daily_ticker
     ]
 
 
+def test_krx_current_listing_keeps_lettered_codes_and_reports_unreadable_ones(caplog) -> None:
+    codes = ["005930", "0126Z0", "00104K", "0126O0", "126Z0"]
+
+    class _FakeStockModule:
+        def get_market_ticker_list(self, as_of: str, *, market: str):
+            return []
+
+    class _FakeListingSource:
+        def fetch(self, market_code: str):
+            return pd.DataFrame(
+                [{"short_code": code, "codeName": f"name {code}", "marketCode": "STK"} for code in codes]
+            )
+
+    service = KrxMarketDataService(stock_module=_FakeStockModule(), listing_source=_FakeListingSource())
+
+    rows = service.listing_rows(boards=("KOSPI",), as_of=None)
+
+    assert [row["symbol"] for row in rows] == ["005930.KS", "0126Z0.KS", "00104K.KS"]
+    assert "0126O0" in caplog.text and "126Z0" in caplog.text
+
+
 def test_krx_current_listing_is_read_while_krx_redirects_http_and_gates_daily_data(
     monkeypatch,
 ) -> None:

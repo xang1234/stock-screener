@@ -965,6 +965,29 @@ def test_price_cache_fetch_direct_historical_data_prefers_krx_for_korea(monkeypa
     assert result is price_frame
 
 
+def test_price_cache_reads_krx_prices_for_lettered_codes_only_when_valid(monkeypatch):
+    service = PriceCacheService(redis_client=None, session_factory=MagicMock())
+    krx_frame = _price_df(date(2026, 12, 18), 7080.0)
+    yahoo_frame = _price_df(date(2026, 12, 18), 7120.0)
+    krx_codes = []
+
+    def krx_prices(_self, local_code, *, period):
+        krx_codes.append(local_code)
+        return krx_frame
+
+    monkeypatch.setattr(
+        "app.services.kr_market_data_service.KrxPriceService.daily_ohlcv_dataframe", krx_prices
+    )
+    monkeypatch.setattr(
+        "app.services.yfinance_service.YFinanceService.get_historical_data",
+        lambda *_args, **_kwargs: yahoo_frame,
+    )
+
+    assert service._fetch_direct_historical_data("0001A0.KQ", period="7d") is krx_frame
+    assert service._fetch_direct_historical_data("0001O0.KQ", period="7d") is yahoo_frame
+    assert krx_codes == ["0001A0"]
+
+
 def test_price_cache_bulk_fallback_passes_market_to_batch_fetcher(monkeypatch):
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)

@@ -135,3 +135,76 @@ def test_kr_adapter_rejects_undecorated_ticker_without_exchange():
 
     assert result.canonical_rows == ()
     assert "KR exchange is required" in result.rejected_rows[0].reason
+
+
+def test_kr_adapter_accepts_ordinary_shares_with_letters_in_their_code():
+    result = kr_universe_ingestion_adapter.canonicalize_rows(
+        [
+            {"symbol": "0126Z0", "name": "삼성에피스홀딩스", "exchange": "KOSPI"},
+            {"symbol": "0001A0.KQ", "name": "덕양에너젠"},
+        ],
+        source_name="krx_official",
+        snapshot_id="krx-2026-12-19",
+    )
+
+    assert result.rejected_rows == ()
+    assert [(row.symbol, row.local_code) for row in result.canonical_rows] == [
+        ("0001A0.KQ", "0001A0"),
+        ("0126Z0.KS", "0126Z0"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("symbol", "name"),
+    [
+        pytest.param("0037T0", "KB제32호스팩", id="spac"),
+        pytest.param("0044K0", "삼성스팩10호", id="spac-numbered-last"),
+        pytest.param("0205H0", "에스케이증권제14호기업인수목적", id="spac-formal-name"),
+        pytest.param("0030R0", "대신밸류리츠", id="reit"),
+        pytest.param("02826K", "삼성물산우B", id="preferred"),
+        pytest.param("0220WL", "한화머시너리앤서비스홀딩스3우B", id="preferred-two-letters"),
+    ],
+)
+def test_kr_adapter_excludes_lettered_products_without_blocking(symbol, name):
+    result = kr_universe_ingestion_adapter.canonicalize_rows(
+        [{"symbol": symbol, "name": name, "exchange": "KOSPI"}],
+        source_name="krx_official",
+        snapshot_id="krx-2026-12-19",
+    )
+
+    assert result.canonical_rows == ()
+    assert [(row.source_symbol, row.strict) for row in result.rejected_rows] == [(symbol, False)]
+
+
+@pytest.mark.parametrize(
+    ("symbol", "name"),
+    [
+        pytest.param("0999A0", "메리츠금융지주", id="name-holds-the-reit-word"),
+        pytest.param("0999B0", "아인스팩씨엔에스", id="name-holds-the-spac-word"),
+        pytest.param("005935", "삼성전자우", id="digit-preferred"),
+        pytest.param("330590", "롯데리츠", id="digit-reit"),
+    ],
+)
+def test_kr_adapter_keeps_rows_the_lettered_exclusion_does_not_cover(symbol, name):
+    result = kr_universe_ingestion_adapter.canonicalize_rows(
+        [{"symbol": symbol, "name": name, "exchange": "KOSPI"}],
+        source_name="krx_official",
+        snapshot_id="krx-2026-12-19",
+    )
+
+    assert [row.local_code for row in result.canonical_rows] == [symbol]
+
+
+@pytest.mark.parametrize(
+    "symbol", ["0001I0", "0001O0", "0001Q0", "0001U0", "001A00", "A00010", "0001A", "0001A00", "0001-0"]
+)
+def test_kr_adapter_rejects_codes_krx_does_not_issue(symbol):
+    result = kr_universe_ingestion_adapter.canonicalize_rows(
+        [{"symbol": symbol, "name": "Bad Code", "exchange": "KOSDAQ"}],
+        source_name="krx_official",
+        snapshot_id="krx-2026-12-19",
+    )
+
+    assert result.canonical_rows == ()
+    assert [row.strict for row in result.rejected_rows] == [True]
+    assert "Invalid KR symbol" in result.rejected_rows[0].reason

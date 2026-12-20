@@ -190,6 +190,7 @@ class FlatUniverseCanonicalizerAdapter:
             source_name=getattr(row, "source_name", None),
             snapshot_id=getattr(row, "snapshot_id", None),
             snapshot_as_of=getattr(row, "snapshot_as_of", None),
+            strict=getattr(row, "strict", True),
         )
 
 

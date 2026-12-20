@@ -8,6 +8,7 @@ import json
 import re
 from typing import Any, Iterable, Mapping
 
+from ..domain.markets.kr_symbols import is_kr_local_code
 from .security_master_service import security_master_resolver
 
 _KR_EXCHANGE_ALIASES: dict[str, str] = {
@@ -27,7 +28,6 @@ _APPROVED_KR_SOURCES: frozenset[str] = frozenset(
     }
 )
 
-_KR_LOCAL_CODE_RE = re.compile(r"^[0-9]{6}$")
 _EXCLUDED_PRODUCT_TOKENS = (
     "ETF",
     "ETN",
@@ -37,6 +37,12 @@ _EXCLUDED_PRODUCT_TOKENS = (
     "SPAC",
     "WARRANT",
 )
+# KRX names its SPACs and REITs in Korean, which the tokens above never match.
+_KR_SPAC_OR_REIT_NAME_RE = re.compile(r"호스팩$|스팩[0-9]+호$|기업인수목적|리츠$")
+
+
+class _ExcludedKRProduct(ValueError):
+    """A listing left out on purpose, so a strict ingest must not fail on it."""
 
 
 @dataclass(frozen=True)
@@ -70,6 +76,7 @@ class KRRejectedUniverseRow:
     source_row_number: int
     source_symbol: str
     reason: str
+    strict: bool = True
 
 
 @dataclass(frozen=True)
@@ -119,7 +126,7 @@ class KRUniverseIngestionAdapter:
             if inferred is not None:
                 return inferred
             raise ValueError(
-                "KR exchange is required for undecorated six-digit tickers. "
+                "KR exchange is required for undecorated KRX codes. "
                 "Provide KOSPI/KOSDAQ or use a .KS/.KQ suffix."
             )
         normalized = _KR_EXCHANGE_ALIASES.get(exchange)
@@ -144,10 +151,10 @@ class KRUniverseIngestionAdapter:
         if token.endswith(".KS") or token.endswith(".KQ"):
             token = token[:-3]
 
-        if not _KR_LOCAL_CODE_RE.fullmatch(token):
+        if not is_kr_local_code(token):
             raise ValueError(
                 f"Invalid KR symbol '{source_symbol}'. "
-                "Expected a six-digit KRX ticker with optional .KS/.KQ suffix."
+                "Expected a six-character KRX code with optional .KS/.KQ suffix."
             )
         return token
 
@@ -164,6 +171,18 @@ class KRUniverseIngestionAdapter:
             )
         )
         return any(token in tokens for token in _EXCLUDED_PRODUCT_TOKENS)
+
+    @staticmethod
+    def _is_lettered_product(local_code: str, raw_row: Mapping[str, Any]) -> bool:
+        """A SPAC, REIT or preferred share whose code has a letter.
+
+        Preferred shares are the codes that do not end in 0. The same products with
+        all-digit codes are already in the universe, so this leaves them alone.
+        """
+        if local_code.isdigit():
+            return False
+        name = str(raw_row.get("name") or "").strip()
+        return local_code[-1] != "0" or bool(_KR_SPAC_OR_REIT_NAME_RE.search(name))
 
     @staticmethod
     def _parse_market_cap(raw_value: Any) -> float | None:
@@ -314,9 +333,11 @@ class KRUniverseIngestionAdapter:
                     source_symbol=source_symbol,
                 )
                 if self._is_excluded_product(raw_row):
-                    raise ValueError("Excluded KR non-operating product")
+                    raise _ExcludedKRProduct("Excluded KR non-operating product")
 
                 local_code = self._normalize_kr_local_code(source_symbol)
+                if self._is_lettered_product(local_code, raw_row):
+                    raise _ExcludedKRProduct("Excluded KR SPAC, REIT or preferred share")
                 identity = security_master_resolver.resolve_identity(
                     symbol=f"{local_code}.KS",
                     market="KR",
@@ -385,6 +406,7 @@ class KRUniverseIngestionAdapter:
                         source_row_number=index,
                         source_symbol=source_symbol,
                         reason=str(exc),
+                        strict=not isinstance(exc, _ExcludedKRProduct),
                     )
                 )
 

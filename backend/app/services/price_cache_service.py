@@ -29,6 +29,7 @@ except ModuleNotFoundError:  # pragma: no cover - exercised in desktop packaging
 
 from ..database import SessionLocal
 from ..domain.markets.cn_symbols import cn_price_symbol_for_native_provider
+from ..domain.markets.kr_symbols import is_kr_local_code
 from ..models.app_settings import AppSetting
 from ..models.stock import StockPrice
 from .runtime_activity_staleness import parse_activity_timestamp
@@ -1219,7 +1220,7 @@ class PriceCacheService:
 
             identity = security_master_resolver.resolve_identity(symbol=symbol, market="KR")
             local_code = str(identity.local_code or "").strip()
-            if not local_code.isdigit():
+            if not is_kr_local_code(local_code):
                 return None
             return KrxPriceService().daily_ohlcv_dataframe(local_code, period=period)
         except Exception as exc:  # pragma: no cover - provider/network variability
