@@ -651,6 +651,165 @@ def test_refresh_that_cannot_continue_runs_in_one_piece(monkeypatch, redis_clien
     assert retries == []
 
 
+# ── #944: a row the database did not save is a failure ───────────────────
+
+
+class _Database:
+    """One session factory for the task, its lease fence and the cache; the server can go away."""
+
+    def __init__(self, monkeypatch, factory):
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+
+        self._up = factory
+        # Nothing listens on port 1, so psycopg2 raises its own connection error.
+        self._gone = sessionmaker(bind=create_engine("postgresql://u:p@127.0.0.1:1/none"))
+        self.down = False
+        monkeypatch.setattr("app.database.SessionLocal", self)
+        monkeypatch.setattr("app.tasks.fundamentals_tasks.SessionLocal", self)
+
+    def __call__(self):
+        return (self._gone if self.down else self._up)()
+
+    def rows(self, *columns):
+        with self._up() as db:
+            return [tuple(row) for row in db.query(*columns).order_by(columns[0])]
+
+
+def _real_cache(monkeypatch, database, provider):
+    """The real cache service, with ``provider(symbol)`` in place of the data sources."""
+    from app.services.fundamentals_cache_service import FundamentalsCacheService
+
+    monkeypatch.setattr(
+        "app.wiring.bootstrap.get_data_source_service",
+        lambda: SimpleNamespace(get_fundamentals=lambda symbol, market=None: provider(symbol)),
+    )
+    return FundamentalsCacheService(
+        redis_client=MagicMock(get=lambda _key: None),
+        session_factory=database,
+        fx_service=SimpleNamespace(get_usd_rate=lambda _currency: None),
+    )
+
+
+def _rejected_payload():
+    """A dict cannot bind to a Float column, so the database rejects this row.
+
+    The database error quotes the row, and the description reads as a dead ticker.
+    """
+    return {"pe_ratio": {"not": "a number"}, "description_yfinance": "Delisted in 2009, relisted in 2012."}
+
+
+def test_refresh_counts_a_stock_whose_row_was_not_saved_as_failed(monkeypatch):
+    import app.tasks.fundamentals_tasks as module
+    from app.models.stock import StockFundamental
+    from app.models.ticker_validation import TickerValidationLog
+
+    task, _, _ = _prepare_sliced_refresh(monkeypatch, module, _FakeRedis(), seconds_per_symbol=1)
+    monkeypatch.setattr(module, "get_ticker_validation_service", module.TickerValidationService)
+    database = _Database(monkeypatch, module.SessionLocal)
+    payloads = {"AAA": {"pe_ratio": 10.0}, "BBB": _rejected_payload(), "CCC": None}
+    cache = _real_cache(monkeypatch, database, payloads.get)
+    monkeypatch.setattr(module, "get_fundamentals_cache", lambda: cache)
+
+    result = task.run(market="US")
+
+    assert database.rows(StockFundamental.symbol) == [("AAA",)]
+    assert {key: result[key] for key in ("updated", "failed", "skipped", "failed_symbols")} == {
+        "updated": 1,
+        "failed": 1,
+        "skipped": 1,
+        "failed_symbols": ["BBB", "CCC"],
+    }
+    # Only the stock without data is reported as a suspect ticker.
+    assert database.rows(TickerValidationLog.symbol, TickerValidationLog.error_type) == [("CCC", "no_data")]
+
+
+def test_refresh_that_loses_the_database_retries_from_the_unsaved_stock(monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    import app.tasks.fundamentals_tasks as module
+    from app.models.stock import StockFundamental
+    from app.tasks.transient_database import TRANSIENT_DATABASE_RETRY_MAX_RETRIES
+
+    task, _, retries = _prepare_sliced_refresh(
+        monkeypatch, module, _FakeRedis(), seconds_per_symbol=1
+    )
+    monkeypatch.setattr(module, "REFRESH_CHECKPOINT_EVERY_STOCKS", 1)
+    database = _Database(monkeypatch, module.SessionLocal)
+    fetched: list[str] = []
+    outages = iter([True, True, False])
+
+    def provider(symbol):
+        fetched.append(symbol)
+        if symbol == "BBB":
+            database.down = next(outages)
+        return {"pe_ratio": 10.0}
+
+    cache = _real_cache(monkeypatch, database, provider)
+    monkeypatch.setattr(module, "get_fundamentals_cache", lambda: cache)
+
+    with pytest.raises(Retry):
+        task.run(market="US")
+    assert retries[0]["max_retries"] == TRANSIENT_DATABASE_RETRY_MAX_RETRIES
+
+    # Losing it again once the retries are spent ends the task.
+    database.down = False
+    monkeypatch.setattr(task.request, "retries", TRANSIENT_DATABASE_RETRY_MAX_RETRIES)
+    with pytest.raises(OperationalError):
+        task.run(market="US")
+    assert len(retries) == 1
+
+    database.down = False
+    result = task.run(market="US")
+
+    assert fetched == ["AAA", "BBB", "BBB", "BBB", "CCC"]
+    assert (result["updated"], result["failed"]) == (2, 0)
+    assert database.rows(StockFundamental.symbol) == [("AAA",), ("BBB",), ("CCC",)]
+
+
+def test_refresh_reports_an_error_before_the_save_with_its_own_reason(monkeypatch):
+    import app.tasks.fundamentals_tasks as module
+    from app.models.ticker_validation import TickerValidationLog
+
+    task, _, _ = _prepare_sliced_refresh(monkeypatch, module, _FakeRedis(), seconds_per_symbol=1)
+    monkeypatch.setattr(module, "get_ticker_validation_service", module.TickerValidationService)
+    database = _Database(monkeypatch, module.SessionLocal)
+
+    def provider(symbol):
+        if symbol == "BBB":
+            raise RuntimeError("provider plan is broken")
+        if symbol == "CCC":
+            raise SoftTimeLimitExceeded()
+        return {"pe_ratio": 10.0}
+
+    cache = _real_cache(monkeypatch, database, provider)
+    monkeypatch.setattr(module, "get_fundamentals_cache", lambda: cache)
+
+    with pytest.raises(SoftTimeLimitExceeded):
+        task.run(market="US")
+
+    assert database.rows(
+        TickerValidationLog.symbol, TickerValidationLog.error_type, TickerValidationLog.error_message
+    ) == [("BBB", "api_error", "provider plan is broken")]
+
+
+@pytest.mark.parametrize("force_refresh", [True, False])
+@pytest.mark.parametrize("down", [True, False])
+def test_stock_page_shows_fundamentals_the_database_did_not_save(monkeypatch, force_refresh, down):
+    from app.api.v1 import stocks
+    from app.models.stock import StockFundamental
+
+    database = _Database(monkeypatch, _universe_session_factory())
+    database.down = down
+    cache = _real_cache(monkeypatch, database, lambda _symbol: _rejected_payload())
+    monkeypatch.setattr(stocks, "get_fundamentals_cache", lambda: cache)
+
+    shown = stocks.get_stock_fundamentals("AAPL", force_refresh=force_refresh, db=None)
+
+    assert shown["description_yfinance"] == "Delisted in 2009, relisted in 2012."
+    assert database.rows(StockFundamental.symbol) == []
+
+
 def test_eps_rating_percentiles_rank_each_market_separately(monkeypatch, universe_session):
     """A HK stock must not be ranked against US stocks, and its cache entry is HK's."""
     import app.tasks.fundamentals_tasks as module
