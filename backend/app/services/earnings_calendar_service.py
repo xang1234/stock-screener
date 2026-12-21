@@ -10,7 +10,7 @@ import math
 from collections import defaultdict
 from datetime import date, timedelta
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..infra.query.like_pattern import escape_like
@@ -124,18 +124,21 @@ def get_weekly_earnings_calendar(
             )
         )
     if min_market_cap_usd is not None:
-        query = query.where(
-            func.coalesce(StockFundamental.market_cap_usd, StockFundamental.market_cap)
-            >= min_market_cap_usd
+        # A local cap stands in only when it is already in dollars.
+        usd_cap = func.coalesce(
+            StockFundamental.market_cap_usd,
+            case((StockUniverse.currency == "USD", StockFundamental.market_cap)),
         )
+        query = query.where(usd_cap >= min_market_cap_usd)
 
     # ponytail: sorts and groups the whole week in Python; one week of
     # reporters across all markets is a few thousand rows at most.
     by_day: dict[date, list[EarningsCalendarEntry]] = defaultdict(list)
     for row in db.execute(query):
         market_cap = row.market_cap
-        if market_cap is None and row.universe_market_cap is not None:
-            market_cap = int(row.universe_market_cap)
+        universe_cap = row.universe_market_cap
+        if market_cap is None and universe_cap is not None and math.isfinite(universe_cap):
+            market_cap = int(universe_cap)
         by_day[row.next_earnings_date].append(
             EarningsCalendarEntry(
                 symbol=row.symbol,

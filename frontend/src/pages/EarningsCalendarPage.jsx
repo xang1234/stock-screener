@@ -201,6 +201,7 @@ function EarningsCalendarPage() {
             <ToggleButtonGroup
               exclusive
               size="small"
+              aria-label="Market"
               value={allMarkets ? ALL_MARKETS : currentMarket}
               onChange={(_, value) => value && setAllMarkets(value === ALL_MARKETS)}
             >

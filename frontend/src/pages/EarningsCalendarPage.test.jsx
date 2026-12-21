@@ -165,7 +165,7 @@ describe('EarningsCalendarPage', () => {
     renderPage();
     await screen.findByTestId('earnings-week-label');
 
-    await user.click(screen.getByRole('button', { name: 'All markets' }));
+    await user.click(within(screen.getByRole('group', { name: 'Market' })).getByRole('button', { name: 'All markets' }));
 
     await waitFor(() => expect(lastParams()).toMatchObject({ market: 'ALL' }));
     expect(await screen.findAllByTestId('market-badge-US')).toHaveLength(3);

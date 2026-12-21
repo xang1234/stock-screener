@@ -57,6 +57,7 @@ def _stock(
     active=True,
     recent_earnings=None,
     currency="USD",
+    universe_cap=None,
 ):
     db.add(
         StockUniverse(
@@ -65,6 +66,7 @@ def _stock(
             market=market,
             currency=currency,
             is_active=active,
+            market_cap=universe_cap,
         )
     )
     db.add(
@@ -193,9 +195,11 @@ def test_search_matches_symbol_or_name_literally(session):
     assert get_weekly_earnings_calendar(session, week_start=MONDAY, search="   ").total == 3
 
 
-def test_min_market_cap_falls_back_to_local_cap(session):
+def test_min_market_cap_falls_back_to_local_cap_only_for_usd_listings(session):
     _stock(session, "USD_BIG", MONDAY, cap_usd=2_000_000_000)
     _stock(session, "LOCAL_BIG", MONDAY, cap=3_000_000_000)
+    # 3B yen is about $20M, so a JPY cap must never stand in for a USD one.
+    _stock(session, "7203.T", MONDAY, market="JP", currency="JPY", cap=3_000_000_000)
     _stock(session, "TINY", MONDAY, cap_usd=10_000_000)
     _stock(session, "UNKNOWN", MONDAY)
     session.commit()
@@ -218,6 +222,18 @@ def test_limit_per_day_caps_entries_but_counts_everything(session):
     assert response.days[0].count == 4
     assert _symbols(response, "MON") == ["M0", "M1"]
     assert response.days[1].count == 1
+
+
+@pytest.mark.parametrize("bad_cap", [float("nan"), float("inf")])
+def test_non_finite_universe_cap_reads_as_unknown(session, bad_cap):
+    _stock(session, "AAPL", MONDAY, universe_cap=bad_cap)
+    _stock(session, "MSFT", MONDAY, universe_cap=5_000.0)
+    session.commit()
+
+    by_symbol = {e.symbol: e for e in get_weekly_earnings_calendar(session, week_start=MONDAY).days[0].entries}
+
+    assert by_symbol["AAPL"].market_cap is None
+    assert by_symbol["MSFT"].market_cap == 5_000
 
 
 @pytest.mark.parametrize(
