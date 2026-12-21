@@ -55,6 +55,7 @@ from .institutional_ownership import InstitutionalOwnershipHistory
 from .fx_rate import FXRate
 from .factor_return import FactorReturn
 from .sec_8k_event import Sec8kEvent
+from .short_interest import SecFtdHistory, ShortInterestHistory
 from .app_settings import AppSetting
 from .ui_view_snapshot import UIViewSnapshot, UIViewSnapshotPointer
 from app.infra.db.models.feature_store import (
@@ -332,6 +333,8 @@ __all__ = [
     "FXRate",
     "FactorReturn",
     "Sec8kEvent",
+    "ShortInterestHistory",
+    "SecFtdHistory",
     # App Settings
     "AppSetting",
     # UI View Snapshots
