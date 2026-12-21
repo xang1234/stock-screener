@@ -9,7 +9,6 @@ already stored.
 from __future__ import annotations
 
 import os
-import threading
 import time
 from contextlib import contextmanager
 from datetime import date
@@ -21,7 +20,11 @@ from sqlalchemy.orm import Session
 
 from app.config.exposure_settings import ExposureSettings
 from app.models.sec_8k_event import Sec8kEvent
-from app.schemas.sec_8k_event import Sec8kEventItem, Sec8kEventRecord, Sec8kEventsResponse
+from app.schemas.sec_8k_event import (
+    Sec8kEventItem,
+    Sec8kEventRecord,
+    Sec8kEventsResponse,
+)
 from app.services.company_exposure.markets.us import (
     TICKERS_EXCHANGE_URL,
     TICKERS_URL,
@@ -29,11 +32,16 @@ from app.services.company_exposure.markets.us import (
     sec_submission_url,
     sec_ticker,
 )
-from app.services.sec_8k_taxonomy import EVENT_TYPE_LABELS, classify_8k_items, pick_primary_event
+from app.services.rate_budget_policy import get_rate_budget_policy
+from app.services.rate_limiter import RateLimitTimeoutError, RedisRateLimiter
+from app.services.sec_8k_taxonomy import (
+    EVENT_TYPE_LABELS,
+    classify_8k_items,
+    pick_primary_event,
+)
 
 EIGHT_K_FORMS = ("8-K", "8-K/A")
 REQUEST_TIMEOUT_SECONDS = 30.0
-_MIN_REQUEST_INTERVAL = 1 / 8  # SEC fair access allows 10 req/s; stay at 8.
 _TICKER_FILE_TTL_SECONDS = 24 * 60 * 60
 
 
@@ -62,25 +70,28 @@ def build_edgar_filing_url(cik: str, accession_number: str, primary_document: st
     return f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{folder}/{document}"
 
 
-# ponytail: process-local throttle; each worker process gets its own 8 req/s.
-# Move to the shared RateBudgetPolicy ``sec_edgar`` key if refreshes ever run
-# from several processes at once.
-_rate_lock = threading.Lock()
-_next_request_at = 0.0
+_rate_limiter = RedisRateLimiter()
 
 
-def _throttle() -> None:
-    global _next_request_at
-    with _rate_lock:
-        now = time.monotonic()
-        wait = _next_request_at - now
-        _next_request_at = max(now, _next_request_at) + _MIN_REQUEST_INTERVAL
-    if wait > 0:
-        time.sleep(wait)
+def _pace() -> None:
+    """Spend the ``sec_edgar`` budget that company-exposure research shares.
+
+    SEC's fair-access limit is per host, so every process that calls SEC must
+    draw from one Redis key. Without Redis the limiter paces in-process.
+    """
+    policy = get_rate_budget_policy()
+    try:
+        _rate_limiter.wait(
+            policy.provider_key("sec_edgar", "US"),
+            policy.get_rate_interval("sec_edgar", "US"),
+            timeout_s=REQUEST_TIMEOUT_SECONDS,
+        )
+    except RateLimitTimeoutError as exc:
+        raise SecUpstreamError(f"SEC rate budget busy: {exc}") from exc
 
 
 @contextmanager
-def _client_scope(http_client: httpx.Client | None):
+def sec_client_scope(http_client: httpx.Client | None):
     if http_client is not None:
         yield http_client
         return
@@ -89,7 +100,7 @@ def _client_scope(http_client: httpx.Client | None):
 
 
 def _get_json(client: httpx.Client, url: str, user_agent: str) -> dict:
-    _throttle()
+    _pace()
     try:
         response = client.get(
             url,
@@ -124,8 +135,8 @@ def _ticker_cik_map(client: httpx.Client, user_agent: str) -> dict[str, str]:
 
 
 def resolve_symbol_cik(symbol: str, *, http_client: httpx.Client | None = None) -> str | None:
-    user_agent = _require_user_agent()
-    with _client_scope(http_client) as client:
+    user_agent = require_sec_user_agent()
+    with sec_client_scope(http_client) as client:
         return _ticker_cik_map(client, user_agent).get(sec_ticker(symbol))
 
 
@@ -173,7 +184,7 @@ def extract_8k_rows_from_submissions(payload: dict, *, cik: str, limit: int = 25
     return rows
 
 
-def _require_user_agent() -> str:
+def require_sec_user_agent() -> str:
     user_agent = get_sec_user_agent()
     if not user_agent:
         raise SecUserAgentMissingError(
@@ -247,8 +258,8 @@ def sync_symbol_8k_events(
     """
 
     symbol = symbol.strip().upper()
-    user_agent = _require_user_agent()
-    with _client_scope(http_client) as client:
+    user_agent = require_sec_user_agent()
+    with sec_client_scope(http_client) as client:
         cik = resolve_symbol_cik(symbol, http_client=client)
         if cik is None:
             raise SecCikNotFoundError(f"No SEC CIK found for {symbol}")

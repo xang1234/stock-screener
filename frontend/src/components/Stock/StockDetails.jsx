@@ -678,8 +678,8 @@ function StockDetails() {
           </AccordionDetails>
         </Accordion>
 
-        {/* SEC data covers only US listings; the dashboard payload may omit market. */}
-        {(data.market || chart.market || 'US').toUpperCase() === 'US' && (
+        {/* SEC data covers only US listings; chart.market can be null on older scan rows. */}
+        {(chart.market || 'US').toUpperCase() === 'US' && (
           <SecEventsAccordion symbol={data.symbol} />
         )}
 

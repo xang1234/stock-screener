@@ -16,8 +16,10 @@ from app.database import get_db
 from app.main import app
 from app.models.sec_8k_event import Sec8kEvent
 from app.services import sec_8k_service, server_auth
+from app.services.rate_limiter import RateLimitTimeoutError
 from app.services.sec_8k_service import (
     SecCikNotFoundError,
+    SecUpstreamError,
     SecUserAgentMissingError,
     build_edgar_filing_url,
     extract_8k_rows_from_submissions,
@@ -27,9 +29,7 @@ from app.services.sec_8k_service import (
 from app.services.sec_8k_taxonomy import (
     ITEM_TAXONOMY,
     classify_8k_items,
-    derive_accession,
     item_code_for_description,
-    parse_master_index,
     pick_primary_event,
 )
 from tests.unit.test_economic_theme_history_migration import VERSIONS, _run, _tables
@@ -80,9 +80,24 @@ class _Sec:
         return httpx.Client(transport=httpx.MockTransport(self))
 
 
+class _Limiter:
+    """Stands in for the shared Redis limiter; records each paced key."""
+
+    def __init__(self, error: Exception | None = None):
+        self.keys: list[str] = []
+        self.error = error
+
+    def wait(self, key, min_interval_s, timeout_s=120.0, **_):
+        if self.error:
+            raise self.error
+        assert min_interval_s > 0
+        self.keys.append(key)
+        return 0.0
+
+
 @pytest.fixture(autouse=True)
 def _isolated_sec(monkeypatch):
-    monkeypatch.setattr(sec_8k_service, "_MIN_REQUEST_INTERVAL", 0)
+    monkeypatch.setattr(sec_8k_service, "_rate_limiter", _Limiter())
     monkeypatch.setattr(sec_8k_service, "_ticker_ciks", None)
     monkeypatch.setenv("EXPOSURE_SEC_USER_AGENT", "StockScreen test@example.com")
     monkeypatch.delenv("SEC_EDGAR_USER_AGENT", raising=False)
@@ -135,27 +150,6 @@ def test_primary_event_prefers_the_most_severe_claimable_item():
     assert pick_primary_event(classify_8k_items(["8.01", "9.01"])) == ("material_event", True)
 
 
-def test_master_index_keeps_only_data_rows():
-    text = "\n".join(
-        [
-            "Description:           Daily Index of EDGAR Dissemination Feed by Company Name",
-            "CIK|Company Name|Form Type|Date Filed|File Name",
-            "--------------------------------------------------------------------------------",
-            "320193|Apple Inc.|8-K|20261201|edgar/data/320193/0000320193-26-000050.txt",
-            "0|Bad|8-K|20261201|edgar/data/0/0000000000-26-000001.txt",
-            "789019|Microsoft|10-Q|20261201|edgar/data/789019/not-an-accession.txt\r",
-        ]
-    )
-
-    [entry] = parse_master_index(text)
-
-    assert (entry.cik, entry.company, entry.form, entry.filed_date) == (320193, "Apple Inc.", "8-K", "20261201")
-    assert entry.accession == "0000320193-26-000050"
-    assert derive_accession(" edgar/data/1/0000000001-26-000002.txt ") == "0000000001-26-000002"
-    with pytest.raises(ValueError):
-        derive_accession("edgar/data/1/readme.txt")
-
-
 # --- ingestion ----------------------------------------------------------------
 
 
@@ -192,6 +186,19 @@ def test_sync_is_idempotent_and_updates_amended_rows(db):
     assert all(request.headers["User-Agent"] == "StockScreen test@example.com" for request in sec.requests)
     # The ticker file is fetched once and cached across syncs.
     assert sum(str(r.url).endswith("company_tickers_exchange.json") for r in sec.requests) == 1
+
+
+def test_every_sec_request_spends_the_shared_sec_edgar_budget(db, monkeypatch):
+    limiter = _Limiter()
+    monkeypatch.setattr(sec_8k_service, "_rate_limiter", limiter)
+    sec = _Sec()
+    with sec.client() as client:
+        sync_symbol_8k_events(db, "AAPL", http_client=client)
+        monkeypatch.setattr(sec_8k_service, "_rate_limiter", _Limiter(RateLimitTimeoutError("busy")))
+        with pytest.raises(SecUpstreamError):
+            sync_symbol_8k_events(db, "AAPL", http_client=client)
+
+    assert limiter.keys == ["sec_edgar:us"] * len(sec.requests) == ["sec_edgar:us"] * 2
 
 
 def test_sync_refuses_without_user_agent_and_reports_unknown_symbols(db, monkeypatch):
@@ -245,7 +252,7 @@ async def client(db, monkeypatch):
         with sec.client() as fake:
             yield fake
 
-    monkeypatch.setattr(sec_8k_service, "_client_scope", fake_scope)
+    monkeypatch.setattr(sec_8k_service, "sec_client_scope", fake_scope)
     monkeypatch.setattr(server_auth.settings, "server_auth_enabled", False)
     app.dependency_overrides[get_db] = lambda: db
     transport = httpx.ASGITransport(app=app)

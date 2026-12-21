@@ -1,8 +1,8 @@
-"""SEC Form 8-K item taxonomy and EDGAR daily-index parser.
+"""SEC Form 8-K item taxonomy.
 
-Deterministic port of ``sec-8k-item-taxonomy.ts`` and ``sec-daily-index.ts``
-from xang1234/market-agent. Items arrive either as numeric codes from the
-submissions API (``"2.02,9.01"``) or as titles from a full-submission header
+Deterministic port of ``sec-8k-item-taxonomy.ts`` from xang1234/market-agent.
+Items arrive either as numeric codes from the submissions API
+(``"2.02,9.01"``) or as titles from a full-submission header
 (``"Results of Operations and Financial Condition"``); both resolve through
 one code table so persisted rows look the same whichever path produced them.
 """
@@ -146,55 +146,3 @@ def pick_primary_event(classifications: Sequence[Item8kClassification]) -> tuple
             return event_type, True
     return "material_event", False
 
-
-# --- EDGAR daily master index -------------------------------------------------
-# Pipe-delimited rows ``CIK|Company Name|Form Type|Date Filed|File Name`` where
-# File Name points at the full submission, e.g.
-# ``edgar/data/320193/0000320193-26-000050.txt``.
-
-_ACCESSION_FROM_PATH = re.compile(r"(\d{10}-\d{2}-\d{6})\.txt$")
-
-
-@dataclass(frozen=True, slots=True)
-class FilingIndexEntry:
-    cik: int
-    company: str
-    form: str
-    filed_date: str
-    file_name: str
-    accession: str
-
-
-def derive_accession(file_name: str) -> str:
-    match = _ACCESSION_FROM_PATH.search(file_name.strip())
-    if match is None:
-        raise ValueError(f'derive_accession: no accession in file_name "{file_name}"')
-    return match.group(1)
-
-
-def parse_master_index(text: str) -> list[FilingIndexEntry]:
-    entries: list[FilingIndexEntry] = []
-    for raw_line in text.splitlines():
-        # Data rows have exactly 5 fields and a positive numeric CIK; the
-        # banner, column header and dashed rule are skipped.
-        fields = raw_line.strip().split("|")
-        if len(fields) != 5:
-            continue
-        try:
-            cik = int(fields[0].strip())
-        except ValueError:
-            continue
-        file_name = fields[4].strip()
-        if cik <= 0 or not _ACCESSION_FROM_PATH.search(file_name):
-            continue
-        entries.append(
-            FilingIndexEntry(
-                cik=cik,
-                company=fields[1].strip(),
-                form=fields[2].strip(),
-                filed_date=fields[3].strip(),
-                file_name=file_name,
-                accession=derive_accession(file_name),
-            )
-        )
-    return entries
