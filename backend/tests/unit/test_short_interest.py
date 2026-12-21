@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import io
+import json
 import zipfile
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import httpx
@@ -22,6 +23,7 @@ from app.main import app
 from app.models.short_interest import SecFtdHistory, ShortInterestHistory
 from app.models.stock import StockFundamental
 from app.services import sec_8k_service, server_auth, short_interest_service
+from app.services.rate_limiter import RateLimitTimeoutError
 from app.services.sec_8k_service import SecUserAgentMissingError
 from app.services.short_interest_service import (
     FinraCredentialsMissingError,
@@ -62,6 +64,7 @@ FINRA_ROWS = [
         "daysToCoverQuantity": "1.5",
     },
     {"settlementDate": "not-a-date", "currentShortPositionQuantity": 1},
+    "not-an-object",
 ]
 
 FTD_TEXT = "\n".join(
@@ -113,9 +116,22 @@ class _Upstream:
         return sum(str(request.url).startswith(prefix) for request in self.requests)
 
 
+class _Limiter:
+    def __init__(self, error: Exception | None = None):
+        self.keys: list[str] = []
+        self.error = error
+
+    def wait(self, key, min_interval_s, timeout_s=120.0, **_):
+        if self.error:
+            raise self.error
+        self.keys.append(key)
+        return 0.0
+
+
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch):
     monkeypatch.setattr(short_interest_service, "_token_cache", None)
+    monkeypatch.setattr(sec_8k_service, "_rate_limiter", _Limiter())
     monkeypatch.setattr(SETTINGS, "finra_client_id", "client-id")
     monkeypatch.setattr(SETTINGS, "finra_client_secret", "client-secret")
     monkeypatch.setenv("EXPOSURE_SEC_USER_AGENT", "StockScreen test@example.com")
@@ -155,15 +171,21 @@ def test_token_refuses_without_credentials(monkeypatch):
 
 def test_fetch_filters_by_symbol_and_maps_fields():
     upstream = _Upstream()
+    upstream.finra_rows.reverse()  # FINRA returns reports oldest first
     with upstream.client() as client:
-        rows = fetch_finra_short_interest(" aapl ", limit=5, http_client=client)
+        rows = fetch_finra_short_interest(" aapl ", limit=5, http_client=client, today=date(2026, 12, 21))
 
     data_request = upstream.requests[-1]
     assert data_request.headers["Authorization"] == "Bearer tok-1"
-    body = data_request.read().decode()
-    assert '"fieldValue":"AAPL"' in body.replace(" ", "")
-    assert '"limit":5' in body.replace(" ", "")
-    assert len(rows) == 2  # the malformed date row is dropped
+    body = json.loads(data_request.read())
+    assert body["compareFilters"] == [{"compareType": "EQUAL", "fieldName": "symbolCode", "fieldValue": "AAPL"}]
+    # FINRA rejects sortFields on this dataset, so the request windows by date instead.
+    assert "sortFields" not in body
+    [window] = body["dateRangeFilters"]
+    assert window["fieldName"] == "settlementDate"
+    assert window["endDate"] == "2026-12-21"
+    assert date.fromisoformat(window["startDate"]) <= date(2026, 12, 21) - timedelta(days=5 * 16)
+    assert len(rows) == 2  # the malformed date row and the non-object are dropped
     assert rows[0] == {
         "settlement_date": date(2026, 11, 28),
         "short_interest": 120_000_000,
@@ -175,6 +197,15 @@ def test_fetch_filters_by_symbol_and_maps_fields():
     }
     assert rows[1]["short_interest"] == 100_000_000
     assert rows[1]["days_to_cover"] == 1.5
+
+
+def test_fetch_keeps_only_the_newest_reports():
+    upstream = _Upstream()
+    upstream.finra_rows.reverse()
+    with upstream.client() as client:
+        [row] = fetch_finra_short_interest("AAPL", limit=1, http_client=client)
+
+    assert row["settlement_date"] == date(2026, 11, 28)
 
 
 def test_fetch_errors_raise_upstream_and_drop_a_rejected_token():
@@ -245,6 +276,20 @@ def test_ftd_sync_is_idempotent_and_sends_user_agent(db):
     }
     assert all(r.headers["User-Agent"] == "StockScreen test@example.com" for r in upstream.requests)
     assert str(upstream.requests[0].url).endswith("cnsfails202612a.zip")
+
+
+def test_ftd_download_spends_the_shared_sec_edgar_budget(db, monkeypatch):
+    limiter = _Limiter()
+    monkeypatch.setattr(sec_8k_service, "_rate_limiter", limiter)
+    upstream = _Upstream()
+    with upstream.client() as client:
+        sync_sec_ftd_period(db, 2026, 12, "a", http_client=client)
+        monkeypatch.setattr(sec_8k_service, "_rate_limiter", _Limiter(RateLimitTimeoutError("busy")))
+        with pytest.raises(ShortInterestUpstreamError):
+            sync_sec_ftd_period(db, 2026, 12, "b", http_client=client)
+
+    assert limiter.keys == ["sec_edgar:us"]
+    assert len(upstream.requests) == 1  # a busy budget sends nothing
 
 
 def test_ftd_sync_refuses_without_user_agent_and_rejects_non_zip(db, monkeypatch):
@@ -340,8 +385,8 @@ async def client(db, monkeypatch):
         with upstream.client() as fake:
             yield fake
 
-    monkeypatch.setattr(short_interest_service, "_client_scope", fake_scope)
-    monkeypatch.setattr(sec_8k_service, "_client_scope", fake_scope)
+    monkeypatch.setattr(short_interest_service, "sec_client_scope", fake_scope)
+    monkeypatch.setattr(sec_8k_service, "sec_client_scope", fake_scope)
     monkeypatch.setattr(server_auth.settings, "server_auth_enabled", False)
     app.dependency_overrides[get_db] = lambda: db
     transport = httpx.ASGITransport(app=app)
@@ -378,3 +423,14 @@ async def test_refresh_errors_map_to_actionable_statuses(client, monkeypatch):
     assert "FINRA_CLIENT_ID" in unconfigured.json()["detail"]
     assert listed.json()["finra_configured"] is False
     assert listed.json()["summary"]["source"] == "none"
+
+
+def test_ftd_script_parses_half_month_periods():
+    import argparse
+
+    from scripts.sync_sec_ftd import parse_period
+
+    assert parse_period("202611A") == (2026, 11, "a")
+    for bad in ("2026-11a", "202613a", "202611c"):
+        with pytest.raises(argparse.ArgumentTypeError):
+            parse_period(bad)

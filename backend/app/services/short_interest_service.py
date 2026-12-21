@@ -1,4 +1,4 @@
-"""US short interest (FINRA EquityShortInterest) and SEC fails-to-deliver.
+"""US short interest (FINRA consolidatedShortInterest) and SEC fails-to-deliver.
 
 Only the refresh/sync functions reach FINRA or SEC; reads serve stored rows
 plus the ``stock_fundamentals`` short-interest snapshot as a fallback.
@@ -9,7 +9,7 @@ from __future__ import annotations
 import io
 import time
 import zipfile
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import httpx
 from sqlalchemy import func
@@ -27,12 +27,15 @@ from app.schemas.short_interest import (
     ShortInterestSummary,
 )
 from app.services.sec_8k_service import (
-    _client_scope,
-    _require_user_agent,
+    SecUpstreamError,
     get_sec_user_agent,
+    pace_sec_request,
+    require_sec_user_agent,
+    sec_client_scope,
 )
 
 _TOKEN_SAFETY_MARGIN_SECONDS = 60
+_DAYS_PER_REPORT = 16  # FINRA settles short interest twice a month
 _KEY_COLUMNS = ("symbol", "settlement_date")
 
 
@@ -93,7 +96,7 @@ def get_finra_access_token(http_client: httpx.Client | None = None) -> str:
         )
     if _token_cache and time.monotonic() < _token_cache[1]:
         return _token_cache[0]
-    with _client_scope(http_client) as client:
+    with sec_client_scope(http_client) as client:
         try:
             response = client.post(
                 settings.finra_token_url,
@@ -109,7 +112,9 @@ def get_finra_access_token(http_client: httpx.Client | None = None) -> str:
     return token
 
 
-def _finra_row(record: dict) -> dict | None:
+def _finra_row(record) -> dict | None:
+    if not isinstance(record, dict):
+        return None
     short_interest = _int(record.get("currentShortPositionQuantity"))
     try:
         settlement_date = date.fromisoformat(str(record.get("settlementDate"))[:10])
@@ -129,18 +134,28 @@ def _finra_row(record: dict) -> dict | None:
 
 
 def fetch_finra_short_interest(
-    symbol: str, *, limit: int = 24, http_client: httpx.Client | None = None
+    symbol: str,
+    *,
+    limit: int = 24,
+    http_client: httpx.Client | None = None,
+    today: date | None = None,
 ) -> list[dict]:
     """The symbol's latest FINRA short-interest reports, newest first."""
     global _token_cache
+    end = today or datetime.now(UTC).date()
+    # FINRA refuses sortFields unless every partition key is filtered, and returns
+    # reports oldest first, so ask for a window that holds `limit` reports and sort here.
+    start = end - timedelta(days=_DAYS_PER_REPORT * (limit + 1))
     body = {
         "compareFilters": [
             {"compareType": "EQUAL", "fieldName": "symbolCode", "fieldValue": symbol.strip().upper()}
         ],
-        "sortFields": ["-settlementDate"],
-        "limit": limit,
+        "dateRangeFilters": [
+            {"fieldName": "settlementDate", "startDate": start.isoformat(), "endDate": end.isoformat()}
+        ],
+        "limit": 2 * limit + 10,
     }
-    with _client_scope(http_client) as client:
+    with sec_client_scope(http_client) as client:
         token = get_finra_access_token(client)
         try:
             response = client.post(
@@ -156,7 +171,8 @@ def fetch_finra_short_interest(
             raise ShortInterestUpstreamError(f"FINRA short interest request failed: {exc}") from exc
     if not isinstance(records, list):
         raise ShortInterestUpstreamError("FINRA short interest response is not a list")
-    return [row for row in map(_finra_row, records) if row is not None]
+    rows = [row for row in map(_finra_row, records) if row is not None]
+    return sorted(rows, key=lambda row: row["settlement_date"], reverse=True)[:limit]
 
 
 def sync_symbol_short_interest(
@@ -235,13 +251,14 @@ def sync_sec_ftd_period(
 ) -> int:
     """Download one half-month SEC fails-to-deliver file and upsert its rows."""
     url = sec_ftd_url(year, month, half)
-    user_agent = _require_user_agent()
-    with _client_scope(http_client) as client:
+    user_agent = require_sec_user_agent()
+    with sec_client_scope(http_client) as client:
         try:
+            pace_sec_request()
             response = client.get(url, headers={"User-Agent": user_agent})
             response.raise_for_status()
             rows = parse_sec_ftd_zip(response.content, symbols=symbols)
-        except (httpx.HTTPError, zipfile.BadZipFile, IndexError) as exc:
+        except (SecUpstreamError, httpx.HTTPError, zipfile.BadZipFile, IndexError) as exc:
             raise ShortInterestUpstreamError(f"SEC fails-to-deliver download failed for {url}: {exc}") from exc
     return _upsert(db, SecFtdHistory, rows)
 

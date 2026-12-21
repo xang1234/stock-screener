@@ -163,6 +163,7 @@ python scripts/clear_redis_price_cache.py  # Clear Redis cache after config chan
 python scripts/force_full_cache_refresh.py # Force full cache refresh
 python scripts/cleanup_orphaned_scans.py   # Synchronously delete orphaned scans
 python scripts/profile_scan_phases.py      # Time a bulk scan's prefetch/compute/persist phases (run in a worker container)
+python scripts/sync_sec_ftd.py 202611a     # Load SEC fails-to-deliver half-month files (the only writer of sec_ftd_history)
 ```
 
 Manual orphaned scan cleanup runs directly:

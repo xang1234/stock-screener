@@ -73,7 +73,7 @@ def build_edgar_filing_url(cik: str, accession_number: str, primary_document: st
 _rate_limiter = RedisRateLimiter()
 
 
-def _pace() -> None:
+def pace_sec_request() -> None:
     """Spend the ``sec_edgar`` budget that company-exposure research shares.
 
     SEC's fair-access limit is per host, so every process that calls SEC must
@@ -100,7 +100,7 @@ def sec_client_scope(http_client: httpx.Client | None):
 
 
 def _get_json(client: httpx.Client, url: str, user_agent: str) -> dict:
-    _pace()
+    pace_sec_request()
     try:
         response = client.get(
             url,
