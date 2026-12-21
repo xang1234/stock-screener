@@ -6,7 +6,6 @@ export const loadStockDetails = () => import('./components/Stock/StockDetails');
 export const loadBreadthPage = () => import('./pages/BreadthPage');
 export const loadGroupRankingsPage = () => import('./pages/GroupRankingsPage');
 export const loadValidationPage = () => import('./pages/ValidationPage');
-export const loadEarningsCalendarPage = () => import('./pages/EarningsCalendarPage');
 export const loadThemesPage = () => import('./pages/ThemesPage');
 export const loadChatbotPage = () => import('./pages/ChatbotPage');
 export const loadOperationsPage = () => import('./pages/OperationsPage');
@@ -18,7 +17,6 @@ const PATH_LOADERS = {
   '/breadth': loadBreadthPage,
   '/groups': loadGroupRankingsPage,
   '/validation': loadValidationPage,
-  '/calendar': loadEarningsCalendarPage,
   '/themes': loadThemesPage,
   '/chatbot': loadChatbotPage,
   '/operations': loadOperationsPage,

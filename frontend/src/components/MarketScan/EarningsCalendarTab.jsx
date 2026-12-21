@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { Link as RouterLink } from 'react-router-dom';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
   Alert,
@@ -7,7 +6,6 @@ import {
   Button,
   ButtonGroup,
   Chip,
-  Link,
   MenuItem,
   Paper,
   Skeleton,
@@ -18,31 +16,21 @@ import {
   Typography,
 } from '@mui/material';
 
-import { getWeeklyEarningsCalendar } from '../api/earningsCalendar';
-import { getWatchlists } from '../api/userWatchlists';
-import MarketBadge from '../components/Scan/MarketBadge';
-import { useMarket } from '../contexts/MarketContext';
-import { resolveMarketCapDisplay } from '../utils/marketCapUtils';
+import { getWeeklyEarningsCalendar } from '../../api/earningsCalendar';
+import { getWatchlists } from '../../api/userWatchlists';
+import { useMarket } from '../../contexts/MarketContext';
+import EarningsCalendarGrid from '../shared/EarningsCalendarGrid';
+import { EARNINGS_GRID_COLUMNS, toIsoDate, weekLabel } from '../../utils/earningsCalendar';
 
 const ALL_MARKETS = 'ALL';
 const SEARCH_DEBOUNCE_MS = 250;
-const GRID_COLUMNS = { xs: '1fr', md: 'repeat(5, minmax(0, 1fr))' };
 
-const toIsoDate = (date) => {
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-};
-
-// The server snaps any date to its Mon-Fri week, so the page only shifts by whole weeks.
+// The server snaps any date to its Mon-Fri week, so the tab only shifts by whole weeks.
 const weekAnchor = (offset) => {
   const date = new Date();
   date.setDate(date.getDate() + offset * 7);
   return toIsoDate(date);
 };
-
-const utcDate = (iso) => new Date(`${iso}T00:00:00Z`);
-const shortDate = (iso) => utcDate(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
-const weekLabel = (start, end) => `${shortDate(start)} – ${shortDate(end)}, ${utcDate(end).getUTCFullYear()}`;
 
 const scopeParams = (scope) => {
   if (scope === 'watchlists') return { watchlists_only: true };
@@ -50,80 +38,7 @@ const scopeParams = (scope) => {
   return {};
 };
 
-function EntryCard({ entry, showMarket }) {
-  const marketCap = resolveMarketCapDisplay(entry, null, { preferUsd: showMarket });
-  const surprise = entry.last_surprise_pct;
-  return (
-    <Paper variant="outlined" sx={{ p: 1 }} data-testid={`earnings-entry-${entry.symbol}`}>
-      <Stack direction="row" alignItems="center" spacing={0.5} sx={{ minWidth: 0 }}>
-        <Link
-          component={RouterLink}
-          to={`/stocks/${encodeURIComponent(entry.symbol)}`}
-          underline="hover"
-          sx={{ fontWeight: 700, fontSize: 14 }}
-        >
-          {entry.symbol}
-        </Link>
-        {showMarket && <MarketBadge market={entry.market} />}
-        <Box sx={{ flexGrow: 1 }} />
-        <Typography variant="caption" color="text.secondary" title={marketCap.label}>
-          {marketCap.formattedValue}
-        </Typography>
-      </Stack>
-      <Typography variant="caption" color="text.secondary" noWrap component="div" title={entry.name ?? ''}>
-        {entry.name || '—'}
-      </Typography>
-      <Stack direction="row" spacing={0.5} useFlexGap flexWrap="wrap" sx={{ mt: 0.5 }}>
-        {entry.eps_next_q != null && (
-          <Chip size="small" variant="outlined" label={`Est. EPS ${entry.eps_next_q.toFixed(2)}`} />
-        )}
-        {surprise != null && (
-          <Chip
-            size="small"
-            variant="outlined"
-            color={surprise >= 0 ? 'success' : 'error'}
-            label={`Last ${surprise >= 0 ? '+' : ''}${surprise.toFixed(1)}%`}
-            title="Last reported EPS surprise"
-          />
-        )}
-        {entry.watchlist_names.map((name) => (
-          <Chip key={name} size="small" color="primary" label={name} />
-        ))}
-      </Stack>
-    </Paper>
-  );
-}
-
-function DayColumn({ day, showMarket, isToday }) {
-  const hidden = day.count - day.entries.length;
-  return (
-    <Paper
-      variant="outlined"
-      data-testid={`earnings-day-${day.weekday}`}
-      sx={{ p: 1, minWidth: 0, borderColor: isToday ? 'primary.main' : undefined }}
-    >
-      <Stack direction="row" alignItems="baseline" spacing={1} sx={{ mb: 1 }}>
-        <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>{day.weekday}</Typography>
-        <Typography variant="h6" component="span">{utcDate(day.date).getUTCDate()}</Typography>
-        <Box sx={{ flexGrow: 1 }} />
-        <Chip size="small" label={day.count} aria-label={`${day.count} reporting`} />
-      </Stack>
-      <Stack spacing={1}>
-        {day.entries.map((entry) => (
-          <EntryCard key={entry.symbol} entry={entry} showMarket={showMarket} />
-        ))}
-        {day.count === 0 && (
-          <Typography variant="caption" color="text.secondary">No reports</Typography>
-        )}
-        {hidden > 0 && (
-          <Typography variant="caption" color="text.secondary">+{hidden} more</Typography>
-        )}
-      </Stack>
-    </Paper>
-  );
-}
-
-function EarningsCalendarPage() {
+function EarningsCalendarTab() {
   const { selectedMarket } = useMarket();
   const currentMarket = selectedMarket || 'US';
   const [weekOffset, setWeekOffset] = useState(0);
@@ -156,10 +71,9 @@ function EarningsCalendarPage() {
     staleTime: 5 * 60_000,
     placeholderData: keepPreviousData,
   });
-  const today = toIsoDate(new Date());
 
   return (
-    <Stack spacing={2}>
+    <Stack spacing={2} sx={{ height: '100%', overflowY: 'auto', p: 1 }}>
       <Paper sx={{ p: 2 }}>
         <Stack spacing={1.5}>
           <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5} alignItems={{ md: 'center' }}>
@@ -215,7 +129,7 @@ function EarningsCalendarPage() {
       {error && <Alert severity="error">Failed to load earnings calendar: {error.message}</Alert>}
 
       {isLoading && !data && (
-        <Box sx={{ display: 'grid', gridTemplateColumns: GRID_COLUMNS, gap: 1.5 }} data-testid="earnings-loading">
+        <Box sx={{ display: 'grid', gridTemplateColumns: EARNINGS_GRID_COLUMNS, gap: 1.5 }} data-testid="earnings-loading">
           {Array.from({ length: 5 }, (_, i) => <Skeleton key={i} variant="rounded" height={240} />)}
         </Box>
       )}
@@ -225,11 +139,7 @@ function EarningsCalendarPage() {
       )}
 
       {data && data.total > 0 && (
-        <Box sx={{ display: 'grid', gridTemplateColumns: GRID_COLUMNS, gap: 1.5 }}>
-          {data.days.map((day) => (
-            <DayColumn key={day.date} day={day} showMarket={allMarkets} isToday={day.date === today} />
-          ))}
-        </Box>
+        <EarningsCalendarGrid days={data.days} showMarket={allMarkets} today={toIsoDate(new Date())} />
       )}
 
       <Typography variant="caption" color="text.secondary">
@@ -239,4 +149,4 @@ function EarningsCalendarPage() {
   );
 }
 
-export default EarningsCalendarPage;
+export default EarningsCalendarTab;

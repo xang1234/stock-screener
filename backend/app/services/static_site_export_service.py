@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +29,7 @@ from app.domain.scanning.materialization import (
 from app.infra.db.models.feature_store import FeatureRun, FeatureRunPointer
 from app.infra.db.repositories.feature_store_repo import SqlFeatureStoreRepository
 from app.services.atomic_directory_publisher import AtomicDirectoryPublisher
+from app.services.earnings_calendar_service import get_weekly_earnings_calendar
 from app.services.feature_run_rs_identity import resolve_feature_run_rs_identity
 from app.services.group_rank_snapshot_reader import GroupRankSnapshotReader
 from app.services.key_market_history import build_key_market_entries
@@ -100,6 +101,33 @@ from app.wiring.bootstrap import (
 )
 
 logger = logging.getLogger(__name__)
+
+_STATIC_EARNINGS_PER_DAY = 20
+_STATIC_EARNINGS_ENTRY_FIELDS = {
+    "symbol",
+    "name",
+    "market",
+    "earnings_date",
+    "market_cap",
+    "market_cap_usd",
+    "currency",
+    "eps_next_q",
+    "last_surprise_pct",
+}
+_STATIC_EARNINGS_FIELDS = {
+    "week_start": True,
+    "week_end": True,
+    "total": True,
+    "truncated": True,
+    "days": {
+        "__all__": {
+            "date": True,
+            "weekday": True,
+            "count": True,
+            "entries": {"__all__": _STATIC_EARNINGS_ENTRY_FIELDS},
+        }
+    },
+}
 
 SCAN_BUNDLE_SCHEMA_VERSION = _SCAN_BUNDLE_SCHEMA_VERSION
 CHART_BUNDLE_SCHEMA_VERSION = "static-charts-v1"
@@ -952,6 +980,11 @@ class StaticSiteExportService:
             },
             "top_groups": top_groups,
         }
+        earnings_calendar = self._build_earnings_calendar(
+            db, market=market, as_of_date=latest_run.as_of_date
+        )
+        if earnings_calendar is not None:
+            payload["earnings_calendar"] = earnings_calendar
         if serialized_rows is not None:
             payload["dashboard_sections"] = build_dashboard_sections(
                 serialized_rows=serialized_rows,
@@ -959,6 +992,28 @@ class StaticSiteExportService:
                 chart_entries=(chart_manifest or {}).get("entries") or (),
             )
         return payload
+
+    @staticmethod
+    def _build_earnings_calendar(
+        db: Session, *, market: str, as_of_date: date
+    ) -> dict[str, Any] | None:
+        """This and next workweek of expected reporters, or None when both are empty."""
+        weeks = []
+        anchor = as_of_date
+        for _ in range(2):
+            week = get_weekly_earnings_calendar(
+                db,
+                market=market,
+                week_start=anchor,
+                limit_per_day=_STATIC_EARNINGS_PER_DAY,
+                reference_date=as_of_date,
+            )
+            # Watchlists belong to the operator; the static site is public.
+            weeks.append(week.model_dump(mode="json", include=_STATIC_EARNINGS_FIELDS))
+            anchor = week.week_start + timedelta(days=7)
+        if not any(week["total"] for week in weeks):
+            return None
+        return {"weeks": weeks}
 
     def _serialize_scan_row(self, row) -> dict[str, Any]:
         return self._scan_bundle_exporter.serialize_scan_row(row)

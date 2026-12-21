@@ -32,7 +32,6 @@ import MarketScanPage from './pages/MarketScanPage';
 import {
   loadBreadthPage,
   loadChatbotPage,
-  loadEarningsCalendarPage,
   loadGroupRankingsPage,
   loadOperationsPage,
   loadOptionsPage,
@@ -54,7 +53,6 @@ const StockDetails = lazy(loadStockDetails);
 const BreadthPage = lazy(loadBreadthPage);
 const GroupRankingsPage = lazy(loadGroupRankingsPage);
 const ValidationPage = lazy(loadValidationPage);
-const EarningsCalendarPage = lazy(loadEarningsCalendarPage);
 const ThemesPage = lazy(loadThemesPage);
 const EconomicThemeDetailPage = lazy(() => import('./features/themes/pages/EconomicThemeDetailPage'));
 const ChatbotPage = lazy(loadChatbotPage);
@@ -240,7 +238,6 @@ function AppShell() {
               <Route path="/breadth" element={<BreadthPage />} />
               <Route path="/groups" element={<GroupRankingsPage />} />
               <Route path="/validation" element={<ValidationPage />} />
-              <Route path="/calendar" element={<EarningsCalendarPage />} />
               {features.themes && <Route path="/themes" element={<ThemesPage />} />}
               {features.themes && <Route path="/themes/:themeId" element={<EconomicThemeDetailPage />} />}
               {features.chatbot && <Route path="/chatbot" element={<ChatbotPage />} />}

@@ -3,21 +3,21 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { renderWithProviders } from '../test/renderWithProviders';
-import EarningsCalendarPage from './EarningsCalendarPage';
+import { renderWithProviders } from '../../test/renderWithProviders';
+import EarningsCalendarTab from './EarningsCalendarTab';
 
 const getWeeklyEarningsCalendar = vi.fn();
 const getWatchlists = vi.fn();
 
-vi.mock('../api/earningsCalendar', () => ({
+vi.mock('../../api/earningsCalendar', () => ({
   getWeeklyEarningsCalendar: (...args) => getWeeklyEarningsCalendar(...args),
 }));
 
-vi.mock('../api/userWatchlists', () => ({
+vi.mock('../../api/userWatchlists', () => ({
   getWatchlists: (...args) => getWatchlists(...args),
 }));
 
-vi.mock('../contexts/MarketContext', () => ({
+vi.mock('../../contexts/MarketContext', () => ({
   useMarket: () => ({ selectedMarket: 'US' }),
 }));
 
@@ -57,11 +57,11 @@ const lastParams = () => getWeeklyEarningsCalendar.mock.calls.at(-1)[0];
 
 const renderPage = () => renderWithProviders(
   <MemoryRouter>
-    <EarningsCalendarPage />
+    <EarningsCalendarTab />
   </MemoryRouter>,
 );
 
-describe('EarningsCalendarPage', () => {
+describe('EarningsCalendarTab', () => {
   beforeEach(() => {
     // Fake only Date so "this week" is fixed while the search debounce runs on real timers.
     vi.useFakeTimers({ toFake: ['Date'] });
