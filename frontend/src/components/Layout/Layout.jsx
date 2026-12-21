@@ -23,6 +23,7 @@ import {
 import { matchPath, useLocation, useNavigate } from 'react-router-dom';
 import CandlestickChartIcon from '@mui/icons-material/CandlestickChart';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
+import CalendarMonthIcon from '@mui/icons-material/CalendarMonth';
 import CheckIcon from '@mui/icons-material/Check';
 import HistoryIcon from '@mui/icons-material/History';
 import LogoutIcon from '@mui/icons-material/Logout';
@@ -276,6 +277,7 @@ function Layout({ children }) {
   const navItems = [
     ...CORE_NAV_ITEMS,
     { path: '/validation', label: 'Backtest', icon: <HistoryIcon /> },
+    { path: '/calendar', label: 'Calendar', icon: <CalendarMonthIcon /> },
     ...(optionsAvailable ? [{ path: '/options', label: 'Options', matchPrefix: true, icon: <CandlestickChartIcon /> }] : []),
     ...(features.themes ? [{ path: '/themes', label: 'Themes', icon: <AutoAwesomeIcon /> }] : []),
     ...(features.chatbot ? [{ path: '/chatbot', label: 'Assistant', icon: <SmartToyIcon /> }] : []),
