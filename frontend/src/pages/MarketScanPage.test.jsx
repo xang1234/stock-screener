@@ -39,6 +39,10 @@ vi.mock('../components/MarketScan/WatchlistsTab', () => ({
   default: () => <div>watchlists-tab</div>,
 }));
 
+vi.mock('../components/MarketScan/EarningsCalendarTab', () => ({
+  default: () => <div>earnings-calendar-tab</div>,
+}));
+
 vi.mock('../components/MarketScan/StockbeeMmTab', () => ({
   default: () => <div>stockbee-tab</div>,
 }));
@@ -70,7 +74,7 @@ describe('MarketScanPage capability gating', () => {
     );
 
     expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
-      'Daily Snapshot', 'Key Markets', 'COT Positioning', 'Themes', 'Watchlists', 'Stockbee MM',
+      'Daily Snapshot', 'Key Markets', 'COT Positioning', 'Themes', 'Watchlists', 'Earnings', 'Stockbee MM',
     ]);
     expect(cotRenderSpy).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('tab', { name: 'COT Positioning' }));
@@ -121,5 +125,17 @@ describe('MarketScanPage capability gating', () => {
 
     expect(await screen.findByText('key-markets')).toBeInTheDocument();
     expect(keyMarketsRenderSpy).toHaveBeenCalled();
+  });
+
+  it('opens the earnings calendar as a Daily sub-tab', async () => {
+    render(
+      <ThemeProvider theme={createTheme()}>
+        <MarketScanPage />
+      </ThemeProvider>
+    );
+
+    expect(screen.queryByText('earnings-calendar-tab')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Earnings' }));
+    expect(await screen.findByText('earnings-calendar-tab')).toBeInTheDocument();
   });
 });
