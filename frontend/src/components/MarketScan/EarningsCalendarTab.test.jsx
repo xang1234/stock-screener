@@ -53,6 +53,14 @@ const calendar = (entriesByDay = {}) => {
   };
 };
 
+const reportingWeek = () => calendar({
+  TUE: [
+    entry('AAPL', { eps_next_q: 2.1, last_surprise_pct: 4.25, watchlist_names: ['Leaders'] }),
+    entry('MSFT', { market_cap_usd: 2_000_000_000_000, last_surprise_pct: -3 }),
+  ],
+  THU: [entry('NVDA')],
+});
+
 const lastParams = () => getWeeklyEarningsCalendar.mock.calls.at(-1)[0];
 
 const renderPage = () => renderWithProviders(
@@ -72,13 +80,7 @@ describe('EarningsCalendarTab', () => {
       watchlists: [{ id: 1, name: 'Leaders' }, { id: 2, name: 'Earnings Watch' }],
       total: 2,
     });
-    getWeeklyEarningsCalendar.mockResolvedValue(calendar({
-      TUE: [
-        entry('AAPL', { eps_next_q: 2.1, last_surprise_pct: 4.25, watchlist_names: ['Leaders'] }),
-        entry('MSFT', { market_cap_usd: 2_000_000_000_000, last_surprise_pct: -3 }),
-      ],
-      THU: [entry('NVDA')],
-    }));
+    getWeeklyEarningsCalendar.mockResolvedValue(reportingWeek());
   });
 
   afterEach(() => {
@@ -110,7 +112,7 @@ describe('EarningsCalendarTab', () => {
     expect(screen.queryByTestId('market-badge-US')).not.toBeInTheDocument();
   });
 
-  it('moves between weeks', async () => {
+  it('moves forward through weeks and back to this week, never into past weeks', async () => {
     // Echo the requested anchor as the week so the label shows which week loaded.
     getWeeklyEarningsCalendar.mockImplementation(async ({ week_start: weekStart }) => ({
       ...calendar(),
@@ -120,18 +122,21 @@ describe('EarningsCalendarTab', () => {
     const user = userEvent.setup();
     renderPage();
     const label = () => screen.getByTestId('earnings-week-label');
+    const button = (name) => screen.getByRole('button', { name });
     await waitFor(() => expect(label()).toHaveTextContent('Dec 23 – Dec 23, 2026'));
-    expect(screen.getByRole('button', { name: 'This Week' })).toBeDisabled();
+    expect(button('This Week')).toBeDisabled();
+    expect(button('Previous Week')).toBeDisabled();
 
-    await user.click(screen.getByRole('button', { name: 'Next Week' }));
+    await user.click(button('Next Week'));
+    await user.click(button('Next Week'));
+    await waitFor(() => expect(label()).toHaveTextContent('Jan 6 – Jan 6, 2027'));
+
+    await user.click(button('Previous Week'));
     await waitFor(() => expect(label()).toHaveTextContent('Dec 30 – Dec 30, 2026'));
 
-    await user.click(screen.getByRole('button', { name: 'Previous Week' }));
-    await user.click(screen.getByRole('button', { name: 'Previous Week' }));
-    await waitFor(() => expect(label()).toHaveTextContent('Dec 16 – Dec 16, 2026'));
-
-    await user.click(screen.getByRole('button', { name: 'This Week' }));
+    await user.click(button('This Week'));
     await waitFor(() => expect(label()).toHaveTextContent('Dec 23 – Dec 23, 2026'));
+    expect(button('Previous Week')).toBeDisabled();
   });
 
   it('filters by watchlist scope', async () => {
@@ -160,7 +165,13 @@ describe('EarningsCalendarTab', () => {
     expect(getWeeklyEarningsCalendar.mock.calls.some(([params]) => params.search === 'a')).toBe(false);
   });
 
-  it('switches to all markets and shows market badges', async () => {
+  it('switches to all markets and badges rows only once that week loads', async () => {
+    let resolveAll;
+    getWeeklyEarningsCalendar.mockImplementation((params) => (
+      params.market === 'ALL'
+        ? new Promise((resolve) => { resolveAll = () => resolve({ ...reportingWeek(), market: null }); })
+        : Promise.resolve(reportingWeek())
+    ));
     const user = userEvent.setup();
     renderPage();
     await screen.findByTestId('earnings-week-label');
@@ -168,7 +179,14 @@ describe('EarningsCalendarTab', () => {
     await user.click(within(screen.getByRole('group', { name: 'Market' })).getByRole('button', { name: 'All markets' }));
 
     await waitFor(() => expect(lastParams()).toMatchObject({ market: 'ALL' }));
+    // The US week stays on screen, dimmed and unbadged, while all markets load.
+    const grid = () => screen.getByTestId('earnings-day-TUE').closest('[aria-busy]');
+    expect(grid()).toHaveAttribute('aria-busy', 'true');
+    expect(screen.queryByTestId('market-badge-US')).not.toBeInTheDocument();
+
+    resolveAll();
     expect(await screen.findAllByTestId('market-badge-US')).toHaveLength(3);
+    expect(grid()).toHaveAttribute('aria-busy', 'false');
   });
 
   it('shows an empty-week state', async () => {

@@ -264,6 +264,30 @@ describe('StaticHomePage', () => {
     expect(screen.queryByText('Scan rankings unavailable')).not.toBeInTheDocument();
   });
 
+  it('renders the baked earnings calendar and opens its charts in the static viewer', async () => {
+    const dates = ['2026-04-27', '2026-04-28', '2026-04-29', '2026-04-30', '2026-05-01'];
+    const days = ['MON', 'TUE', 'WED', 'THU', 'FRI'].map((weekday, i) => ({
+      date: dates[i],
+      weekday,
+      count: weekday === 'TUE' ? 1 : 0,
+      entries: weekday === 'TUE'
+        ? [{ symbol: 'LOW', name: "Lowe's", market: 'US', earnings_date: '2026-04-28', currency: 'USD' }]
+        : [],
+    }));
+    homePayload.earnings_calendar = {
+      weeks: [{ week_start: '2026-04-27', week_end: '2026-05-01', total: 1, truncated: false, days }],
+    };
+    const user = userEvent.setup();
+
+    renderWithProviders(<StaticHomePage />);
+
+    const section = await screen.findByTestId('static-earnings-calendar-section');
+    await user.click(within(section).getByRole('button', { name: 'LOW' }));
+    await waitFor(() => {
+      expect(modalSpy.mock.calls.at(-1)?.[0]).toMatchObject({ open: true, initialSymbol: 'LOW' });
+    });
+  });
+
   it('keeps the snapshot when the scan manifest fails to load', async () => {
     const defaultImpl = fetchStaticJson.getMockImplementation();
     fetchStaticJson.mockImplementation((path, ...rest) => (

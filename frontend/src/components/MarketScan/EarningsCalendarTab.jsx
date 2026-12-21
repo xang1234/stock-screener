@@ -65,7 +65,7 @@ function EarningsCalendarTab() {
     ...scopeParams(scope),
     ...(search ? { search } : {}),
   };
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading, isPlaceholderData, error } = useQuery({
     queryKey: ['earningsCalendar', params],
     queryFn: () => getWeeklyEarningsCalendar(params),
     staleTime: 5 * 60_000,
@@ -79,7 +79,10 @@ function EarningsCalendarTab() {
           <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5} alignItems={{ md: 'center' }}>
             <Typography variant="h5" sx={{ fontWeight: 700 }}>Earnings Calendar</Typography>
             <ButtonGroup size="small" variant="outlined">
-              <Button onClick={() => setWeekOffset((w) => w - 1)}>Previous Week</Button>
+              {/* Past weeks are incomplete: reported dates drop out of next_earnings_date. */}
+              <Button onClick={() => setWeekOffset((w) => w - 1)} disabled={weekOffset <= 0}>
+                Previous Week
+              </Button>
               <Button onClick={() => setWeekOffset(0)} disabled={weekOffset === 0}>This Week</Button>
               <Button onClick={() => setWeekOffset((w) => w + 1)}>Next Week</Button>
             </ButtonGroup>
@@ -139,7 +142,9 @@ function EarningsCalendarTab() {
       )}
 
       {data && data.total > 0 && (
-        <EarningsCalendarGrid days={data.days} showMarket={allMarkets} today={toIsoDate(new Date())} />
+        <Box sx={{ opacity: isPlaceholderData ? 0.55 : 1, transition: 'opacity 120ms' }} aria-busy={isPlaceholderData}>
+          <EarningsCalendarGrid days={data.days} showMarket={data.market == null} today={toIsoDate(new Date())} />
+        </Box>
       )}
 
       <Typography variant="caption" color="text.secondary">

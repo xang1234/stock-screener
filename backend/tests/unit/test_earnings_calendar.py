@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 import httpx
 import pytest
@@ -16,6 +16,7 @@ from app.models.stock_universe import StockUniverse
 from app.models.user_watchlist import UserWatchlist, WatchlistItem
 from app.services import server_auth
 from app.services.earnings_calendar_service import (
+    build_public_weekly_calendars,
     get_weekly_earnings_calendar,
     resolve_workweek,
 )
@@ -29,20 +30,23 @@ TABLES = [
 MONDAY = date(2026, 12, 21)
 
 
-@pytest.fixture
-def session():
+def _open_session(tables):
     engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-    Base.metadata.create_all(engine, tables=TABLES)
-    db = sessionmaker(bind=engine)()
+    Base.metadata.create_all(engine, tables=tables)
+    return sessionmaker(bind=engine)()
+
+
+@pytest.fixture
+def session():
+    db = _open_session(TABLES)
     try:
         yield db
     finally:
         db.close()
-        Base.metadata.drop_all(engine, tables=list(reversed(TABLES)))
 
 
 def _stock(
@@ -58,6 +62,7 @@ def _stock(
     recent_earnings=None,
     currency="USD",
     universe_cap=None,
+    observed=None,
 ):
     db.add(
         StockUniverse(
@@ -77,6 +82,7 @@ def _stock(
             market_cap_usd=cap_usd,
             recent_earnings=recent_earnings,
             eps_next_q=1.25,
+            event_calendar_as_of_date=observed or date.today(),
         )
     )
 
@@ -195,18 +201,18 @@ def test_search_matches_symbol_or_name_literally(session):
     assert get_weekly_earnings_calendar(session, week_start=MONDAY, search="   ").total == 3
 
 
-def test_min_market_cap_falls_back_to_local_cap_only_for_usd_listings(session):
-    _stock(session, "USD_BIG", MONDAY, cap_usd=2_000_000_000)
-    _stock(session, "LOCAL_BIG", MONDAY, cap=3_000_000_000)
-    # 3B yen is about $20M, so a JPY cap must never stand in for a USD one.
-    _stock(session, "7203.T", MONDAY, market="JP", currency="JPY", cap=3_000_000_000)
-    _stock(session, "TINY", MONDAY, cap_usd=10_000_000)
-    _stock(session, "UNKNOWN", MONDAY)
+def test_skips_observations_older_than_the_event_calendar_window(session):
+    reference = date(2026, 12, 23)
+    _stock(session, "FRESH", MONDAY, observed=reference - timedelta(days=14))
+    _stock(session, "STALE", MONDAY, observed=reference - timedelta(days=15))
+    _stock(session, "NEVER", MONDAY)
+    session.flush()
+    session.query(StockFundamental).filter_by(symbol="NEVER").update({"event_calendar_as_of_date": None})
     session.commit()
 
-    response = get_weekly_earnings_calendar(session, week_start=MONDAY, min_market_cap_usd=1_000_000_000)
+    response = get_weekly_earnings_calendar(session, week_start=MONDAY, reference_date=reference)
 
-    assert _symbols(response, "MON") == ["USD_BIG", "LOCAL_BIG"]
+    assert _symbols(response, "MON") == ["FRESH"]
 
 
 def test_limit_per_day_caps_entries_but_counts_everything(session):
@@ -304,3 +310,35 @@ async def test_weekly_endpoint_returns_calendar(api_session, client):
 async def test_weekly_endpoint_rejects_out_of_range_limit(api_session, client):
     response = await client.get("/api/v1/earnings-calendar/weekly", params={"limit_per_day": 0})
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("as_of", "first_monday"),
+    [
+        (date(2026, 12, 17), date(2026, 12, 14)),  # Thursday keeps its own week
+        (date(2026, 12, 18), date(2026, 12, 21)),  # Friday rolls to the coming week
+    ],
+)
+def test_public_calendars_cover_the_coming_two_workweeks_without_watchlists(as_of, first_monday):
+    # No watchlist tables exist: the public build must never query them.
+    db = _open_session([StockUniverse.__table__, StockFundamental.__table__])
+    try:
+        _stock(db, "THIS", first_monday + timedelta(days=1), observed=as_of)
+        _stock(db, "NEXT", first_monday + timedelta(days=8), observed=as_of)
+        db.commit()
+
+        calendars = build_public_weekly_calendars(db, market="US", as_of_date=as_of)
+    finally:
+        db.close()
+
+    weeks = calendars["weeks"]
+    assert [w["week_start"] for w in weeks] == [
+        first_monday.isoformat(),
+        (first_monday + timedelta(days=7)).isoformat(),
+    ]
+    assert [e["symbol"] for w in weeks for d in w["days"] for e in d["entries"]] == ["THIS", "NEXT"]
+    assert "watchlist_ids" not in weeks[0]["days"][1]["entries"][0]
+
+
+def test_public_calendars_are_omitted_when_both_weeks_are_empty(session):
+    assert build_public_weekly_calendars(session, market="US", as_of_date=MONDAY) is None

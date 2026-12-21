@@ -36,6 +36,7 @@ const StaticEarningsCalendarSection = ({ earningsCalendar, chartEnabledSymbols, 
   const needle = search.trim().toLowerCase();
   const days = useMemo(() => (week ? filterDays(week.days, needle) : []), [week, needle]);
   const total = needle ? days.reduce((sum, day) => sum + day.count, 0) : week?.total ?? 0;
+  const searchIsPartial = Boolean(needle) && week?.days.some((day) => day.count > day.entries.length);
   const chartSymbols = useMemo(
     () => days.flatMap((day) => day.entries.map((entry) => entry.symbol))
       .filter((symbol) => chartEnabledSymbols.has(symbol)),
@@ -98,6 +99,7 @@ const StaticEarningsCalendarSection = ({ earningsCalendar, chartEnabledSymbols, 
         <EarningsCalendarGrid days={days} today={toIsoDate(new Date())} renderSymbol={renderSymbol} />
       )}
       <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 1 }}>
+        {searchIsPartial && 'Search covers the exported top reporters per day. '}
         Expected report dates from Yahoo Finance may shift — confirm with company IR.
       </Typography>
     </Paper>

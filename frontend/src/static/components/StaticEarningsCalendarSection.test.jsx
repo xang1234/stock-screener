@@ -85,6 +85,12 @@ describe('StaticEarningsCalendarSection', () => {
     expect(screen.getByText('1 companies')).toBeInTheDocument();
     expect(within(screen.getByTestId('earnings-day-TUE')).getByLabelText('1 reporting')).toBeInTheDocument();
     expect(screen.queryByText('+3 more')).not.toBeInTheDocument();
+    // Tuesday exported 2 of 5 reporters, so the search cannot see the other 3.
+    expect(screen.getByText(/Search covers the exported top reporters per day/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Next Week' }));
+    expect(screen.queryByText(/Search covers the exported/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'This Week' }));
 
     await user.clear(screen.getByLabelText('Search ticker or name'));
     await user.type(screen.getByLabelText('Search ticker or name'), 'zzz');

@@ -1,7 +1,8 @@
 """Weekly earnings calendar read from the persisted fundamentals snapshot.
 
-Reads only ``stock_fundamentals.next_earnings_date``; it never calls a
-provider, so it behaves the same during and after a trading session.
+Reads only ``stock_fundamentals.next_earnings_date`` observed within
+``EVENT_CALENDAR_MAX_AGE_DAYS``; it never calls a provider, so it behaves
+the same during and after a trading session.
 """
 
 from __future__ import annotations
@@ -9,8 +10,9 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from datetime import date, timedelta
+from typing import Any
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..infra.query.like_pattern import escape_like
@@ -22,6 +24,7 @@ from ..schemas.earnings_calendar import (
     EarningsCalendarEntry,
     EarningsCalendarResponse,
 )
+from .yahoo_earnings_calendar import EVENT_CALENDAR_MAX_AGE_DAYS
 
 WEEKDAYS = ("MON", "TUE", "WED", "THU", "FRI")
 
@@ -68,11 +71,12 @@ def get_weekly_earnings_calendar(
     watchlist_id: int | None = None,
     watchlists_only: bool = False,
     search: str | None = None,
-    min_market_cap_usd: int | None = None,
     limit_per_day: int = 50,
     reference_date: date | None = None,
+    include_watchlists: bool = True,
 ) -> EarningsCalendarResponse:
     monday, friday = resolve_workweek(week_start, reference_date)
+    oldest_observation = (reference_date or date.today()) - timedelta(days=EVENT_CALENDAR_MAX_AGE_DAYS)
     market_code = (market or "").strip().upper() or None
     if market_code == "ALL":
         market_code = None
@@ -102,6 +106,9 @@ def get_weekly_earnings_calendar(
         .where(
             StockUniverse.active_filter(),
             StockFundamental.next_earnings_date.between(monday, friday),
+            # An old observation may describe a date the company has since moved.
+            StockFundamental.event_calendar_as_of_date.isnot(None),
+            StockFundamental.event_calendar_as_of_date >= oldest_observation,
         )
     )
     if market_code:
@@ -123,13 +130,6 @@ def get_weekly_earnings_calendar(
                 func.lower(func.coalesce(StockUniverse.name, "")).like(pattern, escape="\\"),
             )
         )
-    if min_market_cap_usd is not None:
-        # A local cap stands in only when it is already in dollars.
-        usd_cap = func.coalesce(
-            StockFundamental.market_cap_usd,
-            case((StockUniverse.currency == "USD", StockFundamental.market_cap)),
-        )
-        query = query.where(usd_cap >= min_market_cap_usd)
 
     # ponytail: sorts and groups the whole week in Python; one week of
     # reporters across all markets is a few thousand rows at most.
@@ -172,7 +172,7 @@ def get_weekly_earnings_calendar(
         )
 
     shown = {entry.symbol: entry for day in days for entry in day.entries}
-    if shown:
+    if shown and include_watchlists:
         memberships = db.execute(
             select(WatchlistItem.symbol, UserWatchlist.id, UserWatchlist.name)
             .join(UserWatchlist, UserWatchlist.id == WatchlistItem.watchlist_id)
@@ -193,3 +193,54 @@ def get_weekly_earnings_calendar(
         truncated=truncated,
         days=days,
     )
+
+
+# The public static site gets no watchlists, sectors or growth figures.
+_PUBLIC_ENTRY_FIELDS = {
+    "symbol",
+    "name",
+    "market",
+    "earnings_date",
+    "market_cap",
+    "market_cap_usd",
+    "currency",
+    "eps_next_q",
+    "last_surprise_pct",
+}
+_PUBLIC_WEEK_FIELDS = {
+    "week_start": True,
+    "week_end": True,
+    "total": True,
+    "truncated": True,
+    "days": {
+        "__all__": {
+            "date": True,
+            "weekday": True,
+            "count": True,
+            "entries": {"__all__": _PUBLIC_ENTRY_FIELDS},
+        }
+    },
+}
+
+
+def build_public_weekly_calendars(
+    db: Session, *, market: str, as_of_date: date, limit_per_day: int = 20
+) -> dict[str, Any] | None:
+    """The coming and following workweek of reporters, or None when both are empty."""
+    # A Friday build is read over the weekend, so it starts from next Monday.
+    anchor = as_of_date + timedelta(days=1)
+    weeks = []
+    for _ in range(2):
+        week = get_weekly_earnings_calendar(
+            db,
+            market=market,
+            week_start=anchor,
+            limit_per_day=limit_per_day,
+            reference_date=as_of_date,
+            include_watchlists=False,
+        )
+        weeks.append(week.model_dump(mode="json", include=_PUBLIC_WEEK_FIELDS))
+        anchor = week.week_start + timedelta(days=7)
+    if not any(week["total"] for week in weeks):
+        return None
+    return {"weeks": weeks}

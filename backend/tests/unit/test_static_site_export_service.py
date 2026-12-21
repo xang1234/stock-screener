@@ -1458,7 +1458,13 @@ def test_home_payload_bakes_two_public_earnings_weeks(service_and_session_factor
     with session_factory() as db:
         for symbol, market, earnings in reporters:
             db.add(StockUniverse(symbol=symbol, name=f"{symbol} Inc", market=market, is_active=True))
-            db.add(StockFundamental(symbol=symbol, next_earnings_date=earnings))
+            db.add(
+                StockFundamental(
+                    symbol=symbol,
+                    next_earnings_date=earnings,
+                    event_calendar_as_of_date=date(2026, 12, 21),
+                )
+            )
         db.add(UserWatchlist(id=7, name="Private Owner List", position=0))
         db.add(WatchlistItem(watchlist_id=7, symbol="AAPL"))
         db.commit()

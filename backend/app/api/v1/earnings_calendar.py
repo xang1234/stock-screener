@@ -21,7 +21,6 @@ def weekly_earnings_calendar(
     watchlist_id: int | None = Query(None),
     watchlists_only: bool = Query(False),
     search: str | None = Query(None, max_length=100),
-    min_market_cap_usd: int | None = Query(None, ge=0),
     limit_per_day: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_db),
 ) -> EarningsCalendarResponse:
@@ -32,6 +31,5 @@ def weekly_earnings_calendar(
         watchlist_id=watchlist_id,
         watchlists_only=watchlists_only,
         search=search,
-        min_market_cap_usd=min_market_cap_usd,
         limit_per_day=limit_per_day,
     )
