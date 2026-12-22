@@ -71,8 +71,13 @@ export default function ShortInterestAccordion({ symbol }) {
     staleTime: 5 * 60_000,
   });
   const refresh = useMutation({
-    mutationFn: () => refreshStockShortInterest(symbol),
-    onSuccess: (fresh) => queryClient.setQueryData(queryKey, fresh),
+    mutationFn: (targetSymbol) => refreshStockShortInterest(targetSymbol),
+    onMutate: async (targetSymbol) => {
+      await queryClient.cancelQueries({ queryKey: ['stockShortInterest', targetSymbol] });
+    },
+    onSuccess: (fresh, targetSymbol) => {
+      queryClient.setQueryData(['stockShortInterest', targetSymbol], fresh);
+    },
   });
 
   const configured = Boolean(data?.finra_configured);
@@ -111,7 +116,7 @@ export default function ShortInterestAccordion({ symbol }) {
                     size="small"
                     startIcon={refresh.isPending ? <CircularProgress size={14} /> : <RefreshIcon />}
                     disabled={!configured || refresh.isPending}
-                    onClick={() => refresh.mutate()}
+                    onClick={() => refresh.mutate(symbol)}
                   >
                     Refresh
                   </Button>
