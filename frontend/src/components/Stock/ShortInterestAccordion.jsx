@@ -54,13 +54,6 @@ export default function ShortInterestAccordion({ symbol }) {
   const { palette } = useTheme();
   const queryClient = useQueryClient();
   const queryKey = ['stockShortInterest', symbol];
-  // Lazy: short interest loads only once the section is opened.
-  const { data, isLoading, error } = useQuery({
-    queryKey,
-    queryFn: () => getStockShortInterest(symbol),
-    enabled: expanded && Boolean(symbol),
-    staleTime: 5 * 60_000,
-  });
   const refresh = useMutation({
     mutationFn: (targetSymbol) => refreshStockShortInterest(targetSymbol),
     onMutate: async (targetSymbol) => {
@@ -69,6 +62,15 @@ export default function ShortInterestAccordion({ symbol }) {
     onSuccess: (fresh, targetSymbol) => {
       queryClient.setQueryData(['stockShortInterest', targetSymbol], fresh);
     },
+  });
+  const isRefreshingCurrent = refresh.isPending && refresh.variables === symbol;
+  const refreshError = refresh.variables === symbol ? refresh.error : null;
+  // Lazy: short interest loads only once the section is opened.
+  const { data, isLoading, error } = useQuery({
+    queryKey,
+    queryFn: () => getStockShortInterest(symbol),
+    enabled: expanded && Boolean(symbol) && !isRefreshingCurrent,
+    staleTime: 5 * 60_000,
   });
 
   const configured = Boolean(data?.finra_configured);
@@ -105,8 +107,8 @@ export default function ShortInterestAccordion({ symbol }) {
                 <span>
                   <Button
                     size="small"
-                    startIcon={refresh.isPending ? <CircularProgress size={14} /> : <RefreshIcon />}
-                    disabled={!configured || refresh.isPending}
+                    startIcon={isRefreshingCurrent ? <CircularProgress size={14} /> : <RefreshIcon />}
+                    disabled={!configured || isRefreshingCurrent}
                     onClick={() => refresh.mutate(symbol)}
                   >
                     Refresh
@@ -115,7 +117,7 @@ export default function ShortInterestAccordion({ symbol }) {
               </Tooltip>
             </Box>
 
-            {refresh.error && <Alert severity="error">Refresh failed: {errorDetail(refresh.error)}</Alert>}
+            {refreshError && <Alert severity="error">Refresh failed: {errorDetail(refreshError)}</Alert>}
 
             {summary.source === 'none' ? (
               <Typography variant="body2" color="text.secondary">
