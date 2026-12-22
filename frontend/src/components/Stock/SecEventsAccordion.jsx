@@ -78,13 +78,6 @@ export default function SecEventsAccordion({ symbol }) {
   const [expanded, setExpanded] = useState(false);
   const queryClient = useQueryClient();
   const queryKey = ['stockSecEvents', symbol];
-  // Lazy: SEC events load only once the section is opened, keeping the page's first load fast.
-  const { data, isLoading, error } = useQuery({
-    queryKey,
-    queryFn: () => getStockSecEvents(symbol),
-    enabled: expanded && Boolean(symbol),
-    staleTime: 5 * 60_000,
-  });
   const refresh = useMutation({
     mutationFn: (targetSymbol) => refreshStockSecEvents(targetSymbol),
     onMutate: async (targetSymbol) => {
@@ -93,6 +86,15 @@ export default function SecEventsAccordion({ symbol }) {
     onSuccess: (fresh, targetSymbol) => {
       queryClient.setQueryData(['stockSecEvents', targetSymbol], fresh);
     },
+  });
+  const isRefreshingCurrent = refresh.isPending && refresh.variables === symbol;
+  const refreshError = refresh.variables === symbol ? refresh.error : null;
+  // Lazy: SEC events load only once the section is opened, keeping the page's first load fast.
+  const { data, isLoading, error } = useQuery({
+    queryKey,
+    queryFn: () => getStockSecEvents(symbol),
+    enabled: expanded && Boolean(symbol) && !isRefreshingCurrent,
+    staleTime: 5 * 60_000,
   });
 
   const configured = Boolean(data?.configured);
@@ -125,8 +127,8 @@ export default function SecEventsAccordion({ symbol }) {
                 <span>
                   <Button
                     size="small"
-                    startIcon={refresh.isPending ? <CircularProgress size={14} /> : <RefreshIcon />}
-                    disabled={!configured || refresh.isPending}
+                    startIcon={isRefreshingCurrent ? <CircularProgress size={14} /> : <RefreshIcon />}
+                    disabled={!configured || isRefreshingCurrent}
                     onClick={() => refresh.mutate(symbol)}
                   >
                     Refresh
@@ -135,8 +137,8 @@ export default function SecEventsAccordion({ symbol }) {
               </Tooltip>
             </Box>
 
-            {refresh.error && (
-              <Alert severity="error">Refresh failed: {errorDetail(refresh.error)}</Alert>
+            {refreshError && (
+              <Alert severity="error">Refresh failed: {errorDetail(refreshError)}</Alert>
             )}
 
             {events.length ? (
