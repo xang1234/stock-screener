@@ -15,6 +15,7 @@ import time
 
 from celery.exceptions import Reject, Retry, SoftTimeLimitExceeded
 from redis.exceptions import RedisError
+from sqlalchemy.exc import SQLAlchemyError
 
 from ..celery_app import celery_app
 from ..database import SessionLocal
@@ -543,6 +544,7 @@ def refresh_all_fundamentals(
                     symbol,
                     force_refresh=True,
                     market=stock.market,
+                    raise_on_error=True,
                 )
 
                 if fundamental_data:
@@ -569,8 +571,15 @@ def refresh_all_fundamentals(
 
             except SoftTimeLimitExceeded:
                 raise
-            except Exception as e:
+            except SQLAlchemyError as e:
                 raise_if_transient_database_error(e)
+                stats['failed'] += 1
+                stats['failed_symbols'].append(symbol)
+                # Not a validation failure: the India universe gate drops symbols
+                # on those, and the error text quotes the row, so classify_error
+                # can read it as a delisted ticker.
+                logger.error(f"✗ Database error updating {symbol}: {e}")
+            except Exception as e:
                 stats['failed'] += 1
                 stats['failed_symbols'].append(symbol)
                 logger.error(f"✗ Error updating {symbol}: {e}")

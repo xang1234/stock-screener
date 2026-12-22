@@ -1445,12 +1445,12 @@ class ProviderSnapshotService:
                     merged_payload.get("description_finviz")
                     or merged_payload.get("description_yfinance")
                 )
-                self.fundamentals_cache.store(
+                if self.fundamentals_cache.store(
                     row.symbol,
                     merged_payload,
                     data_source="snapshot",
-                )
-                hydrated += 1
+                ):
+                    hydrated += 1
 
             if progress_callback is not None:
                 processed_symbols = chunk_start + len(chunk_rows)

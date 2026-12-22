@@ -26,6 +26,7 @@ from .growth_cadence_service import compute_cadence_aware_growth
 from .percentage_units import (
     as_percentage_points,
     fraction_to_percentage_points,
+    margin_to_percentage_points,
     percentage_to_ratio,
 )
 from .yahoo_earnings_calendar import (
@@ -364,9 +365,9 @@ class BulkDataFetcher:
             'forward_eps': info.get('forwardEps'),
             'roe': fraction_to_percentage_points(info.get('returnOnEquity')),
             'roa': fraction_to_percentage_points(info.get('returnOnAssets')),
-            'profit_margin': fraction_to_percentage_points(info.get('profitMargins')),
-            'operating_margin': fraction_to_percentage_points(info.get('operatingMargins')),
-            'gross_margin': fraction_to_percentage_points(info.get('grossMargins')),
+            'profit_margin': margin_to_percentage_points(info.get('profitMargins')),
+            'operating_margin': margin_to_percentage_points(info.get('operatingMargins')),
+            'gross_margin': margin_to_percentage_points(info.get('grossMargins')),
 
             # Growth metrics (as percentages)
             'revenue_growth': fraction_to_percentage_points(info.get('revenueGrowth')),
