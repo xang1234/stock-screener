@@ -20,6 +20,7 @@ import StockMetricsSidebar from '../components/Scan/StockMetricsSidebar';
 import { getGroupRankColor, onPalette } from '../utils/colorUtils';
 import { useChartNavigation } from '../hooks/useChartNavigation';
 import { isCurrentChartIndex, staticChartPayloadQuery } from './chartClient';
+import StaticFilingsSection from './components/StaticFilingsSection';
 import { useStaticGeneration } from './dataClient';
 
 function StaticChartViewerModal({
@@ -335,7 +336,12 @@ function StaticChartViewerModal({
               fundamentals={fundamentals}
               width={{ xs: '100%', md: 450 }}
               height={{ xs: 'auto', md: '100%' }}
-            />
+            >
+              <StaticFilingsSection
+                secEvents={chartPayload?.sec_events}
+                shortInterest={chartPayload?.short_interest}
+              />
+            </StockMetricsSidebar>
 
             <Box sx={{ flex: { xs: 'none', md: 1 }, overflow: 'hidden', bgcolor: 'background.paper' }}>
               {isError ? (

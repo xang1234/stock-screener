@@ -66,6 +66,7 @@ class StaticChartBundleExporter:
         path_prefix: Path | None = None,
         groups_payload: dict[str, Any] | None = None,
         preset_screens: list[dict[str, Any]] | None = None,
+        filings_context_by_symbol: dict[str, dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         normalized_prefix = Path() if path_prefix is None else Path(path_prefix)
         (output_dir / normalized_prefix / "charts").mkdir(parents=True, exist_ok=True)
@@ -114,6 +115,8 @@ class StaticChartBundleExporter:
                     "benchmark_symbol": benchmark_symbol,
                     "stock_data": stock_data,
                     "fundamentals": fundamentals_value,
+                    # "sec_events" / "short_interest" (see static_us_filings_context)
+                    **(filings_context_by_symbol or {}).get(symbol, {}),
                 },
             )
             entries.append(

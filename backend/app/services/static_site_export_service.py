@@ -91,6 +91,7 @@ from app.services.static_social_isolation import (
     assert_live_only_static_isolation,
     write_isolated_json,
 )
+from app.services.static_us_filings_context import build_public_stock_filings_context
 from app.services.ui_snapshot_service import UISnapshotService
 from app.wiring.bootstrap import (
     get_benchmark_cache,
@@ -478,6 +479,8 @@ class StaticSiteExportService:
             ),
         )
         chart_manifest = self._export_chart_bundle(
+            db=db,
+            market=market,
             output_dir=output_dir,
             generated_at=generated_at,
             run=latest_run,
@@ -659,7 +662,10 @@ class StaticSiteExportService:
             serialized_rows=serialized_rows,
         )
 
-    def _export_chart_bundle(self, **kwargs) -> dict[str, Any]:
+    def _export_chart_bundle(self, *, db=None, market=None, **kwargs) -> dict[str, Any]:
+        if db is not None and str(market).upper() == "US":
+            symbols = [row.get("symbol") for row in kwargs.get("serialized_rows") or ()]
+            kwargs["filings_context_by_symbol"] = build_public_stock_filings_context(db, symbols)
         return self._chart_exporter.export(**kwargs)
 
     def _build_breadth_payload(self, **kwargs) -> dict[str, Any]:
