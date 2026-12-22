@@ -20,12 +20,13 @@ from ...services.symbol_format import require_valid_symbol
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+DEFAULT_RESPONSE_LIMIT = 20
 
 
 @router.get("/{symbol}/sec-events", response_model=Sec8kEventsResponse)
 def get_sec_events(
     symbol: str = Depends(require_valid_symbol),
-    limit: int = Query(20, ge=1, le=100),
+    limit: int = Query(DEFAULT_RESPONSE_LIMIT, ge=1, le=100),
     include_boilerplate: bool = False,
     db: Session = Depends(get_db),
 ):
@@ -49,4 +50,4 @@ def refresh_sec_events(
     except SecUpstreamError as exc:
         logger.warning("SEC 8-K refresh failed for %s: %s", symbol, exc)
         raise HTTPException(status_code=502, detail="SEC EDGAR request failed; try again later.") from exc
-    return get_symbol_8k_events(db, symbol, limit=limit)
+    return get_symbol_8k_events(db, symbol, limit=DEFAULT_RESPONSE_LIMIT)
