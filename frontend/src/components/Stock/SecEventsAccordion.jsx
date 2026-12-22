@@ -86,8 +86,13 @@ export default function SecEventsAccordion({ symbol }) {
     staleTime: 5 * 60_000,
   });
   const refresh = useMutation({
-    mutationFn: () => refreshStockSecEvents(symbol),
-    onSuccess: (fresh) => queryClient.setQueryData(queryKey, fresh),
+    mutationFn: (targetSymbol) => refreshStockSecEvents(targetSymbol),
+    onMutate: async (targetSymbol) => {
+      await queryClient.cancelQueries({ queryKey: ['stockSecEvents', targetSymbol] });
+    },
+    onSuccess: (fresh, targetSymbol) => {
+      queryClient.setQueryData(['stockSecEvents', targetSymbol], fresh);
+    },
   });
 
   const configured = Boolean(data?.configured);
@@ -122,7 +127,7 @@ export default function SecEventsAccordion({ symbol }) {
                     size="small"
                     startIcon={refresh.isPending ? <CircularProgress size={14} /> : <RefreshIcon />}
                     disabled={!configured || refresh.isPending}
-                    onClick={() => refresh.mutate()}
+                    onClick={() => refresh.mutate(symbol)}
                   >
                     Refresh
                   </Button>
