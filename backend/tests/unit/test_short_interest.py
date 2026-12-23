@@ -11,6 +11,7 @@ import httpx
 import pytest
 import pytest_asyncio
 import sqlalchemy as sa
+import yaml
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
@@ -22,6 +23,7 @@ from app.database import get_db
 from app.main import app
 from app.models.short_interest import SecFtdHistory, ShortInterestHistory
 from app.models.stock import StockFundamental
+from app.models.stock_universe import StockUniverse
 from app.services import sec_8k_service, server_auth, short_interest_service
 from app.services.rate_limiter import RateLimitTimeoutError
 from app.services.sec_8k_service import SecUserAgentMissingError
@@ -141,7 +143,7 @@ def _isolated(monkeypatch):
 @pytest.fixture
 def db():
     engine = sa.create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    for model in (ShortInterestHistory, SecFtdHistory, StockFundamental):
+    for model in (ShortInterestHistory, SecFtdHistory, StockFundamental, StockUniverse):
         model.__table__.create(engine)
     session = sessionmaker(bind=engine)()
     yield session
@@ -234,6 +236,29 @@ def test_sync_is_idempotent_and_updates_revised_reports(db):
     assert all(row.symbol == "AAPL" and row.source == "finra" for row in rows.values())
 
 
+@pytest.mark.parametrize(
+    ("symbol", "queried"),
+    [("BRK-B", "BRKB"), ("brk.b", "BRKB"), ("AAPL", "AAPL"), ("T.TO", "T.TO")],  # TTO is another company
+)
+def test_fetch_queries_share_classes_by_their_finra_symbol(symbol, queried):
+    upstream = _Upstream()
+    with upstream.client() as client:
+        fetch_finra_short_interest(symbol, http_client=client)
+
+    [symbol_filter] = json.loads(upstream.requests[-1].read())["compareFilters"]
+    assert symbol_filter["fieldValue"] == queried
+
+
+def test_sync_stores_share_classes_under_the_app_symbol(db):
+    upstream = _Upstream()
+    upstream.finra_rows = [{**FINRA_ROWS[0], "symbolCode": "BRKB"}]
+    with upstream.client() as client:
+        assert sync_symbol_short_interest(db, "BRK-B", http_client=client) == 1
+
+    assert [row.symbol for row in db.query(ShortInterestHistory)] == ["BRK-B"]
+    assert get_symbol_short_interest(db, "BRK-B").summary.short_interest == 120_000_000
+
+
 # --- SEC fails-to-deliver -----------------------------------------------------
 
 
@@ -276,6 +301,61 @@ def test_ftd_sync_is_idempotent_and_sends_user_agent(db):
     }
     assert all(r.headers["User-Agent"] == "StockScreen test@example.com" for r in upstream.requests)
     assert str(upstream.requests[0].url).endswith("cnsfails202612a.zip")
+
+
+SHARE_CLASS_FTD_TEXT = "\n".join(
+    [
+        "20261201|084670702|BRKB|300|BERKSHIRE HATHAWAY CL B|500.00",
+        "20261201|115637209|BFB|40|BROWN FORMAN CL B|30.00",
+        "20261201|999999999|OTCXX|7|NOT IN THE UNIVERSE|1.00",
+    ]
+)
+
+
+def _list_us(db, *symbols, **values):
+    db.add_all(StockUniverse(symbol=symbol, market="US", **values) for symbol in symbols)
+    db.commit()
+
+
+@pytest.mark.parametrize(
+    ("symbols", "stored"),
+    [
+        ({"brk-b"}, {("BRK-B", 300)}),
+        (None, {("BRK-B", 300), ("BF-B", 40), ("OTCXX", 7)}),
+    ],
+)
+def test_ftd_sync_stores_share_classes_under_the_app_symbol(db, symbols, stored):
+    _list_us(db, "BRK-B", "BF-B")
+    upstream = _Upstream()
+    upstream.ftd_payload = _zip(SHARE_CLASS_FTD_TEXT)
+    with upstream.client() as client:
+        sync_sec_ftd_period(db, 2026, 12, "a", symbols=symbols, http_client=client)
+
+    assert {(row.symbol, row.quantity) for row in db.query(SecFtdHistory)} == stored
+
+
+def test_ftd_sync_resolves_a_requested_symbol_missing_from_the_universe(db):
+    upstream = _Upstream()
+    upstream.ftd_payload = _zip(SHARE_CLASS_FTD_TEXT)
+    with upstream.client() as client:
+        assert sync_sec_ftd_period(db, 2026, 12, "a", symbols={"BRK-B"}, http_client=client) == 1
+
+    assert [point.quantity for point in get_symbol_short_interest(db, "BRK-B").ftd_history] == [300]
+
+
+@pytest.mark.parametrize(
+    ("symbols", "stored"),
+    [(None, {"BRK-B", "OTCXX"}), ({"BF-B"}, set()), ({"BFB"}, set())],
+)
+def test_ftd_sync_skips_a_sec_symbol_that_two_listings_share(db, symbols, stored):
+    _list_us(db, "BRK-B", "BF-B", "BFB")
+    _list_us(db, "BRKB", is_active=False)  # a delisted ticker does not make BRKB ambiguous
+    upstream = _Upstream()
+    upstream.ftd_payload = _zip(SHARE_CLASS_FTD_TEXT)
+    with upstream.client() as client:
+        sync_sec_ftd_period(db, 2026, 12, "a", symbols=symbols, http_client=client)
+
+    assert {row.symbol for row in db.query(SecFtdHistory)} == stored
 
 
 def test_ftd_download_spends_the_shared_sec_edgar_budget(db, monkeypatch):
@@ -322,10 +402,28 @@ def test_summary_uses_latest_finra_report_and_shares_outstanding(db):
     assert result.summary.source == "finra"
     assert result.summary.settlement_date == date(2026, 11, 28)
     assert result.summary.short_pct_shares == pytest.approx(0.8)
+    assert result.summary.short_pct_basis == "shares_outstanding"
     assert (result.summary.change_shares, result.summary.days_to_cover) == (20_000_000, 2.0)
     assert [point.settlement_date for point in result.history] == [date(2026, 11, 14), date(2026, 11, 28)]
     assert [point.settlement_date for point in result.ftd_history] == [date(2026, 12, 2)]
     assert (result.finra_configured, result.sec_configured) == (True, True)
+
+
+@pytest.mark.parametrize(
+    ("shares_outstanding", "short_float", "expected"),
+    [(None, 0.9, (0.9, "float")), (0, 0.9, (0.9, "float")), (0, None, (None, None))],
+)
+def test_finra_summary_names_the_float_basis_without_shares_outstanding(
+    db, shares_outstanding, short_float, expected
+):
+    with _Upstream().client() as client:
+        sync_symbol_short_interest(db, "AAPL", http_client=client)
+    _fundamental(db, shares_outstanding=shares_outstanding, short_float=short_float)
+
+    summary = get_symbol_short_interest(db, "AAPL").summary
+
+    assert summary.source == "finra"
+    assert (summary.short_pct_shares, summary.short_pct_basis) == expected
 
 
 def test_summary_falls_back_to_fundamentals_snapshot_then_none(db, monkeypatch):
@@ -334,13 +432,14 @@ def test_summary_falls_back_to_fundamentals_snapshot_then_none(db, monkeypatch):
     monkeypatch.setattr(SETTINGS, "finra_client_id", "")
     snapshot = get_symbol_short_interest(db, "AAPL")
 
-    assert empty.summary.source == "none"
+    assert (empty.summary.source, empty.summary.short_pct_basis) == ("none", None)
     assert (empty.history, empty.ftd_history) == ([], [])
     assert snapshot.summary.model_dump() == {
         "source": "fundamentals_snapshot",
         "settlement_date": None,
         "short_interest": 90_000_000,
         "short_pct_shares": 0.6,
+        "short_pct_basis": "float",
         "days_to_cover": 1.4,
         "change_shares": None,
         "change_pct": None,
@@ -423,6 +522,14 @@ async def test_refresh_errors_map_to_actionable_statuses(client, monkeypatch):
     assert "FINRA_CLIENT_ID" in unconfigured.json()["detail"]
     assert listed.json()["finra_configured"] is False
     assert listed.json()["summary"]["source"] == "none"
+
+
+def test_base_compose_forwards_finra_credentials_to_the_backend():
+    compose = yaml.safe_load((Path(__file__).parents[3] / "docker-compose.yml").read_text())
+    environment = compose["services"]["backend"]["environment"]
+
+    assert environment["FINRA_CLIENT_ID"] == "${FINRA_CLIENT_ID:-}"
+    assert environment["FINRA_CLIENT_SECRET"] == "${FINRA_CLIENT_SECRET:-}"
 
 
 def test_ftd_script_parses_half_month_periods():

@@ -34,6 +34,7 @@ import { formatLargeNumber, formatPercent } from '../../utils/formatUtils';
 const UNCONFIGURED_NOTE = 'Set FINRA_CLIENT_ID and FINRA_CLIENT_SECRET on the backend to fetch short interest from FINRA.';
 const REFRESH_MUTATION_KEY = ['stockShortInterestRefresh'];
 const SOURCE_LABELS = { finra: 'FINRA', fundamentals_snapshot: 'Snapshot', none: 'No data' };
+const PCT_LABELS = { shares_outstanding: '% of Shares', float: '% of Float' };
 
 const errorDetail = (error) => error?.response?.data?.detail || error?.message;
 const fixed = (value, suffix = '') => (value == null ? '-' : `${value.toFixed(2)}${suffix}`);
@@ -145,7 +146,7 @@ export default function ShortInterestAccordion({ symbol }) {
             ) : (
               <Stack direction="row" spacing={3} flexWrap="wrap" useFlexGap>
                 <Kpi label="Short Interest">{formatLargeNumber(summary.short_interest)}</Kpi>
-                <Kpi label="% Shorted">{fixed(summary.short_pct_shares, '%')}</Kpi>
+                <Kpi label={PCT_LABELS[summary.short_pct_basis] ?? '% Shorted'}>{fixed(summary.short_pct_shares, '%')}</Kpi>
                 <Kpi label="Days to Cover">{fixed(summary.days_to_cover)}</Kpi>
                 {summary.change_pct != null && (
                   <Kpi label="Change vs Prior Report">
