@@ -29,6 +29,7 @@ from app.domain.scanning.materialization import (
 from app.infra.db.models.feature_store import FeatureRun, FeatureRunPointer
 from app.infra.db.repositories.feature_store_repo import SqlFeatureStoreRepository
 from app.services.atomic_directory_publisher import AtomicDirectoryPublisher
+from app.services.earnings_calendar_service import build_public_weekly_calendars
 from app.services.feature_run_rs_identity import resolve_feature_run_rs_identity
 from app.services.group_rank_snapshot_reader import GroupRankSnapshotReader
 from app.services.key_market_history import build_key_market_entries
@@ -958,6 +959,11 @@ class StaticSiteExportService:
             },
             "top_groups": top_groups,
         }
+        earnings_calendar = build_public_weekly_calendars(
+            db, market=market, as_of_date=latest_run.as_of_date
+        )
+        if earnings_calendar is not None:
+            payload["earnings_calendar"] = earnings_calendar
         if serialized_rows is not None:
             payload["dashboard_sections"] = build_dashboard_sections(
                 serialized_rows=serialized_rows,

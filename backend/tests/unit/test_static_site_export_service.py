@@ -32,8 +32,9 @@ from app.models.breadth_contributor import (
 from app.models.industry import IBDGroupRank
 from app.models.market_breadth import MarketBreadth
 from app.models.market_exposure import MarketExposure
-from app.models.stock import StockPrice
+from app.models.stock import StockFundamental, StockPrice
 from app.models.stock_universe import StockUniverse
+from app.models.user_watchlist import UserWatchlist, WatchlistItem
 from app.services.feature_run_rs_identity import FeatureRunRsIdentityError
 from app.services.breadth.contributors import (
     BREADTH_CONTRIBUTOR_SIGNALS,
@@ -94,6 +95,9 @@ def service_and_session_factory():
             MarketBreadth.__table__,
             MarketBreadthContributorSnapshot.__table__,
             MarketBreadthContributor.__table__,
+            StockFundamental.__table__,
+            UserWatchlist.__table__,
+            WatchlistItem.__table__,
         ],
     )
     session_factory = sessionmaker(
@@ -1437,6 +1441,57 @@ def test_home_payload_builds_key_markets_with_canonical_as_of_date(
         {"symbol": "QQQ", "latest_date": "2026-04-17", "status": "stale"},
     ]
     assert payload["freshness"]["date_coherence_status"] == "partial"
+    # No reporters in the window: the optional section stays out of home.json.
+    assert "earnings_calendar" not in payload
+
+
+def test_home_payload_bakes_two_public_earnings_weeks(service_and_session_factory, monkeypatch):
+    service, session_factory = service_and_session_factory
+    monkeypatch.setattr(export_module, "build_key_market_entries", lambda *_a, **_k: [])
+    monkeypatch.setattr(export_module, "build_exposure_payload", lambda *_a, **_k: None)
+    reporters = [
+        ("AAPL", "US", date(2026, 12, 22)),
+        ("NEXT", "US", date(2026, 12, 29)),
+        ("0700.HK", "HK", date(2026, 12, 22)),  # other market
+        ("LATER", "US", date(2027, 1, 5)),  # third week
+    ]
+    with session_factory() as db:
+        for symbol, market, earnings in reporters:
+            db.add(StockUniverse(symbol=symbol, name=f"{symbol} Inc", market=market, is_active=True))
+            db.add(
+                StockFundamental(
+                    symbol=symbol,
+                    next_earnings_date=earnings,
+                    event_calendar_as_of_date=date(2026, 12, 21),
+                )
+            )
+        db.add(UserWatchlist(id=7, name="Private Owner List", position=0))
+        db.add(WatchlistItem(watchlist_id=7, symbol="AAPL"))
+        db.commit()
+
+        payload = service._build_home_payload(  # noqa: SLF001 - verifies export assembly contract
+            db=db,
+            generated_at="2026-12-23T22:00:00Z",
+            latest_run=SimpleNamespace(
+                id=1, as_of_date=date(2026, 12, 23), published_at=datetime(2026, 12, 23, 22)
+            ),
+            market="US",
+            scan_manifest={"rows_total": 0, "default_filtered_rows_total": 0, "preview_rows": []},
+            breadth_payload={"payload": {"current": {"date": "2026-12-23"}}},
+            groups_payload={"payload": {"rankings": {"date": "2026-12-23", "rankings": []}}},
+        )
+
+    weeks = payload["earnings_calendar"]["weeks"]
+    assert [(w["week_start"], w["week_end"], w["total"]) for w in weeks] == [
+        ("2026-12-21", "2026-12-25", 1),
+        ("2026-12-28", "2027-01-01", 1),
+    ]
+    shown = [e["symbol"] for w in weeks for d in w["days"] for e in d["entries"]]
+    assert shown == ["AAPL", "NEXT"]
+    serialized = json.dumps(payload)
+    assert "Private Owner List" not in serialized
+    assert "watchlist_ids" not in serialized
+    assert "watchlist_names" not in serialized
 
 
 

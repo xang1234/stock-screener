@@ -11,6 +11,7 @@ const KeyMarketsTab = lazy(() => import('../components/MarketScan/KeyMarketsTab'
 const CotPositioningTab = lazy(() => import('../features/cot/CotPositioningTab'));
 const ThemesTab = lazy(() => import('../components/MarketScan/ThemesTab'));
 const WatchlistsTab = lazy(() => import('../components/MarketScan/WatchlistsTab'));
+const EarningsCalendarTab = lazy(() => import('../components/MarketScan/EarningsCalendarTab'));
 const StockbeeMmTab = lazy(() => import('../components/MarketScan/StockbeeMmTab'));
 const SocialSignalsTab = lazy(() => import('../features/socialSignals/SocialSignalsTab'));
 
@@ -50,6 +51,7 @@ function MarketScanPage() {
       ? [{ id: 'themes', label: 'Themes', render: () => renderLazyTab(ThemesTab) }]
       : []),
     { id: 'watchlists', label: 'Watchlists', render: () => renderLazyTab(WatchlistsTab) },
+    { id: 'earnings', label: 'Earnings', render: () => renderLazyTab(EarningsCalendarTab) },
     { id: 'stockbee_mm', label: 'Stockbee MM', render: () => renderLazyTab(StockbeeMmTab) },
   ]), [features.social_signals, features.themes]);
 

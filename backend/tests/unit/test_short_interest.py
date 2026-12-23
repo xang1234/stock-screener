@@ -288,7 +288,7 @@ def test_ftd_download_spends_the_shared_sec_edgar_budget(db, monkeypatch):
         with pytest.raises(ShortInterestUpstreamError):
             sync_sec_ftd_period(db, 2026, 12, "b", http_client=client)
 
-    assert limiter.keys == ["sec_edgar:us"]
+    assert limiter.keys == ["sec_edgar:shared"]
     assert len(upstream.requests) == 1  # a busy budget sends nothing
 
 

@@ -680,7 +680,7 @@ function StockDetails() {
         </Accordion>
 
         {/* SEC and FINRA data cover only US listings; chart.market can be null on older scan rows. */}
-        {(chart.market || 'US').toUpperCase() === 'US' && (
+        {(chart.market || info.market || 'US').toUpperCase() === 'US' && (
           <>
             <SecEventsAccordion symbol={data.symbol} />
             <ShortInterestAccordion symbol={data.symbol} />

@@ -21,7 +21,7 @@ try:
 except ModuleNotFoundError:  # pragma: no cover - exercised in desktop packaging
     redis = Any  # type: ignore
 
-from ..database import SessionLocal
+from ..database import SessionLocal, safe_rollback
 from ..models.stock import StockFundamental
 from ..models.stock_universe import StockUniverse
 from .universe_classification import (
@@ -297,6 +297,7 @@ class FundamentalsCacheService:
         force_refresh: bool = False,
         market: Optional[str] = None,
         cache_only: bool = False,
+        raise_on_error: bool = False,
     ) -> Optional[Dict]:
         """
         Get fundamental data with caching and graceful fallback.
@@ -310,6 +311,9 @@ class FundamentalsCacheService:
                 back to a best-effort DB resolve in ``_fetch_and_cache``.
             cache_only: Never reach a provider: serve cached data even when
                 stale or incomplete, and None on a miss.
+            raise_on_error: With ``force_refresh``, raise an error from the
+                fetch or the save instead of returning None or a payload the
+                database did not save.
 
         Returns:
             Dict with fundamental metrics or None if unavailable
@@ -323,9 +327,11 @@ class FundamentalsCacheService:
         """
         if force_refresh and cache_only:
             raise ValueError("force_refresh and cache_only are mutually exclusive")
+        if raise_on_error and not force_refresh:
+            raise ValueError("raise_on_error needs force_refresh")
         if force_refresh:
             logger.info(f"Force refresh requested for {symbol}")
-            return self._fetch_and_cache(symbol, market=market)
+            return self._fetch_and_cache(symbol, market=market, raise_on_error=raise_on_error)
 
         # Try Redis first (fast path)
         if self._redis_client:
@@ -674,11 +680,13 @@ class FundamentalsCacheService:
         self,
         symbol: str,
         market: Optional[str] = None,
+        raise_on_error: bool = False,
     ) -> Optional[Dict]:
         """
         Fetch fundamental data from finvizfinance (primary) or yfinance (fallback) and cache it.
 
         Graceful fallback: If fetch fails, return None (caller will handle).
+        ``raise_on_error`` raises instead, and also when the save fails.
 
         ``market`` is consulted by the provider routing policy so US-only
         providers (finviz) are skipped for HK/JP/TW/CN symbols.
@@ -728,7 +736,11 @@ class FundamentalsCacheService:
             # Redis only after the row commits: a payload the database rolled
             # back would otherwise be served for the whole cache TTL.
             if self._store_in_database(
-                symbol, fundamentals, data_source=stored_source, market=market
+                symbol,
+                fundamentals,
+                data_source=stored_source,
+                market=market,
+                raise_on_error=raise_on_error,
             ):
                 self._store_in_redis_for_market(symbol, fundamentals, market=market)
 
@@ -740,6 +752,8 @@ class FundamentalsCacheService:
             return fundamentals
 
         except Exception as exc:
+            if raise_on_error:
+                raise
             error = CacheRefreshError(
                 f"Fundamentals refresh failed for {symbol}: {exc}",
                 error_code="fundamentals_cache_refresh_failed",
@@ -840,6 +854,7 @@ class FundamentalsCacheService:
         market: Optional[str] = None,
         *,
         update_ownership: bool = True,
+        raise_on_error: bool = False,
     ) -> bool:
         """
         Store fundamental data in database (StockFundamental table).
@@ -891,12 +906,14 @@ class FundamentalsCacheService:
                 db.commit()
             except Exception as e:
                 logger.warning(f"Error updating ownership history for {symbol}: {e}")
-                db.rollback()
+                safe_rollback(db)
 
             return True
         except Exception as e:
             logger.error(f"Error storing {symbol} in database: {e}", exc_info=True)
-            db.rollback()
+            safe_rollback(db)
+            if raise_on_error:
+                raise
             return False
 
         finally:
@@ -1407,9 +1424,9 @@ class FundamentalsCacheService:
                         )
                     except Exception as e:
                         logger.warning(f"Error updating ownership history for {len(prepared)} symbols: {e}")
-                        db.rollback()
+                        safe_rollback(db)
             except Exception as exc:
-                db.rollback()
+                safe_rollback(db)
                 logger.warning(f"Fundamentals chunk of {len(chunk)} failed, retrying per symbol: {exc}")
             finally:
                 db.close()

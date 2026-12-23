@@ -42,6 +42,7 @@ import { buildFiltersFromPreset } from '../hooks/usePresetScreens';
 import { formatSnapshotFreshnessLabel } from '../../utils/snapshotFreshness';
 import { buildCorrectionSurvivorSummary } from '../../features/opportunityState/correctionSurvivorSummary';
 import StaticCotSection from '../components/StaticCotSection';
+import StaticEarningsCalendarSection from '../components/StaticEarningsCalendarSection';
 
 // Two key-market cards per row stop fitting below ~300px (e.g. a phone at 200% zoom).
 const ONE_COLUMN_WHEN_NARROW = { '@media (max-width: 299.95px)': { flexBasis: '100%', maxWidth: '100%' } };
@@ -448,6 +449,12 @@ function StaticHomePage() {
           </Table>
         </TableContainer>
       </Paper>
+
+      <StaticEarningsCalendarSection
+        earningsCalendar={home?.earnings_calendar}
+        chartEnabledSymbols={chartEnabledSymbols}
+        onOpenChart={handleRowClick}
+      />
 
       <StaticChartViewerModal
         open={chartModalOpen}
