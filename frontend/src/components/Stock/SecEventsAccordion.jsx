@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Accordion,
   AccordionDetails,
@@ -31,6 +31,7 @@ const EVENT_COLORS = {
 };
 
 const UNCONFIGURED_NOTE = 'Set EXPOSURE_SEC_USER_AGENT (or SEC_EDGAR_USER_AGENT) on the backend to fetch filings from SEC EDGAR.';
+const REFRESH_MUTATION_KEY = ['stockSecEventsRefresh'];
 
 const errorDetail = (error) => error?.response?.data?.detail || error?.message;
 
@@ -79,6 +80,7 @@ export default function SecEventsAccordion({ symbol }) {
   const queryClient = useQueryClient();
   const queryKey = ['stockSecEvents', symbol];
   const refresh = useMutation({
+    mutationKey: REFRESH_MUTATION_KEY,
     mutationFn: (targetSymbol) => refreshStockSecEvents(targetSymbol),
     onMutate: async (targetSymbol) => {
       await queryClient.cancelQueries({ queryKey: ['stockSecEvents', targetSymbol] });
@@ -87,8 +89,14 @@ export default function SecEventsAccordion({ symbol }) {
       queryClient.setQueryData(['stockSecEvents', targetSymbol], fresh);
     },
   });
-  const isRefreshingCurrent = refresh.isPending && refresh.variables === symbol;
-  const refreshError = refresh.variables === symbol ? refresh.error : null;
+  const refreshStates = useMutationState({
+    filters: { mutationKey: REFRESH_MUTATION_KEY },
+    select: (mutation) => mutation.state,
+  });
+  const symbolRefreshStates = refreshStates.filter((state) => state.variables === symbol);
+  const isRefreshingCurrent = symbolRefreshStates.some((state) => state.status === 'pending');
+  const latestSymbolRefresh = symbolRefreshStates[symbolRefreshStates.length - 1];
+  const refreshError = latestSymbolRefresh?.status === 'error' ? latestSymbolRefresh.error : null;
   // Lazy: SEC events load only once the section is opened, keeping the page's first load fast.
   const { data, isLoading, error } = useQuery({
     queryKey,

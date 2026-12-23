@@ -201,7 +201,7 @@ def test_every_sec_request_spends_the_shared_sec_edgar_budget(db, monkeypatch):
         with pytest.raises(SecUpstreamError):
             sync_symbol_8k_events(db, "AAPL", http_client=client)
 
-    assert limiter.keys == ["sec_edgar:us"] * len(sec.requests) == ["sec_edgar:us"] * 2
+    assert limiter.keys == ["sec_edgar:shared"] * len(sec.requests) == ["sec_edgar:shared"] * 2
 
 
 def test_sync_refuses_without_user_agent_and_reports_unknown_symbols(db, monkeypatch):

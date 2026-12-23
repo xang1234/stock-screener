@@ -82,8 +82,8 @@ def _pace() -> None:
     policy = get_rate_budget_policy()
     try:
         _rate_limiter.wait(
-            policy.provider_key("sec_edgar", "US"),
-            policy.get_rate_interval("sec_edgar", "US"),
+            policy.provider_key("sec_edgar", None),
+            policy.get_rate_interval("sec_edgar", None),
             timeout_s=REQUEST_TIMEOUT_SECONDS,
         )
     except RateLimitTimeoutError as exc:
