@@ -32,6 +32,7 @@ import StockMetricsSidebar from '../Scan/StockMetricsSidebar';
 import AddToWatchlistMenu from '../common/AddToWatchlistMenu';
 import PeerComparisonModal from '../Scan/PeerComparisonModal';
 import MarketThemesList from './MarketThemesList';
+import SecEventsAccordion from './SecEventsAccordion';
 import {
   ValidationDegradedAlert,
   ValidationRecentEventsTable,
@@ -676,6 +677,11 @@ function StockDetails() {
             </Stack>
           </AccordionDetails>
         </Accordion>
+
+        {/* SEC data covers only US listings; chart.market can be null on older scan rows. */}
+        {(chart.market || info.market || 'US').toUpperCase() === 'US' && (
+          <SecEventsAccordion symbol={data.symbol} />
+        )}
 
         <Accordion>
           <AccordionSummary expandIcon={<ExpandMoreIcon />}>
