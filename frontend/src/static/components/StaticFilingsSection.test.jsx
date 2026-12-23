@@ -20,6 +20,7 @@ const finraShortInterest = {
     settlement_date: '2026-11-28',
     short_interest: 120000000,
     short_pct_shares: 12,
+    short_pct_basis: 'shares_outstanding',
     days_to_cover: 2,
     change_pct: 20,
   },
@@ -58,7 +59,7 @@ describe('StaticFilingsSection', () => {
 
     expect(screen.getByText(/settled 2026-11-28/)).toBeInTheDocument();
     expect(screen.getByText('120.0M')).toBeInTheDocument();
-    expect(screen.getByText('12.00%')).toBeInTheDocument();
+    expect(screen.getByText('% of Shares').parentElement).toHaveTextContent('% of Shares12.00%');
     expect(screen.getByText('2.00')).toBeInTheDocument();
     expect(screen.getByText('Change vs Prior Report')).toBeInTheDocument();
     expect(screen.getByText('Latest FTD (2026-12-02)')).toBeInTheDocument();

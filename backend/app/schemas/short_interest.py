@@ -29,6 +29,8 @@ class ShortInterestSummary(BaseModel):
     settlement_date: date | None = None
     short_interest: int | None = None
     short_pct_shares: float | None = None
+    # What short_pct_shares divides by: the fundamentals fallback is a share of float.
+    short_pct_basis: Literal["shares_outstanding", "float"] | None = None
     days_to_cover: float | None = None
     change_shares: int | None = None
     change_pct: float | None = None

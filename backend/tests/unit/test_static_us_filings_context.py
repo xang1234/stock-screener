@@ -259,6 +259,7 @@ def test_build_context_reads_public_fields_in_bulk(db):
     assert short["summary"]["source"] == "finra"
     assert short["summary"]["settlement_date"] == "2026-11-28"
     assert short["summary"]["short_pct_shares"] == pytest.approx(12.0)
+    assert short["summary"]["short_pct_basis"] == "shares_outstanding"
     assert [point["settlement_date"] for point in short["history"]] == ["2026-11-14", "2026-11-28"]
     assert short["ftd_history"] == [{"settlement_date": "2026-12-02", "quantity": 700, "price": 191.0}]
 
@@ -270,6 +271,7 @@ def test_build_context_reads_public_fields_in_bulk(db):
             "settlement_date": None,
             "short_interest": 50,
             "short_pct_shares": 1.2,
+            "short_pct_basis": "float",
             "days_to_cover": 0.8,
             "change_shares": None,
             "change_pct": None,

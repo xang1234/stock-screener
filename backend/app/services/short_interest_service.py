@@ -7,19 +7,23 @@ plus the ``stock_fundamentals`` short-interest snapshot as a fallback.
 from __future__ import annotations
 
 import io
+import logging
 import time
 import zipfile
+from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
 
 import httpx
-from sqlalchemy import func
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from app.config.settings import settings
+from app.domain.markets.symbol_suffixes import market_symbol_suffix_registry
 from app.models.short_interest import SecFtdHistory, ShortInterestHistory
 from app.models.stock import StockFundamental
+from app.models.stock_universe import StockUniverse
 from app.schemas.short_interest import (
     SecFtdPoint,
     ShortInterestPoint,
@@ -33,6 +37,8 @@ from app.services.sec_8k_service import (
     require_sec_user_agent,
     sec_client_scope,
 )
+
+logger = logging.getLogger(__name__)
 
 _TOKEN_SAFETY_MARGIN_SECONDS = 60
 _DAYS_PER_REPORT = 16  # FINRA settles short interest twice a month
@@ -67,6 +73,14 @@ def _float(value) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def finra_symbol(symbol: str) -> str:
+    """The FINRA and SEC fails-to-deliver spelling: share classes lose their separator (``BRK-B`` is ``BRKB``)."""
+    symbol = symbol.strip().upper()
+    if market_symbol_suffix_registry.market_for_symbol(symbol):
+        return symbol  # a foreign listing: T.TO must not become the US ticker TTO
+    return symbol.replace("-", "").replace(".", "")
 
 
 def _upsert(db: Session, model, rows: list[dict]) -> int:
@@ -148,7 +162,7 @@ def fetch_finra_short_interest(
     start = end - timedelta(days=_DAYS_PER_REPORT * (limit + 1))
     body = {
         "compareFilters": [
-            {"compareType": "EQUAL", "fieldName": "symbolCode", "fieldValue": symbol.strip().upper()}
+            {"compareType": "EQUAL", "fieldName": "symbolCode", "fieldValue": finra_symbol(symbol)}
         ],
         "dateRangeFilters": [
             {"fieldName": "settlementDate", "startDate": start.isoformat(), "endDate": end.isoformat()}
@@ -199,20 +213,36 @@ def sec_ftd_url(year: int, month: int, half: str) -> str:
     )
 
 
-def parse_sec_ftd_text(text: str, *, symbols: set[str] | None = None) -> list[dict]:
+def _app_symbols_by_sec_symbol(symbols: Iterable[str]) -> dict[str, str | None]:
+    """App symbol per SEC spelling, or None where several app symbols share one."""
+    resolved: dict[str, str | None] = {}
+    for symbol in {symbol.strip().upper() for symbol in symbols}:
+        key = finra_symbol(symbol)
+        if key in resolved:
+            logger.warning("SEC symbol %s matches several listed symbols; skipping its fails-to-deliver", key)
+        resolved[key] = None if key in resolved else symbol
+    return resolved
+
+
+def parse_sec_ftd_text(
+    text: str, *, symbols: set[str] | None = None, listed: Iterable[str] = ()
+) -> list[dict]:
     """Rows of ``SETTLEMENT DATE|CUSIP|SYMBOL|QUANTITY (FAILS)|DESCRIPTION|PRICE``.
 
     Skips the header, trailer and malformed lines, and sums the quantity when a
-    symbol fails under several CUSIPs on one date.
+    symbol fails under several CUSIPs on one date. SEC writes BRK-B as BRKB, so
+    rows take the app symbol found among ``symbols`` and ``listed``. A SEC symbol
+    that matches several is skipped; one that matches none is kept as SEC wrote it.
     """
-    wanted = {symbol.upper() for symbol in symbols} if symbols is not None else None
+    wanted = {symbol.strip().upper() for symbol in symbols} if symbols is not None else None
+    app_symbols = _app_symbols_by_sec_symbol({*listed, *(symbols or ())})
     rows: dict[tuple[str, date], dict] = {}
     for line in text.splitlines():
         parts = [part.strip() for part in line.split("|")]
         if len(parts) < 6:
             continue
         raw_date, cusip, symbol, raw_quantity = parts[:4]
-        symbol = symbol.upper()
+        symbol = app_symbols.get(finra_symbol(symbol), symbol.upper())
         quantity = int(raw_quantity) if raw_quantity.isdigit() else None
         try:
             settlement_date = date.fromisoformat(raw_date)  # Python 3.11+ reads YYYYMMDD
@@ -234,10 +264,12 @@ def parse_sec_ftd_text(text: str, *, symbols: set[str] | None = None) -> list[di
     return list(rows.values())
 
 
-def parse_sec_ftd_zip(payload: bytes, *, symbols: set[str] | None = None) -> list[dict]:
+def parse_sec_ftd_zip(
+    payload: bytes, *, symbols: set[str] | None = None, listed: Iterable[str] = ()
+) -> list[dict]:
     with zipfile.ZipFile(io.BytesIO(payload)) as archive:
         text = archive.read(archive.namelist()[0]).decode("latin-1")
-    return parse_sec_ftd_text(text, symbols=symbols)
+    return parse_sec_ftd_text(text, symbols=symbols, listed=listed)
 
 
 def sync_sec_ftd_period(
@@ -257,7 +289,11 @@ def sync_sec_ftd_period(
             pace_sec_request()
             response = client.get(url, headers={"User-Agent": user_agent})
             response.raise_for_status()
-            rows = parse_sec_ftd_zip(response.content, symbols=symbols)
+            # The whole active universe, even for a few symbols: only it shows that two share a SEC spelling.
+            listed = db.scalars(
+                select(StockUniverse.symbol).where(StockUniverse.market == "US", StockUniverse.is_active.is_(True))
+            )
+            rows = parse_sec_ftd_zip(response.content, symbols=symbols, listed=listed)
         except (SecUpstreamError, httpx.HTTPError, zipfile.BadZipFile, IndexError) as exc:
             raise ShortInterestUpstreamError(f"SEC fails-to-deliver download failed for {url}: {exc}") from exc
     return _upsert(db, SecFtdHistory, rows)
@@ -282,13 +318,16 @@ def short_interest_summary(
 ) -> ShortInterestSummary:
     shares = fundamental.shares_outstanding if fundamental else None
     short_float = fundamental.short_float if fundamental else None
+    pct, basis = short_float, "float" if short_float is not None else None
     if latest is not None:
-        pct = latest.short_interest / shares * 100 if shares and shares > 0 else short_float
+        if shares and shares > 0:
+            pct, basis = latest.short_interest / shares * 100, "shares_outstanding"
         return ShortInterestSummary(
             source="finra",
             settlement_date=latest.settlement_date,
             short_interest=latest.short_interest,
             short_pct_shares=pct,
+            short_pct_basis=basis,
             days_to_cover=latest.days_to_cover,
             change_shares=latest.change_shares,
             change_pct=latest.change_pct,
@@ -300,7 +339,8 @@ def short_interest_summary(
     return ShortInterestSummary(
         source="fundamentals_snapshot",
         short_interest=fundamental.short_interest,
-        short_pct_shares=short_float,
+        short_pct_shares=pct,
+        short_pct_basis=basis,
         days_to_cover=fundamental.short_ratio,
     )
 

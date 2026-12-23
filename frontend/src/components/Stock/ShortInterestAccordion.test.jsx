@@ -87,6 +87,19 @@ describe('ShortInterestAccordion', () => {
     expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled();
   });
 
+  it.each([
+    ['shares_outstanding', '% of Shares'],
+    ['float', '% of Float'],
+    [undefined, '% Shorted'],
+  ])('labels the short percentage by its %s basis', async (basis, label) => {
+    getStockShortInterest.mockResolvedValue(response({ summary: { ...finraSummary, short_pct_basis: basis } }));
+    renderWithProviders(<ShortInterestAccordion symbol="AAPL" />);
+
+    expand();
+
+    expect((await screen.findByText(label)).parentElement).toHaveTextContent(`${label}0.80%`);
+  });
+
   it('explains the credentials when there is no data and FINRA is unconfigured', async () => {
     getStockShortInterest.mockResolvedValue(response({ finra_configured: false }));
     renderWithProviders(<ShortInterestAccordion symbol="AAPL" />);
