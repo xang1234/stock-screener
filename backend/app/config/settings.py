@@ -128,6 +128,15 @@ class Settings(BaseSettings):
     social_llm_max_calls_per_day: int = 80
     social_market_close_grace_minutes: int = 120
     benzinga_api_key: str = ""  # For Benzinga news API (optional)
+    # FINRA Query API (consolidatedShortInterest). Blank disables short-interest refresh.
+    finra_client_id: str = ""
+    finra_client_secret: str = ""
+    finra_token_url: str = (
+        "https://ews.fip.finra.org/fip/rest/ews/oauth2/access_token?grant_type=client_credentials"
+    )
+    finra_short_interest_url: str = (
+        "https://api.finra.org/data/group/otcMarket/name/consolidatedShortInterest"
+    )
 
     # Runtime profile
     feature_themes: bool = True

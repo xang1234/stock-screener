@@ -33,6 +33,7 @@ import AddToWatchlistMenu from '../common/AddToWatchlistMenu';
 import PeerComparisonModal from '../Scan/PeerComparisonModal';
 import MarketThemesList from './MarketThemesList';
 import SecEventsAccordion from './SecEventsAccordion';
+import ShortInterestAccordion from './ShortInterestAccordion';
 import {
   ValidationDegradedAlert,
   ValidationRecentEventsTable,
@@ -678,9 +679,12 @@ function StockDetails() {
           </AccordionDetails>
         </Accordion>
 
-        {/* SEC data covers only US listings; chart.market can be null on older scan rows. */}
+        {/* SEC and FINRA data cover only US listings; chart.market can be null on older scan rows. */}
         {(chart.market || info.market || 'US').toUpperCase() === 'US' && (
-          <SecEventsAccordion symbol={data.symbol} />
+          <>
+            <SecEventsAccordion symbol={data.symbol} />
+            <ShortInterestAccordion symbol={data.symbol} />
+          </>
         )}
 
         <Accordion>
