@@ -64,6 +64,7 @@ def db():
     session = sessionmaker(bind=engine)()
     yield session
     session.close()
+    engine.dispose()
 
 
 def add_bars(
@@ -1144,13 +1145,13 @@ def test_prices_are_read_only_from_the_window(tmp_path, db, calendar, monkeypatc
 
 def test_a_scoring_failure_leaves_the_manifest_unchanged(tmp_path, calendar) -> None:
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    no_price_table = sessionmaker(bind=engine)()
     market_dir = write_artifact(tmp_path / "artifacts")
     before = (market_dir / "manifest.market.json").read_bytes()
     ledger_dir = write_ledger_assets(tmp_path / "ledger", canonical=[DAY_1005])
 
-    with pytest.raises(OperationalError):
+    with sessionmaker(bind=engine)() as no_price_table, pytest.raises(OperationalError):
         run_write(market_dir, ledger_dir, no_price_table, calendar)
+    engine.dispose()
 
     assert (market_dir / "manifest.market.json").read_bytes() == before
     assert not (market_dir / "scoreboard.json").exists()

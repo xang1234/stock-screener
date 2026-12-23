@@ -108,8 +108,11 @@ def db():
     engine = sa.create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Sec8kEvent.__table__.create(engine)
     session = sessionmaker(bind=engine)()
-    yield session
-    session.close()
+    try:
+        yield session
+    finally:
+        session.close()
+        engine.dispose()
 
 
 # --- taxonomy -----------------------------------------------------------------
@@ -198,7 +201,7 @@ def test_every_sec_request_spends_the_shared_sec_edgar_budget(db, monkeypatch):
         with pytest.raises(SecUpstreamError):
             sync_symbol_8k_events(db, "AAPL", http_client=client)
 
-    assert limiter.keys == ["sec_edgar:us"] * len(sec.requests) == ["sec_edgar:us"] * 2
+    assert limiter.keys == ["sec_edgar:shared"] * len(sec.requests) == ["sec_edgar:shared"] * 2
 
 
 def test_sync_refuses_without_user_agent_and_reports_unknown_symbols(db, monkeypatch):
@@ -230,11 +233,14 @@ def test_migration_matches_the_model_and_downgrades():
     engine = sa.create_engine("sqlite://")
     metadata = sa.MetaData()
     Sec8kEvent.__table__.to_metadata(metadata)
-    with engine.begin() as connection:
-        _run(connection, MIGRATION, "upgrade")
-        diff = compare_metadata(MigrationContext.configure(connection), metadata)
-        _run(connection, MIGRATION, "downgrade")
-        remaining = _tables(connection)
+    try:
+        with engine.begin() as connection:
+            _run(connection, MIGRATION, "upgrade")
+            diff = compare_metadata(MigrationContext.configure(connection), metadata)
+            _run(connection, MIGRATION, "downgrade")
+            remaining = _tables(connection)
+    finally:
+        engine.dispose()
 
     assert diff == []
     assert "sec_8k_events" not in remaining

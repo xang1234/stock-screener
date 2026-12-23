@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Accordion,
   AccordionDetails,
@@ -32,6 +32,7 @@ import { getStockShortInterest, refreshStockShortInterest } from '../../api/shor
 import { formatLargeNumber, formatPercent } from '../../utils/formatUtils';
 
 const UNCONFIGURED_NOTE = 'Set FINRA_CLIENT_ID and FINRA_CLIENT_SECRET on the backend to fetch short interest from FINRA.';
+const REFRESH_MUTATION_KEY = ['stockShortInterestRefresh'];
 const SOURCE_LABELS = { finra: 'FINRA', fundamentals_snapshot: 'Snapshot', none: 'No data' };
 
 const errorDetail = (error) => error?.response?.data?.detail || error?.message;
@@ -64,6 +65,7 @@ export default function ShortInterestAccordion({ symbol }) {
   const queryClient = useQueryClient();
   const queryKey = ['stockShortInterest', symbol];
   const refresh = useMutation({
+    mutationKey: REFRESH_MUTATION_KEY,
     mutationFn: (targetSymbol) => refreshStockShortInterest(targetSymbol),
     onMutate: async (targetSymbol) => {
       await queryClient.cancelQueries({ queryKey: ['stockShortInterest', targetSymbol] });
@@ -72,8 +74,14 @@ export default function ShortInterestAccordion({ symbol }) {
       queryClient.setQueryData(['stockShortInterest', targetSymbol], fresh);
     },
   });
-  const isRefreshingCurrent = refresh.isPending && refresh.variables === symbol;
-  const refreshError = refresh.variables === symbol ? refresh.error : null;
+  const refreshStates = useMutationState({
+    filters: { mutationKey: REFRESH_MUTATION_KEY },
+    select: (mutation) => mutation.state,
+  });
+  const symbolRefreshStates = refreshStates.filter((state) => state.variables === symbol);
+  const isRefreshingCurrent = symbolRefreshStates.some((state) => state.status === 'pending');
+  const latestSymbolRefresh = symbolRefreshStates[symbolRefreshStates.length - 1];
+  const refreshError = latestSymbolRefresh?.status === 'error' ? latestSymbolRefresh.error : null;
   // Lazy: short interest loads only once the section is opened.
   const { data, isLoading, error } = useQuery({
     queryKey,

@@ -1,64 +1,59 @@
 # Stock Screener 🇺🇸 🇨🇳 🇭🇰 🇯🇵 🇰🇷 🇹🇼 🇮🇳 🇩🇪 🇨🇦 🇸🇬 🇲🇾 🇦🇺
 
-**Technical and fundamental scans, market breadth, group rankings, theme discovery and AI-assisted research**
+**Technical & fundamental scans, market breadth, group rankings, theme discovery, and AI research**
 
-Scan and track **US, Hong Kong, India, Japan, Korea, Taiwan, mainland China A-shares, Germany, Canada, Singapore, Malaysia, and Australia** markets. 
+Covers **US, Hong Kong, India, Japan, Korea, Taiwan, mainland China A-shares, Germany, Canada, Singapore, Malaysia, and Australia**.
 
 <p align="center">
   <img src="docs/gifs/scan-workflow.gif" width="72%" alt="Live app tour — Daily Snapshot, multi-screener Scan with stock detail, Group rankings, the Relative Rotation Graph, and the Stock Matrix">
   <img src="docs/gifs/static-site-mobile-tour.gif" width="26.4%" alt="Phone tour of the static site — Daily Snapshot, Scan stock cards with a chart, Market Breadth, and the sector Relative Rotation Graph, using the bottom tab bar">
 </p>
 
-*Live app: Daily → Scan → stock detail → Groups → RRG → Stock Matrix · Static site on a phone: Daily → Scan cards → Breadth → RRG*
+*Live app: Daily → Scan → stock detail → Groups → RRG → Stock Matrix · Mobile static site: Daily → Scan cards → Breadth → RRG*
 
 ## Use it without installing
 
-Read-only daily snapshot running on GitHub Pages:
-**[xang1234.github.io/stock-screener](https://xang1234.github.io/stock-screener/)**
+Read-only daily snapshot on GitHub Pages, updated after market close: **[xang1234.github.io/stock-screener](https://xang1234.github.io/stock-screener/)**
 
-Updated daily after market close. 
+- **[Browse by market](https://xang1234.github.io/stock-screener/explore/)**: plain-HTML pages for every scannable stock, main screens, group rankings, and breadth in all 12 markets.
+- **[Forward-return scoreboard](https://xang1234.github.io/stock-screener/#/scoreboard)**: 5/20/60-session price returns (before costs) and benchmark beat rates for new preset-screen entries since Oct 2026; thin samples are labeled ([details](docs/STATIC_SITE.md#forward-return-scoreboard)).
+- **Factor attribution** (US, Japan, Hong Kong): below the scoreboard, tracks risk-adjusted alpha, growth-of-100, and factor exposures for the daily top-10 Minervini picks (distinct from the new-entry row). US uses Fama-French + momentum (~2-month lag); Japan and Hong Kong use the local market ([details](docs/STATIC_SITE.md#factor-attribution)).
 
-Plain-HTML pages for every scannable stock, the main screens, group rankings and breadth, in all 12 markets: **[browse by market](https://xang1234.github.io/stock-screener/explore/)**.
-
-The **[forward-return scoreboard](https://xang1234.github.io/stock-screener/#/scoreboard)** shows what happened after stocks newly entered each preset screen, 5, 20 and 60 sessions later, including how often they beat the market's benchmark. Returns are price only, before costs. The record began in October 2026, and thin samples are labeled.
-
-Below the table, a **factor attribution card** (US, Japan and Hong Kong) asks whether the Minervini screen's 10 highest-scoring stocks each day beat the market after adjusting for risk. It shows the alpha with its 95% range, a growth-of-100 chart against what the picks' exposures predict, and which exposures (small caps, momentum, value and others) drive the returns. US uses the Fama-French and momentum factors, which run about two months behind. Japan and Hong Kong use the local market alone. These picks are not the table's Minervini row, which counts stocks newly entering the screen.
-
-See the **[Static Site Guide](docs/STATIC_SITE.md)** for exactly what works in static mode.
+See the **[Static Site Guide](docs/STATIC_SITE.md)** for what works in static mode.
 
 ## Use it from your terminal
 
-With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, `uvx` fetches the rest:
+Requires [uv](https://docs.astral.sh/uv/getting-started/installation/):
 
 ```bash
 uvx stockscreen-mcp screen minervini --market US
 ```
 
-Add `--tradingview` to save every match as a comma-separated file for TradingView's watchlist import, which requires that format. Malaysia and Beijing listings are skipped. See **[stockscreen-mcp](stockscreen-mcp/#use-it-from-the-terminal)** for the other commands.
+Add `--tradingview` to export a TradingView-ready watchlist (skips Malaysia and Beijing listings). Other commands: **[stockscreen-mcp](stockscreen-mcp/#use-it-from-the-terminal)**.
 
 ## Ask your AI assistant
 
-The same daily data is available to Claude, Cursor, VS Code or any MCP client through **[stockscreen-mcp](stockscreen-mcp/)**. It needs no API keys and no server:
+Query the daily data from Claude, Cursor, VS Code, or any MCP client via **[stockscreen-mcp](stockscreen-mcp/)** (no API keys or server needed):
 
 ```bash
 claude mcp add stockscreen -- uvx stockscreen-mcp
 ```
 
-Then ask, for example: *"Which US stocks pass the Minervini trend template today, and which are in top-20 industry groups?"* It covers screens, RS ratings, market health and breadth, and group rankings for all 12 markets.
+Example: *"Which US stocks pass the Minervini trend template today, and which are in top-20 industry groups?"* Covers screens, RS ratings, market health, breadth, and group rankings for all 12 markets.
 
 ## Features
 
-- **12-market coverage** -  exchange calendars, independent data and scans.
-- **Multiple screening methodologies** - Minervini, CANSLIM, IPO, Volume Breakthrough, etc. with composite scoring.
-- **Market Health and Exposure** - Market-regime overlay for position sizing and risk posture.
-- **Market Breadth** - StockBee-style daily movers and trend windows, advance/decline and new-high/new-low health bars, T2108, a benchmark overlay, and a significance heatmap built from one shared calculation layer.
-- **Industry groups with Relative Rotation Graph** - groups ranked by relative strength with movers (1W/1M/3M/6M) and constituent analysis, plus RRG charts plotting RS-Ratio vs RS-Momentum through (Leading → Weakening → Lagging → Improving). The Matrix tab adds Grid and Clusters layouts colored by 1-day, 1-week, 1-month change, or Stock RS.
-- **Watchlists and Themes** - RS and price sparklines, multi-period change bars, drag-and-drop folders, and full-screen chart navigation.
-- **Theme discovery** - AI theme identification from RSS, Twitter/X, and news feeds; tracks trending vs. emerging themes and alerts on momentum shifts.
-- **AI research chatbot** - LLM powered chatbot with optional web search and persistent conversation history.
-- **Operations** -  startup data bootstrap, runtime status, and Operations console for queues/jobs/telemetry.
-- **Options Command Center** - opt-in US-only options context for the current top Candidates and Leaders, with focused gamma, volatility, skew, and activity views plus ticker history.
-- **Backtest** -  Backtest page that validates published scan picks and theme alerts against price history.
+- **12 markets**: independent data, scans, and exchange calendars.
+- **Multi-methodology screens**: Minervini, CANSLIM, IPO, Volume Breakthrough, and more, with composite scoring.
+- **Market Health & Exposure**: regime overlay for position sizing and risk posture.
+- **Market Breadth**: StockBee movers and trend windows, advance/decline and new-high/new-low bars, T2108, benchmark overlay, and history heatmap.
+- **Industry groups, RRG & Matrix**: RS-ranked groups (1W/1M/3M/6M movers and constituents), RRG charts (RS-Ratio vs RS-Momentum: Leading → Weakening → Lagging → Improving), and Matrix Grid/Clusters colored by 1D/1W/1M change or Stock RS.
+- **Watchlists & Themes**: RS/price sparklines, multi-period change bars, drag-and-drop folders, and full-screen chart navigation.
+- **Theme discovery**: AI extraction from RSS, Twitter/X, and news feeds; tracks trending vs. emerging themes and momentum alerts.
+- **AI research chatbot**: LLM assistant with optional web search and persistent chat history.
+- **Operations**: startup bootstrap, runtime status, and console for queues, jobs, and telemetry.
+- **Options Command Center**: opt-in US options analytics for current top Candidates and Leaders (gamma, volatility, skew, activity, and ticker history).
+- **Backtest**: validates published scan picks and theme alerts against price history.
 
 ![Market Health and Exposure](docs/screenshots/health-exposure.jpg)
 *Market Health and Exposure*
@@ -67,31 +62,31 @@ Then ask, for example: *"Which US stocks pass the Minervini trend template today
 *Scan results table*
 
 ![Group relative-strength rankings with movers and the rankings table](docs/screenshots/group-rs-table.png)
-*Group RS: industry rankings, relative-strength statistics, and changes in group rank*
+*Group RS: industry rankings, RS stats, and rank movers*
 
 ![Relative Rotation Graph — sector rotation with direction-arrowed weekly tails](docs/screenshots/rrg-rotation.png)
-*RRG: sector rotation with direction-arrowed weekly tails; full 197-group scope available from the same view*
+*RRG: sector rotation with arrowed weekly tails (switchable to all 197 groups)*
 
 ![Stock Matrix Grid colored by one-week change](docs/screenshots/group-matrix-grid.png)
-*Matrix Grid: sector and IBD industry rows, market-cap columns, and individual stock tiles*
+*Matrix Grid: sector/IBD industry rows, market-cap columns, stock tiles*
 
 ![Stock Matrix Clusters colored by one-month change](docs/screenshots/group-matrix-clusters.png)
-*Matrix Clusters: market-cap-sized bubbles with green centers and red perimeters. Both layouts support 1-day, 1-week, 1-month change, and Stock RS in the live app and static site. See the **[Group Matrix Guide](docs/GROUP_MATRIX_README.md)**.*
+*Matrix Clusters: market-cap bubbles colored by 1D/1W/1M change or Stock RS, live and static ([Group Matrix Guide](docs/GROUP_MATRIX_README.md))*
 
-*Market Breadth combines advance/decline and new-high/new-low health bars with an SPY overlay and a color-coded history table for primary, secondary, and context indicators.*
+*Market Breadth: A/D and new-high/new-low bars, SPY overlay, and primary/secondary/context history heatmap*
 
 ![Market Breadth overview with health bars and SPY overlay](docs/screenshots/breadth-chart.jpg)
 
 ![Market Breadth recent-history heatmap](docs/screenshots/breadth-history.jpg)
 
 ![Options Command Center — current liquid Candidates and Leaders ranked by estimated gamma exposure](docs/screenshots/options-command-center.png)
-*Options Command Center: switch between Gamma, Volatility, Skew, and Activity views without scanning an entire option universe. See the **[Options Command Center Guide](docs/OPTIONS_COMMAND_CENTER.md)**.*
+*Options Command Center: Gamma, Volatility, Skew, and Activity views ([Options Command Center Guide](docs/OPTIONS_COMMAND_CENTER.md))*
 
-**Typical flow:** sign in → bootstrap markets → review the Daily dashboard → run a Scan → drill into a stock → monitor Operations → validate outcomes on Backtest. For the full page-by-page tour, see the **[Live App Guide](docs/LIVE_APP_GUIDE.md)**.
+**Typical flow:** sign in → bootstrap → Daily → Scan → stock detail → Operations → Backtest. Full tour: **[Live App Guide](docs/LIVE_APP_GUIDE.md)**.
 
 ## Quickstart (Docker)
 
-Needs Docker and Python 3.11+. One command pulls the published images that match your checkout, writes `.env.docker` with a generated login password, and waits until every service is healthy:
+Requires Docker and Python 3.11+. `scripts/quickstart.sh` pulls matching images, creates `.env.docker` with a generated password, and waits for healthy services:
 
 ```bash
 git clone https://github.com/xang1234/stock-screener.git
@@ -100,9 +95,9 @@ scripts/quickstart.sh
 # Open the printed URL (http://localhost) and log in with the printed password
 ```
 
-Add markets or change the port with `ENABLED_MARKETS=US,HK FRONTEND_PORT=8080 scripts/quickstart.sh`. Re-run it after `git pull` to upgrade. For the chatbot, add an LLM key such as `GROQ_API_KEY` to `.env.docker` and re-run. CI runs this same install against each published `main` build and release tag, and only creates a GitHub Release once it passes.
+Override markets or port with `ENABLED_MARKETS=US,HK FRONTEND_PORT=8080 scripts/quickstart.sh`. Re-run after `git pull` to upgrade, or after adding an LLM key (e.g. `GROQ_API_KEY`) to `.env.docker` for the chatbot. CI runs this install on every `main` build and release tag before publishing a GitHub Release.
 
-On first launch the app opens to a **first-run bootstrap** screen — no pre-seeded database needed. Pick one primary market for startup defaults and optionally enable more to hydrate in the background, then start. Enabling many markets at once noticeably slows the first run, so start with one and add the rest after the workspace is ready.
+First launch opens a **bootstrap screen** (no pre-seeded DB needed): pick a primary market for startup defaults and optionally queue others in the background. Start with one market to keep the first run fast, then add more later.
 
 - **Homelab / VPS / local-dev compose / GHCR options:** [Docker Deployment](docs/INSTALL_DOCKER.md)
 - **Building from source:** [Development Guide](docs/DEVELOPMENT.md)
@@ -110,7 +105,7 @@ On first launch the app opens to a **first-run bootstrap** screen — no pre-see
 
 ## Configuration
 
-Scanning and all core features work with **no API keys**. The AI chatbot requires at least one LLM provider key.
+Scanning and core features need **no API keys**; the AI chatbot needs at least one LLM key.
 
 | Provider | Env Var | Free Tier | Notes |
 |----------|---------|-----------|-------|
@@ -119,23 +114,23 @@ Scanning and all core features work with **no API keys**. The AI chatbot require
 | Minimax | `MINIMAX_API_KEY` | No | Primary theme-extraction provider |
 | Z.AI | `ZAI_API_KEY` | No | Optional alternate provider |
 
-Optional web-search keys (`TAVILY_API_KEY`, `SERPER_API_KEY`) are read by the Hermes assistant sidecar; the backend does not read them. Full reference: **[Environment Variables](docs/ENVIRONMENT.md)**.
+Optional web-search keys (`TAVILY_API_KEY`, `SERPER_API_KEY`) are used only by the Hermes assistant sidecar, not the backend. Full reference: **[Environment Variables](docs/ENVIRONMENT.md)**.
 
 ## Application pages
 
 | Route | Page | Description |
 |-------|------|-------------|
-| `/` | Daily | Dashboard: Daily Snapshot, Key Markets, Themes, Watchlists, Stockbee MM |
-| `/scan` | Bulk Scanner | Multi-market scanning with 80+ filters, per-market badges, CSV export |
+| `/` | Daily | Daily Snapshot, Key Markets, Themes, Watchlists, Stockbee MM |
+| `/scan` | Bulk Scanner | Multi-market scanner with 80+ filters, market badges, CSV export |
 | `/breadth` | Market Breadth | StockBee-style breadth indicators and trends |
-| `/groups` | Group Rankings | IBD industry group rankings, movers, RRG, and stock Matrix (Grid/Clusters) |
+| `/groups` | Group Rankings | IBD industry rankings, movers, RRG, and Stock Matrix (Grid/Clusters) |
 | `/validation` | Backtest | Deterministic validation of scan picks and theme alerts |
-| `/themes` | Themes | Feature-gated AI theme discovery, review queues, pipeline controls |
-| `/chatbot` | Assistant | Feature-gated AI research assistant with web search and watchlist actions |
+| `/themes` | Themes | AI theme discovery, review queues, pipeline controls (feature-gated) |
+| `/chatbot` | Assistant | AI research assistant with web search and watchlist actions (feature-gated) |
 | `/stocks/:ticker` | Stock Detail | Charts, fundamentals, themes, watchlist actions, validation history |
-| `/operations` | Operations | Runtime activity, queue/job inventory, telemetry alerts, safe job controls |
-| `/options` | Options Command Center | Feature-gated US Candidate/Leader options analytics; also available read-only when advertised by the static snapshot |
-| `/options/:symbol` | Options Detail | Strike structure, model-estimate GEX, IV smile, and discontinuous observed history for one current symbol |
+| `/operations` | Operations | Runtime status, queue/job inventory, telemetry alerts, safe job controls |
+| `/options` | Options Command Center | US Candidate/Leader options analytics (feature-gated; read-only in static mode when published) |
+| `/options/:symbol` | Options Detail | Strike structure, model-estimated GEX, IV smile, and discontinuous observed history |
 
 ## Tech stack
 
@@ -147,23 +142,23 @@ Optional web-search keys (`TAVILY_API_KEY`, `SERPER_API_KEY`) are read by the He
 
 | Guide | Audience |
 |-------|----------|
-| [Live App Guide](docs/LIVE_APP_GUIDE.md) | Users of the server-backed live application |
-| [Group Matrix Guide](docs/GROUP_MATRIX_README.md) | Grid/Clusters, return periods, stock RS, data coverage, and live/static delivery |
+| [Live App Guide](docs/LIVE_APP_GUIDE.md) | Live app users |
+| [Group Matrix Guide](docs/GROUP_MATRIX_README.md) | Grid/Clusters, return periods, Stock RS, coverage, live/static |
 | [Operations Guide](docs/OPERATIONS.md) | Live-app operators and maintainers |
 | [Static Site Guide](docs/STATIC_SITE.md) | Static demo users and maintainers |
-| [Options Command Center](docs/OPTIONS_COMMAND_CENTER.md) | Understanding the options cohort, metrics, history, and limitations |
+| [Options Command Center](docs/OPTIONS_COMMAND_CENTER.md) | Options cohort, metrics, history, and limitations |
 | [Docker Deployment](docs/INSTALL_DOCKER.md) | Server, homelab, VPS users |
 | [Development Guide](docs/DEVELOPMENT.md) | Contributors, developers |
-| [Architecture](docs/ARCHITECTURE.md) | Understanding the system design |
+| [Architecture](docs/ARCHITECTURE.md) | System design |
 | [Environment Variables](docs/ENVIRONMENT.md) | Configuration reference |
-| [MCP Integration](docs/MCP_INTEGRATION.md) | AI copilot workflows (21 tools, 3 resources and 4 prompts via stdio / Streamable HTTP) |
+| [MCP Integration](docs/MCP_INTEGRATION.md) | AI copilot workflows (21 tools, 3 resources, 4 prompts; stdio / Streamable HTTP) |
 | [Backend API & Architecture](backend/README.md) | Backend developers |
 | [Frontend Components](frontend/README.md) | Frontend developers |
-| [Contributing](CONTRIBUTING.md) | Getting started as a contributor |
+| [Contributing](CONTRIBUTING.md) | How to contribute |
 
 ## Disclaimer
 
-This software is for educational and research purposes only. It is not financial advice. Always do your own research and consult a licensed financial advisor before making investment decisions.
+For educational and research purposes only, not financial advice. Do your own research and consult a licensed financial advisor before investing.
 
 ## License
 
