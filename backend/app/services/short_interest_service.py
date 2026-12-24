@@ -313,7 +313,9 @@ def _latest(db: Session, model, symbol: str, limit: int) -> list:
     return rows[::-1]  # oldest first, for charting
 
 
-def _summary(latest: ShortInterestHistory | None, fundamental: StockFundamental | None) -> ShortInterestSummary:
+def short_interest_summary(
+    latest: ShortInterestHistory | None, fundamental: StockFundamental | None
+) -> ShortInterestSummary:
     shares = fundamental.shares_outstanding if fundamental else None
     short_float = fundamental.short_float if fundamental else None
     pct, basis = short_float, "float" if short_float is not None else None
@@ -354,7 +356,7 @@ def get_symbol_short_interest(
         symbol=symbol,
         finra_configured=is_finra_configured(),
         sec_configured=bool(get_sec_user_agent()),
-        summary=_summary(history[-1] if history else None, fundamental),
+        summary=short_interest_summary(history[-1] if history else None, fundamental),
         history=[ShortInterestPoint.model_validate(row, from_attributes=True) for row in history],
         ftd_history=[SecFtdPoint.model_validate(row, from_attributes=True) for row in ftd],
     )

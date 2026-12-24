@@ -75,6 +75,7 @@ function StockMetricsSidebar({
   height = '100%',
   onViewPeers,
   onViewSetupDetails,
+  children,
 }) {
   // Show loading only if neither stockData nor fundamentals are available
   if (!stockData && !fundamentals) {
@@ -187,6 +188,8 @@ function StockMetricsSidebar({
             />
           </Box>
         </Box>
+
+        {children}
       </Box>
     );
   }
@@ -490,6 +493,8 @@ function StockMetricsSidebar({
           </Box>
         </Box>
       </Box>
+
+      {children}
 
       {/* View Industry Peers Button */}
       {stockData.ibd_industry_group && onViewPeers && (

@@ -29,25 +29,15 @@ import {
 } from 'recharts';
 
 import { getStockShortInterest, refreshStockShortInterest } from '../../api/shortInterest';
-import { formatLargeNumber, formatPercent } from '../../utils/formatUtils';
+import { formatLargeNumber } from '../../utils/formatUtils';
+import ShortInterestKpis from './ShortInterestKpis';
 
 const UNCONFIGURED_NOTE = 'Set FINRA_CLIENT_ID and FINRA_CLIENT_SECRET on the backend to fetch short interest from FINRA.';
 const REFRESH_MUTATION_KEY = ['stockShortInterestRefresh'];
 const SOURCE_LABELS = { finra: 'FINRA', fundamentals_snapshot: 'Snapshot', none: 'No data' };
-const PCT_LABELS = { shares_outstanding: '% of Shares', float: '% of Float' };
 
 const errorDetail = (error) => error?.response?.data?.detail || error?.message;
-const fixed = (value, suffix = '') => (value == null ? '-' : `${value.toFixed(2)}${suffix}`);
 const tickDate = (value) => value.slice(5);
-
-function Kpi({ label, children }) {
-  return (
-    <Box sx={{ minWidth: 110 }}>
-      <Typography variant="caption" color="text.secondary">{label}</Typography>
-      <Box sx={{ fontWeight: 600 }}>{children}</Box>
-    </Box>
-  );
-}
 
 function ChartBox({ title, children }) {
   return (
@@ -144,22 +134,7 @@ export default function ShortInterestAccordion({ symbol }) {
                   : UNCONFIGURED_NOTE}
               </Typography>
             ) : (
-              <Stack direction="row" spacing={3} flexWrap="wrap" useFlexGap>
-                <Kpi label="Short Interest">{formatLargeNumber(summary.short_interest)}</Kpi>
-                <Kpi label={PCT_LABELS[summary.short_pct_basis] ?? '% Shorted'}>{fixed(summary.short_pct_shares, '%')}</Kpi>
-                <Kpi label="Days to Cover">{fixed(summary.days_to_cover)}</Kpi>
-                {summary.change_pct != null && (
-                  <Kpi label="Change vs Prior Report">
-                    {/* More shares short is bearish pressure, so a rise reads red. */}
-                    <Chip
-                      size="small"
-                      label={formatPercent(summary.change_pct)}
-                      color={summary.change_pct > 0 ? 'error' : 'success'}
-                      sx={{ height: 20, fontSize: '0.75rem' }}
-                    />
-                  </Kpi>
-                )}
-              </Stack>
+              <ShortInterestKpis summary={summary} />
             )}
 
             {history.length >= 2 && (

@@ -483,6 +483,26 @@ jobs:
             --market "${{ matrix.market }}" \
             --path "/tmp/breadth-history/$ASSET_NAME"
 
+      # Best-effort SEC 8-K, SEC fails-to-deliver and FINRA short-interest
+      # refresh for the US chart payloads. Unset secrets skip it; an SEC or
+      # FINRA outage only leaves those sections out of this build.
+      - name: Sync US filings context (SEC 8-K, short interest, FTD)
+        if: ${{ matrix.market == 'US' }}
+        continue-on-error: true
+        timeout-minutes: 20
+        env:
+          EXPOSURE_SEC_USER_AGENT: ${{ secrets.EXPOSURE_SEC_USER_AGENT }}
+          SEC_EDGAR_USER_AGENT: ${{ secrets.SEC_EDGAR_USER_AGENT }}
+          FINRA_CLIENT_ID: ${{ secrets.FINRA_CLIENT_ID }}
+          FINRA_CLIENT_SECRET: ${{ secrets.FINRA_CLIENT_SECRET }}
+        run: |
+          if [ -z "$EXPOSURE_SEC_USER_AGENT$SEC_EDGAR_USER_AGENT$FINRA_CLIENT_ID" ]; then
+            echo "No SEC User-Agent or FINRA credentials configured; skipping the US filings sync."
+            exit 0
+          fi
+          cd backend
+          python scripts/sync_static_us_filings.py --limit 200
+
       - name: Export market static data bundle
         id: export-market
         env:
