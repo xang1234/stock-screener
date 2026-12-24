@@ -128,6 +128,8 @@ class Settings(BaseSettings):
     social_llm_max_calls_per_day: int = 80
     social_market_close_grace_minutes: int = 120
     benzinga_api_key: str = ""  # For Benzinga news API (optional)
+    assetfeed_api_key: str = ""  # Daily mention counts on theme pages (optional)
+    assetfeed_days: int = 7
     # FINRA Query API (consolidatedShortInterest). Blank disables short-interest refresh.
     finra_client_id: str = ""
     finra_client_secret: str = ""

@@ -24,6 +24,7 @@ import {
   useThemeMeasurement,
 } from '../measurement/themeSession';
 import { useReconcileFollows } from '../following/followStore';
+import ThemeMentionCounts from '../components/ThemeMentionCounts';
 import CompaniesSection from '../research/CompaniesSection';
 import { companyMarkets, defaultMarket } from '../research/companyActionModel';
 import DevelopmentsSection from '../research/DevelopmentsSection';
@@ -249,6 +250,13 @@ export default function EconomicThemeDetailPage() {
             .filter(Boolean)}
           onMarketChange={(next) => changeChoices({ market: next })}
         />
+        {market === 'US' && (
+          <ThemeMentionCounts
+            symbols={(theme.exposures ?? [])
+              .filter((group) => group.market === 'US')
+              .map((group) => group.canonical_symbol)}
+          />
+        )}
         <CompaniesSection
           {...companies}
           preview
