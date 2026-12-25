@@ -108,6 +108,9 @@ pytest -v
 
 # Run specific test file
 pytest tests/unit/test_canslim_scanner.py
+
+# Run several files in parallel (pytest-xdist; each worker has its own in-memory SQLite)
+pytest -n auto tests/unit/test_a.py tests/unit/test_b.py tests/unit/test_c.py
 ```
 
 #### Frontend (Vitest + React Testing Library)
