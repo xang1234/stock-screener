@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Any
@@ -177,6 +178,26 @@ def _unpack_joined_row(row) -> tuple[ScanResult, dict[str, Any]]:
     return result, joined
 
 
+# jsonb rejects \u0000 and lone surrogates, which details (json) stores, and
+# PostgreSQL's -> and ->> then fail on that whole details document. The copy
+# drops them, so filters and sorts read clean text and never parse that details.
+_JSONB_REJECTS = re.compile(r"[\x00\ud800-\udfff]")
+
+
+def _without_jsonb_rejects(value):
+    if isinstance(value, str):
+        return _JSONB_REJECTS.sub("", value)
+    if isinstance(value, dict):
+        return {_without_jsonb_rejects(k): _without_jsonb_rejects(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_without_jsonb_rejects(v) for v in value]
+    return value
+
+
+def _jsonb_safe_table_details(details):
+    return _without_jsonb_rejects(table_details(details))
+
+
 def _map_orchestrator_result(scan_id: str, symbol: str, raw: dict) -> dict:
     """Map a raw orchestrator result dict to ScanResult column values.
 
@@ -321,7 +342,7 @@ class SqlScanResultRepository(ScanResultRepository):
         # Whatever writes details also writes the slim copy filters and sorts read.
         unique_rows = list({
             (row["scan_id"], row["symbol"]): (
-                {**row, "table_details": table_details(row["details"])}
+                {**row, "table_details": _jsonb_safe_table_details(row["details"])}
                 if "details" in row
                 else row
             )
@@ -618,7 +639,7 @@ class SqlScanResultRepository(ScanResultRepository):
                 details["ibd_group_rank"] = group_rank
                 details["ibd_group_rank_date"] = group_rank_date
                 row.details = details
-                row.table_details = table_details(details)
+                row.table_details = _jsonb_safe_table_details(details)
                 updated_rows += 1
 
         self._session.flush()

@@ -140,6 +140,36 @@ def test_bulk_insert_derives_the_copy_from_the_details_it_writes(db_session, rep
     assert _query(repo, "vcp_score", minimum=50) == (["AAPL"], 1)
 
 
+def test_text_jsonb_rejects_is_dropped_from_the_copy_only(db_session, repo, monkeypatch):
+    # jsonb rejects these escapes. details is json, which stores them, but on
+    # PostgreSQL -> and ->> fail on any details document that holds one.
+    bad = {"NUL": "a\x00b", "HIGH": "\ud800", "LOW": "x\udc00"}
+    clean = {"NUL": "ab", "HIGH": "", "LOW": "x"}
+    repo.persist_orchestrator_results(
+        "s1",
+        [*((s, {**_raw(90.0), "note": text}) for s, text in bad.items()), ("OK", _raw(90.0))],
+    )
+    db_session.commit()
+    copied_notes = lambda: {s: _row(db_session, s).table_details["note"] for s in bad}
+    assert copied_notes() == clean
+
+    # The IBD backfill rewrites every copy the same way.
+    monkeypatch.setattr(
+        repo,
+        "_load_symbol_enrichment",
+        lambda symbols, **_: {s: {"ibd_industry_group": "Semis", "ibd_group_rank": 1} for s in symbols},
+    )
+    repo.backfill_ibd_metadata_for_scan("s1")
+    db_session.commit()
+    db_session.expire_all()
+
+    assert copied_notes() == clean
+    assert _row(db_session, "NUL").table_details["ibd_industry_group"] == "Semis"
+    assert {s: _row(db_session, s).details["note"] for s in bad} == bad
+    # Every row reads its copy, so no query parses these rows' details.
+    assert _query(repo, "vcp_score", minimum=50) == (["HIGH", "LOW", "NUL", "OK"], 4)
+
+
 def test_migration_adds_the_nullable_column_on_the_single_head():
     spec = importlib.util.spec_from_file_location(MIGRATION.stem, MIGRATION)
     module = importlib.util.module_from_spec(spec)

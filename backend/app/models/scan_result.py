@@ -275,8 +275,9 @@ class ScanResult(Base):
     # Detailed breakdown
     details = Column(JSON)  # Full score breakdown and metrics
     # details minus the setup payload and screener breakdowns (table_details()):
-    # what JSON filters and sorts read. Written with details by bulk_insert;
-    # NULL on rows from before 20261225_0095, which read details instead; a
+    # what JSON filters and sorts read. Written with details by bulk_insert,
+    # without the \u0000 and lone surrogates jsonb rejects. NULL on rows from
+    # before 20261225_0095, which read details instead; a
     # Python None also writes SQL NULL here, not JSON null, so it reads details.
     table_details = deferred(
         Column(
