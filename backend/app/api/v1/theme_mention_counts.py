@@ -32,5 +32,7 @@ def get_mention_counts(
             StockUniverse.symbol.in_(requested), StockUniverse.market == "US"
         )
     }
+    # AssetFeed can take seconds to answer; do not hold a pooled connection meanwhile.
+    db.close()
     result = assetfeed_mentions.lookup([symbol for symbol in requested if symbol in us])
     return {"enabled": True, **result}

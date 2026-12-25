@@ -67,7 +67,15 @@ export default function ThemeMentionCounts({ symbols }) {
       )}
       {requested === key && counts.data && (
         <Box>
-          {counts.data.error && <Alert severity="warning" sx={{ mb: 1 }}>{counts.data.error}</Alert>}
+          {counts.data.error && (
+            <Alert
+              severity="warning"
+              sx={{ mb: 1 }}
+              action={<Button disabled={counts.isFetching} onClick={() => counts.refetch()}>Retry</Button>}
+            >
+              {counts.data.error}
+            </Alert>
+          )}
           {tickers.length > 0 && (
             <TableContainer>
               <Table size="small">

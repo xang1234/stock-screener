@@ -38,6 +38,21 @@ describe('ThemeMentionCounts', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
+  it('offers a retry when AssetFeed could not answer', async () => {
+    const failed = { enabled: true, omitted: [], tickers: [], error: 'AssetFeed could not be reached.' };
+    api.getMentionCounts
+      .mockResolvedValueOnce(failed)
+      .mockResolvedValue({ ...failed, error: null });
+
+    renderCard();
+    await userEvent.click(await screen.findByRole('button', { name: 'Load mention counts' }));
+    expect(await screen.findByText('AssetFeed could not be reached.')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    await waitFor(() => expect(screen.queryByText('AssetFeed could not be reached.')).not.toBeInTheDocument());
+    expect(api.getMentionCounts).toHaveBeenCalledTimes(2);
+  });
+
   it('loads on request and shows each day, the total and the sentiment', async () => {
     api.getMentionCounts.mockResolvedValue({
       enabled: true,

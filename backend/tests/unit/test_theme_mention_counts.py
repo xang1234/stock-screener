@@ -34,7 +34,8 @@ class FakeResponse:
 
     def json(self):
         if self._body is None:
-            raise ValueError("not JSON")
+            # What requests raises for a body that is not JSON.
+            raise requests.exceptions.JSONDecodeError("not JSON", "", 0)
         return self._body
 
 
@@ -62,6 +63,7 @@ def calls(monkeypatch):
 
     monkeypatch.setattr(assetfeed_mentions.requests, "get", fake_get)
     monkeypatch.setattr(settings, "assetfeed_api_key", "test-key")
+    monkeypatch.setattr(settings, "assetfeed_days", 7)
     monkeypatch.setattr(assetfeed_mentions, "_CACHE", {})
     return made
 
@@ -84,6 +86,7 @@ def client():
         yield session
 
     app.dependency_overrides[get_db] = database
+    app.state.session = session
     return app
 
 
@@ -114,6 +117,21 @@ def test_returns_seven_delayed_days(client, calls):
         {"class": "stock", "identifier": "NVDA", "kind": "index", "days": 7},
     ]
     assert calls[0]["headers"]["Authorization"] == "Bearer test-key"
+
+
+def test_no_database_connection_is_held_while_asking_assetfeed(client, calls, monkeypatch):
+    held = []
+    answer = assetfeed_mentions.requests.get
+
+    def watch(*args, **kwargs):
+        held.append(client.state.session.in_transaction())
+        return answer(*args, **kwargs)
+
+    monkeypatch.setattr(assetfeed_mentions.requests, "get", watch)
+
+    get(client, "NVDA")
+
+    assert held == [False, False]
 
 
 def test_null_sentiment_days_are_not_zero(client, calls):

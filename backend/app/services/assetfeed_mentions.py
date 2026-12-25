@@ -81,6 +81,9 @@ def _series(symbol: str, kind: str) -> list[dict] | None:
         if str(data["asset"]["identifier"]).upper() != symbol:
             return None
         return [{"date": row["date"], "value": row["value"]} for row in data["series"]]
+    except requests.exceptions.JSONDecodeError as exc:
+        # Also a RequestException, so it has to be caught before that one.
+        raise AssetFeedError("AssetFeed sent an unreadable answer.") from exc
     except requests.RequestException as exc:
         raise AssetFeedError("AssetFeed could not be reached.") from exc
     except (ValueError, KeyError, TypeError) as exc:
