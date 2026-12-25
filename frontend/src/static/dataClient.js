@@ -167,6 +167,11 @@ const staticJsonQuery = (name, path, { generation, dataRoot }, options = {}) => 
 export const staticScanManifestQuery = (path, generation) => staticJsonQuery('staticScanManifest', path, generation);
 export const staticBreadthQuery = (path, generation) => staticJsonQuery('staticBreadth', path, generation);
 export const staticGroupsQuery = (path, generation) => staticJsonQuery('staticGroups', path, generation);
+// The slim Groups index; ``path`` is the legacy groups.json with every detail
+// inline, kept for old MCP releases (#960) and in artifacts from before the split.
+export const staticGroupsPagePath = (pages) => pages?.groups?.index_path || pages?.groups?.path;
+// One Group's detail (constituents with sparklines), fetched when its dialog opens.
+export const staticGroupDetailQuery = (path, generation) => staticJsonQuery('staticGroupDetail', path, generation);
 export const staticScoreboardQuery = (path, generation) => (
   staticJsonQuery('staticScoreboard', path, generation, { gcTime: Infinity })
 );

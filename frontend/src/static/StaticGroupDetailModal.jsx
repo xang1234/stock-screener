@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Alert,
   Box,
+  Button,
   Dialog,
   DialogTitle,
   DialogContent,
@@ -34,16 +36,24 @@ import PriceSparkline from '../components/Scan/PriceSparkline';
 import RSSparkline from '../components/Scan/RSSparkline';
 import TickerCell from '../components/common/TickerCell';
 import StaticGroupChartsGrid from './StaticGroupChartsGrid';
+import { TableSkeleton } from '../components/common/LoadingSkeletons';
 
 const CHARTS_TOP_N_GROUPS = 50;
+// ponytail: a row cap, not virtualization. "Show all" still mounts every row
+// (the US ETF group has 4,283, each with two sparklines); virtualize if that drags.
+const STOCK_ROW_LIMIT = 200;
 
-function StaticGroupDetailModal({ group, detail, chartIndex = null, open, onClose }) {
+function StaticGroupDetailModal({
+  group, detail, chartIndex = null, open, onClose, loading = false, error = null, onRetry,
+}) {
   const { palette } = useTheme();
   const [activeTab, setActiveTab] = useState('overview');
+  const [showAllStocks, setShowAllStocks] = useState(false);
 
   useEffect(() => {
     if (open) {
       setActiveTab('overview');
+      setShowAllStocks(false);
     }
   }, [open, group]);
 
@@ -71,6 +81,8 @@ function StaticGroupDetailModal({ group, detail, chartIndex = null, open, onClos
       };
     });
   }, [detail?.history]);
+  const stocks = detail?.stocks || [];
+  const visibleStocks = showAllStocks ? stocks : stocks.slice(0, STOCK_ROW_LIMIT);
 
   return (
     <Dialog
@@ -100,7 +112,16 @@ function StaticGroupDetailModal({ group, detail, chartIndex = null, open, onClos
         </Box>
       </DialogTitle>
       <DialogContent>
-        {!detail ? (
+        {loading ? (
+          <TableSkeleton label="Loading group details" rows={6} columns={6} title={false} bare />
+        ) : error ? (
+          <Alert
+            severity="error"
+            action={<Button color="inherit" size="small" onClick={onRetry}>Retry</Button>}
+          >
+            Failed to load group details.
+          </Alert>
+        ) : !detail ? (
           <Typography color="text.secondary">No data available</Typography>
         ) : (
           <Box>
@@ -216,10 +237,10 @@ function StaticGroupDetailModal({ group, detail, chartIndex = null, open, onClos
             </Grid>
 
             {/* Constituent Stocks Table */}
-            {detail.stocks && detail.stocks.length > 0 && (
+            {stocks.length > 0 && (
               <Box mb={2}>
                 <Box sx={{ fontSize: '12px', fontWeight: 600, mb: 0.5 }}>
-                  Constituent Stocks ({detail.stocks.length})
+                  Constituent Stocks ({stocks.length})
                 </Box>
                 <TableContainer sx={{ maxHeight: 300 }}>
                   <Table size="small" stickyHeader>
@@ -240,7 +261,7 @@ function StaticGroupDetailModal({ group, detail, chartIndex = null, open, onClos
                       </TableRow>
                     </TableHead>
                     <TableBody>
-                      {detail.stocks.map((stock) => (
+                      {visibleStocks.map((stock) => (
                         <TableRow key={stock.symbol} hover>
                           <TableCell>
                             <TickerCell symbol={stock.symbol} companyName={stock.company_name} />
@@ -301,6 +322,11 @@ function StaticGroupDetailModal({ group, detail, chartIndex = null, open, onClos
                     </TableBody>
                   </Table>
                 </TableContainer>
+                {visibleStocks.length < stocks.length && (
+                  <Button size="small" onClick={() => setShowAllStocks(true)}>
+                    Show all {stocks.length.toLocaleString('en-US')}
+                  </Button>
+                )}
               </Box>
             )}
 
