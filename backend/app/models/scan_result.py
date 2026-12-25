@@ -17,8 +17,9 @@ from sqlalchemy import (
     or_,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.hybrid import hybrid_method
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import deferred, relationship
 from sqlalchemy.sql import func
 
 from ..database import Base
@@ -273,6 +274,18 @@ class ScanResult(Base):
 
     # Detailed breakdown
     details = Column(JSON)  # Full score breakdown and metrics
+    # details minus the setup payload and screener breakdowns (table_details()):
+    # what JSON filters and sorts read. Written with details by bulk_insert,
+    # without the \u0000 and lone surrogates jsonb rejects. NULL on rows from
+    # before 20261225_0095, which read details instead; a
+    # Python None also writes SQL NULL here, not JSON null, so it reads details.
+    table_details = deferred(
+        Column(
+            JSON(none_as_null=True).with_variant(
+                JSONB(none_as_null=True), "postgresql"
+            )
+        )
+    )
 
     # Timestamp
     created_at = Column(DateTime(timezone=True), server_default=func.now())
