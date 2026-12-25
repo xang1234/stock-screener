@@ -109,7 +109,8 @@ pytest -v
 # Run specific test file
 pytest tests/unit/test_canslim_scanner.py
 
-# Run several files in parallel (pytest-xdist; each worker has its own in-memory SQLite)
+# Run several files in parallel (pytest-xdist). Default SQLite harness only: each
+# worker gets its own in-memory database, but PostgreSQL runs would share one.
 pytest -n auto tests/unit/test_a.py tests/unit/test_b.py tests/unit/test_c.py
 ```
 
