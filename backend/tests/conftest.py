@@ -34,6 +34,7 @@ os.environ.setdefault("ADMIN_PRINCIPAL_ID", "test:admin")
 
 import app.models  # noqa: F401
 from app.database import SessionLocal, engine, Base
+from sqlalchemy import event
 
 
 # Rebuilding ~200 tables costs ~0.1s per test on SQLite and ~2.5s on
@@ -59,6 +60,13 @@ _clean_schema_epoch = None
 # engine one connection, so an unchanged count means no row was written since,
 # and the ~50ms DELETE over every table can be skipped.
 _sqlite_changes_after_wipe = None
+
+
+@event.listens_for(engine, "connect")
+def _forget_wipe_count(*_):
+    # A new connection is a new in-memory database whose counter restarts at 0.
+    global _sqlite_changes_after_wipe
+    _sqlite_changes_after_wipe = None
 
 
 def _schema_epoch(conn):
