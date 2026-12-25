@@ -37,6 +37,7 @@ import {
   resolveStaticMarketEntry,
   staticBreadthQuery,
   staticGroupsQuery,
+  staticGroupsPagePath,
   staticScanManifestQuery,
   staticScoreboardQuery,
   useStaticManifest,
@@ -102,7 +103,7 @@ const useStaticNavPrefetch = (marketEntry, generation) => {
     } else if (path === '/breadth') {
       prefetch(staticBreadthQuery(pages.breadth?.path, generation));
     } else if (path === '/groups') {
-      prefetch(staticGroupsQuery(pages.groups?.path, generation));
+      prefetch(staticGroupsQuery(staticGroupsPagePath(pages), generation));
     } else if (path === '/scoreboard') {
       prefetch(staticScoreboardQuery(assets.scoreboard?.path, generation));
     } else if (path === '/options') {

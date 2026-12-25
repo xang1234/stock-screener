@@ -99,7 +99,7 @@ def market_entry(code, name, *, breadth=True, opportunity_state=True):
     pages = {
         "scan": {"path": f"markets/{slug}/scan/manifest.json"},
         "home": {"path": f"markets/{slug}/home.json"},
-        "groups": {"path": f"markets/{slug}/groups.json"},
+        "groups": {"path": f"markets/{slug}/groups.json", "index_path": f"markets/{slug}/groups_index.json"},
     }
     if breadth:
         pages["breadth"] = {"path": f"markets/{slug}/breadth.json"}
@@ -168,12 +168,18 @@ def groups_file():
 
 
 def groups_files(slug):
-    """groups.json and the Group detail file it points at, as the static export writes them."""
-    page = groups_file()  # the inline shape artifacts published before the split still carry
+    """A market's Groups files as the static export writes them: the legacy groups.json
+    with every detail inline, the slim index, and one detail file per Group."""
+    legacy = groups_file()
+    index = copy.deepcopy(legacy)
     detail_path = f"markets/{slug}/groups/details/semiconductors.json"
-    detail = page["payload"].pop("group_details")["Semiconductors"]
-    page["payload"]["group_detail_paths"] = {"Semiconductors": detail_path}
-    return {f"markets/{slug}/groups.json": page, detail_path: detail}
+    detail = index["payload"].pop("group_details")["Semiconductors"]
+    index["payload"]["group_detail_paths"] = {"Semiconductors": detail_path}
+    return {
+        f"markets/{slug}/groups.json": legacy,
+        f"markets/{slug}/groups_index.json": index,
+        detail_path: detail,
+    }
 
 
 def home_file():

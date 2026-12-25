@@ -19,6 +19,7 @@ import {
   useStaticManifest,
   resolveStaticMarketEntry,
   staticGroupsQuery,
+  staticGroupsPagePath,
   staticGroupDetailQuery,
   useStaticGeneration,
   useStaticGroupsRRG,
@@ -231,7 +232,7 @@ function StaticGroupsPage() {
     [manifestQuery.data, selectedMarket],
   );
   const { generation, dataRoot } = useStaticGeneration();
-  const groupsQuery = useQuery(staticGroupsQuery(marketEntry.pages?.groups?.path, { generation, dataRoot }));
+  const groupsQuery = useQuery(staticGroupsQuery(staticGroupsPagePath(marketEntry.pages), { generation, dataRoot }));
   const chartIndexQuery = useStaticChartIndex(marketEntry.assets?.charts?.path);
   const rrgQuery = useStaticGroupsRRG(marketEntry);
   const rrgAvailable = Boolean(marketEntry.assets?.groups_rrg?.path);

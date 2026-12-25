@@ -328,28 +328,33 @@ describe('StaticGroupsPage group detail dialog', () => {
   const detail = (count) => ({ current_rank: 1, num_stocks: count, stocks: Array.from({ length: count }, (_, i) => stock(i)) });
   const json = (body) => ({ ok: true, status: 200, json: async () => body });
 
-  // ``details`` answers the detail file: a body, a status number, or a function.
-  // ``inline`` serves the pre-split shape, with every detail inside groups.json.
-  const serve = ({ dataRoot = '', details, inline = false }) => {
+  // A publish as the exporter writes it: legacy groups.json with every detail
+  // inline (old MCP releases read it), the slim index the page reads, and one
+  // file per Group. ``details`` answers that file: a body, a status, or a function.
+  // ``legacyOnly`` is an artifact published before the split: no index_path.
+  const serve = ({ dataRoot = '', details, legacyOnly = false }) => {
     const requested = [];
+    const groupsPayload = (extra) => json({
+      available: true,
+      payload: {
+        movers_period: '1w',
+        rankings: { date: '2026-03-31', rankings: [{ industry_group: 'Finance-ETF / ETN', rank: 1 }] },
+        movers: { gainers: [], losers: [] },
+        ...extra,
+      },
+    });
     globalThis.fetch = vi.fn(async (url) => {
       const path = String(url).split('/static-data/')[1].replace(dataRoot, '');
       requested.push(path);
       if (path === 'manifest.json') {
-        return json({ data_root: dataRoot || undefined, pages: { groups: { path: 'groups.json' } } });
+        const groups = legacyOnly ? { path: 'groups.json' } : { path: 'groups.json', index_path: 'groups_index.json' };
+        return json({ data_root: dataRoot || undefined, pages: { groups } });
       }
       if (path === 'groups.json') {
-        return json({
-          available: true,
-          payload: {
-            movers_period: '1w',
-            rankings: { date: '2026-03-31', rankings: [{ industry_group: 'Finance-ETF / ETN', rank: 1 }] },
-            movers: { gainers: [], losers: [] },
-            ...(inline
-              ? { group_details: { 'Finance-ETF / ETN': details } }
-              : { group_detail_paths: { 'Finance-ETF / ETN': DETAIL_PATH } }),
-          },
-        });
+        return groupsPayload({ group_details: { 'Finance-ETF / ETN': typeof details === 'object' ? details : {} } });
+      }
+      if (path === 'groups_index.json' && !legacyOnly) {
+        return groupsPayload({ group_detail_paths: { 'Finance-ETF / ETN': DETAIL_PATH } });
       }
       if (path === DETAIL_PATH) {
         const answer = typeof details === 'function' ? details() : details;
@@ -369,6 +374,15 @@ describe('StaticGroupsPage group detail dialog', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
+  });
+
+  it('reads only the slim index on first load, not the legacy groups.json', async () => {
+    const requested = serve({ details: detail(2) });
+    renderPage();
+
+    expect(await screen.findByRole('cell', { name: 'Finance-ETF / ETN' })).toBeInTheDocument();
+    expect(requested).toContain('groups_index.json');
+    expect(requested).not.toContain('groups.json');
   });
 
   it('fetches a group detail only when its dialog opens, showing a loading state meanwhile', async () => {
@@ -403,7 +417,7 @@ describe('StaticGroupsPage group detail dialog', () => {
   });
 
   it('still reads details inline in an artifact published before the split', async () => {
-    const requested = serve({ details: detail(3), inline: true });
+    const requested = serve({ details: detail(3), legacyOnly: true });
     renderPage();
 
     const dialog = await openGroup();

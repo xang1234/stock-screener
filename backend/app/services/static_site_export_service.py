@@ -58,7 +58,7 @@ from app.services.static_chart_bundle_exporter import (
 from app.services.static_cot_section import StaticCotSection
 from app.services.static_group_section_builder import StaticGroupSectionBuilder
 from app.services.static_group_matrix import export_group_matrix
-from app.services.static_groups_payload_builder import split_group_details
+from app.services.static_groups_payload_builder import write_static_groups_files
 from app.services.static_home_dashboard_sections import build_dashboard_sections
 from app.services.static_groups_rrg_export import (
     StaticGroupsRRGDatabasePayloadSource,
@@ -540,17 +540,11 @@ class StaticSiteExportService:
             )
 
         breadth_path = path_prefix / "breadth.json"
-        groups_path = path_prefix / "groups.json"
         groups_rrg_path = path_prefix / "groups_rrg.json"
         home_path = path_prefix / "home.json"
         rrg_available = bool(rrg_payload.get("available", False))
         self._write_json(output_dir / breadth_path, breadth_payload)
-        groups_index, group_detail_files = split_group_details(
-            groups_payload, path_prefix=path_prefix.as_posix()
-        )
-        self._write_json(output_dir / groups_path, groups_index)
-        for detail_path, detail in group_detail_files.items():
-            self._write_json(output_dir / detail_path, detail)
+        groups_page = write_static_groups_files(groups_payload, output_dir=output_dir, path_prefix=path_prefix)
         self._write_json(output_dir / home_path, home_payload)
 
         assets: dict[str, Any] = {
@@ -596,10 +590,7 @@ class StaticSiteExportService:
             ),
             "rs_as_of_date": scan_manifest.get(
                 "rs_as_of_date",
-                groups_payload.get(
-                    "rs_as_of_date",
-                    latest_run.as_of_date.isoformat(),
-                ),
+                groups_payload.get("rs_as_of_date", latest_run.as_of_date.isoformat()),
             ),
             "rs_universe_size": scan_manifest.get(
                 "rs_universe_size",
@@ -617,7 +608,7 @@ class StaticSiteExportService:
                 "home": {"path": home_path.as_posix()},
                 "scan": {"path": (path_prefix / "scan" / "manifest.json").as_posix()},
                 "breadth": {"path": breadth_path.as_posix()},
-                "groups": {"path": groups_path.as_posix()},
+                "groups": groups_page,
             },
             "assets": assets,
             "freshness": home_payload.get("freshness", {}),

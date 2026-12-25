@@ -1084,7 +1084,10 @@ def group_rankings(
     first. For a quick top-5 alongside breadth, market_overview is enough; to filter stocks by
     group rank, use run_screen with ibd_group_rank. Rankings are end-of-day and update once a day.
     """
-    page = data.page(market, "groups")
+    # The slim index names each Group's detail file. Artifacts from before the split
+    # advertise no index_path, and their groups.json carries every detail inline.
+    entry = data.page_entry(market, "groups")
+    page = None if entry is None else data.load(entry.get("index_path") or entry["path"])
     if page is None or not page.get("available"):
         raise ToolError(f"Group rankings are not published for {market.upper()}.")
     payload = page["payload"]
@@ -1102,7 +1105,6 @@ def group_rankings(
         }
         return result
 
-    # Each Group's detail is its own file; artifacts published before that carry them inline.
     paths = payload.get("group_detail_paths")
     details = payload.get("group_details", {})
     names = list(paths or details)

@@ -1035,10 +1035,19 @@ def test_export_writes_serializable_manifest_and_page_bundles(
     assert "_contributor_calculation_signatures" not in breadth
     assert exported_signatures == {"2026-03-31": "signature"}
     assert groups["payload"]["rankings"]["rankings"][0]["industry_group"] == "Semiconductors"
-    # The page loads only the rankings; each Group's detail is its own file,
+    # stockscreen-mcp <= 0.5.0 reads pages.groups.path and looks a Group up in
+    # its inline group_details, so that file keeps the full legacy shape.
+    legacy_path = manifest["markets"]["US"]["pages"]["groups"]["path"]
+    legacy = json.loads((output_dir / legacy_path).read_text(encoding="utf-8"))
+    assert legacy["payload"]["group_details"]["Finance-ETF / ETN"]["stocks"] == [{"symbol": "NVDA"}]
+    # The page loads only the slim index; each Group's detail is its own file,
     # fetched when its dialog opens.
-    assert "group_details" not in groups["payload"]
-    detail_path = groups["payload"]["group_detail_paths"]["Finance-ETF / ETN"]
+    index_path = manifest["markets"]["US"]["pages"]["groups"]["index_path"]
+    assert index_path == "markets/us/groups_index.json"
+    index = json.loads((output_dir / index_path).read_text(encoding="utf-8"))
+    assert "group_details" not in index["payload"]
+    assert index["payload"]["rankings"] == groups["payload"]["rankings"]
+    detail_path = index["payload"]["group_detail_paths"]["Finance-ETF / ETN"]
     assert detail_path.startswith("markets/us/groups/details/finance-etf-etn-")
     assert json.loads((output_dir / detail_path).read_text(encoding="utf-8")) == {
         "current_rank": 1,

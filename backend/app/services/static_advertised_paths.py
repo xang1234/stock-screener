@@ -107,14 +107,17 @@ def validate_advertised_paths(*, market: str, entry: dict, market_dir: Path) -> 
         payload = _load_json(
             market=market, market_dir=market_dir, advertised=descriptor["path"]
         )
-        if descriptor is pages.get("groups"):
-            # groups.json maps each Group to its detail file; older artifacts
-            # carry the details inline and list none.
-            body = payload.get("payload") if isinstance(payload, dict) else None
+        if descriptor is pages.get("groups") and "index_path" in descriptor:
+            # path is the legacy groups.json, details inline; the page reads the
+            # slim index, which maps each Group to its own detail file.
+            index = _load_json(
+                market=market, market_dir=market_dir, advertised=descriptor["index_path"]
+            )
+            body = index.get("payload") if isinstance(index, dict) else None
             detail_paths = body.get("group_detail_paths", {}) if isinstance(body, dict) else {}
             if not isinstance(detail_paths, dict):
                 raise StaticAdvertisedPathError(
-                    f"groups page {descriptor['path']!r} must map group_detail_paths"
+                    f"groups index {descriptor['index_path']!r} must map group_detail_paths"
                 )
             for detail_path in detail_paths.values():
                 _load_json(market=market, market_dir=market_dir, advertised=detail_path)
