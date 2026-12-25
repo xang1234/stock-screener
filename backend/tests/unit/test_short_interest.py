@@ -465,11 +465,13 @@ def test_migration_matches_the_models_and_downgrades():
     assert not {"short_interest_history", "sec_ftd_history"} & remaining
 
 
-def test_migration_is_the_single_head():
+def test_migration_is_on_the_single_head():
     backend_root = Path(__file__).parents[2]
     config = Config(str(backend_root / "alembic.ini"))
     config.set_main_option("script_location", str(backend_root / "alembic"))
-    assert ScriptDirectory.from_config(config).get_heads() == ["20261221_0094"]
+    script = ScriptDirectory.from_config(config)
+    assert len(script.get_heads()) == 1
+    assert "20261221_0094" in {rev.revision for rev in script.walk_revisions()}
 
 
 # --- HTTP ---------------------------------------------------------------------

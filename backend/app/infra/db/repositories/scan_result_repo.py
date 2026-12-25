@@ -19,6 +19,7 @@ from app.domain.scanning.filter_expression_model import FilterExpression, QueryS
 from app.domain.scanning.models import FilterOptions, ResultPage, ScanResultItemDomain
 from app.domain.scanning.ports import ScanResultRepository, ScanResultRsAudit
 from app.infra.db.composite_rank import composite_rank_order
+from app.infra.db.models.feature_store import table_details
 from app.infra.db.portability import is_postgres, json_text
 from app.infra.query.scan_result_query import (
     apply_filter_expression,
@@ -297,8 +298,9 @@ def _map_orchestrator_result(scan_id: str, symbol: str, raw: dict) -> dict:
     r["gics_sector"] = raw.get("gics_sector")
     r["gics_industry"] = raw.get("gics_industry")
 
-    # Full result dict stored as JSON
+    # Full result dict stored as JSON, plus the slim copy filters and sorts read
     r["details"] = raw
+    r["table_details"] = table_details(raw)
 
     return r
 
@@ -609,6 +611,7 @@ class SqlScanResultRepository(ScanResultRepository):
                 details["ibd_group_rank"] = group_rank
                 details["ibd_group_rank_date"] = group_rank_date
                 row.details = details
+                row.table_details = table_details(details)
                 updated_rows += 1
 
         self._session.flush()
