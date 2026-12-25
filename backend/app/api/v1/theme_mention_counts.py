@@ -19,7 +19,7 @@ def get_status():
 
 @router.get("")
 def get_mention_counts(
-    symbols: Annotated[str, Query(min_length=1, max_length=2000)],
+    symbols: Annotated[str, Query(min_length=1, max_length=6000)],
     db: Annotated[Session, Depends(get_db)],
 ):
     if not assetfeed_mentions.is_enabled():

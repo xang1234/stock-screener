@@ -105,6 +105,14 @@ def get(app, symbols):
     return fetch(app, "/counts", {"symbols": symbols})
 
 
+def test_a_very_large_theme_is_still_accepted(client, calls):
+    others = [f"Z{number:04d}" for number in range(500)]  # about 3000 characters
+
+    body = get(client, ",".join(["NVDA"] + others))
+
+    assert [ticker["symbol"] for ticker in body["tickers"]] == ["NVDA"]
+
+
 def test_returns_seven_delayed_days(client, calls):
     body = get(client, "nvda")
 
