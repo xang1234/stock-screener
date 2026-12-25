@@ -37,6 +37,7 @@ import {
   getThemeMentions,
 } from '../../../api/themes';
 import TranslatedText from '../../../components/common/TranslatedText';
+import ThemeMentionCounts from './ThemeMentionCounts';
 import { AttachmentEvidence } from '../../../components/Themes/ThemeSourcesModal';
 
 function getSafeExternalUrl(url) {
@@ -262,6 +263,12 @@ export default function ThemeDetailModal({ themeId, themeName, open, onClose, se
                     </TableBody>
                   </Table>
                 </TableContainer>
+              </Box>
+            )}
+
+            {detail.constituents?.length > 0 && (
+              <Box mt={3}>
+                <ThemeMentionCounts symbols={detail.constituents.map((stock) => stock.symbol)} />
               </Box>
             )}
 
