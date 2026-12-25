@@ -167,6 +167,15 @@ def groups_file():
     }
 
 
+def groups_files(slug):
+    """groups.json and the Group detail file it points at, as the static export writes them."""
+    page = groups_file()  # the inline shape artifacts published before the split still carry
+    detail_path = f"markets/{slug}/groups/details/semiconductors.json"
+    detail = page["payload"].pop("group_details")["Semiconductors"]
+    page["payload"]["group_detail_paths"] = {"Semiconductors": detail_path}
+    return {f"markets/{slug}/groups.json": page, detail_path: detail}
+
+
 def home_file():
     return {
         "as_of_date": "2026-10-09",
@@ -268,7 +277,7 @@ def publish(root, codes=("US", "AU", "HK")):
         files[f"{root}markets/{slug}/scan/manifest.json"] = scan_manifest(code)
         files[f"{root}markets/{slug}/scan/chunks/chunk-0001.json"] = {"rows": copy.deepcopy(ROWS_CHUNK)}
         files[f"{root}markets/{slug}/home.json"] = home_file()
-        files[f"{root}markets/{slug}/groups.json"] = groups_file()
+        files.update({root + path: body for path, body in groups_files(slug).items()})
         if not au:
             files[f"{root}markets/{slug}/breadth.json"] = breadth_file()
         if code == "US":

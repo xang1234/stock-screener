@@ -58,6 +58,7 @@ from app.services.static_chart_bundle_exporter import (
 from app.services.static_cot_section import StaticCotSection
 from app.services.static_group_section_builder import StaticGroupSectionBuilder
 from app.services.static_group_matrix import export_group_matrix
+from app.services.static_groups_payload_builder import split_group_details
 from app.services.static_home_dashboard_sections import build_dashboard_sections
 from app.services.static_groups_rrg_export import (
     StaticGroupsRRGDatabasePayloadSource,
@@ -544,7 +545,12 @@ class StaticSiteExportService:
         home_path = path_prefix / "home.json"
         rrg_available = bool(rrg_payload.get("available", False))
         self._write_json(output_dir / breadth_path, breadth_payload)
-        self._write_json(output_dir / groups_path, groups_payload)
+        groups_index, group_detail_files = split_group_details(
+            groups_payload, path_prefix=path_prefix.as_posix()
+        )
+        self._write_json(output_dir / groups_path, groups_index)
+        for detail_path, detail in group_detail_files.items():
+            self._write_json(output_dir / detail_path, detail)
         self._write_json(output_dir / home_path, home_payload)
 
         assets: dict[str, Any] = {

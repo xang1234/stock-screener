@@ -935,6 +935,9 @@ def test_export_writes_serializable_manifest_and_page_bundles(
                 "date": "2026-03-31",
                 "rankings": [{"industry_group": "Semiconductors", "rank": 1}],
             },
+            "group_details": {
+                "Finance-ETF / ETN": {"current_rank": 1, "stocks": [{"symbol": "NVDA"}]},
+            },
         },
     }
     home_payload = {
@@ -1032,6 +1035,15 @@ def test_export_writes_serializable_manifest_and_page_bundles(
     assert "_contributor_calculation_signatures" not in breadth
     assert exported_signatures == {"2026-03-31": "signature"}
     assert groups["payload"]["rankings"]["rankings"][0]["industry_group"] == "Semiconductors"
+    # The page loads only the rankings; each Group's detail is its own file,
+    # fetched when its dialog opens.
+    assert "group_details" not in groups["payload"]
+    detail_path = groups["payload"]["group_detail_paths"]["Finance-ETF / ETN"]
+    assert detail_path.startswith("markets/us/groups/details/finance-etf-etn-")
+    assert json.loads((output_dir / detail_path).read_text(encoding="utf-8")) == {
+        "current_rank": 1,
+        "stocks": [{"symbol": "NVDA"}],
+    }
     assert not (output_dir / "themes").exists()
     _assert_export_has_no_social_keys(output_dir)
     assert result.manifest == manifest

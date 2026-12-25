@@ -567,6 +567,35 @@ def test_valid_advertised_pages_and_charts_pass(tmp_path: Path) -> None:
     _validate_assets(market_dir)
 
 
+@pytest.mark.parametrize(
+    "detail_text, message",
+    [(None, "absent.*semis.json"), ("{not json", "semis.json.*parse")],
+)
+def test_groups_page_detail_files_must_exist_and_parse(
+    tmp_path: Path, detail_text, message
+) -> None:
+    write_market_artifact(tmp_path, market="US", formula=BALANCED_RS_FORMULA_VERSION)
+    market_dir = tmp_path / "static-market-US"
+    detail_path = "markets/us/groups/details/semis.json"
+    (market_dir / "groups.json").write_text(
+        json.dumps({"payload": {"group_detail_paths": {"Semis": detail_path}}}),
+        encoding="utf-8",
+    )
+    _rewrite_entry(tmp_path, "US", pages={"groups": {"path": "markets/us/groups.json"}})
+    if detail_text is not None:
+        (market_dir / "groups" / "details").mkdir(parents=True)
+        (market_dir / "groups" / "details" / "semis.json").write_text(
+            detail_text, encoding="utf-8"
+        )
+
+    with pytest.raises(StaticArtifactDamagedError, match=message):
+        _validate_assets(market_dir)
+
+    (market_dir / "groups" / "details").mkdir(parents=True, exist_ok=True)
+    (market_dir / "groups" / "details" / "semis.json").write_text("{}", encoding="utf-8")
+    _validate_assets(market_dir)
+
+
 def test_combined_manifest_lists_unavailable_markets_and_sources(tmp_path: Path) -> None:
     current = write_market_artifact(
         tmp_path / "current", market="US", formula=BALANCED_RS_FORMULA_VERSION

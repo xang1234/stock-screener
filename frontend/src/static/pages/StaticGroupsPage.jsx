@@ -19,6 +19,7 @@ import {
   useStaticManifest,
   resolveStaticMarketEntry,
   staticGroupsQuery,
+  staticGroupDetailQuery,
   useStaticGeneration,
   useStaticGroupsRRG,
   useStaticGroupMatrix,
@@ -235,6 +236,8 @@ function StaticGroupsPage() {
   const rrgQuery = useStaticGroupsRRG(marketEntry);
   const rrgAvailable = Boolean(marketEntry.assets?.groups_rrg?.path);
   const [selectedGroup, setSelectedGroup] = useState(null);
+  const detailPath = selectedGroup && groupsQuery.data?.payload?.group_detail_paths?.[selectedGroup];
+  const detailQuery = useQuery(staticGroupDetailQuery(detailPath, { generation, dataRoot }));
   const [view, setView] = useState('table');
   const [matrixPreferences, setMatrixPreferences] = useState(DEFAULT_MATRIX_PREFERENCES);
   const matrixAvailable = Boolean(marketEntry.assets?.groups_matrix?.path);
@@ -267,7 +270,6 @@ function StaticGroupsPage() {
   const rankings = payload.rankings?.rankings || [];
   const movers = payload.movers || {};
   const moversPeriod = payload.movers_period || movers.period || '1w';
-  const groupDetails = payload.group_details || {};
 
   return (
     <Box>
@@ -322,7 +324,11 @@ function StaticGroupsPage() {
 
       <StaticGroupDetailModal
         group={selectedGroup}
-        detail={selectedGroup ? groupDetails[selectedGroup] : null}
+        // Artifacts published before details moved to their own files carry them inline.
+        detail={detailQuery.data ?? payload.group_details?.[selectedGroup] ?? null}
+        loading={groupsQuery.isLoading || detailQuery.isLoading}
+        error={detailQuery.isError ? detailQuery.error : null}
+        onRetry={() => detailQuery.refetch()}
         chartIndex={chartIndexQuery.data}
         open={!!selectedGroup}
         onClose={() => setSelectedGroup(null)}

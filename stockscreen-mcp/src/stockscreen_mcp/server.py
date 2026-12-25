@@ -1102,16 +1102,19 @@ def group_rankings(
         }
         return result
 
+    # Each Group's detail is its own file; artifacts published before that carry them inline.
+    paths = payload.get("group_detail_paths")
     details = payload.get("group_details", {})
+    names = list(paths or details)
     wanted = group.strip().lower()
-    by_name = {name.lower(): name for name in details}
+    by_name = {name.lower(): name for name in names}
     # IBD names are abbreviated ("Elec-Semiconductor Equip"), so a unique substring also works.
-    partial = [name for name in details if wanted in name.lower()]
+    partial = [name for name in names if wanted in name.lower()]
     name = by_name.get(wanted) or (partial[0] if len(partial) == 1 else None)
     if name is None:
-        close = difflib.get_close_matches(group, list(details), n=5, cutoff=0.3)
+        close = difflib.get_close_matches(group, names, n=5, cutoff=0.3)
         raise ToolError(f"Unknown group {group!r}. Close matches: {', '.join(close) or 'none'}.")
-    detail = details[name]
+    detail = data.load(paths[name]) if paths else details[name]
     history = sorted(detail.get("history", []), key=lambda h: h["date"], reverse=True)
     stocks = sorted(detail.get("stocks", []), key=_constituent_key, reverse=True)
     result["group"] = {

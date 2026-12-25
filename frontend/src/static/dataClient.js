@@ -167,6 +167,8 @@ const staticJsonQuery = (name, path, { generation, dataRoot }, options = {}) => 
 export const staticScanManifestQuery = (path, generation) => staticJsonQuery('staticScanManifest', path, generation);
 export const staticBreadthQuery = (path, generation) => staticJsonQuery('staticBreadth', path, generation);
 export const staticGroupsQuery = (path, generation) => staticJsonQuery('staticGroups', path, generation);
+// One Group's detail (constituents with sparklines), fetched when its dialog opens.
+export const staticGroupDetailQuery = (path, generation) => staticJsonQuery('staticGroupDetail', path, generation);
 export const staticScoreboardQuery = (path, generation) => (
   staticJsonQuery('staticScoreboard', path, generation, { gcTime: Infinity })
 );
