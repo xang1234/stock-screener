@@ -55,6 +55,10 @@ EXECUTE FUNCTION pytest_meta.bump_ddl_epoch();
 SELECT nextval('pytest_meta.ddl_epoch');
 """
 _clean_schema_epoch = None
+# SQLite's total_changes() right after the last wipe. StaticPool gives the test
+# engine one connection, so an unchanged count means no row was written since,
+# and the ~50ms DELETE over every table can be skipped.
+_sqlite_changes_after_wipe = None
 
 
 def _schema_epoch(conn):
@@ -64,10 +68,15 @@ def _schema_epoch(conn):
 
 
 def _wipe_rows(conn):
+    global _sqlite_changes_after_wipe
     tables = Base.metadata.sorted_tables
     if conn.dialect.name == "sqlite":
+        changes = "SELECT total_changes()"
+        if conn.exec_driver_sql(changes).scalar() == _sqlite_changes_after_wipe:
+            return
         for table in reversed(tables):
             conn.execute(table.delete())
+        _sqlite_changes_after_wipe = conn.exec_driver_sql(changes).scalar()
         return
     # TRUNCATE bypasses the append-only row triggers and is not DDL, so it
     # leaves the epoch alone. Probe first: truncating all tables costs ~0.8s.
@@ -87,7 +96,7 @@ def _wipe_rows(conn):
 
 
 def _reset_test_database():
-    global _clean_schema_epoch
+    global _clean_schema_epoch, _sqlite_changes_after_wipe
     if _clean_schema_epoch is not None:
         with engine.begin() as conn:
             try:
@@ -98,6 +107,7 @@ def _reset_test_database():
                 _wipe_rows(conn)
                 return
     _clean_schema_epoch = None
+    _sqlite_changes_after_wipe = None  # the rebuild may be on a new connection
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
     try:
