@@ -130,6 +130,16 @@ def test_mixed_scan_reads_the_copy_where_present_and_details_where_null(
     assert repo.count_passed_by_scan_id("s1") == 3
 
 
+def test_bulk_insert_derives_the_copy_from_the_details_it_writes(db_session, repo):
+    repo.persist_orchestrator_results("s1", [("AAPL", _raw(10.0))])
+    db_session.commit()
+    # A direct upsert of details alone must not leave the old copy behind.
+    repo.bulk_insert([{"scan_id": "s1", "symbol": "AAPL", "details": {"vcp_score": 90.0}}])
+    db_session.commit()
+
+    assert _query(repo, "vcp_score", minimum=50) == (["AAPL"], 1)
+
+
 def test_migration_adds_the_nullable_column_on_the_single_head():
     spec = importlib.util.spec_from_file_location(MIGRATION.stem, MIGRATION)
     module = importlib.util.module_from_spec(spec)

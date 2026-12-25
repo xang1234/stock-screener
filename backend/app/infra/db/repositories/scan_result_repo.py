@@ -298,9 +298,8 @@ def _map_orchestrator_result(scan_id: str, symbol: str, raw: dict) -> dict:
     r["gics_sector"] = raw.get("gics_sector")
     r["gics_industry"] = raw.get("gics_industry")
 
-    # Full result dict stored as JSON, plus the slim copy filters and sorts read
+    # Full result dict stored as JSON
     r["details"] = raw
-    r["table_details"] = table_details(raw)
 
     return r
 
@@ -319,7 +318,15 @@ class SqlScanResultRepository(ScanResultRepository):
 
     def bulk_insert(self, rows: list[dict]) -> int:
         # Last row wins: Postgres rejects an ON CONFLICT that hits one row twice.
-        unique_rows = list({(row["scan_id"], row["symbol"]): row for row in rows}.values())
+        # Whatever writes details also writes the slim copy filters and sorts read.
+        unique_rows = list({
+            (row["scan_id"], row["symbol"]): (
+                {**row, "table_details": table_details(row["details"])}
+                if "details" in row
+                else row
+            )
+            for row in rows
+        }.values())
         if not unique_rows:
             return 0
         insert = postgresql_insert if is_postgres(self._session) else sqlite_insert
