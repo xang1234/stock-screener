@@ -114,7 +114,6 @@ STATIC_CHART_LOOKUP_BATCH_SIZE = 250
 STATIC_DEFAULT_SCAN_FILTERS_BY_MARKET = DEFAULT_SCAN_FILTERS_BY_MARKET
 STATIC_DEFAULT_SCAN_FILTERS_FALLBACK = DEFAULT_SCAN_FILTERS_FALLBACK
 
-
 STATIC_CHART_PRESET_TOP_N = 200
 STATIC_CHART_TOP_N_GROUPS = 50
 STATIC_BREADTH_HISTORY_LOOKBACK_DAYS = 90
@@ -480,8 +479,7 @@ class StaticSiteExportService:
             ),
         )
         chart_manifest = self._export_chart_bundle(
-            db=db,
-            market=market,
+            db=db, market=market,
             output_dir=output_dir,
             generated_at=generated_at,
             run=latest_run,
