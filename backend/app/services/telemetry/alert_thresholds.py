@@ -30,18 +30,22 @@ class Levels(TypedDict, total=False):
 # (e.g. freshness_lag is "bigger is worse"; extraction_success is "smaller is
 # worse"). Markets not present here use the SHARED_SENTINEL fallback.
 THRESHOLDS: Dict[str, Dict[str, Levels]] = {
-    # Seconds since last successful price refresh. Asia markets get more slack
-    # because their refresh windows are offset and can legitimately lag.
+    # Seconds since the last successful price refresh. The gauge is written once
+    # per trading day (the daily pipeline, plus any live refresh that writes
+    # rows), so it climbs over the whole gap between two runs: a normal weekend
+    # is already ~72h and a holiday cluster ~96h. A single missed trading day is
+    # harmless because the next run catches up, so warn at 80h (three days plus
+    # slack) and page at 128h (more than five days without a successful write).
     MetricKey.FRESHNESS_LAG: {
-        "US": {"warning": 7200, "critical": 21600},      # 2h / 6h
-        "HK": {"warning": 10800, "critical": 28800},     # 3h / 8h
-        "JP": {"warning": 10800, "critical": 28800},
-        "TW": {"warning": 14400, "critical": 36000},     # 4h / 10h
-        SHARED_SENTINEL: {"warning": 10800, "critical": 28800},
+        m: {"warning": 288000, "critical": 460800}       # 80h / 128h
+        for m in (*SUPPORTED_MARKETS, SHARED_SENTINEL)
     },
-    # Seconds since SPY/benchmark cache was warmed. Daily warm cadence.
+    # Seconds since the market benchmark cache was warmed. US warms daily, other
+    # markets only in the weekly refresh, so the value legitimately reaches a
+    # week; holidays stretch it past that. 3d / 5d catches a failed warm without
+    # firing on the calendar.
     MetricKey.BENCHMARK_AGE: {
-        m: {"warning": 86400, "critical": 172800}        # 1d / 2d
+        m: {"warning": 259200, "critical": 432000}       # 3d / 5d
         for m in (*SUPPORTED_MARKETS, SHARED_SENTINEL)
     },
     # Fraction of universe in the 0-25 completeness bucket. Big bucket = bad.
@@ -63,8 +67,16 @@ THRESHOLDS: Dict[str, Dict[str, Levels]] = {
     # Bigger = worse. US should never breach (all fields supported); HK/JP/TW
     # warn above 10% and critical above 25% to catch provider regressions that
     # push a previously supported field into the unsupported bucket.
+    #
+    # DE has no provider for 12 of the 66 fields (eps_next_*, short_*,
+    # insider/institutional transactions, roic, price_to_fcf, price_to_cash,
+    # lt_debt_to_equity), so its baseline is 0.18 and the shared 0.10 policy
+    # fired permanently. The DE entry sits above that baseline: it warns once a
+    # 15th field drops out (0.227) and pages at 20 fields (0.303), which still
+    # catches a provider regression instead of the known gap.
     MetricKey.FIELD_COVERAGE: {
         "US": {"warning": 0.05, "critical": 0.15},
+        "DE": {"warning": 0.22, "critical": 0.30},
         "HK": {"warning": 0.10, "critical": 0.25},
         "JP": {"warning": 0.10, "critical": 0.25},
         "TW": {"warning": 0.10, "critical": 0.25},

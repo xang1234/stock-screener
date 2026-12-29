@@ -109,16 +109,16 @@ class TestHysteresis:
 
     def test_breach_with_no_active_opens_alert(self):
         db = _FakeDB()
-        # freshness_lag = 30000s, US thresholds: warn=7200, crit=21600 → critical
+        # freshness_lag = 500000s, US thresholds: warn=288000, crit=460800 → critical
         result = _evaluate_one(
-            db, market="US", metric_key=MetricKey.FRESHNESS_LAG, value=30000.0,
+            db, market="US", metric_key=MetricKey.FRESHNESS_LAG, value=500000.0,
             active=None,
         )
         assert result is not None
         assert result.state == AlertState.OPEN
         assert result.severity == AlertSeverity.CRITICAL
         assert result.owner == "us-ops"
-        assert result.metrics["value"] == 30000.0
+        assert result.metrics["value"] == 500000.0
         assert len(db.added) == 1
 
     def test_repeated_breach_at_same_severity_is_noop(self):
@@ -129,7 +129,7 @@ class TestHysteresis:
         )
         db = _FakeDB()
         _evaluate_one(
-            db, market="US", metric_key=MetricKey.FRESHNESS_LAG, value=10000.0,
+            db, market="US", metric_key=MetricKey.FRESHNESS_LAG, value=300000.0,
             active=existing,
         )
         assert db.added == []
@@ -140,11 +140,11 @@ class TestHysteresis:
         existing = MarketTelemetryAlert(
             id=1, market="US", metric_key=MetricKey.FRESHNESS_LAG,
             severity=AlertSeverity.WARNING, state=AlertState.OPEN, owner="us-ops",
-            title="warn-title", description="warn-desc", metrics={"value": 10000},
+            title="warn-title", description="warn-desc", metrics={"value": 300000},
         )
         db = _FakeDB()
         _evaluate_one(
-            db, market="US", metric_key=MetricKey.FRESHNESS_LAG, value=30000.0,
+            db, market="US", metric_key=MetricKey.FRESHNESS_LAG, value=500000.0,
             active=existing,
         )
         assert existing.severity == AlertSeverity.CRITICAL
@@ -155,11 +155,11 @@ class TestHysteresis:
         existing = MarketTelemetryAlert(
             id=1, market="US", metric_key=MetricKey.FRESHNESS_LAG,
             severity=AlertSeverity.CRITICAL, state=AlertState.OPEN, owner="us-ops",
-            title="crit-title", description="crit-desc", metrics={"value": 30000},
+            title="crit-title", description="crit-desc", metrics={"value": 500000},
         )
         db = _FakeDB()
         _evaluate_one(
-            db, market="US", metric_key=MetricKey.FRESHNESS_LAG, value=10000.0,
+            db, market="US", metric_key=MetricKey.FRESHNESS_LAG, value=300000.0,
             active=existing,
         )
         assert existing.severity == AlertSeverity.CRITICAL
@@ -196,7 +196,7 @@ class TestHysteresis:
         )
         db = _FakeDB()
         _evaluate_one(
-            db, market="HK", metric_key=MetricKey.BENCHMARK_AGE, value=200000.0,
+            db, market="HK", metric_key=MetricKey.BENCHMARK_AGE, value=300000.0,
             active=acked,
         )
         assert db.added == []
@@ -251,11 +251,11 @@ class TestEvaluateAll:
     def test_breach_in_summary_inserts_new_alert_and_commits_once(self, monkeypatch):
         db = self._make_db_with_summaries(monkeypatch, prefetched_active=[])
 
-        # US freshness lag = 30000s → critical (US warn=7200, crit=21600)
+        # US freshness lag = 500000s → critical (US warn=288000, crit=460800)
         summaries = [
             {
                 "market": "US",
-                "freshness_lag": {"lag_seconds": 30000.0, "last_refresh_at_epoch": 0},
+                "freshness_lag": {"lag_seconds": 500000.0, "last_refresh_at_epoch": 0},
                 "benchmark_age": None,
                 "completeness_distribution": None,
                 "universe_drift": None,
@@ -303,7 +303,7 @@ class TestEvaluateAll:
         summaries = [
             {
                 "market": "US",
-                "freshness_lag": {"lag_seconds": 30000.0},
+                "freshness_lag": {"lag_seconds": 500000.0},
                 "benchmark_age": None,
                 "completeness_distribution": None,
                 "universe_drift": None,
@@ -323,7 +323,7 @@ class TestEvaluateAll:
                 {
                     "market": "US",
                     "metric_key": MetricKey.FRESHNESS_LAG,
-                    "value": 30000.0,
+                    "value": 500000.0,
                 },
             ],
             observed_at=observed_at,
