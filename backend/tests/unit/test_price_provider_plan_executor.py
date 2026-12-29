@@ -17,7 +17,17 @@ from app.services.provider_adapters.price_plan_executor import PriceProviderPlan
 
 
 def _price_df(day: date, close: float) -> pd.DataFrame:
-    return pd.DataFrame({"Close": [close]}, index=pd.to_datetime([day]))
+    return pd.DataFrame(
+        {
+            "Open": [close],
+            "High": [close],
+            "Low": [close],
+            "Close": [close],
+            "Adj Close": [close],
+            "Volume": [1000],
+        },
+        index=pd.to_datetime([day]),
+    )
 
 
 def _report(progress_callback, symbols) -> None:
@@ -203,3 +213,51 @@ def test_native_price_batch_reports_progress_before_it_ends(
     assert not any(payload["has_error"] for payload in results.values())
     assert sum(reported) == len(symbols)
     assert reported_at_each_fetch[-1] > 0  # progress moved before the batch finished
+
+
+def test_executor_repairs_in_latest_session_from_yahoo_quotes(monkeypatch) -> None:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    import app.services.yahoo_quote_price_repair as repair_module
+    from app.services.market_calendar_service import MarketCalendarService
+
+    expected_session = date(2026, 6, 1)
+    close_ts = int(datetime(2026, 6, 1, 15, 30, tzinfo=ZoneInfo("Asia/Kolkata")).timestamp())
+    quoted_batches: list[list[str]] = []
+
+    monkeypatch.setattr(
+        MarketCalendarService,
+        "last_completed_trading_day",
+        lambda self, market="US": expected_session,
+    )
+    monkeypatch.setattr(
+        repair_module,
+        "fetch_yahoo_quotes",
+        lambda symbols: quoted_batches.append(list(symbols))
+        or [
+            {
+                "symbol": symbol,
+                "marketState": "CLOSED",
+                "regularMarketTime": close_ts,
+                "regularMarketOpen": 104.0,
+                "regularMarketDayHigh": 106.0,
+                "regularMarketDayLow": 103.0,
+                "regularMarketPrice": 105.0,
+                "regularMarketVolume": 1000,
+            }
+            for symbol in symbols
+        ],
+    )
+
+    results = PriceProviderPlanExecutor(_FakeFetcher()).fetch(
+        ["RELIANCE.NS"], period="7d", market="IN"
+    )
+
+    assert quoted_batches == [["RELIANCE.NS"]]
+    assert results["RELIANCE.NS"]["provider_data_plan"]["providers"] == [
+        "yfinance",
+        "yahoo_quote",
+    ]
+    assert results["RELIANCE.NS"]["repaired_by"] == "yahoo_quote"
+    assert results["RELIANCE.NS"]["price_data"].loc["2026-06-01", "Close"] == 105.0

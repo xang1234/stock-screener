@@ -56,7 +56,7 @@ def test_au_provider_plan_uses_yfinance_with_quote_repair_for_prices() -> None:
     assert prices.step_for(PROVIDER_YFINANCE).batch_size == 50
 
 
-@pytest.mark.parametrize("market", ["US", "JP", "TW", "SG", "MY", "AU", "DE", "CA"])
+@pytest.mark.parametrize("market", ["US", "IN", "JP", "TW", "SG", "MY", "AU", "DE", "CA"])
 def test_yahoo_history_markets_repair_the_latest_session_from_quotes(market) -> None:
     """#479: Yahoo history publishes these markets' latest session late; quotes repair it."""
     prices = provider_data_plan_registry.plan_for(market, DATASET_PRICES)

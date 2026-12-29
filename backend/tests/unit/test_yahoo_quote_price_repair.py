@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
@@ -7,7 +8,7 @@ import pandas as pd
 import pytest
 
 import app.services.yahoo_quote_price_repair as repair_module
-from app.services.yahoo_quote_price_repair import repair_from_yahoo_quotes
+from app.services.yahoo_quote_price_repair import quote_session_bar, repair_from_yahoo_quotes
 
 TOKYO = ZoneInfo("Asia/Tokyo")
 SESSION = date(2026, 9, 29)
@@ -254,3 +255,58 @@ def test_retries_stop_across_calls_once_batches_keep_exhausting_them():
         {"2001.T": _ok(stale)}, expected_session=SESSION, market_tz=TOKYO, fetch_quotes=failing
     )
     assert len(calls) == ATTEMPTS
+
+
+def test_records_rejection_reasons_and_logs_warning(caplog):
+    stale = _yahoo([("2026-09-28", 1, 1, 1, 1, 1, 1, 0.0)])
+    results = {f"S{i}.T": _ok(stale.copy()) for i in range(1, 7)}
+    quotes = [
+        _quote("S1.T", close=100.0, state="REGULAR"),
+        _quote("S2.T", close=100.0) | {"regularMarketTime": None},
+        _quote("S3.T", close=100.0, day=date(2026, 9, 28), state="CLOSED"),
+        _quote("S4.T", close=float("nan")),
+        _quote("S5.T", close=100.0)
+        | {"regularMarketOpen": 108.0, "regularMarketDayHigh": 100.3, "regularMarketDayLow": 99.0},
+        # S6.T omitted from the succeeded batch -> missing_quote
+    ]
+
+    with caplog.at_level(logging.WARNING, logger=repair_module.__name__):
+        stats = _repair(results, quotes)
+
+    expected_rejected = {
+        "invalid_ohlc": 1,
+        "live_state": 1,
+        "missing_quote": 1,
+        "missing_time": 1,
+        "range_invalid": 1,
+        "session_mismatch": 1,
+    }
+    assert stats == {
+        "stale": 6,
+        "repaired": 0,
+        "failed": 6,
+        "skipped": 0,
+        "rejected": expected_rejected,
+    }
+    assert list(stats["rejected"]) == sorted(stats["rejected"])
+    warning_messages = [
+        record.getMessage() for record in caplog.records if record.levelno == logging.WARNING
+    ]
+    assert any(
+        all(f"{reason}=1" in message for reason in expected_rejected)
+        for message in warning_messages
+    )
+
+
+def test_quote_session_bar_keeps_dataframe_or_none_return_contract():
+    valid = quote_session_bar(
+        _quote("7203.T", close=3010.0), expected_session=SESSION, market_tz=TOKYO
+    )
+    rejected = quote_session_bar(
+        _quote("7203.T", close=3010.0, state="REGULAR"), expected_session=SESSION, market_tz=TOKYO
+    )
+
+    assert isinstance(valid, pd.DataFrame)
+    assert len(valid) == 1
+    assert valid.loc["2026-09-29", "Close"] == 3010.0
+    assert rejected is None
