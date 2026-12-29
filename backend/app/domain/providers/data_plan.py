@@ -14,7 +14,7 @@ from app.domain.markets.market import SUPPORTED_MARKET_CODES
 
 DATASET_FUNDAMENTALS = "fundamentals"
 DATASET_PRICES = "prices"
-PLAN_VERSION = "2026.12.20.1"
+PLAN_VERSION = "2026.12.29.1"
 
 PROVIDER_AKSHARE = "akshare"
 PROVIDER_BAOSTOCK = "baostock"
@@ -191,9 +191,9 @@ def _yf(batch_size: int = 50) -> ProviderPlanStep:
 def _yf_quote_repaired(batch_size: int = 50) -> tuple[ProviderPlanStep, ...]:
     """Yahoo history, then Yahoo quotes for the latest session history lacks.
 
-    Yahoo's daily history publishes a completed session hours late (JP, TW, SG,
-    MY, AU indices, DE, CA) or drops it from 00:00 UTC (US); the v7 quote keeps
-    reporting it. See services/yahoo_quote_price_repair.py.
+    Yahoo's daily history publishes a completed session hours late (IN, JP, TW,
+    SG, MY, AU indices, DE, CA) or drops it from 00:00 UTC (US); the v7 quote
+    keeps reporting it. See services/yahoo_quote_price_repair.py.
     """
     return (_yf(batch_size=batch_size), ProviderPlanStep(PROVIDER_YAHOO_QUOTE, batch_size=100))
 
@@ -232,7 +232,7 @@ provider_data_plan_registry = ProviderDataPlanRegistry(
             _yf(batch_size=50),
             ProviderPlanStep(PROVIDER_SINA, batch_size=1),
         ),
-        ("IN", DATASET_PRICES): (_yf(batch_size=50),),
+        ("IN", DATASET_PRICES): _yf_quote_repaired(),
         ("JP", DATASET_PRICES): _yf_quote_repaired(),
         ("KR", DATASET_PRICES): (
             ProviderPlanStep(PROVIDER_KRX, batch_size=200, fallback=False),
