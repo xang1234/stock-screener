@@ -196,7 +196,7 @@ class TestHysteresis:
         )
         db = _FakeDB()
         _evaluate_one(
-            db, market="HK", metric_key=MetricKey.BENCHMARK_AGE, value=300000.0,
+            db, market="HK", metric_key=MetricKey.BENCHMARK_AGE, value=800000.0,
             active=acked,
         )
         assert db.added == []

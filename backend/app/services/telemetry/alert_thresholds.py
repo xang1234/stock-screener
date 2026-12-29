@@ -40,13 +40,21 @@ THRESHOLDS: Dict[str, Dict[str, Levels]] = {
         m: {"warning": 288000, "critical": 460800}       # 80h / 128h
         for m in (*SUPPORTED_MARKETS, SHARED_SENTINEL)
     },
-    # Seconds since the market benchmark cache was warmed. US warms daily, other
-    # markets only in the weekly refresh, so the value legitimately reaches a
-    # week; holidays stretch it past that. 3d / 5d catches a failed warm without
-    # firing on the calendar.
+    # Seconds since the market benchmark cache was warmed. The daily delta run
+    # warms its own market's benchmark (price_refresh_workflow._warm_benchmarks),
+    # but only on the live path: a run that has nothing to fetch returns through
+    # the terminal branch before that call unless it used the GitHub seed
+    # (price_refresh_actions.build_terminal_completion). US fetches often enough
+    # to be warmed every day, so it keeps a tight budget; every other market in
+    # practice only gets the weekly full refresh (DE measured 5.9 days between
+    # two warms), so its levels accept that cadence and page only when a whole
+    # weekly refresh is missed.
     MetricKey.BENCHMARK_AGE: {
-        m: {"warning": 259200, "critical": 432000}       # 3d / 5d
-        for m in (*SUPPORTED_MARKETS, SHARED_SENTINEL)
+        **{
+            m: {"warning": 691200, "critical": 864000}   # 8d / 10d
+            for m in (*SUPPORTED_MARKETS, SHARED_SENTINEL)
+        },
+        "US": {"warning": 259200, "critical": 432000},   # 3d / 5d
     },
     # Fraction of universe in the 0-25 completeness bucket. Big bucket = bad.
     MetricKey.COMPLETENESS_DISTRIBUTION: {
