@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field as dataclass_field
 from typing import Any, Mapping
 
-from sqlalchemy import and_, asc, desc, false, func, or_, true
+from sqlalchemy import and_, asc, case, desc, false, func, or_, true
 from sqlalchemy.orm import Query
 
 from app.domain.common.query import (
@@ -85,6 +85,9 @@ class SqlFilterFieldResolver:
     range_predicates: Mapping[str, RangePredicateCompiler] = dataclass_field(
         default_factory=dict
     )
+    # Read where ``json_column`` is NULL, row by row: the full document behind a
+    # slim copy that rows written before the copy existed lack.
+    legacy_json_column: Any = None
 
     @property
     def supported_filter_fields(self) -> frozenset[str]:
@@ -105,8 +108,19 @@ def _json_value(
     path = resolver.bindings[field].json_path
     if path is None:
         raise _unsupported(resolver, "JSON", field)
-    extractor = json_number if numeric else json_text
-    return extractor(resolver.json_column, path, bind_or_session=query)
+    return _json_extract(
+        query, resolver, path, json_number if numeric else json_text
+    )
+
+
+def _json_extract(query: Query, resolver: SqlFilterFieldResolver, path, extractor):
+    value = extractor(resolver.json_column, path, bind_or_session=query)
+    if resolver.legacy_json_column is None:
+        return value
+    # CASE, not COALESCE: a value missing from the copy is missing from the
+    # document too, so only rows without a copy may parse the document.
+    legacy = extractor(resolver.legacy_json_column, path, bind_or_session=query)
+    return case((resolver.json_column.is_(None), legacy), else_=value)
 
 
 def _range_predicate(
@@ -211,11 +225,7 @@ def listing_aware_volume_predicate(
     condition: RangeFilter,
     resolver: SqlFilterFieldResolver,
 ):
-    scan_mode = json_text(
-        resolver.json_column,
-        resolver.scan_mode_path,
-        bind_or_session=query,
-    )
+    scan_mode = _json_extract(query, resolver, resolver.scan_mode_path, json_text)
     volume_binding = resolver.bindings.get("volume")
     volume = volume_binding.column if volume_binding is not None else None
     if (
