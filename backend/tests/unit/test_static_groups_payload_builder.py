@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from importlib import import_module
 
 import pytest
@@ -122,3 +123,28 @@ def test_static_groups_snapshot_requires_canonical_source_metadata(missing_field
 
     with pytest.raises(TypeError):
         StaticGroupsSnapshot(**values)
+
+
+def test_split_group_details_gives_each_group_its_own_url_safe_file():
+    from app.services.static_groups_payload_builder import split_group_details
+
+    details = {"A&B": {"rank": 1}, "A-B": {"rank": 2}, "半導体": {"rank": 3}}
+    payload = {"available": True, "payload": {"rankings": {}, "group_details": details}}
+
+    index, files = split_group_details(payload, path_prefix="markets/jp")
+
+    paths = index["payload"]["group_detail_paths"]
+    assert "group_details" not in index["payload"]
+    assert "group_details" in payload["payload"]  # the in-memory payload is untouched
+    assert len(set(paths.values())) == 3  # "A&B" and "A-B" share a slug, not a file
+    assert {files[paths[group]]["rank"] for group in details} == {1, 2, 3}
+    for path in paths.values():
+        assert re.fullmatch(r"markets/jp/groups/details/[a-z0-9-]+\.json", path)
+
+
+def test_split_group_details_leaves_an_unavailable_payload_alone():
+    from app.services.static_groups_payload_builder import split_group_details
+
+    payload = {"available": False, "payload": {}}
+
+    assert split_group_details(payload, path_prefix="markets/us") == (payload, {})

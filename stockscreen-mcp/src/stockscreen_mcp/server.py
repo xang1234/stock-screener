@@ -1084,7 +1084,10 @@ def group_rankings(
     first. For a quick top-5 alongside breadth, market_overview is enough; to filter stocks by
     group rank, use run_screen with ibd_group_rank. Rankings are end-of-day and update once a day.
     """
-    page = data.page(market, "groups")
+    # The slim index names each Group's detail file. Artifacts from before the split
+    # advertise no index_path, and their groups.json carries every detail inline.
+    entry = data.page_entry(market, "groups")
+    page = None if entry is None else data.load(entry.get("index_path") or entry["path"])
     if page is None or not page.get("available"):
         raise ToolError(f"Group rankings are not published for {market.upper()}.")
     payload = page["payload"]
@@ -1102,16 +1105,18 @@ def group_rankings(
         }
         return result
 
+    paths = payload.get("group_detail_paths")
     details = payload.get("group_details", {})
+    names = list(paths or details)
     wanted = group.strip().lower()
-    by_name = {name.lower(): name for name in details}
+    by_name = {name.lower(): name for name in names}
     # IBD names are abbreviated ("Elec-Semiconductor Equip"), so a unique substring also works.
-    partial = [name for name in details if wanted in name.lower()]
+    partial = [name for name in names if wanted in name.lower()]
     name = by_name.get(wanted) or (partial[0] if len(partial) == 1 else None)
     if name is None:
-        close = difflib.get_close_matches(group, list(details), n=5, cutoff=0.3)
+        close = difflib.get_close_matches(group, names, n=5, cutoff=0.3)
         raise ToolError(f"Unknown group {group!r}. Close matches: {', '.join(close) or 'none'}.")
-    detail = details[name]
+    detail = data.load(paths[name]) if paths else details[name]
     history = sorted(detail.get("history", []), key=lambda h: h["date"], reverse=True)
     stocks = sorted(detail.get("stocks", []), key=_constituent_key, reverse=True)
     result["group"] = {

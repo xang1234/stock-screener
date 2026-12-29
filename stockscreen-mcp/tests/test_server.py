@@ -412,9 +412,35 @@ async def test_preset_order_breaks_ties_by_symbol_like_the_site(use_fake_data):
     assert [row["symbol"] for row in result["rows"]] == ["AAA", "BBB"]
 
 
+SEMIS_DETAIL = "markets/us/groups/details/semiconductors.json"
+
+
+async def test_group_rankings_read_the_slim_index_and_only_the_named_groups_file(use_fake_data, fake_publish):
+    await call("group_rankings", market="US")
+    assert not any(url.endswith(SEMIS_DETAIL) for url in fake_publish.calls)
+
+    detail = await call("group_rankings", market="US", group="Semiconductors")
+
+    assert [s["symbol"] for s in detail["group"]["stocks"]] == ["CCC", "AAA"]
+    assert any(url.endswith(SEMIS_DETAIL) for url in fake_publish.calls)
+    # The legacy groups.json, every detail inline, is left to releases <= 0.5.0 (#960).
+    assert not any(url.endswith("markets/us/groups.json") for url in fake_publish.calls)
+
+
+async def test_group_detail_still_reads_an_artifact_with_inline_details(use_fake_data, fake_publish):
+    # A market served from a fallback artifact published before the split: no index.
+    fake_publish.manifest["markets"]["US"]["pages"]["groups"] = {"path": "markets/us/groups.json"}
+    del fake_publish.files["g/1/markets/us/groups_index.json"]
+    del fake_publish.files["g/1/" + SEMIS_DETAIL]
+
+    detail = await call("group_rankings", market="US", group="Semiconductors")
+
+    assert [s["symbol"] for s in detail["group"]["stocks"]] == ["CCC", "AAA"]
+
+
 async def test_group_constituents_without_an_rs_rating_come_last(use_fake_data):
     # 80 of 191 live US groups include unrated stocks; they must not crowd out the leaders.
-    stocks = use_fake_data.page("US", "groups")["payload"]["group_details"]["Semiconductors"]["stocks"]
+    stocks = use_fake_data.load(SEMIS_DETAIL)["stocks"]
     stocks.insert(0, {"symbol": "NEW", "company_name": "New Listing", "rs_rating": None})
 
     detail = await call("group_rankings", market="US", group="Semiconductors")
@@ -424,7 +450,7 @@ async def test_group_constituents_without_an_rs_rating_come_last(use_fake_data):
 async def test_group_constituents_with_equal_rs_keep_the_higher_composite_first(use_fake_data):
     # group_detail_payloads.py publishes constituents by (rs_rating, composite_score) desc;
     # live groups have thousands of equal-RS neighbours, so ties decide who makes the limit.
-    stocks = use_fake_data.page("US", "groups")["payload"]["group_details"]["Semiconductors"]["stocks"]
+    stocks = use_fake_data.load(SEMIS_DETAIL)["stocks"]
     stocks[:] = [
         {"symbol": "AAB", "rs_rating": 95.0, "composite_score": 40.0},
         {"symbol": "ZZZ", "rs_rating": 95.0, "composite_score": 90.0},

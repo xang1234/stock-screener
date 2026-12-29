@@ -9,6 +9,7 @@ import {
   STATIC_GENERATION_EXPIRED_EVENT,
   getStaticGeneration,
   staticBreadthQuery,
+  staticGroupsQuery,
   staticScanManifestQuery,
 } from './dataClient';
 import { staticChartIndexQuery } from './chartClient';
@@ -203,13 +204,14 @@ describe('StaticLayout nav intent prefetch', () => {
   const PAGES = {
     scan: { path: 'us/scan/manifest.json' },
     breadth: { path: 'us/breadth.json' },
-    groups: { path: 'us/groups.json' },
+    groups: { path: 'us/groups.json', index_path: 'us/groups_index.json' },
   };
   const PAYLOADS = {
     'us/scan/manifest.json': { charts: { path: 'us/charts/index.json' } },
     'us/charts/index.json': { symbols: {} },
     'us/breadth.json': { rows: [] },
     'us/groups.json': { rows: [] },
+    'us/groups_index.json': { rows: ['slim'] },
   };
   const fetchMock = vi.fn(async (url) => {
     const path = Object.keys(PAYLOADS).find((p) => String(url).endsWith(p));
@@ -240,6 +242,16 @@ describe('StaticLayout nav intent prefetch', () => {
     expect(loaders['/breadth']).toHaveBeenCalledOnce();
     const { queryKey } = staticBreadthQuery(PAGES.breadth.path, generation);
     await waitFor(() => expect(queryClient.getQueryData(queryKey)).toEqual(PAYLOADS['us/breadth.json']));
+  });
+
+  it('prefetches the slim Groups index, never the legacy groups.json', async () => {
+    const { queryClient } = renderLayout('/');
+
+    fireEvent.mouseEnter(screen.getByRole('link', { name: 'Groups' }));
+
+    const { queryKey } = staticGroupsQuery(PAGES.groups.index_path, generation);
+    await waitFor(() => expect(queryClient.getQueryData(queryKey)).toEqual({ rows: ['slim'] }));
+    expect(fetchMock.mock.calls.map(([url]) => String(url)).some((url) => url.endsWith('/groups.json'))).toBe(false);
   });
 
   it('follows the scan manifest to its chart index on focus', async () => {

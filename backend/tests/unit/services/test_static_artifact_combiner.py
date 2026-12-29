@@ -567,6 +567,67 @@ def test_valid_advertised_pages_and_charts_pass(tmp_path: Path) -> None:
     _validate_assets(market_dir)
 
 
+GROUPS_PAGE = {
+    "groups": {
+        "path": "markets/us/groups.json",
+        "index_path": "markets/us/groups_index.json",
+    }
+}
+
+
+def _write_groups_files(market_dir: Path, *, index: str | None, detail: str | None) -> None:
+    """Legacy groups.json, the slim index and one detail file; None leaves a file out."""
+    (market_dir / "groups.json").write_text(
+        json.dumps({"payload": {"group_details": {"Semis": {}}}}), encoding="utf-8"
+    )
+    if index is not None:
+        (market_dir / "groups_index.json").write_text(index, encoding="utf-8")
+    details = market_dir / "groups" / "details"
+    details.mkdir(parents=True, exist_ok=True)
+    if detail is not None:
+        (details / "semis.json").write_text(detail, encoding="utf-8")
+
+
+INDEX = json.dumps(
+    {"payload": {"group_detail_paths": {"Semis": "markets/us/groups/details/semis.json"}}}
+)
+
+
+@pytest.mark.parametrize(
+    "index, detail, message",
+    [
+        (None, "{}", "absent.*groups_index.json"),
+        ("{not json", "{}", "groups_index.json.*parse"),
+        (json.dumps({"payload": {"group_detail_paths": []}}), "{}", "must map group_detail_paths"),
+        (INDEX, None, "absent.*semis.json"),
+        (INDEX, "{not json", "semis.json.*parse"),
+    ],
+)
+def test_groups_index_and_its_detail_files_must_exist_and_parse(
+    tmp_path: Path, index, detail, message
+) -> None:
+    write_market_artifact(tmp_path, market="US", formula=BALANCED_RS_FORMULA_VERSION)
+    market_dir = tmp_path / "static-market-US"
+    _write_groups_files(market_dir, index=index, detail=detail)
+    _rewrite_entry(tmp_path, "US", pages=GROUPS_PAGE)
+
+    with pytest.raises(StaticArtifactDamagedError, match=message):
+        _validate_assets(market_dir)
+
+
+def test_valid_legacy_groups_file_index_and_details_pass(tmp_path: Path) -> None:
+    write_market_artifact(tmp_path, market="US", formula=BALANCED_RS_FORMULA_VERSION)
+    market_dir = tmp_path / "static-market-US"
+    _write_groups_files(market_dir, index=INDEX, detail="{}")
+    _rewrite_entry(tmp_path, "US", pages=GROUPS_PAGE)
+
+    _validate_assets(market_dir)
+    # The legacy file is still checked: old MCP releases read it.
+    (market_dir / "groups.json").write_text("{not json", encoding="utf-8")
+    with pytest.raises(StaticArtifactDamagedError, match="groups.json.*parse"):
+        _validate_assets(market_dir)
+
+
 def test_combined_manifest_lists_unavailable_markets_and_sources(tmp_path: Path) -> None:
     current = write_market_artifact(
         tmp_path / "current", market="US", formula=BALANCED_RS_FORMULA_VERSION

@@ -99,7 +99,7 @@ def market_entry(code, name, *, breadth=True, opportunity_state=True):
     pages = {
         "scan": {"path": f"markets/{slug}/scan/manifest.json"},
         "home": {"path": f"markets/{slug}/home.json"},
-        "groups": {"path": f"markets/{slug}/groups.json"},
+        "groups": {"path": f"markets/{slug}/groups.json", "index_path": f"markets/{slug}/groups_index.json"},
     }
     if breadth:
         pages["breadth"] = {"path": f"markets/{slug}/breadth.json"}
@@ -164,6 +164,21 @@ def groups_file():
                 },
             },
         },
+    }
+
+
+def groups_files(slug):
+    """A market's Groups files as the static export writes them: the legacy groups.json
+    with every detail inline, the slim index, and one detail file per Group."""
+    legacy = groups_file()
+    index = copy.deepcopy(legacy)
+    detail_path = f"markets/{slug}/groups/details/semiconductors.json"
+    detail = index["payload"].pop("group_details")["Semiconductors"]
+    index["payload"]["group_detail_paths"] = {"Semiconductors": detail_path}
+    return {
+        f"markets/{slug}/groups.json": legacy,
+        f"markets/{slug}/groups_index.json": index,
+        detail_path: detail,
     }
 
 
@@ -268,7 +283,7 @@ def publish(root, codes=("US", "AU", "HK")):
         files[f"{root}markets/{slug}/scan/manifest.json"] = scan_manifest(code)
         files[f"{root}markets/{slug}/scan/chunks/chunk-0001.json"] = {"rows": copy.deepcopy(ROWS_CHUNK)}
         files[f"{root}markets/{slug}/home.json"] = home_file()
-        files[f"{root}markets/{slug}/groups.json"] = groups_file()
+        files.update({root + path: body for path, body in groups_files(slug).items()})
         if not au:
             files[f"{root}markets/{slug}/breadth.json"] = breadth_file()
         if code == "US":

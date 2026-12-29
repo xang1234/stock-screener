@@ -321,3 +321,118 @@ describe('StaticGroupsPage', () => {
   expect(requested.every(path=>Boolean(path))).toBe(true);
   vi.unstubAllEnvs();
  });
+
+describe('StaticGroupsPage group detail dialog', () => {
+  const DETAIL_PATH = 'markets/us/groups/details/finance-etf-etn-0123456789.json';
+  const stock = (i) => ({ symbol: `S${i}`, price: 10, rs_rating: 90 });
+  const detail = (count) => ({ current_rank: 1, num_stocks: count, stocks: Array.from({ length: count }, (_, i) => stock(i)) });
+  const json = (body) => ({ ok: true, status: 200, json: async () => body });
+
+  // A publish as the exporter writes it: legacy groups.json with every detail
+  // inline (old MCP releases read it), the slim index the page reads, and one
+  // file per Group. ``details`` answers that file: a body, a status, or a function.
+  // ``legacyOnly`` is an artifact published before the split: no index_path.
+  const serve = ({ dataRoot = '', details, legacyOnly = false }) => {
+    const requested = [];
+    const groupsPayload = (extra) => json({
+      available: true,
+      payload: {
+        movers_period: '1w',
+        rankings: { date: '2026-03-31', rankings: [{ industry_group: 'Finance-ETF / ETN', rank: 1 }] },
+        movers: { gainers: [], losers: [] },
+        ...extra,
+      },
+    });
+    globalThis.fetch = vi.fn(async (url) => {
+      const path = String(url).split('/static-data/')[1].replace(dataRoot, '');
+      requested.push(path);
+      if (path === 'manifest.json') {
+        const groups = legacyOnly ? { path: 'groups.json' } : { path: 'groups.json', index_path: 'groups_index.json' };
+        return json({ data_root: dataRoot || undefined, pages: { groups } });
+      }
+      if (path === 'groups.json') {
+        return groupsPayload({ group_details: { 'Finance-ETF / ETN': typeof details === 'object' ? details : {} } });
+      }
+      if (path === 'groups_index.json' && !legacyOnly) {
+        return groupsPayload({ group_detail_paths: { 'Finance-ETF / ETN': DETAIL_PATH } });
+      }
+      if (path === DETAIL_PATH) {
+        const answer = typeof details === 'function' ? details() : details;
+        return typeof answer === 'number' ? { ok: false, status: answer, json: async () => ({}) } : json(answer);
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    });
+    return requested;
+  };
+
+  const openGroup = async () => {
+    fireEvent.click(await screen.findByRole('cell', { name: 'Finance-ETF / ETN' }));
+    return screen.findByRole('dialog');
+  };
+
+  beforeEach(() => vi.stubEnv('VITE_STATIC_SITE', 'true'));
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it('reads only the slim index on first load, not the legacy groups.json', async () => {
+    const requested = serve({ details: detail(2) });
+    renderPage();
+
+    expect(await screen.findByRole('cell', { name: 'Finance-ETF / ETN' })).toBeInTheDocument();
+    expect(requested).toContain('groups_index.json');
+    expect(requested).not.toContain('groups.json');
+  });
+
+  it('fetches a group detail only when its dialog opens, showing a loading state meanwhile', async () => {
+    let release;
+    const requested = serve({ details: () => new Promise((resolve) => { release = resolve; }) });
+    renderPage();
+    await screen.findByRole('cell', { name: 'Finance-ETF / ETN' });
+    expect(requested).not.toContain(DETAIL_PATH);
+
+    const dialog = await openGroup();
+    expect(await within(dialog).findByText('Loading group details')).toBeInTheDocument();
+    expect(requested).toContain(DETAIL_PATH);
+
+    release(detail(2));
+    expect(await within(dialog).findByText('Constituent Stocks (2)')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['a 404 after a newer publish replaced the generation', { dataRoot: 'g/old/', fail: () => 404 }],
+    ['a dropped connection', { fail: () => { throw new TypeError('Failed to fetch'); } }],
+  ])('shows a retryable error for %s', async (_label, { dataRoot, fail }) => {
+    let failing = true;
+    serve({ dataRoot, details: () => (failing ? fail() : detail(1)) });
+    renderPage();
+
+    const dialog = await openGroup();
+    expect(await within(dialog).findByText('Failed to load group details.')).toBeInTheDocument();
+
+    failing = false;
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Retry' }));
+    expect(await within(dialog).findByText('Constituent Stocks (1)')).toBeInTheDocument();
+  });
+
+  it('still reads details inline in an artifact published before the split', async () => {
+    const requested = serve({ details: detail(3), legacyOnly: true });
+    renderPage();
+
+    const dialog = await openGroup();
+    expect(await within(dialog).findByText('Constituent Stocks (3)')).toBeInTheDocument();
+    expect(requested).not.toContain(DETAIL_PATH);
+  });
+
+  it('renders the first 200 rows of a 4,283-stock group until asked for all', async () => {
+    serve({ details: detail(4283) });
+    renderPage();
+
+    const dialog = await openGroup();
+    const heading = await within(dialog).findByText('Constituent Stocks (4283)');
+    const table = heading.parentElement.querySelector('table');
+    expect(within(table).getAllByRole('row')).toHaveLength(201); // header + 200
+    expect(within(dialog).getByRole('button', { name: 'Show all 4,283' })).toBeInTheDocument();
+  }, 60_000); // mounts 200 MUI rows: ~10s in jsdom on an idle machine
+});
