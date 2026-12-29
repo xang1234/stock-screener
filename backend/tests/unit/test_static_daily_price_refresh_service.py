@@ -1106,7 +1106,7 @@ def test_static_daily_price_refresh_skips_retry_when_no_rate_limited_failures() 
         "attempted": True,
         "recovered": False,
         "skipped_reason": None,
-        "quote_repair_seed": "plan_disallows_quotes",
+        "quote_repair_seed": "no_stored_history",
         "primary_current": False,
     }
     assert result["key_market_symbols"] == len(IN_KEY_MARKET_PRICE_SYMBOLS)
@@ -1650,6 +1650,89 @@ def test_static_daily_price_skips_session_repair_without_a_quote_plan() -> None:
     assert stats == {"attempted": 0, "repaired": 0, "wait_seconds": 0}
 
 
+def test_static_daily_price_repairs_missing_in_sessions_from_quotes() -> None:
+    as_of = date(2026, 6, 4)
+    stored: list[dict] = []
+    sleeps: list[float] = []
+    service = StaticDailyPriceRefreshService(
+        session_factory=_sqlite_session_factory(),
+        price_cache=SimpleNamespace(
+            store_batch_in_cache=lambda frames, **kwargs: stored.append(dict(frames))
+        ),
+        fetcher=SimpleNamespace(),
+        sleep=sleeps.append,
+        # 15:30 IST close of the as-of session.
+        fetch_quotes=lambda symbols: [
+            _closing_quote(symbol, datetime(2026, 6, 4, 10, 0, tzinfo=timezone.utc))
+            for symbol in symbols
+        ],
+    )
+
+    stats = service._repair_missing_sessions(
+        market="IN",
+        as_of_date=as_of,
+        frames={"RELIANCE.NS": _price_frame([date(2026, 6, 3)], 1.0)},
+    )
+
+    assert sleeps == [STATIC_SESSION_REPAIR_WAIT_SECONDS]
+    assert stats == {
+        "attempted": 1,
+        "repaired": 1,
+        "wait_seconds": STATIC_SESSION_REPAIR_WAIT_SECONDS,
+    }
+    [frames] = stored
+    assert frames["RELIANCE.NS"].index[-1].date() == as_of
+    assert float(frames["RELIANCE.NS"]["Close"].iloc[-1]) == 1.1
+
+
+def test_static_daily_price_session_repair_aggregates_and_prints_rejection_reasons(
+    monkeypatch, capsys
+) -> None:
+    import app.services.yahoo_quote_price_repair as repair_module
+
+    monkeypatch.setattr(repair_module, "YAHOO_QUOTE_BATCH_SIZE", 2)
+    as_of = date(2026, 6, 4)
+    prev_close_utc = datetime(2026, 6, 3, 9, 0, tzinfo=timezone.utc)
+    curr_close_utc = datetime(2026, 6, 4, 9, 0, tzinfo=timezone.utc)
+    quotes_by_symbol = {
+        "1155.KL": _closing_quote("1155.KL", prev_close_utc),
+        "1295.KL": _closing_quote("1295.KL", curr_close_utc) | {"marketState": "REGULAR"},
+        "5183.KL": _closing_quote("5183.KL", prev_close_utc),
+        # 5225.KL omitted from the succeeded batch -> missing_quote
+    }
+    service = StaticDailyPriceRefreshService(
+        session_factory=_sqlite_session_factory(),
+        price_cache=SimpleNamespace(store_batch_in_cache=lambda *args, **kwargs: None),
+        fetcher=SimpleNamespace(),
+        sleep=lambda _seconds: None,
+        fetch_quotes=lambda symbols: [
+            quotes_by_symbol[symbol] for symbol in symbols if symbol in quotes_by_symbol
+        ],
+    )
+    frames = {
+        symbol: _price_frame([date(2026, 6, 3)], 1.0)
+        for symbol in ("1155.KL", "1295.KL", "5183.KL", "5225.KL")
+    }
+
+    stats = service._repair_missing_sessions(market="MY", as_of_date=as_of, frames=frames)
+
+    assert stats == {
+        "attempted": 4,
+        "repaired": 0,
+        "wait_seconds": STATIC_SESSION_REPAIR_WAIT_SECONDS,
+        "rejected": {
+            "live_state": 1,
+            "missing_quote": 1,
+            "session_mismatch": 2,
+        },
+    }
+    assert list(stats["rejected"]) == ["live_state", "missing_quote", "session_mismatch"]
+    assert (
+        "[static-daily prices:MY] Latest-session repair complete: "
+        "0/4 repaired (rejected: live_state=1, missing_quote=1, session_mismatch=2)."
+    ) in capsys.readouterr().out
+
+
 class _TickingFetcher:
     """Fetcher whose every provider call advances a fake monotonic clock."""
 
@@ -2097,9 +2180,13 @@ def test_static_daily_price_late_refetch_skips_quietly_without_deadline_headroom
         # backoff, plus the 60s latest-session repair wait.
         pytest.param("US", "SPY", 599.0, False, id="us_one_second_short"),
         pytest.param("US", "SPY", 600.0, True, id="us_exactly_the_reserve"),
-        # IN: 60/120/240 batch backoff and no Yahoo quote step in its price plan.
-        pytest.param("IN", "^NSEI", 839.0, False, id="in_one_second_short"),
-        pytest.param("IN", "^NSEI", 840.0, True, id="in_exactly_the_reserve"),
+        # IN: 60/120/240 batch backoff plus 15/45 quote-repair backoff, plus
+        # the 60s latest-session repair wait.
+        pytest.param("IN", "^NSEI", 1019.0, False, id="in_one_second_short"),
+        pytest.param("IN", "^NSEI", 1020.0, True, id="in_exactly_the_reserve"),
+        # HK: 60/120/240 batch backoff and no Yahoo quote step in its price plan.
+        pytest.param("HK", "^HSI", 839.0, False, id="hk_one_second_short"),
+        pytest.param("HK", "^HSI", 840.0, True, id="hk_exactly_the_reserve"),
     ],
 )
 def test_static_daily_price_late_refetch_reserve_follows_the_real_fetcher_schedule(

@@ -1088,12 +1088,13 @@ class StaticDailyPriceRefreshService:
         rate_limiter = getattr(self._fetcher, "_rate_limiter", None)
         attempted = len(frames)
         repaired: dict[str, pd.DataFrame] = {}
+        rejected_totals: dict[str, int] = {}
         # One quote batch per call, deadline-checked and stored before the
         # next, so a stop past the deadline keeps the batches already repaired.
         for symbols in _iter_chunks(list(frames), YAHOO_QUOTE_BATCH_SIZE):
             self._check_deadline()
             results = {symbol: {"price_data": frames[symbol]} for symbol in symbols}
-            repair_from_yahoo_quotes(
+            batch_stats = repair_from_yahoo_quotes(
                 results,
                 expected_session=as_of_date,
                 market_tz=self._calendar_service.market_timezone(market),
@@ -1105,6 +1106,8 @@ class StaticDailyPriceRefreshService:
                 ),
                 sleep=self._sleep,
             )
+            for reason, count in (batch_stats.get("rejected") or {}).items():
+                rejected_totals[reason] = rejected_totals.get(reason, 0) + count
             batch_repaired = {
                 symbol: payload["price_data"]
                 for symbol, payload in results.items()
@@ -1117,14 +1120,20 @@ class StaticDailyPriceRefreshService:
                 repaired.update(batch_repaired)
                 for symbol in batch_repaired:
                     del frames[symbol]
+        rejected = dict(sorted(rejected_totals.items()))
         stats.update(
             attempted=attempted,
             repaired=len(repaired),
             wait_seconds=STATIC_SESSION_REPAIR_WAIT_SECONDS,
         )
+        rejected_note = ""
+        if rejected:
+            stats["rejected"] = rejected
+            summary = ", ".join(f"{reason}={count}" for reason, count in rejected.items())
+            rejected_note = f" (rejected: {summary})"
         print(
             f"[static-daily prices:{market}] Latest-session repair complete: "
-            f"{len(repaired):,}/{attempted:,} repaired.",
+            f"{len(repaired):,}/{attempted:,} repaired{rejected_note}.",
             flush=True,
         )
         return stats

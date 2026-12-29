@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import math
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from datetime import date, datetime, timezone
 from typing import Any
@@ -66,18 +67,19 @@ def fetch_yahoo_quotes(symbols: list[str]) -> list[dict[str, Any]]:
     return response.json()["quoteResponse"]["result"] or []
 
 
-def quote_session_bar(
+def _parse_quote_session_bar(
     quote: Mapping[str, Any], *, expected_session: date, market_tz: ZoneInfo
-) -> pd.DataFrame | None:
-    """One-row OHLCV frame for ``expected_session``, or None if the quote describes another session."""
+) -> tuple[pd.DataFrame | None, str | None]:
+    """Parse one quote into an OHLCV frame, or ``(None, reason)`` when rejected."""
     if quote.get("marketState") in _LIVE_MARKET_STATES:
-        return None
-    market_time = quote.get("regularMarketTime")
-    if market_time is None:
-        return None
-    session = datetime.fromtimestamp(int(market_time), tz=timezone.utc).astimezone(market_tz).date()
+        return None, "live_state"
+    try:
+        market_ts = int(quote["regularMarketTime"])
+    except (KeyError, TypeError, ValueError):
+        return None, "missing_time"
+    session = datetime.fromtimestamp(market_ts, tz=timezone.utc).astimezone(market_tz).date()
     if session != expected_session:
-        return None
+        return None, "session_mismatch"
     try:
         row = {
             "Open": float(quote["regularMarketOpen"]),
@@ -87,22 +89,31 @@ def quote_session_bar(
             "Volume": float(quote.get("regularMarketVolume") or 0),
         }
     except (KeyError, TypeError, ValueError):
-        return None
+        return None, "invalid_ohlc"
     # Zero volume stays valid: indices report 0.
     if not all(math.isfinite(row[k]) for k in ("Open", "High", "Low", "Close")):
-        return None
+        return None, "invalid_ohlc"
     body_low, body_high = sorted((row["Open"], row["Close"]))
     if not (
         0 < row["Low"] <= row["High"]
         and body_low >= row["Low"] * (1 - QUOTE_RANGE_TOLERANCE)
         and body_high <= row["High"] * (1 + QUOTE_RANGE_TOLERANCE)
     ):
-        return None
+        return None, "range_invalid"
     # ponytail: the widened High/Low is approximate; the next refetch replaces
     # the quote bar with Yahoo's history bar.
     row["Low"] = min(row["Low"], body_low)
     row["High"] = max(row["High"], body_high)
-    return pd.DataFrame([row], index=pd.DatetimeIndex([pd.Timestamp(expected_session)], name="Date"))
+    frame = pd.DataFrame([row], index=pd.DatetimeIndex([pd.Timestamp(expected_session)], name="Date"))
+    return frame, None
+
+
+def quote_session_bar(
+    quote: Mapping[str, Any], *, expected_session: date, market_tz: ZoneInfo
+) -> pd.DataFrame | None:
+    """One-row OHLCV frame for ``expected_session``, or None if the quote describes another session."""
+    bar, _ = _parse_quote_session_bar(quote, expected_session=expected_session, market_tz=market_tz)
+    return bar
 
 
 def _chunks(items: list[str], size: int) -> Iterable[list[str]]:
@@ -150,10 +161,10 @@ def repair_from_yahoo_quotes(
     *,
     expected_session: date,
     market_tz: ZoneInfo,
-    fetch_quotes: QuoteFetcher = fetch_yahoo_quotes,
+    fetch_quotes: QuoteFetcher | None = None,
     wait: Callable[[], Any] | None = None,
     sleep: Callable[[float], Any] = time.sleep,
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Fill the ``expected_session`` bar from Yahoo quotes into frames lacking it.
 
     Only stale symbols are quoted, in batches. ``wait`` is called before each
@@ -161,32 +172,60 @@ def repair_from_yahoo_quotes(
     ``YAHOO_QUOTE_RETRY_BACKOFF_SECONDS`` sleep. Mutates ``results`` in place; see
     :func:`repair_missing_latest_sessions` for the adjusted-close handling.
     """
+    quote_fetcher = fetch_quotes or fetch_yahoo_quotes
     stale = stale_symbols(results, expected_session=expected_session)
     bars: dict[str, pd.DataFrame] = {}
+    rejected_counts: Counter[str] = Counter()
     consecutive_failures = 0
     unsent = 0
     for batch in _chunks(stale, YAHOO_QUOTE_BATCH_SIZE):
         if consecutive_failures >= YAHOO_QUOTE_MAX_CONSECUTIVE_FAILURES:
             unsent += len(batch)
             continue
-        quotes = _fetch_with_retries(batch, fetch_quotes=fetch_quotes, wait=wait, sleep=sleep)
+        quotes = _fetch_with_retries(batch, fetch_quotes=quote_fetcher, wait=wait, sleep=sleep)
         if quotes is None:
             consecutive_failures += 1
             continue
         consecutive_failures = 0
+        batch_set = set(batch)
+        seen_symbols: set[str] = set()
         for quote in quotes:
-            bar = quote_session_bar(quote, expected_session=expected_session, market_tz=market_tz)
-            if bar is not None and quote.get("symbol"):
-                bars[quote["symbol"]] = bar
+            symbol = quote.get("symbol")
+            if not symbol or symbol not in batch_set or symbol in seen_symbols:
+                continue
+            seen_symbols.add(symbol)
+            bar, reason = _parse_quote_session_bar(
+                quote, expected_session=expected_session, market_tz=market_tz
+            )
+            if bar is not None:
+                bars[symbol] = bar
+            elif reason is not None:
+                rejected_counts[reason] += 1
+        missing_in_batch = len(batch_set - seen_symbols)
+        if missing_in_batch:
+            rejected_counts["missing_quote"] += missing_in_batch
 
-    stats = repair_missing_latest_sessions(
-        results,
-        expected_session=expected_session,
-        fetch_recent=bars.get,
-        source="yahoo_quote",
-        max_consecutive_failures=None,
+    stats: dict[str, Any] = dict(
+        repair_missing_latest_sessions(
+            results,
+            expected_session=expected_session,
+            fetch_recent=bars.get,
+            source="yahoo_quote",
+            max_consecutive_failures=None,
+        )
     )
     # Symbols the request breaker never sent are skipped, not failed.
     stats["failed"] -= unsent
     stats["skipped"] = unsent
+    rejected = dict(sorted(rejected_counts.items()))
+    if rejected:
+        stats["rejected"] = rejected
+        logger.warning(
+            "Yahoo quote repair dropped %d/%d stale symbols for %s (repaired=%d): %s",
+            sum(rejected.values()),
+            stats["stale"],
+            expected_session.isoformat(),
+            stats["repaired"],
+            ", ".join(f"{reason}={count}" for reason, count in rejected.items()),
+        )
     return stats
