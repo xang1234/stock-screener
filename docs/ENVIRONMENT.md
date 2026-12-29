@@ -43,6 +43,17 @@ Set `HERMES_WEB_BACKEND` (for example `firecrawl`) to pick Hermes's web backend.
 
 Compose passes these keys to Hermes, so a changed key takes effect on the next `docker compose up`. Rerun the script after changing `MCP_API_KEY`, `HERMES_WEB_BACKEND`, `HERMES_INFERENCE_PROVIDER` or `HERMES_DEFAULT_MODEL`, which it writes into `data/hermes/`. Installs set up before this change still have keys in `data/hermes/.env`; rerun the script once to remove them.
 
+## Theme Mention Counts (Optional)
+
+| Variable | Description |
+|----------|-------------|
+| `ASSETFEED_API_KEY` | [AssetFeed](https://assetfeed.com/market-data/api?utm_source=github&utm_medium=pr&utm_campaign=integrations&utm_content=stock-screener) API key. Blank (default) turns the feature off. |
+| `ASSETFEED_DAYS` | Days to show: `7` (default), `14`, `30` or `90`. More than 7 needs a key that includes them. |
+
+With a key set, a theme shows a card with daily mention counts and a sentiment index (0 = very bearish, 100 = very bullish) for up to 10 of its US tickers over `ASSETFEED_DAYS` days. Data is delayed, so the latest day can be the day before yesterday. A day with too few posts has no sentiment value and is left out of the average.
+
+The counts are loaded on request and cached for a day. Each ticker takes two API requests. They are not stored and do not affect theme extraction or scoring.
+
 ## Database
 
 ### PostgreSQL

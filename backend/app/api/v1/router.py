@@ -65,6 +65,11 @@ if settings.feature_themes:
     _include("themes", prefix="/themes", tags=["themes"])
     _include("user_themes", prefix="/user-themes", tags=["user-themes"])
     _include(
+        "theme_mention_counts",
+        prefix="/theme-mention-counts",
+        tags=["theme-mention-counts"],
+    )
+    _include(
         "economic_themes",
         prefix="/economic-themes",
         tags=["economic-themes"],
