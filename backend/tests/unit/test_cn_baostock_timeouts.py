@@ -262,3 +262,29 @@ def test_alarm_after_the_fetch_has_failed_does_not_escape():
 
     with pytest.raises(requests.exceptions.Timeout, match="the provider's own timeout"):
         _call_with_timeout(fetch, timeout_seconds=_LIMIT, operation_name="fetch")
+
+
+@pytest.mark.parametrize("fetch", ["prices", "statement"])
+def test_off_the_main_thread_baostock_is_skipped(server, service, caplog, fetch):
+    """No timer can end a stuck read there, so the fetch must not start (#949)."""
+    outcome = []
+
+    def run():
+        try:
+            if fetch == "prices":
+                _prices(service)
+            else:
+                outcome.append(service.statement_fundamentals("600000"))
+        except requests.exceptions.Timeout as exc:
+            outcome.append(exc)
+
+    request_thread = threading.Thread(target=run, daemon=True)
+    request_thread.start()
+    request_thread.join(_BOUND)
+
+    assert not request_thread.is_alive(), "the thread is stuck on BaoStock"
+    if fetch == "prices":
+        assert isinstance(outcome[0], requests.exceptions.Timeout)
+    else:
+        assert outcome == [{}]
+    assert "main thread" in (caplog.text + str(outcome))

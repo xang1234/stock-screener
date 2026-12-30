@@ -800,6 +800,12 @@ class CnMarketDataService:
         timeouts make later symbols skip BaoStock for a while. Only data clears
         the count: BaoStock reports a refused connection as "no data".
         """
+        # The limit needs SIGALRM, so a request thread has none. BaoStock also
+        # keeps its socket in module globals, which threads would share.
+        if threading.current_thread() is not threading.main_thread():
+            raise requests.exceptions.Timeout(
+                f"{operation_name} skipped: BaoStock needs the main thread"
+            )
         if time.monotonic() < self._baostock_disabled_until:
             raise requests.exceptions.Timeout(
                 f"{operation_name} skipped: BaoStock keeps timing out"
