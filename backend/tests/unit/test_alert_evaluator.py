@@ -29,8 +29,20 @@ from app.services.telemetry.alert_evaluator import (
     evaluate_all,
     evaluate_metric_values,
 )
-from app.services.telemetry.alert_thresholds import OWNERS, owner_for
-from app.services.telemetry.schema import MetricKey
+from app.services.field_capability_registry import field_capability_registry
+from app.services.telemetry.alert_thresholds import OWNERS, owner_for, thresholds_for
+from app.services.telemetry.schema import MetricKey, unsupported_field_ratio
+from app.tasks.market_queues import SUPPORTED_MARKETS
+
+
+# Breach values come from the policy table, so a threshold change never forces
+# these lifecycle tests to move again.
+_US_FRESHNESS = thresholds_for(MetricKey.FRESHNESS_LAG, "US")
+_HK_BENCHMARK = thresholds_for(MetricKey.BENCHMARK_AGE, "HK")
+assert _US_FRESHNESS and _HK_BENCHMARK
+_WARNING_BREACH = _US_FRESHNESS["warning"] + 1
+_CRITICAL_BREACH = _US_FRESHNESS["critical"] + 1
+_BENCHMARK_BREACH = _HK_BENCHMARK["warning"] + 1
 
 
 # ---------------------------------------------------------------------------
@@ -109,16 +121,16 @@ class TestHysteresis:
 
     def test_breach_with_no_active_opens_alert(self):
         db = _FakeDB()
-        # freshness_lag = 500000s, US thresholds: warn=288000, crit=460800 → critical
+        # One second past the US critical level → critical.
         result = _evaluate_one(
-            db, market="US", metric_key=MetricKey.FRESHNESS_LAG, value=500000.0,
+            db, market="US", metric_key=MetricKey.FRESHNESS_LAG, value=_CRITICAL_BREACH,
             active=None,
         )
         assert result is not None
         assert result.state == AlertState.OPEN
         assert result.severity == AlertSeverity.CRITICAL
         assert result.owner == "us-ops"
-        assert result.metrics["value"] == 500000.0
+        assert result.metrics["value"] == _CRITICAL_BREACH
         assert len(db.added) == 1
 
     def test_repeated_breach_at_same_severity_is_noop(self):
@@ -129,7 +141,7 @@ class TestHysteresis:
         )
         db = _FakeDB()
         _evaluate_one(
-            db, market="US", metric_key=MetricKey.FRESHNESS_LAG, value=300000.0,
+            db, market="US", metric_key=MetricKey.FRESHNESS_LAG, value=_WARNING_BREACH,
             active=existing,
         )
         assert db.added == []
@@ -140,11 +152,11 @@ class TestHysteresis:
         existing = MarketTelemetryAlert(
             id=1, market="US", metric_key=MetricKey.FRESHNESS_LAG,
             severity=AlertSeverity.WARNING, state=AlertState.OPEN, owner="us-ops",
-            title="warn-title", description="warn-desc", metrics={"value": 300000},
+            title="warn-title", description="warn-desc", metrics={"value": _WARNING_BREACH},
         )
         db = _FakeDB()
         _evaluate_one(
-            db, market="US", metric_key=MetricKey.FRESHNESS_LAG, value=500000.0,
+            db, market="US", metric_key=MetricKey.FRESHNESS_LAG, value=_CRITICAL_BREACH,
             active=existing,
         )
         assert existing.severity == AlertSeverity.CRITICAL
@@ -155,11 +167,11 @@ class TestHysteresis:
         existing = MarketTelemetryAlert(
             id=1, market="US", metric_key=MetricKey.FRESHNESS_LAG,
             severity=AlertSeverity.CRITICAL, state=AlertState.OPEN, owner="us-ops",
-            title="crit-title", description="crit-desc", metrics={"value": 500000},
+            title="crit-title", description="crit-desc", metrics={"value": _CRITICAL_BREACH},
         )
         db = _FakeDB()
         _evaluate_one(
-            db, market="US", metric_key=MetricKey.FRESHNESS_LAG, value=300000.0,
+            db, market="US", metric_key=MetricKey.FRESHNESS_LAG, value=_WARNING_BREACH,
             active=existing,
         )
         assert existing.severity == AlertSeverity.CRITICAL
@@ -196,7 +208,7 @@ class TestHysteresis:
         )
         db = _FakeDB()
         _evaluate_one(
-            db, market="HK", metric_key=MetricKey.BENCHMARK_AGE, value=800000.0,
+            db, market="HK", metric_key=MetricKey.BENCHMARK_AGE, value=_BENCHMARK_BREACH,
             active=acked,
         )
         assert db.added == []
@@ -251,11 +263,10 @@ class TestEvaluateAll:
     def test_breach_in_summary_inserts_new_alert_and_commits_once(self, monkeypatch):
         db = self._make_db_with_summaries(monkeypatch, prefetched_active=[])
 
-        # US freshness lag = 500000s → critical (US warn=288000, crit=460800)
         summaries = [
             {
                 "market": "US",
-                "freshness_lag": {"lag_seconds": 500000.0, "last_refresh_at_epoch": 0},
+                "freshness_lag": {"lag_seconds": _CRITICAL_BREACH, "last_refresh_at_epoch": 0},
                 "benchmark_age": None,
                 "completeness_distribution": None,
                 "universe_drift": None,
@@ -303,7 +314,7 @@ class TestEvaluateAll:
         summaries = [
             {
                 "market": "US",
-                "freshness_lag": {"lag_seconds": 500000.0},
+                "freshness_lag": {"lag_seconds": _CRITICAL_BREACH},
                 "benchmark_age": None,
                 "completeness_distribution": None,
                 "universe_drift": None,
@@ -323,7 +334,7 @@ class TestEvaluateAll:
                 {
                     "market": "US",
                     "metric_key": MetricKey.FRESHNESS_LAG,
-                    "value": 500000.0,
+                    "value": _CRITICAL_BREACH,
                 },
             ],
             observed_at=observed_at,
@@ -337,6 +348,32 @@ class TestEvaluateAll:
         assert new_alert.metric_key == MetricKey.FRESHNESS_LAG
         assert new_alert.severity == AlertSeverity.CRITICAL
         assert new_alert.opened_at == observed_at
+
+
+def test_the_registry_field_coverage_of_every_market_stays_within_policy():
+    """Guard the field_coverage levels against the live registry.
+
+    Classifies every supported market exactly as the evaluator does, so a new
+    market or a lost supported field fails here instead of raising a permanent
+    alert on the dashboard.
+    """
+    entries = field_capability_registry.entries()
+
+    for market in SUPPORTED_MARKETS:
+        capabilities = [entry.markets.get(market) for entry in entries]
+        present = [capability for capability in capabilities if capability is not None]
+        assert present, f"{market} has no field capabilities"
+
+        counts: dict[str, int] = {}
+        for capability in present:
+            counts[capability.support_state] = counts.get(capability.support_state, 0) + 1
+
+        ratio = unsupported_field_ratio(
+            {"total_fields": len(present), "support_state_counts": counts}
+        )
+        levels = thresholds_for(MetricKey.FIELD_COVERAGE, market)
+        assert levels is not None, market
+        assert _classify(ratio, levels, "hi") is None, (market, ratio, levels)
 
 
 class TestAcknowledge:

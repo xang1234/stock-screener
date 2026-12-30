@@ -79,13 +79,15 @@ class TestEvaluatorIntegration:
         )
         assert extractor(p) == pytest.approx(0.20)
 
-    def test_thresholds_fire_warning_on_hk(self):
+    def test_shared_thresholds_clear_the_registry_baseline(self):
+        # Every market except US is missing the same 12 of 66 fields (0.182),
+        # so the shared levels have to sit above that baseline and still catch
+        # a regression that pushes a 15th field out of the supported bucket.
         levels = thresholds_for(MetricKey.FIELD_COVERAGE, "HK")
-        assert levels == {"warning": 0.10, "critical": 0.25}
-        # HK warns at 0.10, critical at 0.25 — a 0.15 ratio should warn.
-        assert _classify(0.15, levels, "hi") == AlertSeverity.WARNING
-        assert _classify(0.30, levels, "hi") == AlertSeverity.CRITICAL
-        assert _classify(0.05, levels, "hi") is None
+        assert levels == {"warning": 0.22, "critical": 0.30}
+        assert _classify(0.182, levels, "hi") is None
+        assert _classify(0.227, levels, "hi") == AlertSeverity.WARNING
+        assert _classify(0.303, levels, "hi") == AlertSeverity.CRITICAL
 
     def test_us_has_tighter_thresholds(self):
         # US has all supported fields; any unsupported regression is a big deal.

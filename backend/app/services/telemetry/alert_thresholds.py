@@ -30,15 +30,24 @@ class Levels(TypedDict, total=False):
 # (e.g. freshness_lag is "bigger is worse"; extraction_success is "smaller is
 # worse"). Markets not present here use the SHARED_SENTINEL fallback.
 THRESHOLDS: Dict[str, Dict[str, Levels]] = {
-    # Seconds since the last successful price refresh. The gauge is written once
-    # per trading day (the daily pipeline, plus any live refresh that writes
-    # rows), so it climbs over the whole gap between two runs: a normal weekend
-    # is already ~72h and a holiday cluster ~96h. A single missed trading day is
-    # harmless because the next run catches up, so warn at 80h (three days plus
-    # slack) and page at 128h (more than five days without a successful write).
+    # Seconds since the last successful price refresh. The gauge is written only
+    # when rows land (warmup, committed bundle import, live smart-refresh
+    # writes), so the lag also grows across every closed day: a normal weekend
+    # reaches ~72h, a holiday weekend ~96h, Lunar New Year in CN ~9 days, and
+    # Golden Week or Chuseok 5-9 days. Wall-clock levels therefore have to clear
+    # the longest planned closure, not the daily cadence.
+    #
+    # Counting missed trading sessions against
+    # MarketCalendarService.last_completed_trading_day would express this
+    # exactly; until that exists, the levels below carry the calendar and still
+    # page on a real stall (a full extra week without a single write).
     MetricKey.FRESHNESS_LAG: {
-        m: {"warning": 288000, "critical": 460800}       # 80h / 128h
-        for m in (*SUPPORTED_MARKETS, SHARED_SENTINEL)
+        "CN": {"warning": 950400, "critical": 1209600},   # 11d / 14d
+        "HK": {"warning": 604800, "critical": 864000},    # 7d / 10d
+        "JP": {"warning": 604800, "critical": 864000},
+        "KR": {"warning": 604800, "critical": 864000},
+        "TW": {"warning": 604800, "critical": 864000},
+        SHARED_SENTINEL: {"warning": 432000, "critical": 604800},  # 5d / 7d
     },
     # Seconds since the market benchmark cache was warmed. The daily delta run
     # warms its own market's benchmark (price_refresh_workflow._warm_benchmarks),
@@ -54,7 +63,7 @@ THRESHOLDS: Dict[str, Dict[str, Levels]] = {
             m: {"warning": 691200, "critical": 864000}   # 8d / 10d
             for m in (*SUPPORTED_MARKETS, SHARED_SENTINEL)
         },
-        "US": {"warning": 259200, "critical": 432000},   # 3d / 5d
+        "US": {"warning": 345600, "critical": 518400},   # 4d / 6d
     },
     # Fraction of universe in the 0-25 completeness bucket. Big bucket = bad.
     MetricKey.COMPLETENESS_DISTRIBUTION: {
@@ -72,23 +81,18 @@ THRESHOLDS: Dict[str, Dict[str, Levels]] = {
     },
     # Field-coverage (bead asia.10.5). Thresholds target the unsupported-field
     # ratio: the fraction of screening fields policy-excluded for the market.
-    # Bigger = worse. US should never breach (all fields supported); HK/JP/TW
-    # warn above 10% and critical above 25% to catch provider regressions that
-    # push a previously supported field into the unsupported bucket.
+    # Bigger = worse.
     #
-    # DE has no provider for 12 of the 66 fields (eps_next_*, short_*,
-    # insider/institutional transactions, roic, price_to_fcf, price_to_cash,
-    # lt_debt_to_equity), so its baseline is 0.18 and the shared 0.10 policy
-    # fired permanently. The DE entry sits above that baseline: it warns once a
-    # 15th field drops out (0.227) and pages at 20 fields (0.303), which still
-    # catches a provider regression instead of the known gap.
+    # US supports all 66 fields. Every other market is missing the same 12
+    # (eps_next_*, short_*, insider/institutional transactions, roic,
+    # price_to_fcf, price_to_cash, lt_debt_to_equity) and sits at 0.182 — a
+    # provider gap no import can close, not a per-market choice. The shared
+    # entry therefore lives above that baseline: warn once a 15th field drops
+    # out (0.227), page at 20 (0.303), which still catches a regression that
+    # pushes a previously supported field into the unsupported bucket.
     MetricKey.FIELD_COVERAGE: {
         "US": {"warning": 0.05, "critical": 0.15},
-        "DE": {"warning": 0.22, "critical": 0.30},
-        "HK": {"warning": 0.10, "critical": 0.25},
-        "JP": {"warning": 0.10, "critical": 0.25},
-        "TW": {"warning": 0.10, "critical": 0.25},
-        SHARED_SENTINEL: {"warning": 0.10, "critical": 0.25},
+        SHARED_SENTINEL: {"warning": 0.22, "critical": 0.30},
     },
 }
 
