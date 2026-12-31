@@ -32,22 +32,26 @@ class Levels(TypedDict, total=False):
 THRESHOLDS: Dict[str, Dict[str, Levels]] = {
     # Seconds since the last successful price refresh. The gauge is written only
     # when rows land (warmup, committed bundle import, live smart-refresh
-    # writes), so the lag also grows across every closed day: a normal weekend
-    # reaches ~72h, a holiday weekend ~96h, Lunar New Year in CN ~9 days, and
-    # Golden Week or Chuseok 5-9 days. Wall-clock levels therefore have to clear
-    # the longest planned closure, not the daily cadence.
+    # writes), so the lag grows across every closed day and peaks just before
+    # the first write after a closure. The levels therefore have to clear the
+    # longest gap between two sessions per market (exchange_calendars,
+    # 2020-2025 plus the 2025-2027 holidays recorded ahead of time):
     #
-    # Counting missed trading sessions against
+    #   TW 12d (Lunar New Year)   CN 11d (Golden Week, Spring Festival)
+    #   KR  8d (Chuseok)          JP 7d (Golden Week)
+    #   HK/US <= 6d   DE/MY 6d   CA/SG/AU/IN 5d
+    #
+    # Warning sits one day above the longest gap, critical four days above it,
+    # so a planned closure never pages and a run that fails to write is still
+    # caught. Counting missed sessions against
     # MarketCalendarService.last_completed_trading_day would express this
-    # exactly; until that exists, the levels below carry the calendar and still
-    # page on a real stall (a full extra week without a single write).
+    # exactly and replace the table (#967).
     MetricKey.FRESHNESS_LAG: {
-        "CN": {"warning": 950400, "critical": 1209600},   # 11d / 14d
-        "HK": {"warning": 604800, "critical": 864000},    # 7d / 10d
-        "JP": {"warning": 604800, "critical": 864000},
-        "KR": {"warning": 604800, "critical": 864000},
-        "TW": {"warning": 604800, "critical": 864000},
-        SHARED_SENTINEL: {"warning": 432000, "critical": 604800},  # 5d / 7d
+        "TW": {"warning": 1123200, "critical": 1382400},  # 13d / 16d
+        "CN": {"warning": 1036800, "critical": 1296000},  # 12d / 15d
+        "KR": {"warning": 777600, "critical": 1036800},   # 9d / 12d
+        "JP": {"warning": 691200, "critical": 950400},    # 8d / 11d
+        SHARED_SENTINEL: {"warning": 604800, "critical": 864000},  # 7d / 10d
     },
     # Seconds since the market benchmark cache was warmed. The daily delta run
     # warms its own market's benchmark (price_refresh_workflow._warm_benchmarks),

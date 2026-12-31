@@ -11,7 +11,7 @@ Covers:
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import time
 from typing import Any, Dict
 from unittest.mock import MagicMock
@@ -30,6 +30,7 @@ from app.services.telemetry.alert_evaluator import (
     evaluate_metric_values,
 )
 from app.services.field_capability_registry import field_capability_registry
+from app.services.market_calendar_service import MarketCalendarService
 from app.services.telemetry.alert_thresholds import OWNERS, owner_for, thresholds_for
 from app.services.telemetry.schema import MetricKey, unsupported_field_ratio
 from app.tasks.market_queues import SUPPORTED_MARKETS
@@ -374,6 +375,27 @@ def test_the_registry_field_coverage_of_every_market_stays_within_policy():
         levels = thresholds_for(MetricKey.FIELD_COVERAGE, market)
         assert levels is not None, market
         assert _classify(ratio, levels, "hi") is None, (market, ratio, levels)
+
+
+def test_freshness_levels_clear_the_longest_calendar_gap_per_market():
+    """A planned market closure must never raise a freshness alert.
+
+    The lag peaks just before the first write after a closure, so the warning
+    level has to sit above the longest gap between two sessions. Measured over
+    six years of the same calendars the service uses; a market whose calendar
+    gains a longer closure (or a new market with one) fails here.
+    """
+    start, end = date(2020, 1, 1), date(2025, 12, 31)
+    service = MarketCalendarService()
+
+    for market in SUPPORTED_MARKETS:
+        sessions = service._get_calendar(market).sessions_in_range(start, end)
+        longest_days = max(
+            (later - earlier).days for earlier, later in zip(sessions, sessions[1:])
+        )
+        levels = thresholds_for(MetricKey.FRESHNESS_LAG, market)
+        assert levels is not None, market
+        assert longest_days * 86400 < levels["warning"], (market, longest_days, levels)
 
 
 class TestAcknowledge:
