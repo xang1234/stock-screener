@@ -44,6 +44,8 @@ cd backend
 
 On macOS and other local non-Docker workflows, keep `--pool=solo`. Docker uses PostgreSQL and Linux `prefork` workers; those settings don't apply to local runs.
 
+China (CN) fetches only fall back to BaoStock on the main thread, which `solo` and `prefork` pools provide. With `CELERY_POOL` set to `threads`, `gevent` or `eventlet`, assume the fallback is unavailable.
+
 ### Start the API Server
 
 ```bash

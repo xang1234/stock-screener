@@ -28,6 +28,7 @@ echo "Starting Celery workers..."
 # On macOS, use solo pool to avoid fork() crashes with Objective-C runtime safety checks.
 # Solo pool runs tasks sequentially in the main process (no forking)
 # On Linux, you can change this to 'prefork' for parallel execution
+# CN fetches use the BaoStock fallback only on solo or prefork pools.
 POOL="${CELERY_POOL:-solo}"
 
 # Supported markets and queue names are owned by the backend Market Catalog.

@@ -262,3 +262,79 @@ def test_alarm_after_the_fetch_has_failed_does_not_escape():
 
     with pytest.raises(requests.exceptions.Timeout, match="the provider's own timeout"):
         _call_with_timeout(fetch, timeout_seconds=_LIMIT, operation_name="fetch")
+
+
+@pytest.mark.parametrize("fetch", ["prices", "statement"])
+def test_off_the_main_thread_baostock_is_skipped(server, service, caplog, fetch):
+    """No timer can end a stuck read there, so the fetch must not start (#949)."""
+    outcome = []
+
+    def run():
+        try:
+            if fetch == "prices":
+                _prices(service)
+            else:
+                outcome.append(service.statement_fundamentals("600000"))
+        except requests.exceptions.Timeout as exc:
+            outcome.append(exc)
+
+    request_thread = threading.Thread(target=run, daemon=True)
+    request_thread.start()
+    request_thread.join(_BOUND)
+
+    assert not request_thread.is_alive(), "the thread is stuck on BaoStock"
+    if fetch == "prices":
+        assert isinstance(outcome[0], requests.exceptions.Timeout)
+    else:
+        assert outcome == [{}]
+    assert "main thread" in (caplog.text + str(outcome))
+
+
+def _on_a_thread(run):
+    request_thread = threading.Thread(target=run, daemon=True)
+    request_thread.start()
+    request_thread.join(_BOUND)
+    assert not request_thread.is_alive()
+
+
+def test_off_the_main_thread_failures_do_not_shut_akshare_off(server, service):
+    """BaoStock cannot cover there, so later symbols must still try AKShare."""
+    tried = []
+
+    class FailingAkshare:
+        def stock_zh_a_hist(self, *, symbol, **_kwargs):
+            tried.append(symbol)
+            raise requests.exceptions.ConnectionError("AKShare is down")
+
+    service._akshare_module = FailingAkshare()
+    codes = ["600000", "000001", "600519", "000002"]
+
+    def run():
+        for code in codes:
+            with suppress(requests.exceptions.Timeout):
+                service.daily_ohlcv(code, start="20260401", end="20260430")
+
+    _on_a_thread(run)
+
+    assert tried == codes
+
+
+def test_skipping_baostock_off_the_main_thread_is_warned_once(
+    server, service, caplog, monkeypatch
+):
+    monkeypatch.setattr(
+        cn_market_data_module, "_baostock_thread_skip_warned", False, raising=False
+    )
+
+    def run():
+        other = CnMarketDataService(akshare_module=_EmptyAkshare(), baostock_module=baostock)
+        for one in (service, other):
+            for _ in range(2):
+                with suppress(requests.exceptions.Timeout):
+                    _prices(one)
+
+    _on_a_thread(run)
+
+    warnings = [r.message for r in caplog.records if "solo or prefork" in r.message]
+    assert len(warnings) == 1
+    assert "main thread" in warnings[0]
