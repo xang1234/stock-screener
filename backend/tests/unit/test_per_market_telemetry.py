@@ -16,8 +16,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from app.services.telemetry.alert_thresholds import THRESHOLDS
 from app.services.telemetry.per_market_telemetry import (
     PerMarketTelemetry,
+    _GAUGE_TTL_S,
+    _REDIS_TTL_S,
     _gauge_key,
 )
 from app.services.telemetry.schema import (
@@ -144,8 +147,9 @@ class TestRedisHotPath:
         payload = json.loads(value)
         assert payload["schema_version"] == SCHEMA_VERSION
         assert payload["symbols_refreshed"] == 42
-        # TTL passed via ex= kwarg
-        assert client.set.call_args.kwargs["ex"] == 15 * 86400
+        # The gauge TTL has to outlive every critical level, so it is not the
+        # 15-day event-log retention.
+        assert client.set.call_args.kwargs["ex"] == _GAUGE_TTL_S
 
     def test_extraction_increments_per_language_counter(self):
         client = MagicMock()
@@ -491,3 +495,22 @@ class TestCleanup:
         )
         assert telemetry.cleanup_old_events() == 0
         db.rollback.assert_called_once()
+
+
+def test_gauge_ttl_outlives_the_longest_critical_threshold():
+    """A gauge must still exist when its value reaches critical.
+
+    The evaluator reads the latest gauge to escalate an alert. If the gauge
+    expired first, a writer that stays broken would never page. Keep the gauge
+    TTL above the slowest critical level with evaluation margin; the event-log
+    retention stays at 15 days.
+    """
+    longest_critical = max(
+        float(levels["critical"])
+        for metric_levels in THRESHOLDS.values()
+        for levels in metric_levels.values()
+        if "critical" in levels
+    )
+
+    assert _GAUGE_TTL_S > longest_critical + 3 * 86400
+    assert _REDIS_TTL_S == 15 * 86400

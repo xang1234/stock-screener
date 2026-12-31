@@ -46,9 +46,18 @@ from .schema import MetricKey
 logger = logging.getLogger(__name__)
 
 
-# 15-day retention applied uniformly to Redis TTL and PG cleanup.
+# 15-day retention applied uniformly to the event log and the Redis counters.
 _RETENTION_DAYS = 15
 _REDIS_TTL_S = _RETENTION_DAYS * 86400
+
+# Gauges need a longer life than the event log: the evaluator reads the latest
+# gauge to escalate an alert, so a gauge that expires while the value is still
+# climbing silently caps the alert below critical. The slowest critical level
+# is TW's freshness at 16 days (Lunar New Year), so the gauge TTL clears that
+# by a week of evaluation margin. Keep this above the longest critical
+# threshold — test_gauge_ttl_outlives_the_longest_critical_threshold guards it.
+_GAUGE_TTL_DAYS = 23
+_GAUGE_TTL_S = _GAUGE_TTL_DAYS * 86400
 
 # Redis key namespaces — single source of truth so a future namespace change
 # only edits these two constants instead of three call sites.
@@ -188,7 +197,7 @@ class PerMarketTelemetry:
         if client is None:
             return
         try:
-            client.set(_gauge_key(metric_key, market), json.dumps(payload), ex=_REDIS_TTL_S)
+            client.set(_gauge_key(metric_key, market), json.dumps(payload), ex=_GAUGE_TTL_S)
         except Exception as exc:
             logger.debug("telemetry: Redis gauge set failed (%s)", exc)
 
