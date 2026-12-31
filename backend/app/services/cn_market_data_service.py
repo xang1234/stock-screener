@@ -53,6 +53,7 @@ _CN_INDEX_AKSHARE_SYMBOLS_BY_FETCHER = {
     },
 }
 _CN_INDEX_AKSHARE_FETCHERS = tuple(_CN_INDEX_AKSHARE_SYMBOLS_BY_FETCHER)
+_baostock_thread_skip_warned = False
 
 
 class CnDependencyError(RuntimeError):
@@ -627,7 +628,11 @@ class CnMarketDataService:
             return []
         code = normalize_cn_local_code(symbol_or_local_code)
         exchange = cn_a_share_exchange_for_symbol(symbol_or_local_code)
-        has_baostock_fallback = exchange not in (None, "BJSE")
+        has_baostock = exchange not in (None, "BJSE")
+        # BaoStock is refused off the main thread, so nothing covers AKShare there.
+        has_baostock_fallback = (
+            has_baostock and threading.current_thread() is threading.main_thread()
+        )
         start_token = _as_yyyymmdd(start)
         end_token = _as_yyyymmdd(end or date.today())
         if not has_baostock_fallback or self._should_try_akshare_ohlcv():
@@ -654,7 +659,7 @@ class CnMarketDataService:
                     self._record_akshare_ohlcv_failure()
                 logger.warning("AKShare CN OHLCV fetch failed for %s: %s", code, exc)
 
-        if not has_baostock_fallback:
+        if not has_baostock:
             return []
         return self._call_baostock(
             lambda: self._daily_ohlcv_from_baostock(code, start=start_token, end=end_token),
@@ -803,6 +808,14 @@ class CnMarketDataService:
         # The limit needs SIGALRM, so a request thread has none. BaoStock also
         # keeps its socket in module globals, which threads would share.
         if threading.current_thread() is not threading.main_thread():
+            global _baostock_thread_skip_warned
+            if not _baostock_thread_skip_warned:
+                _baostock_thread_skip_warned = True
+                logger.warning(
+                    "Skipping BaoStock: the CN fetch is off the main thread, where its "
+                    "time limit cannot be enforced. Celery solo or prefork pools keep "
+                    "the fallback."
+                )
             raise requests.exceptions.Timeout(
                 f"{operation_name} skipped: BaoStock needs the main thread"
             )
